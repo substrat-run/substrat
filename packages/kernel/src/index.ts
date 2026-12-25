@@ -1759,6 +1759,8 @@ export {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  REAP_CONNECTIONS_PER_UNIT,
+  reapConnectionsLeftRefusal,
   retentionCutoff,
   retentionReapDueAt,
   snapshotReapDueAt,

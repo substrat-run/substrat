@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, it, expect, afterEach } from 'vitest';
 import { connectionId, platformActorId, tenantId } from '@substrat-run/contracts';
-import { ulid, webCryptoSecretBox, SecretBoxUnconfiguredError } from '@substrat-run/kernel';
+import { REAP_CONNECTIONS_PER_UNIT, ulid, webCryptoSecretBox, SecretBoxUnconfiguredError } from '@substrat-run/kernel';
 import { SqliteScopeHost } from '../src/index.js';
 
 /**
@@ -128,6 +128,33 @@ describe('connection store (pure adapter)', () => {
     const byId = new Map(conns.map((c) => [c.id, c.createdBy]));
     expect(byId.get(selfServe)).toBe(principal); // attributed to the admin, not STAFF
     expect(byId.get(platformDriven)).toBe(staff); // omitted ⇒ the effecting actor, unchanged
+    await host.close();
+  });
+
+  it('a team with more live connections than one reap revokes is reaped over two calls, each audited', async () => {
+    // Planted in one batch: a page of the reap's size is not filled through the API.
+    const { host, staff, t } = await world(webCryptoSecretBox('k', new Uint8Array(32).fill(1)));
+    const directory = (host as unknown as { directory: Database.Database }).directory;
+    const ids = Array.from({ length: REAP_CONNECTIONS_PER_UNIT + 1 }, () => ulid()).sort();
+    const insert = directory.prepare(
+      `INSERT INTO _substrat_connections (id, tenant_id, vertical, provider, label, status, scopes, created_by, created_at)
+       VALUES (?, ?, 'v', ?, 'l', 'active', '[]', 'x', '2026-01-01T00:00:00.000Z')`,
+    );
+    const secret = directory.prepare(`INSERT INTO _substrat_connection_secrets (connection_id, key_id, ciphertext, updated_at) VALUES (?, 'k', 'c', '2026-01-01T00:00:00.000Z')`);
+    directory.transaction(() => ids.forEach((id, i) => (insert.run(id, t, `p${i}`), secret.run(id))))();
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    const live = () => (directory.prepare('SELECT COUNT(*) AS n FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL').get(t) as { n: number }).n;
+    const reaps = async () => (await host.admin.auditLog(staff, { tenantId: t })).filter((r) => r.action === 'reapTenant').map((r) => r.after as { status: string; connectionsRevoked: string[] });
+
+    await expect(host.admin.reapTenant(staff, t)).rejects.toThrow(/more remain: reap it again/);
+    expect(live()).toBe(1);
+    expect((await host.admin.getTenant(staff, t))!.status).toBe('deleting');
+    await host.admin.reapTenant(staff, t);
+    expect(live()).toBe(0);
+    expect((directory.prepare('SELECT COUNT(*) AS n FROM _substrat_connection_secrets').get() as { n: number }).n).toBe(0);
+    const rows = await reaps();
+    expect(rows.map((r) => [r.status, r.connectionsRevoked.length]).sort()).toEqual([['deleting', REAP_CONNECTIONS_PER_UNIT], ['reaped', 1]]);
+    expect(rows.flatMap((r) => r.connectionsRevoked).sort()).toEqual(ids);
     await host.close();
   });
 });

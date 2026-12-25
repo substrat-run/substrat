@@ -1440,7 +1440,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
-import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
+import { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, capabilitiesForLoad, dumpRowsInsert, isSpineTable, loadDirectoryDump, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, REAP_CONNECTIONS_PER_UNIT, reapConnectionsLeftRefusal, type HeldConnectionRevocation, repointScopeGrants, settleCopiedWork, emittedHere, spineColumnAdditions } from '@substrat-run/kernel';
 import { ScopeActor } from './actor.js';
 import { createTupleChecker, directoryTenantReader } from './checker.js';
 import { decidedByOf, entityString, forgetInvocationTrace, invocationTrace, tracedSql } from './trace.js';
@@ -11575,6 +11575,30 @@ export class SqliteScopeHost implements ScopeHost {
     if (row?.revoked_at) throw new Error(`connection ${id} is revoked: its connector state takes no more writes`);
   }
 
+  /**
+   * A revoke's statements, in the caller's transaction: `revokeConnection`'s, and the tenant reap's for
+   * each of the team's live connections.
+   */
+  private revokeConnectionRows(id: string, now: string): void {
+    this.directory
+      .prepare(`UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`)
+      .run(now, id);
+    // The sealed blob goes NOW. A tombstoned connection is evidence that a
+    // grant existed (K-21); keeping the usable credential would make it a
+    // liability instead. The row says what happened; the secret does not.
+    this.directory.prepare('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?').run(id);
+    // Connector state dies with the connection: it is that connection's
+    // private bookkeeping and means nothing once it can no longer act.
+    this.directory.prepare('DELETE FROM _substrat_connector_state WHERE connection_id = ?').run(id);
+    // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
+    // next gather, so no later provision/reconcile delivers them again.
+    for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
+      this.directory
+        .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
+        .run(now, id);
+    }
+  }
+
   /** Load a connection or fail loudly — update/revoke must not silently no-op. */
   private connectionRow(id: string): ConnectionRow {
     const row = this.directory
@@ -16667,7 +16691,12 @@ export class SqliteScopeHost implements ScopeHost {
           '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
           '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
           '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+          '_substrat_connect_links', // a vertical's mailed connect links not yet spent
         ];
+        // The team's live connections, revoked through the ordinary revoke's statements, a bounded number a
+        // call (`REAP_CONNECTIONS_PER_UNIT`); the ids revoked are named in this call's audit row.
+        let revoked: string[] = [];
+        let more = false;
         this.directoryWriteAndAudit(() => {
           before = readTenant(tenantId);
           if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
@@ -16680,6 +16709,19 @@ export class SqliteScopeHost implements ScopeHost {
             throw substratError('conflict', `tenant ${tenantId} has not passed its delete grace`);
           }
           refuseWhileManaging(readManaged(tenantId), 'reaped');
+          const live = (this.directory
+            .prepare('SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id LIMIT ?')
+            .all(tenantId, REAP_CONNECTIONS_PER_UNIT + 1) as { id: string }[]).map((r) => r.id);
+          more = live.length > REAP_CONNECTIONS_PER_UNIT;
+          revoked = live.slice(0, REAP_CONNECTIONS_PER_UNIT);
+          const at = new Date().toISOString();
+          for (const id of revoked) this.revokeConnectionRows(id, at);
+          // The sealing keys of every revoked connection of the team go with it (a revoke alone keeps them).
+          this.directory
+            .prepare('DELETE FROM _substrat_connection_keys WHERE connection_id IN (SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NOT NULL)')
+            .run(tenantId);
+          // Some still live: these commit, the reap is refused below, and the next one goes on.
+          if (more) return revoked.length > 0;
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
@@ -16696,8 +16738,9 @@ export class SqliteScopeHost implements ScopeHost {
           'reapTenant',
           { tenantId },
           { status: before!.status },
-          { status: 'reaped' },
+          { status: more ? before!.status : 'reaped', connectionsRevoked: revoked },
         ));
+        if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
         // Evict the in-memory role cache for this tenant (the one directory table
         // mirrored in memory) so a reaped role never resolves after the DELETE.
         for (const cacheKey of [...this.roles.keys()]) {
@@ -17249,27 +17292,7 @@ export class SqliteScopeHost implements ScopeHost {
         if (row.revoked_at) return; // idempotent, and a no-op is not audited
         const now = new Date().toISOString();
         this.directoryWriteAndAudit(() => {
-          this.directory
-          .prepare(`UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ?`)
-          .run(now, id);
-        // The sealed blob goes NOW. A tombstoned connection is evidence that a
-        // grant existed (K-21); keeping the usable credential would make it a
-        // liability instead. The row says what happened; the secret does not.
-          this.directory
-          .prepare('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?')
-          .run(id);
-        // Connector state dies with the connection: it is that connection's
-        // private bookkeeping and means nothing once it can no longer act.
-          this.directory
-          .prepare('DELETE FROM _substrat_connector_state WHERE connection_id = ?')
-          .run(id);
-        // #592: its grants tombstone (K-21 — evidence, not roster). Absent from the
-        // next gather, so no later provision/reconcile delivers them again.
-          for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
-            this.directory
-              .prepare(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`)
-              .run(now, id);
-          }
+          this.revokeConnectionRows(id, now);
           return true;
         }, () => this.recordAdmin(
           actor,
@@ -17346,6 +17369,9 @@ export class SqliteScopeHost implements ScopeHost {
         ownerScopeId?: ScopeId,
         options?: { recorded?: true },
       ) => {
+        // A team that is not active opens no connection: a suspended one's are kept for its return.
+        const tenant = this.directory.prepare('SELECT status FROM tenants WHERE tenant_id = ?').get(tenantId) as { status: string } | undefined;
+        if (tenant && tenant.status !== 'active') return undefined;
         // #2732: a scope's own connection only when its owner is named; a tenant-level read
         // never counts one (scope-host.ts).
         const rows = this.directory

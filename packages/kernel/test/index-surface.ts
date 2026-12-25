@@ -412,6 +412,8 @@ export const INDEX_VALUE_EXPORTS = [
   'READ_SIGNAL_LIMITS',
   // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
   'READ_TOGETHER_LIMITS',
+  // A tenant reap revokes at most this many of the team's connections in one unit; both adapters read it.
+  'REAP_CONNECTIONS_PER_UNIT',
   'RECORD_MEMBERSHIP_COPY_SQL',
   'REDACTED_DELIVERY_NOTE',
   'REDACTED_FAILURE_NOTE',
@@ -1493,6 +1495,8 @@ export const INDEX_VALUE_EXPORTS = [
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',
+  // A tenant reap revokes the team's connections in bounded units; both adapters answer the same refusal.
+  'reapConnectionsLeftRefusal',
   'reapTenantThroughScopes',
   // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
   'reapplyConnectionRevocations',
