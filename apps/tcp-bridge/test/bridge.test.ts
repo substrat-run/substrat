@@ -13,7 +13,8 @@ import { boot, until, type World } from './harness.js';
 let w: World;
 beforeAll(async () => {
   // Small numbers, so each limit is reached in milliseconds; the ratios are the production ones'.
-  w = await boot({ perAddress: 3, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 300 });
+  // The rate is limits.test's: a refill this fast keeps the burst of 3 (perAddress) from binding here.
+  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 300 });
 });
 afterAll(() => w?.stop());
 

@@ -3,8 +3,9 @@
  * docs/rfc/region-tcp-bridge.md §7.
  *
  * A source is an IPv4 address or an IPv6 /64: whoever holds a /64 holds 2^64 addresses, so a
- * limit keyed on the whole address binds nobody. The tables are bounded: a new source is refused
- * while they are full, and sources that have not connected for a minute are swept.
+ * limit keyed on the whole address binds nobody. The tables are bounded by `limits.sources`: a new
+ * source is refused while they are full, and a source whose rate bucket has refilled is swept.
+ * The rate is a token bucket, two numbers a source, as the node's firewall applies it.
  */
 import type { Limits } from './config.js';
 
@@ -31,15 +32,14 @@ export function addressKey(address: string): string {
 export class Admission {
   private active = 0;
   private perKey = new Map<string, number>();
-  private recent = new Map<string, number[]>();
+  private buckets = new Map<string, { tokens: number; at: number }>();
   draining = false;
 
-  /** `maxKeys` bounds both tables: at about 100 bytes a key, 50,000 is a few MB. */
-  constructor(private readonly limits: Limits, private readonly maxKeys = 50_000) {}
+  constructor(private readonly limits: Limits) {}
 
   /** Sources remembered for the rate limit. */
   get tracked(): number {
-    return this.recent.size;
+    return this.buckets.size;
   }
 
   /** Admits a connection from `address` and counts it at once, or says why not. */
@@ -48,15 +48,11 @@ export class Admission {
     if (this.draining) return 'draining';
     if (this.active >= this.limits.total) return 'total';
     if ((this.perKey.get(key) ?? 0) >= this.limits.perAddress) return 'per-address';
-    const known = this.recent.has(key) || this.perKey.has(key);
-    if (!known && (this.recent.size >= this.maxKeys || this.perKey.size >= this.maxKeys)) return 'busy';
-    const times = (this.recent.get(key) ?? []).filter((t) => now - t < MINUTE);
-    if (times.length >= this.limits.newPerAddressPerMinute) {
-      this.recent.set(key, times);
-      return 'rate';
-    }
-    times.push(now);
-    this.recent.set(key, times);
+    const known = this.buckets.has(key) || this.perKey.has(key);
+    if (!known && (this.buckets.size >= this.limits.sources || this.perKey.size >= this.limits.sources)) return 'busy';
+    const bucket = this.refill(key, now);
+    if (bucket.tokens < 1) return 'rate';
+    bucket.tokens--;
     this.perKey.set(key, (this.perKey.get(key) ?? 0) + 1);
     this.active++;
     return { key };
@@ -70,9 +66,19 @@ export class Admission {
     else this.perKey.delete(key);
   }
 
-  /** Forgets sources that have not connected within the last minute. */
+  /** Forgets sources whose bucket has refilled: they have not connected for a while. */
   sweep(now: number): void {
-    for (const [k, ts] of this.recent) if (!ts.some((t) => now - t < MINUTE)) this.recent.delete(k);
+    for (const k of [...this.buckets.keys()]) if (this.refill(k, now).tokens >= this.limits.perAddress) this.buckets.delete(k);
+  }
+
+  private refill(key: string, now: number): { tokens: number; at: number } {
+    // Refilled at the rate a minute, up to a burst of as many as a source may hold at once.
+    const burst = this.limits.perAddress;
+    const b = this.buckets.get(key) ?? { tokens: burst, at: now };
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) * this.limits.newPerAddressPerMinute) / MINUTE);
+    b.at = now;
+    this.buckets.set(key, b);
+    return b;
   }
 
   get open(): number {

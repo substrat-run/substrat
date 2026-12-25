@@ -8,7 +8,7 @@ import { boot, type World } from './harness.js';
 
 let w: World;
 beforeAll(async () => {
-  w = await boot({ total: 2, perAddress: 10, newPerAddressPerMinute: 5 });
+  w = await boot({ total: 2, perAddress: 5, newPerAddressPerMinute: 1 });
 });
 afterAll(() => w?.stop());
 
@@ -44,7 +44,7 @@ it('counts connections still upgrading against the total, and refuses a source o
   for (const c of all) c.sock.destroy();
   await allClosed();
 
-  // Two admitted so far; three more reach the limit of five a minute, and the sixth is refused.
+  // Two admitted so far; three more spend the burst of five (perAddress), and the sixth is refused.
   for (let i = 0; i < 3; i++) {
     const c = await greet();
     expect(c.text).toMatch(/^\* OK/);

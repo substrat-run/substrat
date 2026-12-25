@@ -1,6 +1,7 @@
 /**
  * What `scripts/config.ts` writes for a node: the admin socket stays on loopback, every file is
- * readable by root and the bridge's group only, and a node key is made for the bridge alone.
+ * readable by root and the bridge's group only, the firewall rules follow the listeners, and a
+ * node key is made for the bridge alone.
  */
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -37,9 +38,19 @@ describe('a node directory', () => {
     const out = join(dir, 'node');
     writeBridge(out, files('127.0.0.1:19994'));
     expect(statSync(out).mode & 0o777).toBe(0o750);
-    for (const f of ['bridge.js', 'cert.pem', 'key.pem', 'signing.jwk', 'config.json', 'config.capnp'])
+    for (const f of ['bridge.js', 'cert.pem', 'key.pem', 'signing.jwk', 'config.json', 'config.capnp', 'tcp-bridge.nft'])
       expect([f, statSync(join(out, f)).mode & 0o777]).toEqual([f, 0o640]);
     expect(() => writeBridge(join(dir, 'v6'), files('[::1]:19994'))).not.toThrow();
+  });
+
+  it('writes the firewall rules for exactly its listener ports and limits', () => {
+    const out = join(dir, 'fw');
+    const f = files('127.0.0.1:19994');
+    writeBridge(out, { ...f, tcp: ['10.0.0.1:993', '[2001:db8::1]:995'], config: { ...f.config, limits: { perAddress: 7 } } });
+    const rules = readFileSync(join(out, 'tcp-bridge.nft'), 'utf8');
+    expect(rules).toContain('tcp dport { 993, 995 } ct state new');
+    expect(rules).toContain('ct count over 7 } reject');
+    expect(rules).toContain('meta l4proto tcp ct count over 1100 reject'); // the bridge's 1,000 and a tenth
   });
 
   it('makes a node key the app can verify and nobody but its owner can read', () => {

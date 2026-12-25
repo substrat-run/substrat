@@ -3,14 +3,14 @@
  * `config.capnp` beside every file it embeds. The tests and the node trial use the same
  * function, so the configuration the tests prove is the one the nodes run.
  *
- *   tsx scripts/config.ts bridge <dir> <options.json>
+ *   tsx scripts/config.ts bridge <dir> <options.json>   # config.capnp, tcp-bridge.nft and what they embed
  *   tsx scripts/config.ts keygen <signing.jwk> <keyId>   # prints the app's public-key entry
  */
 import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BridgeConfig } from '../src/config.js';
+import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from '../src/config.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '..', 'dist');
@@ -52,6 +52,64 @@ function assertLoopback(admin: string): void {
   if (!/^(127\.0\.0\.1|\[::1\]):\d{1,5}$/.test(admin)) {
     throw new Error(`admin socket must be 127.0.0.1:<port> or [::1]:<port>, not ${JSON.stringify(admin)}`);
   }
+}
+
+/**
+ * The node's firewall rules for the listener ports: the limits that hold before the TLS handshake,
+ * which workerd keeps open for minutes and the bridge never sees (docs/rfc/region-tcp-bridge.md §7).
+ * Written from the same ports and limits as the bridge, so the two cannot differ.
+ *
+ * - Per source (IPv4 address or IPv6 /64): `perAddress` at once (reset beyond) and
+ *   `newPerAddressPerMinute` new ones a minute with a burst of `perAddress` (dropped beyond).
+ * - A source the per-source sets cannot take, because they hold `sources` already, is refused
+ *   (reset): a rule whose set cannot take an element does not apply, so without the check after
+ *   each insert the per-source limits would fail open.
+ * - Across all sources: the bridge's total plus a tenth, for handshakes the bridge has not seen yet
+ *   (reset beyond).
+ *
+ * Its own table, replaced whole on each load (atomically, by the delete-then-add idiom); it touches
+ * no other table. The unit loads it before the bridge starts and again whenever nftables reloads.
+ */
+export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): string {
+  const l = { ...DEFAULT_LIMITS, ...partial };
+  const n = (v: number) => {
+    if (!Number.isInteger(v) || v < 1) throw new Error(`firewall limit must be a positive integer, not ${v}`);
+    return v;
+  };
+  if (ports.length === 0) throw new Error('no listener ports');
+  const total = n(l.total) + Math.ceil(l.total / 10);
+  const rate = `limit rate over ${n(l.newPerAddressPerMinute)}/minute burst ${n(l.perAddress)} packets`;
+  return `#!/usr/sbin/nft -f
+# Written per node by apps/tcp-bridge/scripts/config.ts beside config.capnp; not checked in.
+# docs/rfc/region-tcp-bridge.md §7.
+
+table inet tcp_bridge
+delete table inet tcp_bridge
+
+table inet tcp_bridge {
+	set rate4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic, timeout; timeout 2m; }
+	set rate6 { type ipv6_addr; size ${l.sources}; flags dynamic, timeout; timeout 2m; }
+	set conn4 { type ipv4_addr; size ${l.sources}; flags dynamic; }
+	set conn6 { type ipv6_addr; size ${l.sources}; flags dynamic; }
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		tcp dport { ${ports.map(n).join(', ')} } ct state new jump new_connection
+	}
+
+	chain new_connection {
+		add @rate4 { ip saddr ${rate} } drop
+		add @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } drop
+		meta l4proto tcp ip saddr != @rate4 reject with tcp reset
+		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @rate6 reject with tcp reset
+		meta l4proto tcp add @conn4 { ip saddr ct count over ${l.perAddress} } reject with tcp reset
+		meta l4proto tcp add @conn6 { ip6 saddr and ffff:ffff:ffff:ffff:: ct count over ${l.perAddress} } reject with tcp reset
+		meta l4proto tcp ip saddr != @conn4 reject with tcp reset
+		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @conn6 reject with tcp reset
+		meta l4proto tcp ct count over ${total} reject with tcp reset
+	}
+}
+`;
 }
 
 export function writeBridge(dir: string, f: BridgeFiles): string {
@@ -96,6 +154,7 @@ const bridge :Workerd.Worker = (
 );
 `;
   put('config.capnp', capnp);
+  put('tcp-bridge.nft', renderFirewall(f.tcp.map((a) => Number(a.slice(a.lastIndexOf(':') + 1))), f.config.limits));
   return join(dir, 'config.capnp');
 }
 

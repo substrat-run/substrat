@@ -4,12 +4,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Admission, addressKey } from '../src/admission.js';
-import type { Limits } from '../src/config.js';
+import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
   perAddress: 2,
   newPerAddressPerMinute: 100,
   total: 3,
+  sources: 50_000,
   idleMs: 1,
   stallMs: 1,
   upgradeMs: 1,
@@ -35,7 +36,7 @@ describe('admission', () => {
   });
 
   it('forgets sources that do not come back, and refuses new ones while its tables are full', () => {
-    const a = new Admission({ ...limits, total: 100, perAddress: 100 }, 3);
+    const a = new Admission({ ...limits, total: 100, perAddress: 100, sources: 3 });
     for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3']) {
       const t = a.admit(ip, 0);
       if (typeof t !== 'string') a.release(t.key);
@@ -45,5 +46,12 @@ describe('admission', () => {
     a.sweep(61_001);
     expect(a.tracked).toBe(0);
     expect(a.admit('192.0.2.9', 61_002)).not.toBeTypeOf('string');
+  });
+
+  // An office behind one address reconnects all at once when a node drains for a release.
+  it('admits 50 connections at once from one source under the first values', () => {
+    const a = new Admission(DEFAULT_LIMITS);
+    const got = Array.from({ length: 50 }, () => a.admit('2001:db8:1:2::7', 0));
+    expect(got.filter((t) => typeof t === 'string')).toEqual([]);
   });
 });

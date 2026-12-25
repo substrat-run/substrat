@@ -166,9 +166,9 @@ Per node, held in the worker's memory (one isolate serves every connection):
 
 | limit | first value | why |
 |---|---|---|
-| connections per source | 20 | a mail client opens one per folder it watches, typically 2 to 10 |
-| new connections per source | 30 a minute | stops a reconnect loop or a scan from costing upgrades |
-| sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one silent for a minute is forgotten |
+| connections per source | 200 | an office behind one address: 10 people, each client holding one connection per watched folder (3 to 6), is 30 to 60, and all of them reconnect at once when a node drains for a release (§9) |
+| new connections per source | 120 a minute, refilled evenly, with a burst of 200 (as many as it may hold) | stops a reconnect loop or a scan from costing upgrades, without dropping that office's reconnect |
+| sources remembered | 50,000 | bounds the bridge's tables and the firewall's sets; a new source is refused while they are full, and one whose rate has refilled is forgotten |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
@@ -182,10 +182,25 @@ count against the total.
 **Before the TLS handshake** none of this applies: workerd ends TLS before the bridge runs, and
 it keeps a connection that never starts or never finishes its handshake open. Measured: a silent
 connection and one that sent half a ClientHello were both still open after 300 seconds, and the
-bridge never saw either. So the node's firewall holds the same two limits per source before
-workerd does, from [`deploy/tcp-bridge.nft`](../../apps/tcp-bridge/deploy/tcp-bridge.nft): 20
-connections at once (reset beyond), and 30 new ones a minute with a burst of 10 (dropped
-beyond), by IPv4 address and by IPv6 /64. It is its own nftables table, loaded beside the unit.
+bridge never saw either. So the node's firewall holds the limits before workerd does, in rules
+`writeBridge` writes beside `config.capnp` from the same listener ports and limits
+([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`):
+
+- per source, the same two limits as the bridge: connections at once (reset beyond), and new ones
+  a minute (dropped beyond), by IPv4 address and by IPv6 /64;
+- across all sources, the bridge's total plus a tenth (reset beyond), since the bridge counts only
+  connections that finished their handshake. This is the fence against many sources, a botnet or
+  one IPv6 /48 holding 65,536 /64s;
+- a new source the per-source sets cannot take, because they remember 50,000 already, is refused,
+  as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
+  without a check after each insert the per-source limits would fail open.
+
+The rules are their own nftables table. The unit loads them before every start and fails to start
+without them, restarts with nftables and reloads them when nftables reloads (a stock
+`nftables.conf` begins with `flush ruleset`), and `tcp-bridge-firewall.timer` loads them again
+within 30 seconds if anything else removes the table. A test loads the rules into a Linux network
+namespace and probes each limit with real connections, including a source forgotten once its
+connections close; the node's own kernel is checked before the port opens (§13).
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
@@ -332,9 +347,11 @@ across renewals brings it under the included amount. Outgoing messages are free.
 
 - A public port 993 in the provider's firewall, a DNS name resolving to both nodes, and a
   public certificate (§3.1), each the owner's decision.
-- On each node, before the port opens: `deploy/tcp-bridge.nft` loaded with the listener ports,
-  and the unit's hardening (`SystemCallFilter`, `RestrictAddressFamilies`, the capability set)
-  checked against workerd starting and serving, since the trial ran without it.
+- On each node, before the port opens: the unit and `tcp-bridge-firewall.timer` installed and
+  started, the firewall table seen loaded, a source seen forgotten in `conn4`/`conn6` once its
+  connections close on that kernel, and the unit's hardening (`SystemCallFilter`,
+  `RestrictAddressFamilies`, the capability set) checked against workerd starting and serving,
+  since the trial ran without it.
 - Many names on one port: one address per name, or SNI selection in workerd.
 - TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
   WebAssembly TLS cost per connection turns out acceptable.
@@ -389,8 +406,10 @@ if a host ever can), and a server half-close.
   the session Durable Object, over the signed WebSocket of §4–§6. `save()` writes the WebSocket's
   attachment, which hibernation keeps; `hold()` is a pending interval timer, which keeps the
   object from hibernating (and, from compatibility date 2026-10-01, in memory for at most
-  15 minutes, billed). The handler holds only while a command is incomplete, which is
-  milliseconds. Whether it holds is also in the attachment: an eviction can still come (a
+  15 minutes, billed). The handler holds only while a command is incomplete: milliseconds for
+  most, but as long as the upload for an APPEND. So an APPEND must arrive within those 15 minutes:
+  the trial's limit of 20 MiB (`APPENDLIMIT`) needs about 23 KB/s, and a slower one ends as
+  `state lost`. A real app advertises a limit its slowest expected client meets. Whether it holds is also in the attachment: an eviction can still come (a
   runtime update, memory pressure, those 15 minutes), and a wake that finds the handler was
   holding closes the connection as `state lost` rather than parse the rest of a literal as
   commands. Input is credited to the bridge once the handler has taken it, so a blocked handler

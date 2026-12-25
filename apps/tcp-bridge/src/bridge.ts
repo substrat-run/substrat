@@ -10,7 +10,7 @@
  * POST /drain.
  */
 import { Admission } from './admission.js';
-import type { BridgeConfig, Limits } from './config.js';
+import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from './config.js';
 import { MAX_FRAME, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
 
 export type { BridgeConfig, Limits, Listener } from './config.js';
@@ -19,17 +19,6 @@ interface Env {
   CONFIG: BridgeConfig;
   SIGNING_KEY: string;
 }
-
-const DEFAULT_LIMITS: Limits = {
-  perAddress: 20,
-  newPerAddressPerMinute: 30,
-  total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
-  idleMs: 31 * 60_000,
-  stallMs: 60_000,
-  upgradeMs: 10_000,
-  pingMs: 5 * 60_000,
-  drainMs: 10_000,
-};
 
 type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol';
 
