@@ -1591,7 +1591,7 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
 - **Bytes are not counted per hour**, because the read caps count none; the existing per-scope limits of
   5 open uploads and 100 GiB declared stay the bound.
 - **The MCP mark.** The kernel already refused a mint, a continue and an abort made with a delegation
-  or through the MCP surface (`source_link_delegation`, §16). What was missing is the mount's guard: an
+  or through the MCP surface (`source_link_delegation`, §16). Uploads carry the delegation mark on both hosts, as reads do, held by the shared contract suite. The mount's guard is a second line: an
   answer carrying an upload proof is withheld whole, as a read proof's is.
 - **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
   uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,

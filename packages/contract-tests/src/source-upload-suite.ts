@@ -228,6 +228,35 @@ export function sourceUploadContractSuite(adapterName: string, makeFixture: () =
       expect(await row(open.sessionId)).toMatchObject({ status: 'open', outcome: null });
     });
 
+    it("opens or moves nothing for a person's call another app or an agent makes for them (the MCP surface's exchange, a peer): uploads carry the delegation mark on both hosts, as reads do", async () => {
+      const alice = await uploader();
+      const open = await started(alice);
+      const proofsBefore = (await (await host.getScope(auditor, tenant, s1)).invoke<unknown[]>('su/proofs')).length;
+      const rowsBefore = await rows();
+      for (const delegation of [
+        { actor: 'mcp-client', scope: [SU_UPLOAD], client: 'an-mcp-client' },
+        { actor: 'another-app', scope: [SU_UPLOAD] },
+      ]) {
+        const as = async () => host.getScope(alice, tenant, s1, { delegation });
+        const attempts: [string, () => Promise<unknown>][] = [
+          ['mint', async () => (await as()).invoke('su/mint', { provider: SU_PROVIDER, connectionId: 'conn-1', entity: folder, ...target })],
+          ...(['parts', 'status', 'complete', 'abort'] as const).map(
+            (step): [string, () => Promise<unknown>] => [step, async () => (await as()).invoke('su/continue', { sessionId: open.sessionId, step })],
+          ),
+        ];
+        for (const [name, attempt] of attempts) {
+          const e = await refusal(attempt());
+          expect(errorCodeOf(e), `${delegation.actor} ${name}`).toBe('forbidden');
+          expect(reasonOf(e), `${delegation.actor} ${name}`).toBe('source_link_delegation');
+        }
+      }
+      // Nothing was written or spent: the same rows, the same proofs.
+      expect(await rows()).toEqual(rowsBefore);
+      expect((await (await host.getScope(auditor, tenant, s1)).invoke<unknown[]>('su/proofs')).length).toBe(proofsBefore);
+      // The person's own session still moves the same upload on.
+      await expect(cont(alice, open.sessionId, 'parts')).resolves.toMatchObject({ step: 'parts', sessionId: open.sessionId });
+    });
+
     it('caps one person at five open uploads and 100 GiB declared, in a scope', async () => {
       const dave = await uploader();
       await mint(dave, { size: 50 * GiB });
