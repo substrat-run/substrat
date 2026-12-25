@@ -7,7 +7,7 @@ import {
   SOURCE_READ_LINKS_PER_INSTALL_PERSON_PER_HOUR,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ConnectionRelayError } from '@substrat-run/control-plane-api';
+import { ConnectionRelayError, type SourceInstallCap } from '@substrat-run/control-plane-api';
 import type { MailQuotaDO } from './mail-quota.js';
 
 /**
@@ -30,26 +30,38 @@ const PERSON_LINES = {
   upload: SOURCE_UPLOAD_STARTS_PER_INSTALL_PERSON_PER_HOUR,
 } as const;
 
-/**
- * One call counted on the named fixed window. A count that cannot be read refuses, as the typed-host
- * count does: what it holds back is a read a person or a job can ask for again.
- */
-async function counted(env: SourceReadCapEnv, name: string, line: number): Promise<boolean> {
+const quota = (env: SourceReadCapEnv, name: string) => {
   const ns = env.MAIL_QUOTA;
-  const within =
-    ns &&
-    (await ns
-      .get(ns.idFromName(name))
-      .countInWindow(line, HOUR_MS)
-      .catch(() => undefined));
-  if (within === undefined) throw new ConnectionRelayError('a read at the storage cannot be counted just now; nothing was read', 503);
-  return within;
+  return ns?.get(ns.idFromName(name));
+};
+
+/**
+ * A count read or written, or the refusal when it cannot be: as the typed-host count does, what it holds
+ * back is a read a person or a job can ask for again.
+ */
+async function reliably<T>(call: (() => Promise<T>) | undefined): Promise<T> {
+  const answer = call && (await call().catch(() => undefined));
+  if (answer === undefined) throw new ConnectionRelayError('a read at the storage cannot be counted just now; nothing was read', 503);
+  return answer;
 }
 
-/** The relay's `withinInstallCap` for one path: the install's hour. */
-export function sourceReadInstallCap(env: SourceReadCapEnv, path: Path) {
-  return (install: { tenantId: TenantId; vertical: string }): Promise<boolean> =>
-    counted(env, `source-${path}:${install.tenantId}:${install.vertical}`, INSTALL_LINES[path]);
+/**
+ * The relay's `installCap` for one path: the install's hour, looked at before the proof is redeemed and
+ * counted once the person's share admitted the call (`SourceInstallCap`, which says what calls in flight
+ * together can pass the line by).
+ */
+export function sourceReadInstallCap(env: SourceReadCapEnv, path: Path): SourceInstallCap {
+  const at = (install: { tenantId: TenantId; vertical: string }) => quota(env, `source-${path}:${install.tenantId}:${install.vertical}`);
+  return {
+    hasRoom: async (install) => {
+      const count = at(install);
+      return (await reliably(count && (() => count.usedInWindow(HOUR_MS)))) < INSTALL_LINES[path];
+    },
+    count: async (install) => {
+      const count = at(install);
+      await reliably(count && (() => count.countInWindow(null, HOUR_MS)));
+    },
+  };
 }
 
 /**
@@ -57,6 +69,8 @@ export function sourceReadInstallCap(env: SourceReadCapEnv, path: Path) {
  * its scopes they read in, so a person in many scopes cannot use up the install's hour alone.
  */
 export function sourceReadPersonCap(env: SourceReadCapEnv, path: Path) {
-  return (at: { tenantId: TenantId; vertical: string; person: string }): Promise<boolean> =>
-    counted(env, `source-${path}-person:${at.tenantId}:${at.vertical}:${at.person}`, PERSON_LINES[path]);
+  return async (at: { tenantId: TenantId; vertical: string; person: string }): Promise<boolean> => {
+    const count = quota(env, `source-${path}-person:${at.tenantId}:${at.vertical}:${at.person}`);
+    return reliably(count && (() => count.countInWindow(PERSON_LINES[path], HOUR_MS)));
+  };
 }

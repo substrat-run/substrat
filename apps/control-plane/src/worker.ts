@@ -8717,7 +8717,7 @@ export default {
               proven: caller.proven,
               redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
               settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
-              withinInstallCap: sourceReadInstallCap(c.env, path),
+              installCap: sourceReadInstallCap(c.env, path),
               withinPersonCap: sourceReadPersonCap(c.env, path),
             }),
           );
@@ -8778,7 +8778,7 @@ export default {
             redeem: async (at, redeem) => (await deployment(at)).sourceUploadRedeem(redeem),
             settle: async (at, settle) => (await deployment(at)).sourceUploadSettle(settle),
             uploader: verticalConnectorUploader(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
-            withinInstallCap: sourceReadInstallCap(c.env, 'upload'),
+            installCap: sourceReadInstallCap(c.env, 'upload'),
             withinPersonCap: sourceReadPersonCap(c.env, 'upload'),
             now: () => Date.now(),
             linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),

@@ -25,17 +25,29 @@ describe('the caps on reads at the storage', () => {
     expect(await count.countInWindow(2, hour, at + hour)).toBe(true);
   });
 
+  it("looks at a window without counting, and counts past the line when told to (the install's two halves)", async () => {
+    const count = MAIL_QUOTA.get(MAIL_QUOTA.idFromName(ulid()));
+    const hour = 60 * 60_000;
+    const at = Date.parse('2026-12-24T08:00:00.000Z');
+    expect(await count.countInWindow(1, hour, at)).toBe(true);
+    expect(await count.usedInWindow(hour, at)).toBe(1);
+    expect(await count.usedInWindow(hour, at)).toBe(1);
+    expect(await count.countInWindow(null, hour, at)).toBe(true);
+    expect(await count.usedInWindow(hour, at)).toBe(2);
+    expect(await count.usedInWindow(hour, at + hour)).toBe(0);
+  });
+
   it('keeps one count per install and per path, with the numbers of §4.14', async () => {
     expect([SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR, SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR]).toEqual([6000, 3000]);
     const names: string[] = [];
     const ns = {
       idFromName: (name: string) => (names.push(name), name),
-      get: () => ({ countInWindow: async (line: number) => line > 0 }),
+      get: () => ({ countInWindow: async () => true }),
     } as unknown as typeof MAIL_QUOTA;
     const team = tenantId.parse(ulid());
-    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link')({ tenantId: team, vertical: 'files' });
-    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'process')({ tenantId: team, vertical: 'files' });
-    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link')({ tenantId: team, vertical: 'notes' });
+    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link').count({ tenantId: team, vertical: 'files' });
+    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'process').count({ tenantId: team, vertical: 'files' });
+    await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link').count({ tenantId: team, vertical: 'notes' });
     expect(new Set(names).size).toBe(3);
   });
 
@@ -44,15 +56,16 @@ describe('the caps on reads at the storage', () => {
       SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR,
       SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR,
     ]);
-    const counts = new Map<string, { line: number; n: number }>();
+    const counts = new Map<string, { line: number | null; n: number }>();
     const ns = {
       idFromName: (name: string) => name,
       get: (name: string) => ({
-        countInWindow: async (line: number) => {
+        countInWindow: async (line: number | null) => {
           const c = counts.get(name) ?? { line, n: 0 };
           counts.set(name, c);
-          return c.n < line ? (c.n++, true) : false;
+          return line === null || c.n < line ? (c.n++, true) : false;
         },
+        usedInWindow: async () => counts.get(name)?.n ?? 0,
       }),
     } as unknown as typeof MAIL_QUOTA;
     const team = tenantId.parse(ulid());
@@ -63,14 +76,22 @@ describe('the caps on reads at the storage', () => {
     }
     expect(await share({ tenantId: team, vertical: 'files', person: 'heavy' })).toBe(false);
     expect(await share({ tenantId: team, vertical: 'files', person: 'other' })).toBe(true);
-    expect(await sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link')({ tenantId: team, vertical: 'files' })).toBe(true);
-    expect([...counts.values()].map((c) => c.line).sort()).toEqual([600, 600, 6000]);
+    // The install's line is judged when its room is looked at, before the proof; its count refuses nothing.
+    const install = sourceReadInstallCap({ MAIL_QUOTA: ns }, 'link');
+    expect(await install.hasRoom({ tenantId: team, vertical: 'files' })).toBe(true);
+    await install.count({ tenantId: team, vertical: 'files' });
+    expect([...counts.values()].map((c) => c.line).sort()).toEqual([600, 600, null]);
   });
 
   it('refuses where the count cannot be read', async () => {
-    const down = { idFromName: () => 'x', get: () => ({ countInWindow: async () => Promise.reject(new Error('reset')) }) } as unknown as typeof MAIL_QUOTA;
+    const reset = async () => Promise.reject(new Error('reset'));
+    const down = { idFromName: () => 'x', get: () => ({ countInWindow: reset, usedInWindow: reset }) } as unknown as typeof MAIL_QUOTA;
+    const install = { tenantId: tenantId.parse(ulid()), vertical: 'files' };
     for (const broken of [undefined, down]) {
-      await expect(sourceReadInstallCap({ MAIL_QUOTA: broken }, 'link')({ tenantId: tenantId.parse(ulid()), vertical: 'files' })).rejects.toMatchObject({ status: 503 });
+      const cap = sourceReadInstallCap({ MAIL_QUOTA: broken }, 'link');
+      await expect(cap.hasRoom(install)).rejects.toMatchObject({ status: 503 });
+      await expect(cap.count(install)).rejects.toMatchObject({ status: 503 });
+      await expect(sourceReadPersonCap({ MAIL_QUOTA: broken }, 'link')({ ...install, person: 'p' })).rejects.toMatchObject({ status: 503 });
     }
   });
 });

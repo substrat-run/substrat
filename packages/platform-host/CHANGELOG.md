@@ -1,5 +1,7 @@
 # @substrat-run/platform-host
 
+## 0.295.1
+
 ## 0.295.0
 
 ### Patch Changes
