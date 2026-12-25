@@ -1,0 +1,9 @@
+# Every 30 seconds while the bridge runs: see tcp-bridge-firewall.service.
+[Unit]
+Description=Check the TCP bridge's firewall table every 30 seconds
+PartOf=tcp-bridge.service
+
+[Timer]
+OnActiveSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s

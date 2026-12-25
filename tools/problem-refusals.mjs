@@ -190,6 +190,27 @@ export function refusalsIn(source, path = 'source.ts') {
 export const ALLOWED = [
   // ── protocol: a body another specification owns ─────────────────────────────────────────────
   {
+    area: 'tcp bridge',
+    path: 'apps/tcp-bridge/src/bridge.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: 'the loopback admin socket (`/health`, `/drain`): read by the systemd unit and an operator on the node, never by a client',
+  },
+  {
+    area: 'tcp bridge',
+    path: 'apps/tcp-bridge/src/host-websocket.ts',
+    sites: 1,
+    kind: 'protocol',
+    reason: 'a replayed bridge upgrade (409): the bridge reads the status alone and logs it, the mail client never sees it',
+  },
+  {
+    area: 'tcp bridge',
+    path: 'apps/tcp-bridge/trial-backend/src/index.ts',
+    sites: 3,
+    kind: 'protocol',
+    reason: 'the throwaway trial backend: WebSocket upgrade refusals the bridge reads by status alone and logs',
+  },
+  {
     area: 'social relay',
     path: 'apps/social-relay/src/routes.ts',
     sites: 5,

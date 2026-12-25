@@ -1,0 +1,21 @@
+{
+  "name": "@substrat-run/tcp-bridge",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A stateless TCP-to-WebSocket bridge for a region's workerd nodes, so an app on Cloudflare can serve IMAP (#5228). Carries bytes over one signed WebSocket per connection and knows no mail protocol",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "node build.mjs && vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "esbuild": "^0.28.2",
+    "imapflow": "^1.0.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "workerd": "1.20261217.1"
+  }
+}

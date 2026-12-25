@@ -1,0 +1,546 @@
+---
+status: proposed
+layer: plan
+description: A stateless TCP-to-WebSocket bridge on a region's workerd nodes, so an app hosted on Cloudflare can serve IMAP (and later SMTP submission). The bridge ends TLS, moves bytes over one signed WebSocket per connection and knows no mail protocol; the app's Durable Object speaks IMAP and checks app-specific passwords. Two independent nodes, no cluster. Protocol code is written against one inbound-connection contract, so a name can move to Cloudflare Spectrum by DNS and configuration alone.
+---
+
+# RFC: a TCP bridge on the region nodes, first for IMAP
+
+**Status:** proposed. **Tracks:** #5228, part of #4642. **Code:** [apps/tcp-bridge](../../apps/tcp-bridge/README.md)
+(the bridge, the inbound-connection contract and its two hosts, their tests, and a throwaway
+IMAP backend used only to drive them). §14 is how the same protocol code also runs behind
+Cloudflare Spectrum.
+
+## 1. Problem
+
+A Worker cannot listen on a TCP port. An app hosted on Cloudflare that holds mailboxes can
+therefore not offer IMAP (port 993) to an ordinary mail client, whatever it stores. workerd
+can: its `tcp` socket accepts connections, optionally ends TLS, and hands each to a worker's
+`connect()` handler. The region nodes already run workerd. This RFC puts a small worker there
+that carries each accepted connection to the app over one outbound WebSocket, and leaves every
+protocol decision to the app.
+
+```
+mail client ──TLS:993──▶ workerd on node A or B ──wss, signed──▶ app worker ──▶ session DO ──RPC──▶ mailbox DO
+               (connect() handler, the bridge)                   (Cloudflare)    (speaks IMAP)       (holds the mail)
+```
+
+## 2. The bridge holds no state, so it needs no cluster
+
+Each connection lives on exactly one node, in one `connect()` invocation, and dies with it.
+Nothing is shared between connections except counters for limits (§7). There is no Durable
+Object, no storage and nothing to hand over. So the bridge runs as a plain `workerd serve` with
+**no `--experimental` cluster, no bucket and no lease**. Two nodes are two independent copies of
+the same configuration; when one goes away, its clients reconnect to the other.
+
+The cluster's 20-second takeover (measured in the workerd trial) does not apply: there is no
+object to take over. What a client sees when a node goes away is a closed connection, then a
+new one to the other address. IMAP clients do this routinely, since NAT boxes and phones drop
+idle connections all the time. The trial measures the gap (§12).
+
+What this gives up: limits are per node (§7), so a single address gets at most twice the
+per-node allowance across the pair. The limits that matter for abuse, failed sign-ins, are
+the app's and hold across both nodes because the app sees every attempt.
+
+## 3. Who ends TLS
+
+**workerd does**, on the bridge's own `tcp` socket with `tlsMode = implicit`. That is proven on
+the nodes (TCP with TLS into a worker's `connect()` handler) and keeps the client's bytes
+encrypted until they are inside the bridge process and back inside TLS to Cloudflare.
+
+The alternatives, and why not:
+
+| option | why not |
+|---|---|
+| Caddy | Plain Caddy proxies HTTP. Raw TCP needs its layer 4 module, which means a different Caddy build, and Caddy is not to change for this. |
+| TLS passthrough to the app | Workers have no server-side TLS. The app would have to run a TLS stack in WebAssembly per connection, and certificates would live on the Cloudflare side. A later option (§13), not a first step. |
+| a separate terminator (HAProxy, stunnel) | One more process per node, and a second hop on the node, for no capability workerd lacks except hot certificate reload. |
+
+### 3.1 Getting the certificate onto both nodes
+
+Each node's Caddy today certifies only its own per-node name, with HTTP-01. That does not
+extend to a name both nodes answer: with the name resolving to both, Let's Encrypt's
+validation request may reach the node that did not ask, and fail. Neither node's Caddy is
+changed for this.
+
+Proposed: **DNS-01, issued independently on each node** by a small ACME client run from a
+systemd timer, writing the key and chain to a directory only the bridge's user can read.
+
+- Nothing is shared between the nodes, consistent with §2. Each node holds its own key pair
+  for the same name; both are valid. Two nodes renewing every 60 days stay far inside Let's
+  Encrypt's duplicate-certificate limit.
+- The DNS credential is the only secret this adds. It is narrowed by delegation: the public
+  name carries `_acme-challenge.<name> CNAME <name>.<validation zone>`, and the token can edit
+  only the validation zone. A customer's own domain later works the same way: the customer
+  adds one CNAME, never gives us their DNS.
+- The alternative, one issuer copying the certificate to both nodes over the private network,
+  holds the DNS token in one place but makes renewal depend on that one place. Either is
+  acceptable; the per-node issuer is the simpler failure story.
+
+### 3.2 Renewal without extra dropped connections
+
+workerd reads a certificate once, at start (`embed` in the configuration; the schema has no
+reload, and SNI-based keypair selection is a `TODO(someday)` there). A renewed certificate is
+therefore picked up by a restart. The design makes that restart the **planned release restart**
+(§9), never a separate event:
+
+- The timer renews at two thirds of the lifetime (day 60 of 90). The new files wait.
+- Releases restart each node anyway, one node at a time, with the drain of §9.
+- If no release has happened by 14 days before expiry, the timer schedules the same drained
+  restart on its own node, never both nodes in the same hour.
+
+So renewal costs no connection a release would not already cost. Truly zero-drop renewal needs
+hot reload in workerd; worth asking upstream, not worth working around.
+
+## 4. How the bridge proves itself to the app
+
+The app accepts a bridge WebSocket only if the upgrade request carries a valid signature from
+a key it knows. Without one, anybody could open the WebSocket and claim to be a mail client at
+any address.
+
+- **Ed25519, one key per node**, the primitive the platform already signs with when it calls an
+  app ([K-58](../decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md)). The private
+  key is a file only the bridge's user reads; the app holds the public keys (a JSON list of `{ keyId, jwk }`, each `jwk` an Ed25519 public key), so the app's configuration
+  leaking forges nothing. One node is revoked by removing its key id. The key is made for the
+  bridge alone, on its node (`scripts/config.ts keygen`, written 0600 for its owner): it is
+  never the platform's K-58 signing key, and the signed context string `substrat-tcp-bridge/v1`
+  keeps its signatures from being read as any other envelope.
+- **What is signed:** `substrat-tcp-bridge/v1`, key id, a timestamp, a connection id (128
+  random bits), the listener name, the target URL, and the client's address and port, joined
+  by newlines. These travel as `X-Bridge-*` headers on the upgrade request.
+- **Freshness and replay:** the app refuses a timestamp more than 60 seconds away from its
+  clock. The connection id names the session Durable Object (§5), so a replayed upgrade lands in
+  a session that already has its WebSocket and is refused there; no separate replay table.
+- **The client address is a claim the bridge signs**, never a header the client could set: the
+  client speaks IMAP, not HTTP, so it has no way to add one.
+
+Web Crypto's Ed25519 exists in workerd and in Workers, so neither side imports a library.
+The bridge's outbound TLS checks the app's certificate against the public CAs.
+
+## 5. Name to target: a fixed list, never the client's choice
+
+With implicit TLS, workerd ends the handshake before the worker runs; the worker sees neither
+the SNI the client sent nor anything else from the handshake. And one listener has one key pair.
+So the mapping is **per listener**:
+
+```json
+{ "listeners": { "993": { "name": "imap-demo", "target": "https://<app host>/__tcp/imap" } } }
+```
+
+The bridge reads `localAddress` from the accepted socket, takes its port, and looks it up. A
+port not in the list closes the connection. The target URL comes only from this configuration,
+which the release ships; nothing the client sends can change it. As a second fence the bridge
+refuses a configured target that is not `https:` on a host in `allowedTargetHosts`.
+
+One name per listener is enough for the first app. Many names on 993 (customers' own domains)
+need either one address per name (IPv6 makes that cheap) or SNI-based selection in workerd.
+That is a phase 2 decision, recorded in §13.
+
+**On the app's side**, the worker validates the signature, then routes to a **session Durable
+Object keyed by the connection id**, which accepts the WebSocket with the Hibernation API and
+speaks IMAP. Sign-in checks an **app-specific password** (one the app issues and the person can
+revoke separately, never their account password, and never something the bridge sees in a form
+it understands). After LOGIN the session talks to the **mailbox Durable Object** by RPC. IDLE
+registers the session with the mailbox; new mail makes the mailbox call the session, which wakes
+and writes `* n EXISTS` on its hibernated WebSocket.
+
+## 6. Back-pressure, both ways
+
+Neither a Worker's nor a Durable Object's WebSocket exposes `bufferedAmount`; `send()` queues
+without limit. So the bridge and the app run a **credit window**:
+
+- Data travels in binary frames of at most 64 KiB. Control travels in text frames
+  (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`).
+- **Client → app:** the bridge reads from the TCP socket only while the bytes it has sent and
+  the app has not credited stay under the window (256 KiB). The app credits what it has
+  processed. A slow app stops the bridge reading, the TCP receive window fills, and the client
+  slows down. TCP does the rest.
+- **App → client:** the app sends at most a window ahead of the credit the bridge returns. The
+  bridge returns credit only once a write to the TCP socket has completed. A client that does
+  not read fills its TCP buffer, the bridge's write waits, no credit flows, and the app stops.
+- So memory per connection is bounded by the window on each side, whatever either end does.
+
+## 7. Limits
+
+Per node, held in the worker's memory (one isolate serves every connection):
+
+| limit | first value | why |
+|---|---|---|
+| connections per source | 200 | an office behind one address: 10 people, each client holding one connection per watched folder (3 to 6), is 30 to 60, and all of them reconnect at once when a node drains for a release (§9) |
+| new connections per source | 120 a minute, refilled evenly, with a burst of 200 (as many as it may hold) | stops a reconnect loop or a scan from costing upgrades, without dropping that office's reconnect |
+| sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one whose rate has refilled is forgotten |
+| sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
+| connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
+| idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
+| a write to the client making no progress | 60 seconds | a client that stopped reading |
+| WebSocket upgrade | 10 seconds | the app not answering |
+
+A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
+form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds
+nobody. Every count is taken at admission, before the upgrade, so connections still upgrading
+count against the total.
+
+**Before the TLS handshake** none of this applies: workerd ends TLS before the bridge runs, and
+it keeps a connection that never starts or never finishes its handshake open. Measured: a silent
+connection and one that sent half a ClientHello were both still open after 300 seconds, and the
+bridge never saw either. So the node's firewall holds the limits before workerd does, in rules
+`writeBridge` writes beside `config.capnp` from the same listener ports and limits
+([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`). Every limit
+counts a connection once its TCP handshake has completed. The client's SYN and the node's SYN-ACK
+on the listener ports are left untracked, for connections to this node only (`fib daddr type local`):
+a connection the node forwards to the same port, such as a container's behind NAT, stays tracked,
+since NAT runs on its entry. So connection tracking first meets a connection at the
+client's ACK, the packet a forged source address can never send, and takes it up as new there (the
+kernel's default, `nf_conntrack_tcp_loose`; no setting is changed). A SYN counts against nothing,
+so spoofed SYNs cannot fill the total or the sets, and the kernel's SYN cookies absorb a SYN flood
+as they would without the rules. A blind ACK is taken up as well, but the node answers it with a
+reset, which closes its entry, so it counts for that round trip rather than for the minute a
+half-open SYN would. A connection is judged once, when it is taken up, however many packets it
+carries. A refusal is a TCP reset just after the handshake, so workerd never accepts the
+connection. (The alternative, synproxy in front of the ports, wants `nf_conntrack_tcp_loose` off,
+and that setting holds for the whole network namespace and so for every other service on a shared
+node.)
+
+- per source, connections at once, by IPv4 address and by IPv6 /64. The rate of new connections is
+  left to the bridge, after TLS: before the handshake a blind ACK from a spoofed address would spend
+  that address's rate, and so let anyone shut out an office whose address they know;
+- across all sources, the bridge's total plus a tenth, for connections still in their TLS
+  handshake, which the bridge has not seen yet. This is the fence against many sources, a botnet or
+  one IPv6 /48 holding 65,536 /64s;
+- a new source the per-source sets cannot take, because they remember 500,000 already, is refused,
+  as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
+  without a check after each insert the per-source limit would fail open.
+
+The rules are their own nftables table. The unit loads them before every start, when nothing is
+open, and fails to start without them, or if the file or its directory is writable by anyone but
+root (root loads whatever it says). Replacing the table beside open connections would start its
+connection counts at zero, so it is never reloaded in place: the bridge restarts with nftables, and
+when nftables reloads (a stock `nftables.conf` begins with `flush ruleset`) or
+`tcp-bridge-firewall.timer` finds the table gone within 30 seconds, the bridge is restarted,
+drained, and loads it again. A test loads the rules into a Linux network namespace and probes each
+limit with real connections from a second namespace, a veth hop away as a remote client is: a
+source whose handshakes never complete uses up none of them, a blind ACK leaves no count behind, a
+completed connection counts once, a source is forgotten once its connections close, and a
+connection from a third namespace masqueraded through the node to the same port still connects. The node's own kernel is checked before the port opens (§13).
+
+**Pre-authentication time** is the app's, because only the app knows where authentication
+happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
+(§14.1), and the trial IMAP handler uses it: a connection not signed in after 60 seconds is
+closed, and so is a literal (or a chain of them) that moves less than 64 KiB in 60 seconds, so
+a client trickling a byte at a time cannot keep a held object awake and billed. Before sign-in, a literal may be
+at most 1 KiB (a user name or a password). Failed sign-ins and per-account connection counts are
+the app's too, since only it sees attempts on both nodes: `MAX_FAILURES` in the trial is per
+connection, which is enough for one high-entropy test password, and the real app limits per
+account.
+
+**Half-close.** The client's FIN becomes `{"t":"eof"}`; the WebSocket stays open so the app can
+finish writing. The app ends a connection only by closing it: the bytes it wrote reach the
+client first, then a FIN. A reset on either side closes the other with a reason.
+
+## 8. Idle connections against Cloudflare's limits
+
+- The session Durable Object uses the **Hibernation API**: while a client idles, the object is
+  evicted and bills no duration; the WebSocket stays connected to Cloudflare's network.
+- The bridge sends `{"t":"ping"}` every 5 minutes; the session sets it as an **auto-response**,
+  which Cloudflare answers without waking the object. That keeps every hop between the node and
+  Cloudflare from timing the connection out, and lets the bridge notice a dead WebSocket.
+- **App deploys** keep hibernated connections open. A **Cloudflare runtime update** disconnects
+  WebSockets after a 20-minute grace period; the client reconnects.
+- A received message may be up to 32 MiB; frames here are 64 KiB.
+- One Durable Object accepts at most 32,768 hibernatable WebSockets. A session object holds one.
+
+## 9. Restart for a release
+
+Measured locally on workerd 1.20261217.1: after SIGTERM, workerd stops accepting but leaves new
+connections in the kernel's backlog without a TLS handshake, and exits only when the **last open
+connection** closes. An IMAP IDLE can hold it for 29 minutes, and a new client waits in the
+backlog meanwhile instead of failing over. So a restart is **drained explicitly**:
+
+1. `ExecStop` calls `POST /drain` on the bridge's admin socket (loopback only).
+2. The bridge closes new connections at once, so a client fails over to the other node in
+   milliseconds, and sends `{"t":"drain"}` on every open WebSocket.
+3. The app writes `* BYE` at the next point the protocol allows and closes. The client
+   reconnects, to the other node.
+4. SIGTERM follows; whatever is still open after `TimeoutStopSec` is killed.
+
+One node at a time, waiting for the restarted node to accept TLS before the next.
+
+## 10. What is logged
+
+One line when a connection opens and one when it closes: connection id, listener, client
+address and port, node, bytes each way, duration, how it closed (client, app, idle, limit,
+drain, error), and refusals with their reason. **Never payload, never credentials**: the bridge
+cannot tell a password from any other byte, so it logs no byte at all. The app logs sign-in
+outcomes, without the password.
+
+## 11. SMTP submission, later
+
+Submission adds the same shape on 465 (implicit TLS, identical to IMAP) and 587, where the
+client starts in plaintext and upgrades with `STARTTLS`. workerd supports that with
+`tlsMode = startTls`: the handler calls `startTls()` itself. To keep the bridge protocol-free,
+the app would say when: a `{"t":"starttls"}` control frame, after which the bridge upgrades and
+the app continues inside TLS. Then the app needs outbound delivery (#4648), SPF and DKIM for
+the sending domain, and per-account sending limits. Inbound MX on port 25 is a different
+service and a different question (#5228's item on an existing mail server). None of it is
+built here.
+
+## 12. Measured
+
+Phase 1, 2026-12-25: the bridge as its own systemd unit on two of the region's trial nodes (one
+data centre, 2 vCPU and 4 GB each), beside the workerd cluster trial and untouched by it, bound to
+the private network only. workerd 1.20261217.1, the same binary the cluster trial runs. The far
+end was the throwaway backend of `apps/tcp-bridge/trial-backend` on a TEST worker. Clients ran on
+the nodes (over the private network) unless the row says *tunnel*: from Spain, through SSH.
+The certificate was self-signed for a name nobody resolves.
+
+| check | result |
+|---|---|
+| A real IMAP library through each node: sign-in, LIST, SELECT, APPEND, FETCH, LOGOUT | passes on both |
+| NOOP round trip through the bridge to the session object and back | p50 22–24 ms, p95 23–25 ms (n=200, three runs) |
+| The same worker over HTTPS keep-alive, no bridge, no Durable Object | p50 23.5 ms, p95 46 ms |
+| Accept to IMAP greeting (TLS on the node, then the signed upgrade to Cloudflare) | 380–430 ms; TLS on the node is 3–4 ms of it |
+| 15.4 MiB message, APPEND then FETCH, *tunnel* | up 2.3–2.4 s, down 1.4–1.5 s, intact on both nodes |
+| 19.5 MiB message, the same | up 2.7–2.8 s, down 1.8 s, intact |
+| Memory, bridge idle | 11–13 MB (cgroup) |
+| 500 idle connections (signed in, in IDLE), held 120 s | +83 MB, 0 failed; 4 file descriptors each |
+| 1,000 idle connections, two client addresses, held 150 s | +160 MB (about 160 KB each), 0 failed, 4,013 descriptors |
+| CPU with those 1,000 idle, measured over 100 s | 1.3 % of one core (3.1 % before the check timer went from 250 ms to 1 s) |
+| Bridge killed hard (SIGKILL) under a client sending NOOP every 100 ms | 1 failed command; next NOOP answered on the other node 455 ms later |
+| Planned restart (drained, §9) with 21 open connections | every one closed with the app's `* BYE`; restart 0.32 s; the NOOP client back on the other node after 517 ms, 1 failed command |
+| 10 clients in IDLE for 28 minutes, through hibernation and 5-minute pings, then new mail | all 10 kept their connections and each saw `* EXISTS` for the new message; all closed cleanly at LOGOUT |
+| The cluster trial, celld and Caddy on all three nodes during the trial | unchanged: no restarts, about 2.6–2.9 GB free throughout |
+
+What the numbers say:
+
+- **The bridge adds nothing measurable to a round trip.** A command through the bridge and the
+  session object costs what a plain HTTPS request from the node to the same worker costs. The
+  latency is the distance from the node to Cloudflare, paid once each way.
+- **Opening a connection costs about 0.4 s**, almost all of it the outbound TLS handshake and
+  upgrade to Cloudflare. IMAP clients open connections rarely, so this is the one place a
+  pre-opened pool of WebSockets could help; not worth it now.
+- **Memory is about 160 KB per idle connection** and four descriptors (the client's socket, the
+  outbound connection, and what workerd keeps beside them). With the unit's 256 MB cap, a node holds
+  about 1,000 at once with room. The default descriptor limit of 1,024 would have stopped a node
+  near 250 connections, which is why the unit sets `LimitNOFILE`. Phase 2 should raise the cap to
+  512 MB and set the total limit (§7) at 2,000 per node.
+- **Failover is the client reconnecting, in about half a second**, both when a node dies and when
+  it restarts. The stateless shape holds: no cluster, no bucket, no takeover. One caveat the trial
+  could not show: a node that vanishes *without* closing its sockets (power loss, a cut network)
+  sends the client no FIN, so a client in IDLE notices only through its own timeouts. That is how
+  every IMAP server behaves, and why clients re-issue IDLE.
+
+### Cost of 1,000 idle connections
+
+On the nodes: about 160 MB of memory and 1.3 % of one core on whichever node holds them. No new
+server.
+
+On Cloudflare, with the session objects hibernating (estimated from the published prices, not
+billed in the trial):
+
+| what | per connection, per month | 1,000 connections |
+|---|---|---|
+| bridge pings, every 5 minutes, answered by auto-response | 8,760 incoming messages | 438,000 requests (20:1), if auto-answered messages count at all: the docs promise no duration and say nothing of requests |
+| client re-issuing IDLE, at most every 29 minutes (DONE + IDLE) | about 3,000 incoming messages | 150,000 requests |
+| the session registering with the mailbox on each IDLE, by RPC | about 3,000 calls | 3,000,000 requests |
+| duration | only while a message is handled; none while hibernated | well inside the included 400,000 GB-s |
+
+So about 3.6 million requests a month, against 1 million included and $0.15 a million after:
+**about $0.40 a month above the Workers Paid plan.** The largest term is the trial backend's
+habit of re-registering with the mailbox on every IDLE; a real app that keeps the registration
+across renewals brings it under the included amount. Outgoing messages are free.
+
+### What the trial changed in the design
+
+- A connection uses **four descriptors**, not two (`LimitNOFILE` in the unit).
+- **`/drain` only sets a flag.** A WebSocket may not be used from another request's context, so
+  each connection's own timer sends the drain frame; a first version sent it from the admin
+  request and did nothing, silently.
+- **The upgrade timeout is a cleared timer**, never `AbortSignal.timeout()`: that signal stays tied
+  to the response and closed every healthy connection exactly when it fired (10 s). The tests now
+  hold a connection past a short upgrade limit.
+- workerd delivers binary WebSocket frames as `Blob` unless `binaryType = 'arraybuffer'` is set.
+- **Each connection checks its limits once a second**, not every 250 ms: with 1,000 idle
+  connections that timer was the bridge's whole idle CPU, 3.1 % of a core before, 1.3 % after.
+- systemd unescapes quotes in `ExecStop` before the shell sees them; the drained stop waited its
+  full ten seconds until its pattern lost its quotes.
+
+## 13. Open for phase 2
+
+Before port 993 opens, on each node, none of which is done yet:
+
+- [ ] The owner's yes on a public port 993 in the provider's firewall, a DNS name resolving to both
+  nodes, and a public certificate (§3.1).
+- [ ] The three units run on a real node: `tcp-bridge.service`, `tcp-bridge-firewall.service` and
+  its timer installed and started, the firewall table seen loaded, the bridge seen refusing to
+  start without the timer or with a `tcp-bridge.nft` the bridge's user could write, and restarted
+  after an `nft flush ruleset`.
+- [ ] `/etc/tcp-bridge` and `tcp-bridge.nft` owned by root and writable by root alone.
+- [ ] A source seen forgotten in `conn4`/`conn6` once its connections close, on that kernel.
+- [ ] Conntrack headroom beside the other services: the `ct count` rules turn on connection
+  tracking for the whole network namespace if nothing had, so every other service's traffic then
+  counts against `nf_conntrack_max`. Check it, or record it as chosen.
+- [ ] The node's other rules let the handshake through as the table expects: an untracked SYN on
+  the port is accepted (no rule drops `ct state untracked`), the client's ACK taken up as new is
+  not dropped (no `ct state new tcp flags != syn drop`), and `nf_conntrack_tcp_loose` reads 1.
+  Read, never changed: it holds for every service on the node. If those rules drop
+  `ct state invalid`, a connection refused at its ACK leaves its request socket retransmitting
+  SYN-ACKs for `tcp_synack_retries`, since the client's RST answering them has no entry: bounded by
+  the backlog, and harmless.
+- [ ] The firewall's sets measured on that kernel: the memory an entry takes in `conn4`/`conn6`
+  (estimated at 180 bytes, so up to about 90 MB per family at 500,000), and the size kept or changed
+  with the total (N4).
+- [ ] workerd's full TLS handshakes per second per core measured. Nothing limits completed
+  handshakes per source before the bridge sees them, since a rate limit before TLS would be spent by
+  blind ACKs: if one source's 200 connections can saturate a core, limit the rate on a packet only a
+  real peer sends, such as the client's first payload in an entry that has had a reply other than a
+  RST.
+- [ ] The firewall's total sized from a measured cost of a connection still in its TLS handshake in
+  workerd, rather than from the bridge's 1,000 (six sources at 200 fill 1,100 today), and
+  `MemoryMax` raised if it needs room.
+- [ ] The unit's hardening checked against workerd starting and serving, with
+  `CAP_NET_BIND_SERVICE` for port 993 (`SystemCallFilter`, `RestrictAddressFamilies`, the
+  capability set): the trial ran without it.
+- [ ] The checks that the table is present compare its rules too, not only its name, so a flushed
+  chain is found as a missing table is.
+- [ ] One IPv6 /48 holds more /64s than the sets remember: a count per /48, a few times the
+  per-source limit, so a /48 is one large source.
+
+Later:
+
+- Many names on one port: one address per name, or SNI selection in workerd.
+- TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
+  WebAssembly TLS cost per connection turns out acceptable.
+- The real app's session and mailbox objects, and its app-specific passwords.
+
+## 14. One contract, two ways in: the bridge and Spectrum
+
+Cloudflare Spectrum can now hand a TCP connection straight to a Worker's `connect()` handler
+(`traffic_type: "worker"`, public beta since 19 November 2026). If the app's protocol code is
+written against the bridge's WebSocket, moving to Spectrum would mean rewriting it. So it is
+written against neither: there is one small **inbound-connection contract**,
+[`src/inbound.ts`](../../apps/tcp-bridge/src/inbound.ts), and a host for each way in. Moving a
+name from the bridge to Spectrum is then a change of DNS and configuration, not of protocol code
+or of the mail client's settings, within the limits §14.3 lists. Spectrum is not bought or
+enabled by this RFC; everything below about it is read from Cloudflare's documentation on
+25 December 2026, and is held on workerd, whose `connect()` has the same shape.
+
+### 14.1 The contract
+
+Protocol code implements a handler, and the host calls it for each event:
+`open` (greet here), `data` (bytes, split anywhere; the next call waits for this one), `end`
+(the client half-closed), `drain` (the host is going away: say goodbye in the protocol's words),
+`notify` (something the app published to a topic this connection subscribed to), and `timeout`
+(the deadline it set has passed). The connection it is handed carries:
+
+| field or call | what it is |
+|---|---|
+| `id` | 32 hex digits, the same in every log line of both hosts |
+| `serverName` | the name the connection is for, **from configuration**: neither host sees TLS's SNI (§14.3) |
+| `client` | address and port, and what vouches for them: the bridge's signature, or the socket's peer |
+| `tlsEnded` | whether TLS was ended before the bytes reach the handler; no host can upgrade an inbound stream today, so a handler for a TLS port refuses `false` |
+| `write` / `close(reason)` | bytes out, with back-pressure: `write` resolves when the host's window has room; close once written bytes are on their way, the reason logged and never sent. The server never half-closes, in IMAP or in SMTP submission |
+| `deadline(ms)` | one timer per connection, kept by the host across a sleep, that calls `timeout`; how a handler bounds time before sign-in |
+| `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
+| `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
+| `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
+
+The contract is push-shaped because only that shape survives a sleep: a handler that pulled with
+`read()` would be holding a promise across the hibernation that ends it. Its one rule is
+**anything not saved may be gone at the next event once nothing is held.** A host that never
+sleeps keeps the handler in memory always, so the contract allows a sleep and never requires one.
+The trial IMAP handler keeps its phase, user, IDLE tag, failure count and message count in
+`save()`, and only a partial line or a literal in flight in fields, under `hold()`.
+
+Left out on purpose: which host the connection came through (logged by the hosts, never given
+to protocol code), an in-place TLS upgrade (neither host can do one; it returns with SMTP on 587
+if a host ever can), and a server half-close.
+
+### 14.2 The two hosts, and how they are held
+
+- **The bridge's host**, [`host-websocket.ts`](../../apps/tcp-bridge/src/host-websocket.ts): in
+  the session Durable Object, over the signed WebSocket of §4–§6. `save()` writes the WebSocket's
+  attachment, which hibernation keeps; `hold()` is a pending interval timer, which keeps the
+  object from hibernating (and, from compatibility date 2026-10-01, in memory for at most
+  15 minutes, billed). The handler holds only while a command is incomplete: milliseconds for
+  most, but as long as the upload for an APPEND. So an APPEND must arrive within those 15 minutes:
+  the trial's limit of 20 MiB (`APPENDLIMIT`) needs about 23 KB/s, and a slower one ends as
+  `state lost`. A real app advertises a limit its slowest expected client meets. Whether it holds is also in the attachment: an eviction can still come (a
+  runtime update, memory pressure, those 15 minutes), and a wake that finds the handler was
+  holding closes the connection as `state lost` rather than parse the rest of a literal as
+  commands. Input is credited to the bridge once the handler has taken it, so a blocked handler
+  stops the client within the window. The deadline is the object's alarm. A topic is a
+  registration with the mailbox object, which calls the session back by RPC.
+- **The `connect()` host**, [`host-socket.ts`](../../apps/tcp-bridge/src/host-socket.ts): in the
+  Worker invocation Spectrum (or workerd) starts per connection. The invocation lasts as long as
+  the connection, so nothing sleeps and `save()` is kept in memory. Back-pressure is the socket
+  stream's own: the next read waits for the handler, and each write waits for the socket. The
+  deadline is a timer in the invocation. A topic is a WebSocket the invocation opens to the mailbox object, which the mailbox accepts with
+  hibernation and sends new-mail counts on.
+
+One contract suite ([`test/contract.test.ts`](../../apps/tcp-bridge/test/contract.test.ts)) and
+the IMAP suite with a real client library ([`test/imap.test.ts`](../../apps/tcp-bridge/test/imap.test.ts))
+run unchanged over both, against the same trial handler: (a) through the bridge into a Durable
+Object, (b) through workerd's own TLS socket into the backend's `connect()`, which is how
+Spectrum calls it. In (a) the session behaves as if it **hibernated after every event that left
+nothing held**: the handler object is dropped and rebuilt from saved state, and a test asserts
+that it was. Taking the IMAP handler's `hold()` out fails two tests on (a) and none on (b),
+which is the bug the simulation exists for. A further pair runs both at once: a client idling
+through one host is woken by mail delivered through the other.
+
+### 14.3 Where the two ways in differ
+
+| | the bridge (on the region nodes) | Spectrum to a Worker | what the contract does |
+|---|---|---|---|
+| **who ends TLS** | workerd on the node, with the node's certificate (§3) | Pro and Business: nobody. "Spectrum does not terminate TLS for these applications", and `startTls()` on an inbound Spectrum socket "is not supported". Enterprise: `tls: flexible` ends it at the edge, and needs an advanced or custom certificate (Universal SSL is not supported) | `tlsEnded` is configuration on both. A stream with `tlsEnded: false` is ciphertext on port 993, and the IMAP handler refuses it. **Not hidden:** on Pro or Business, IMAP on 993 cannot be served by a Worker through Spectrum (§14.5) |
+| **server name** | from the listener's port (§5); workerd shows no SNI | not exposed: the socket gives `remoteAddress` and `localAddress` only. An application is one hostname and one port, and several names may CNAME to one application only when they share its origin | `serverName` from configuration on both. Protocol code should find the tenant from the login (`user@domain`), never the server name, so the two behave alike |
+| **client address** | in the signed claim, so the app can trust it | `remoteAddress`, "undefined when client address metadata is unavailable"; Proxy Protocol cannot be used with a Worker origin | `client.address` may be empty, and `vouchedBy` says which. Per-address limits: the bridge enforces them on the node; on Spectrum the app has only what `remoteAddress` gives |
+| **proof of origin** | Ed25519 signature on the upgrade (§4) | nothing to verify: a `connect()` handler is reached only through Spectrum or a service binding (an HTTP `CONNECT` does not invoke it) | the hosts do it; the handler never sees either |
+| **ports and plans** | any port the node's firewall opens (an owner's decision) | Free: none. Pro and Business: one TCP application per zone, one port each (so 993 *or* 465, not both). Enterprise: a paid add-on. No price is published for the Worker origin; Workers usage is billed separately. At most 10 Spectrum hostnames on Cloudflare-managed IPv4 per account; addresses are "not static" unless Enterprise | nothing to hide: configuration. **A limit:** a second protocol on the same zone needs Enterprise |
+| **connection lifetime** | the node's limits (§7): idle 31 minutes; a release restart drains (§9) | no Spectrum idle timeout or maximum is documented, and no wall-time limit is listed for a `connect()` invocation. A Cloudflare runtime update gives connections up to 20 minutes and then ends them; what a Worker deploy does to an open Spectrum connection is not stated | the handler is told `drain` where a host knows it is going away: on the bridge always, on `connect()` only through an operator's `requestDrain()`. On Spectrum the connection may just end, and the client reconnects, as it does after a node dies (§12) |
+| **sleep, and the cost of idling** | the session hibernates under the idle WebSocket: no duration billed, about $0.40 a month for 1,000 idle connections (§12) | a raw socket cannot hibernate: hibernation is documented for WebSockets only, and an open socket or an unfinished request keeps a Durable Object in memory. **A Durable Object holding the socket** would bill 128 MB for every second a client idles: about 324,000 GB-s per connection-month, so **about $4,000 a month for 1,000 idle connections**. **A Worker invocation holding the socket** bills CPU only ("no charge or limit for duration" on Workers Standard), and an idle connection uses none; the mailbox's side of the subscription WebSocket hibernates | the protocol state is the same on both; where it sleeps is the host's choice. So the `connect()` host keeps the connection **in the Worker invocation**, never handed to a Durable Object, though Spectrum allows handing it on by RPC. Whether a `connect()` invocation is also billed as a request, and what the Spectrum application itself costs, the documentation does not say |
+
+### 14.4 Running both at once, and moving one name at a time
+
+Both ways in are one app worker: it exports `fetch` (the bridge's signed upgrade, into a session
+object) and `connect` (a Spectrum socket, served in the invocation), and both run the same
+handler against the same mailbox objects. The mailbox publishes new mail to both kinds of
+subscriber, so a client idling on one path is woken by mail delivered on the other (tested,
+§14.2). Nothing is kept per connection that the other path would need: the state that matters is
+the mailbox's.
+
+The mail client's settings are a name and port 993, so a name moves by DNS alone:
+
+1. **Before:** the name has A/AAAA records for both nodes (§2), and a certificate on each node
+   (§3.1). Lower the records' TTL ahead of the move (to 300 s, say).
+2. **Prepare Spectrum** for that name, without traffic: an application on port 993 whose origin
+   is the app worker (`origin_worker_id` is the Worker's tag, not its name), `tls: flexible`,
+   and an advanced or custom certificate for the name. Its `serverName` is configuration in the
+   worker, as on the node. Check it by connecting to the application's own address.
+3. **Move:** replace the name's A/AAAA records with the CNAME the application gives. New
+   connections land on Spectrum as resolvers expire the old answer; open connections on the
+   nodes carry on until the client closes them or the next release drains them.
+4. **Watch** both sides' logs: the same connection ids, login outcomes and close reasons, with
+   each host's `via` saying which path. When the nodes' `/health` shows no connections on the name's
+   listener (its `listeners` map counts open connections per listener name) for a day, they
+   serve nothing for it.
+5. **The way back** is the same step reversed: put the A/AAAA records back. The bridge keeps
+   running throughout, with its certificate renewed, for every name not yet moved and as the
+   fallback for those that were. The Spectrum application can stay until the move is final.
+
+Names move one at a time because each is its own record. On Pro and Business, all the names in a
+zone share the zone's one TCP application, which is enough, since they share the one origin.
+
+### 14.5 What the contract cannot hide
+
+- **TLS on Pro and Business.** The Worker receives encrypted bytes it can neither decrypt nor
+  upgrade, so IMAP on 993 through Spectrum needs Enterprise with `tls: flexible`. Without it,
+  the only way is TLS ended in WebAssembly inside the Worker, with the certificate's key held on
+  Cloudflare: a third host that presents `tlsEnded: true` to the same handler. Its cost per
+  connection is the open question of §13.
+- **No warning before a connection ends** on Spectrum, so no `* BYE`; the client sees a dropped
+  connection and reconnects.
+- **No client address** when Spectrum has none, and so no per-address limit in the app.
+- **No server name** to tell names apart on one application.
+- **The cost model**, which depends on where the connection idles (§14.3), and the parts of it
+  the documentation leaves out: the price of the Spectrum application, and whether each
+  `connect()` invocation is a billed request.
