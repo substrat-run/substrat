@@ -584,6 +584,17 @@ describe('endSourceUploads: abort before revoke, unbind, the switch to read, a t
     expect(records(w)).toEqual([]);
   });
 
+  it('the switch to read: with read already written, the abort still ends the upload', async () => {
+    const w = world();
+    await w.start({ size: 40 * MiB });
+    const read = world({ mode: 'read' });
+    read.state.set(sourceUploadRecordKey(SESSION), w.record());
+    read.s3.uploads.set('up-1', { key: 'team/clips/a.mov', parts: new Map() });
+    expect(await read.end({ scopeId: SCOPE, keep: true })).toEqual({ aborted: 1, left: 0, kept: 0 });
+    expect(read.s3.uploads.size).toBe(0);
+    expect(ended(read)).toEqual([{ kind: 'ended', outcome: 'aborted' }]);
+  });
+
   it('the switch to read keeps a failed abort, made due, for the next alarm to retry while the credential stays', async () => {
     const w = world({ s3: { conditionalCreate: true, uniformParts: true, fail: { abort: 'unreachable' } } });
     await w.start({ size: 40 * MiB });

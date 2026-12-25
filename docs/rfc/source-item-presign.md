@@ -1578,7 +1578,7 @@ takes the whole `s3-sigv4` scheme:
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
 
-## What the abort-on-revoke PR made (§12 step 13)
+## 20. What the abort-on-revoke PR made (§12 step 13)
 
 Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
 `SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
@@ -1606,7 +1606,12 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   control plane passes `settleSourceUpload` (only with the switch on).
 - **The switch to `read`** calls `endSourceUploads` with `keep: true`: a failed abort keeps its record,
   made due at once, and the next alarm's clean-up retries it, since the credential and the binding stay.
-  The tenant's door that makes the switch is another PR's (§12, the read/read-write door); it calls this.
+  Its order is the other way round from the rest: the tenant's door (§19) writes `read` first and then
+  calls the abort (its `abortOpenUploads` seam), so no upload can start between the abort's listing and
+  the write. That is safe because nothing here needs `read-write`: the abort skips the mode, as the
+  person's abort and the clean-up do. The control plane fills that seam once the door is on `main`.
+  Revoke, unbind, a team's delete and an app's archive keep aborting first, since each removes what the
+  abort is made with.
 
 **Decided while building:**
 - **No new outcome.** An upload the platform could not abort is settled `source_disconnected`, a reason

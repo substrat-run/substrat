@@ -579,8 +579,10 @@ function deadlineIn(ms: number): { at: Promise<'late'>; clear(): void } {
  * Only recorded uploads are touched, so nothing the customer's own tools started is. At most
  * `maxAborts` provider calls are made, all at once, and none still running after `ms` is waited for.
  * Each upload aborted (or a single `PUT`, which has nothing to abort) is settled `aborted` and its
- * record deleted. The rest: with `keep` (the switch to `read`, where the credential and the binding
- * stay), the record is kept and made due, so the next alarm's clean-up retries it; otherwise it is
+ * record deleted. The rest: with `keep` (the switch to `read`, called once `read` is written so that no
+ * upload starts between this listing and the write; the abort needs no `read-write`, and the credential
+ * and the binding stay), the record is kept and made due, so the next alarm's clean-up retries it;
+ * otherwise it is
  * settled `source_disconnected`, its record deleted, and counted as left to the customer's lifecycle
  * rule. No object is deleted. Never throws, and never inside a storage transaction: the caller's
  * change goes ahead whatever happened here.
