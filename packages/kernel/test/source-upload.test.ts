@@ -1,0 +1,123 @@
+import { describe, expect, it } from 'vitest';
+import { errorCodeOf, instant, permissionKey, principalId, type CheckSubject } from '@substrat-run/contracts';
+import { continueSourceUpload, mintSourceUpload, sourceWriteTypeAdmitted, type SourceUploadVerbDeps, type SourceWritePolicy } from '../src/source-upload.js';
+import { ulid } from '../src/ulid.js';
+
+/**
+ * #4315 (source-item-presign.md §5.3): who may not start or continue an upload, and the declaration's
+ * own ceiling and types. The shared suite (`sourceUploadContractSuite`) drives a person's operation on
+ * both hosts; the callers no person stands behind, the MCP surface's mark among them (no host carries
+ * it yet), are judged here before any check or write.
+ */
+const input = {
+  provider: 'acme.files',
+  connectionId: 'conn-1',
+  entity: { entityType: 'folder', entityId: 'f1' },
+  directory: 'team',
+  name: 'clip.mov',
+  size: 10,
+  contentType: 'video/quicktime',
+  conflict: 'fail' as const,
+};
+const reasonOf = (e: unknown): unknown => (e as { extensions?: { reason?: unknown } }).extensions?.reason;
+const refusalOf = (p: Promise<unknown>) =>
+  p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+const policy: SourceWritePolicy = { permission: permissionKey.parse('files:upload'), entityType: 'folder', maxBytes: 1000, contentTypes: null };
+
+function deps(over: Partial<SourceUploadVerbDeps> = {}): { deps: SourceUploadVerbDeps; touched: string[] } {
+  const touched: string[] = [];
+  return {
+    touched,
+    deps: {
+      sql: {
+        query: <T>(q: string) => {
+          touched.push(q.trim().split(/\s+/)[0]!);
+          return (q.includes('COUNT(*)') ? [{ n: 0, bytes: 0 }] : []) as T[];
+        },
+        exec: (q) => {
+          touched.push(q.trim().split(/\s+/)[0]!);
+          return { changes: 1 };
+        },
+      },
+      subject: { kind: 'principal', id: principalId.parse(ulid()) },
+      consumer: false,
+      throughAgent: false,
+      now: instant.parse('2026-12-24T12:00:00.000Z'),
+      check: async (permission) => {
+        touched.push(`check ${permission}`);
+        return { allowed: true, proof: [] };
+      },
+      assertWrites: () => undefined,
+      minted: [],
+      writeOf: () => policy,
+      ...over,
+    },
+  };
+}
+
+describe('ctx.sourceItems refuses an upload with no person behind it, before any check or write', () => {
+  it.each<[string, Partial<SourceUploadVerbDeps>]>([
+    ['a consumer, whose checks allow unconditionally', { consumer: true }],
+    ["a schedule or a module's system door", { subject: { kind: 'system', id: 'mod' } as unknown as CheckSubject }],
+    ['a capability session', { subject: { kind: 'capability', id: ulid() } as unknown as CheckSubject }],
+    ['a connection', { subject: { kind: 'connection', id: ulid() } as unknown as CheckSubject }],
+    ['a peer app', { subject: { kind: 'vertical', id: 'peer-app', scope: ulid() } as unknown as CheckSubject }],
+    ["a person's call made through the MCP surface", { throughAgent: true }],
+  ])('%s', async (_name, over) => {
+    for (const attempt of [(d: SourceUploadVerbDeps) => mintSourceUpload(d, input), (d: SourceUploadVerbDeps) => continueSourceUpload(d, ulid(), 'abort')]) {
+      const { deps: d, touched } = deps(over);
+      const refused = await refusalOf(attempt(d));
+      expect(errorCodeOf(refused)).toBe('forbidden');
+      expect(reasonOf(refused)).toBe('source_link_delegation');
+      expect(touched).toEqual([]);
+      expect(d.minted).toEqual([]);
+    }
+  });
+});
+
+describe('ctx.sourceItems.mintUpload', () => {
+  it('checks the declared key, opens a session and proves its start, writing neither the secret nor the name', async () => {
+    const written: unknown[][] = [];
+    const { deps: d, touched } = deps();
+    const proof = await mintSourceUpload({ ...d, sql: { ...d.sql, exec: (q, p) => (touched.push(q.trim().split(/\s+/)[0]!), written.push([...(p ?? [])]), { changes: 1 }) } }, input);
+    expect(proof).toMatchObject({ step: 'start', proof: expect.stringMatching(/^sbsu_[A-Za-z0-9_-]{43}$/) });
+    expect(touched).toEqual(['check files:upload', 'DELETE', 'SELECT', 'INSERT', 'DELETE', 'INSERT']);
+    expect(d.minted).toEqual([proof.proof]);
+    const text = JSON.stringify(written);
+    for (const leaked of [proof.proof, input.name, input.directory]) expect(text).not.toContain(leaked);
+  });
+
+  it("refuses a size over the declaration's own ceiling, under the platform's", async () => {
+    const { deps: d, touched } = deps();
+    const refused = await refusalOf(mintSourceUpload(d, { ...input, size: 1001 }));
+    expect(reasonOf(refused)).toBe('source_upload_too_large');
+    expect(touched).toEqual([]);
+  });
+
+  it('refuses a provider no module declares an upload for, before any check', async () => {
+    const { deps: d, touched } = deps({ writeOf: () => undefined });
+    const refused = await refusalOf(mintSourceUpload(d, input));
+    expect(errorCodeOf(refused)).toBe('forbidden');
+    expect(reasonOf(refused)).toBe('source_write_refused');
+    expect(touched).toEqual([]);
+  });
+});
+
+describe('sourceWriteTypeAdmitted', () => {
+  it('admits any well-formed passive type with no list, and no active one', () => {
+    expect(sourceWriteTypeAdmitted({ contentTypes: null }, 'video/quicktime')).toBe(true);
+    expect(sourceWriteTypeAdmitted({ contentTypes: null }, 'Video/QuickTime; codecs=x')).toBe(true);
+    for (const active of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'text/javascript']) {
+      expect(sourceWriteTypeAdmitted({ contentTypes: null }, active), active).toBe(false);
+    }
+    expect(sourceWriteTypeAdmitted({ contentTypes: null }, 'image/png,text/html')).toBe(false);
+  });
+
+  it('admits an active type only by an exact entry', () => {
+    expect(sourceWriteTypeAdmitted({ contentTypes: ['image/*'] }, 'image/svg+xml')).toBe(false);
+    expect(sourceWriteTypeAdmitted({ contentTypes: ['image/*', 'image/svg+xml'] }, 'image/svg+xml')).toBe(true);
+  });
+});
