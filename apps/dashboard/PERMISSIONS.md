@@ -92,6 +92,7 @@ shapes.
 | `dashboard/explanation-budget` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/export-app-data` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/get-app-auth` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
+| `dashboard/get-app-outside-clients` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/get-explanation` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/github-connections` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/init-team` | `dashboard:manage-members` | the scope | `@substrat-run/dashboard` |
@@ -122,6 +123,7 @@ shapes.
 | `dashboard/revoke-invite` | `dashboard:manage-members` | the scope | `@substrat-run/dashboard` |
 | `dashboard/set-app-auth` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/set-app-env` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
+| `dashboard/set-app-outside-clients` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/settle-explanation` | `dashboard:read` | the scope | `@substrat-run/dashboard` |
 | `dashboard/snapshot-app` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/unbind-app-hostname` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |

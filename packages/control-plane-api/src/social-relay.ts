@@ -293,7 +293,7 @@ export interface ScopeReconcileDeps<S extends { vertical: string | null }> {
   activeHostnames(scopeId: string): Promise<string[]>;
   /** The install's running deployment, or undefined when it has none to deliver to. */
   deploymentOf(scope: S): Promise<
-    { configureInstance(input: { tenantId: string; scopeId: string; entries: { key: string; value: string }[] }): Promise<void> } | undefined
+    { configureInstance(input: { tenantId: string; scopeId: string; entries: { key: string; value: string }[] }): Promise<unknown> } | undefined
   >;
 }
 
@@ -317,7 +317,7 @@ export async function reconcileScopeSocialRelay<S extends { vertical: string | n
     tenantId,
     scopeId,
     hostnames: await deps.activeHostnames(scopeId),
-    configure: (entries) => deployment.configureInstance({ tenantId, scopeId, entries }),
+    configure: async (entries) => { await deployment.configureInstance({ tenantId, scopeId, entries }); },
     ...(opts.rotate === undefined ? {} : { rotate: opts.rotate }),
   });
 }

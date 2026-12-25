@@ -1845,6 +1845,21 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'PUT', path: '/apps/{scopeId}/auth' },
   },
 
+  'dashboard/get-app-outside-clients': {
+    summary: "The outside apps this team lets reach one of its apps' API (#4395)",
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: z.object({ clientIds: z.array(z.string()), updatedAt: z.string().nullable() }),
+    http: { method: 'GET', path: '/apps/{scopeId}/outside-clients' },
+  },
+  'dashboard/set-app-outside-clients': {
+    summary: "Save the outside apps that may reach one of this team's apps' API, and deliver the list to its auth-server",
+    input: z.object({ scopeId: z.string().min(1), clientIds: z.array(z.string()).max(64) }),
+    output: z.object({
+      clientIds: z.array(z.string()), updatedAt: z.string().nullable(), delivered: z.boolean(), note: z.string().optional(),
+    }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/outside-clients' },
+  },
+
   // -- app previews (#2170) --------------------------------------------------
   'dashboard/list-app-snapshots': {
     summary: "The archive forks of one of this team's apps, newest first",
