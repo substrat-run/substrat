@@ -340,6 +340,27 @@ describe('the platform\u2019s refusals', () => {
     expect(fake.landed[0]?.bytes).toEqual(bytesOf(12));
   });
 
+  it('reads a conflict that names no reason as a short completion, unless nothing is missing', async () => {
+    // The route forwarded only the problem's code.
+    const fake = fakeUpload({ partSize: 4 });
+    const complete = fake.steps.complete.bind(fake.steps);
+    fake.steps.complete = (id, etags, o) =>
+      complete(id, etags, o).catch(() => {
+        throw new SourceUploadStepError('conflict', { code: 'conflict', status: 409 });
+      });
+    fake.hooks.stored = (part) => {
+      if (part === 2 && fake.calls.complete === 0) fake.store.get('s1')?.delete(2);
+    };
+    await run(fake, fileOf(12), { concurrency: 1 });
+    expect(fake.puts.filter((p) => p.part === 2)).toHaveLength(2);
+    // Every part is there and the platform still says conflict: the name is taken.
+    const taken = fakeUpload({ partSize: 4 });
+    taken.steps.complete = async () => {
+      throw new SourceUploadStepError('conflict', { code: 'conflict', status: 409 });
+    };
+    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', resumable: true });
+  });
+
   it('a completion that stays short is given up on with the session open, within the completion ceiling', async () => {
     const fake = fakeUpload({ partSize: 4 });
     fake.hooks.stored = (part) => {
