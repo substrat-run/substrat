@@ -319,19 +319,25 @@ own it, then fill:
 
 - `GITHUB_APP_ID`, `GITHUB_APP_SLUG`
 - `GITHUB_APP_PRIVATE_KEY`: the PKCS#8 PEM, on one line with literal `\n` escapes
+- `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`: the App's Client ID and a client secret
+  generated on its settings page. Without both, new connections are paused; existing ones are
+  untouched
 - `GITHUB_APP_WEBHOOK_SECRET`: equal to the App's webhook secret. Optional to the run, but
   without it every per-PR preview webhook is rejected unverified, and no preview appears
 
-URLs, from the dashboard's routes in `apps/dashboard/src/worker.ts`: the setup callback is
-`https://<dashboard host>/api/github/callback`, the webhook `https://<dashboard host>/api/github/webhook`.
+The App's settings, in one place:
 
-**Permissions are not listed in one place in the repo.** What the code names:
-`contents: write`, `workflows` and `secrets` for one-click CI setup (`apps/dashboard/src/github.ts`),
-`pull_request` deliveries for previews (`apps/dashboard/src/github-webhook.ts`), `Checks:
-write` for build check runs, which are off by default, and `push` and `check_run` deliveries for
-building on push and re-running a failed check (`apps/dashboard/src/github-build-deliveries.ts`),
-which the dashboard ignores until its `GITHUB_PUSH_BUILDS` var is `on`. An installation approved
-before a permission was added must be re-approved; the dashboard says so when GitHub refuses.
+- **Repository permissions:** Checks, Contents, Repository hooks, Secrets, Commit statuses and
+  Workflows are **Read and write**; Metadata and Pull requests are **Read-only**.
+- **Subscribe to events:** Check run, Pull request, Push.
+- **Callback URL:** `https://<dashboard host>/api/github/callback`.
+- **Request user authorization (OAuth) during installation:** on.
+- **Setup URL:** empty.
+- **Webhook URL:** `https://<dashboard host>/api/github/webhook`, with the webhook secret above.
+
+An installation approved before a permission was added must be re-approved; the dashboard says so
+when GitHub refuses. Build check runs and building on push stay off until the dashboard's
+`GITHUB_PUSH_BUILDS` var is `on`.
 
 The social relay's GitHub sign-in is a separate **OAuth App**, under `RELAY_GITHUB_*`, with the
 callback `https://<relay host>/github/callback`. Each relay provider is optional.
