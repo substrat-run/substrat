@@ -10,6 +10,7 @@ import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
+import type { ScriptHolds } from './script-holds.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
@@ -3690,6 +3691,18 @@ export interface HostAdmin {
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
+  /**
+   * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
+   * `scriptHoldsIn`): the scopes served from them or of `vertical` (not reaped), every copy-ledger entry
+   * naming them with its scope, and which of them an app environment serves from or records. A fixed
+   * number of index reads, whatever the number of tenants, and no access-log row per tenant.
+   * Throws, never answers short: on a statement that fills `limit`, and where a tenant's own object
+   * (K-68) may hold a scope, copy or environment write the directory's copy does not.
+   */
+  scriptHolds(
+    actor: PlatformActorId,
+    input: { refs: readonly string[]; vertical: string; limit: number },
+  ): Promise<ScriptHolds>;
 
   /**
    * When each of a CO-LOCATED scope's migrations actually ran (#1236), newest

@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { directoryCrossingContractSuite } from '@substrat-run/contract-tests';
-import { runCrossing, ulid, type CrossingLedgerPort, type DirectoryClaimsPort } from '@substrat-run/kernel';
+import { runCrossing, SCRIPT_HOLDS_INDEX_DDL, ulid, type CrossingLedgerPort, type DirectoryClaimsPort } from '@substrat-run/kernel';
 import { durableDirectoryObjects, tenantDirectoryStub } from '../src/directory-objects.js';
 import { MIRROR_PAGE_INDEXES } from '../src/directory-mirror.js';
 import { DIRECTORY_PLACEMENT, directoryTables, withoutCrossObjectReferences, type DirectoryObjectKind } from '../src/directory-placement.js';
@@ -14,8 +14,10 @@ import { DIRECTORY_PLACEMENT, directoryTables, withoutCrossObjectReferences, typ
  * - a table placed in a new object is built EXACTLY as a fresh directory builds it (statement and
  *   indexes), so steps 3b and 3c copy a row by column name with nothing to translate. The columns
  *   `ensureDirectoryColumns` adds are a copy in `directory-placement.ts`; this is what keeps it true.
- *   The one index left out is the directory's own page index (`MIRROR_PAGE_INDEXES`, K-68 A2): it
- *   finds one tenant's rows among every tenant's, and an object holds one tenant;
+ *   The indexes left out are the directory's own: its page index (`MIRROR_PAGE_INDEXES`, K-68 A2),
+ *   which finds one tenant's rows among every tenant's, and an object holds one tenant; and the
+ *   indexes of its read by script name across every tenant (`SCRIPT_HOLDS_INDEX_DDL`, #5265), which
+ *   is answered from the directory's copy and never asks an object;
  * - an object built for one owner refuses another's call;
  * - a crash between two objects' commits leaves an intent a retry finishes (rfc §11's
  *   fault-injection suite; the end state on both adapters is `directoryCrossingContractSuite`).
@@ -35,8 +37,8 @@ function schemaOf(state: DurableObjectState): Schema {
   return out;
 }
 
-/** The directory's own page indexes, which no object builds, as SQLite keeps their text. */
-const PAGE_INDEXES = new Set(MIRROR_PAGE_INDEXES.map((i) => norm(i.replace(' IF NOT EXISTS', ''))));
+/** The directory's own page and script-name indexes, which no object builds, as SQLite keeps their text. */
+const PAGE_INDEXES = new Set([...MIRROR_PAGE_INDEXES, ...SCRIPT_HOLDS_INDEX_DDL].map((i) => norm(i.replace(' IF NOT EXISTS', ''))));
 
 async function directorySchema(): Promise<Schema> {
   const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`shape-${ulid()}`));
