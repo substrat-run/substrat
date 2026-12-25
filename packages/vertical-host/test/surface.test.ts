@@ -767,6 +767,13 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const row = { attachmentId: 'a', status: 'indexed', extractor: null, body: null, bodyBytes: null, truncated: false, detail: null, updatedAt: 'now' };
     expect((await take(host, { ...body, rows: Array.from({ length: ATTACHMENT_TEXT_TAKE_MAX_ROWS + 1 }, () => row) })).status).toBe(400);
     expect((await take(host, { ...body, rows: [{ ...row, body: 'x'.repeat(33 * 1024 * 1024) }] })).status).toBe(413);
+    // A body that is not JSON is answered with a fixed message, never the parser's, which quotes the body.
+    const garbled = await appWith(host).request('/internal/attachment-text', { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: 'confidential text' }, ENV);
+    expect(garbled.status).toBe(400);
+    expect(await garbled.text()).not.toContain('confidential');
+    // A body that says it is too large is refused without being read.
+    const declared = await appWith(host).request('/internal/attachment-text', { method: 'POST', headers: authed({ 'content-type': 'application/json', 'content-length': String(33 * 1024 * 1024) }), body: '{}' }, ENV);
+    expect(declared.status).toBe(413);
     expect((await take(host, body, { 'content-type': 'application/json' })).status).toBe(403);
     expect((await appWith(host).request('/internal/attachment-text?scopeId=' + SCOPE, {}, ENV)).status).toBe(403);
     const older = fakeHost({ exportAttachmentTextPageLocal: undefined, takeAttachmentTextLocal: undefined });

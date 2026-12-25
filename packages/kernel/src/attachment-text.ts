@@ -380,7 +380,19 @@ export function reconcileAttachmentText(
    * load did not bring back go. Queueing there would add a run per attachment to the copy,
    * which its check refuses, and leave `pending` rows the carry then replaces.
    */
-  { queue = true }: { queue?: boolean } = {},
+  {
+    queue = true,
+    orphans = false,
+  }: {
+    queue?: boolean;
+    /**
+     * Also queue a `pending` row nothing is coming for: its latest run is done, or there is none. A carry
+     * onto another script ends with it, since a run the load brought as `running` may have finished on
+     * the destination before the carry's rows replaced the row it wrote (the predicate of
+     * `queueAttachmentTextBackfill`).
+     */
+    orphans?: boolean;
+  } = {},
 ): { removed: number; queued: number } {
   const removed = sql.query(
     `DELETE FROM _substrat_search__attachment_text
@@ -397,7 +409,23 @@ export function reconcileAttachmentText(
   );
   // One run each: a run id is a ULID, which SQL cannot mint.
   for (const { attachment_id } of queued) startAttachmentTextRun(sql, attachment_id, mintId(), at);
-  return { removed, queued: queued.length };
+  let orphaned = 0;
+  if (orphans) {
+    const ids = sql.query<{ id: string }>(
+      `SELECT a.id FROM _substrat_attachments a
+         JOIN _substrat_search__attachment_text t ON t.attachment_id = a.id
+        WHERE t.status = 'pending'
+          AND COALESCE((
+            SELECT r.status FROM _substrat_job_runs r
+             WHERE r.module_id = ? AND r.job = ? AND r.instance = a.id
+             ORDER BY r.id DESC LIMIT 1
+          ), 'none') NOT IN ('running', 'failed')`,
+      [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB],
+    );
+    for (const { id } of ids) startAttachmentTextRun(sql, id, mintId(), at);
+    orphaned = ids.length;
+  }
+  return { removed, queued: queued.length + orphaned };
 }
 
 // -- a scope class move carries its text (Track B) ----------------------------------------

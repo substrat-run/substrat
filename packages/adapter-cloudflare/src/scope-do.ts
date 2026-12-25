@@ -15082,35 +15082,15 @@ function scopeClass(
      */
     takeAttachmentTextPage(
       rows: readonly AttachmentTextCarryRow[],
-      {
-        first,
-        expect,
-        transitionFence,
-        verified,
-        last,
-      }: {
-        first: boolean;
-        /** Absent from a carry onto another script whose destination cannot read a marker (#1722). */
-        expect?: LoadMarker;
-        transitionFence?: number;
-        /** #5260: a carry onto another script. A row is taken only for an attachment of the same digest. */
-        verified?: boolean;
-        /** #5260: the carry's end. Extraction is queued for every attachment still without a text row. */
-        last?: boolean;
-      },
-    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
+      { first, expect, transitionFence }: { first: boolean; expect: LoadMarker; transitionFence?: number },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>> {
       return replyOf(() =>
         this.revision.transactionSync(() => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const now = this.loadMarker();
-          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
-            return { refused: 'changed' as const };
-          }
-          const spine = doSpineSql(this.sql);
-          const taken = takeAttachmentTextPage(spine, rows, first, { verified: verified === true });
-          // What no carried row stood for is extracted here, as a load that carried nothing would.
-          const queued = last === true ? reconcileAttachmentText(spine, ulid, new Date().toISOString()).queued : undefined;
-          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
+          if (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision) return { refused: 'changed' as const };
+          const taken = takeAttachmentTextPage(doSpineSql(this.sql), rows, first);
+          return { taken, marker: this.loadMarker() };
         }),
       );
     }
@@ -15136,12 +15116,24 @@ function scopeClass(
       rows: readonly AttachmentTextCarryRow[],
       opts: { first: boolean; last: boolean; expect?: LoadMarker },
     ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
-      if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
-        return replyOf(() => {
+      return replyOf(() => {
+        if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
           throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
+        }
+        return this.revision.transactionSync(() => {
+          const now = this.loadMarker();
+          const { expect } = opts;
+          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
+            return { refused: 'changed' as const };
+          }
+          const spine = doSpineSql(this.sql);
+          const taken = takeAttachmentTextPage(spine, rows, opts.first, { verified: true });
+          // What no carried row stood for is extracted here, as a load that carried nothing would; and a
+          // row left pending whose run finished here meanwhile, which nothing else would extract again.
+          const queued = opts.last ? reconcileAttachmentText(spine, ulid, new Date().toISOString(), { orphans: true }).queued : undefined;
+          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
         });
-      }
-      return this.takeAttachmentTextPage(rows, { ...opts, verified: true });
+      });
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */

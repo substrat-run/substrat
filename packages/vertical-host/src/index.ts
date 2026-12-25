@@ -2396,11 +2396,22 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/attachment-text', async (c) => {
+    const tooLarge = () => refuseStatus(c, 413, 'a page of attachment text is larger than a page can be (#5260)');
+    // The length the caller says first, so a body that is too large is not read at all.
+    const declared = Number(c.req.header('content-length'));
+    if (Number.isFinite(declared) && declared > ATTACHMENT_TEXT_TAKE_MAX_BODY) return tooLarge();
     const host = await signedHostFor(c);
     if (!host.takeAttachmentTextLocal) return refuseStatus(c, 501, 'this deployment does not take attachment text (#5260) — redeploy it');
     const text = await c.req.text();
-    if (text.length > ATTACHMENT_TEXT_TAKE_MAX_BODY) return refuseStatus(c, 413, 'a page of attachment text is larger than a page can be (#5260)');
-    const body = attachmentTextTakeBody.parse(JSON.parse(text));
+    if (text.length > ATTACHMENT_TEXT_TAKE_MAX_BODY) return tooLarge();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // The parser's own message quotes the start of the body: answer a fixed one.
+      return refuseStatus(c, 400, 'a page of attachment text is not JSON (#5260)');
+    }
+    const body = attachmentTextTakeBody.parse(json);
     return c.json(await host.takeAttachmentTextLocal(body.scopeId, body.rows, { first: body.first, last: body.last, ...(body.expect ? { expect: body.expect } : {}) }));
   });
 

@@ -133,6 +133,22 @@ describe('attachment text is carried with a scope onto another script (#5260)', 
     expect(after.indexed).toEqual(ids.slice(0, 2));
   });
 
+  it('extracts again an attachment whose dumped run finished on the destination before the carry', async () => {
+    const { s, ids } = await source();
+    const before = await held(env.SCOPE, s);
+    const dest = await load(s, true);
+    // The destination's own job pass completed the run the dump brought as `running`, before the carry's marker read.
+    await runInDurableObject(stub(env.SCHED_SCOPE, dest), async (_i, state) => {
+      state.storage.sql.exec(`UPDATE _substrat_job_runs SET status = 'done', ended_at = updated_at WHERE job = ? AND instance = ?`, ATTACHMENT_TEXT_JOB, ids[2]);
+    });
+    await carry(s, dest);
+    const after = await held(env.SCHED_SCOPE, dest);
+    // The row the source's page put back is pending with nothing coming, so one run is queued for it.
+    expect(after.text.map((r) => r.status)).toEqual(before.text.map((r) => r.status));
+    expect(after.running).toBe(1);
+    expect(after.runs).toBe(before.runs + 1);
+  });
+
   it('re-reads an attachment whose bytes are not the ones the text came from', async () => {
     const { s, ids } = await source();
     const dest = await load(s, true);
