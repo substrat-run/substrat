@@ -16762,8 +16762,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * K-63: the people step of a promote. An install already running when its app is promoted onto a
    * release that takes its people from a master never ran the install's `people` step for it, so it
-   * holds no binding that records the master, and an enforcing directory (`PEOPLE_MASTER_BINDING`)
-   * refuses its calls to it (`master-unbound`). Each install now running `versionId` is settled by the
+   * holds no binding that records the master, and the directory refuses its calls to it
+   * (`master-unbound`). Each install now running `versionId` is settled by the
    * install step's own rule (`settlePeopleBinding`): the tenant's one live install of the master is
    * bound, a live binding already held is recorded as the master's, and nothing else is decided here.
    * Several installs of the master, none, or a bound one gone away are the tenant's to choose, and the

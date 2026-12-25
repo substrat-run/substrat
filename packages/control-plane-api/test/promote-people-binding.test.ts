@@ -11,8 +11,7 @@ import { heldManifest } from './held-manifest.js';
 
 /**
  * K-63: an install already running when its app is promoted onto a release that takes its people
- * from another app gains a master no install step bound. With `PEOPLE_MASTER_BINDING=enforce` its
- * calls to that master are refused (`master-unbound`) until the tenant acts. The promote runs the
+ * from another app gains a master no install step bound. Its calls to that master are refused (`master-unbound`) until the tenant acts. The promote runs the
  * install step's own rule for each install it moves: the one live install of the master is bound
  * (and a held binding marked), as the install would have done without asking; several, or none,
  * bind nothing, and the promote's answer says which installs owe the tenant a choice. It writes only

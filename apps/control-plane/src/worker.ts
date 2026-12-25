@@ -2123,12 +2123,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * provision-child drain). Unset, a move takes only the scope it names, as before.
    */
   CHILD_SCOPES_FOLLOW?: string;
-  /**
-   * K-63: `enforce` answers an install's peer call to its people master only through the install the tenant
-   * bound as its master (`peer_bindings.people`), in the directory and the routing read model. Unset, a call
-   * resolves as before. Switch it on only once `PEOPLE_BINDING_BACKFILL` has recorded the bindings made before.
-   */
-  PEOPLE_MASTER_BINDING?: string;
   /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
   PEOPLE_BINDING_BACKFILL?: string;
   /**
@@ -6522,8 +6516,6 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
     resolveVerticalForScope,
     // #3530 step 5: a named environment's queued call, through the router, only while switched on.
     ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
-    // K-63: a queued call to an unbound people master is refused as the router refuses one.
-    ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
   };
 }
 

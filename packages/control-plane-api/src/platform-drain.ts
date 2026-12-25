@@ -1540,12 +1540,6 @@ export interface PeerInvokeDeps {
    * from any scope that is not an install is refused, as it always was.
    */
   placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
-  /**
-   * K-63: `PEOPLE_MASTER_BINDING=enforce` on the control plane. A queued call from an install to its
-   * people master is refused unless the tenant bound that master as one, as the router refuses a call
-   * it places (`peopleMasterUnboundFor`). Absent, such a call is placed as before.
-   */
-  peopleMasterBinding?: 'enforce';
   /** The clock a followed process's age is read against (K-77 step 3); injectable for a test. */
   now?: () => Date;
 }
@@ -1852,8 +1846,9 @@ function peerInvokeDelivery(
     if (environmentCall) return placeThroughRouter(environmentCall);
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
-    // K-63: the people-master refusal the router applies to a call it places, for a call queued here.
-    if (deps.peopleMasterBinding === 'enforce' && target && caller) {
+    // K-63: the people-master refusal the router applies to a call it places, for a call queued here: a
+    // queued call from an install to its people master is placed only once the tenant bound it as one.
+    if (target && caller) {
       let unbound: Awaited<ReturnType<typeof peopleMasterUnboundFor>>;
       try {
         const versionId = ctx.versionId ?? (await runningVersionOf(admin, deps.actor, caller)).versionId;
