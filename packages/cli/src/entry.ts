@@ -49,6 +49,8 @@ export interface EntryDeclaration {
   door?: string;
   /** A module exporting `configureHost(host)`, called on every host the entry builds (#3524). */
   host?: string;
+  /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
+  mcpApps?: string;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
   /**
@@ -341,7 +343,7 @@ export async function emitEntry(
   // The vertical's own routes (#3523) and door options (#3524): modules the entry imports, so each
   // must hold the export the entry uses. What they are is the compiler's to judge; this refuses a
   // name that would fail at import.
-  const ownModule = async (field: 'routes' | 'door' | 'host', what: string, name: string, kind: 'function' | 'object') => {
+  const ownModule = async (field: 'routes' | 'door' | 'host' | 'mcpApps', what: string, name: string, kind: 'function' | 'object') => {
     const file = decl[field];
     if (file === undefined) return undefined;
     if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the app's own ${what}`);
@@ -354,6 +356,8 @@ export async function emitEntry(
   const routes = await ownModule('routes', 'routes', 'mountRoutes', 'function');
   const door = await ownModule('door', 'door options', 'DOOR', 'object');
   const host = await ownModule('host', 'host configuration', 'configureHost', 'function');
+  // #4532 (D-96 step 6): the master half of the MCP chain, the register of the person's other apps.
+  const mcpApps = await ownModule('mcpApps', 'register of the apps a person reaches over MCP', 'mcpAppRoutes', 'function');
 
   // The vertical's service accounts (#3524): one per role the provision module exports as
   // SERVICE_ROLES, each a role it defines, recorded under the declared key.
@@ -553,6 +557,7 @@ export async function emitEntry(
     ...(routes !== undefined ? { routes } : {}),
     ...(door !== undefined ? { door } : {}),
     ...(host !== undefined ? { host } : {}),
+    ...(mcpApps !== undefined ? { mcpApps } : {}),
     ...(decl.services !== undefined ? { services: decl.services } : {}),
     ...(people !== undefined ? { people } : {}),
     ...(delegated ? { delegations: true } : {}),
@@ -590,6 +595,7 @@ export async function emitEntry(
     // One that holds the door module's options as data imports no door module: the check below holds it.
     ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
+    ['mcpApps', mcpApps, "lists the person's other apps at an app's MCP endpoint"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],

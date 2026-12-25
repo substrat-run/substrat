@@ -175,6 +175,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
       /worldDeclaration: only an entry that holds its modules as data/,
     ],
     ['a host module', { host: './host.js' }, /host: an entry whose scopes and routes all run in their facets runs none of the app's code/],
+    ['an MCP apps register (#4532)', { mcpApps: './mcp-apps.js' }, /mcpApps: an entry whose scopes and routes all run in their facets runs none of the app's code/],
   ])('refuses %s', (_case, patch, message) => {
     const config = { ...FACETS, ...patch } as EntryConfig;
     expect(() => renderEntry(config)).toThrow(EntryEmitError);

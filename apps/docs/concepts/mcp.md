@@ -322,6 +322,12 @@ for anyone else. That count is kept in the auth server's memory, so a deploy sta
 The person exchange behind `personToken` is off at the team auth server until the platform turns
 it on, and while it is off every call answers that no token was issued.
 
+On the generated entry you write only the register: declare `"mcpApps": "src/mcp-apps.ts"` in
+`substrat.entry`, and export `mcpAppRoutes(c)` from that module. The entry passes
+`door.mcpApps(mcpAppRoutes)` as `apps`, and the door makes the token as above, from the bearer the
+person presented to your app. A person signed in with a session cookie presents none, so their calls
+to your other apps answer that no token was issued.
+
 ### What is deliberately not here
 
 **Client registration.** How a client obtains a `client_id` — dynamic registration

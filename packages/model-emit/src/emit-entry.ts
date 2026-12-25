@@ -118,6 +118,15 @@ export interface EntryConfig {
    */
   readonly host?: string;
   /**
+   * The module exporting `mcpAppRoutes(c)`, this app's register of the apps a person reaches through its
+   * MCP endpoint (#4532, D-96 step 6): the master half of the MCP chain. With it the entry hands
+   * `mountOperations` `mcp: { apps: door.mcpApps(mcpAppRoutes) }`, so `/api/mcp` lists `apps_search` and
+   * `apps_call`, each call made over the platform's MCP line with a token the door exchanges for the
+   * person's own bearer at this install's issuer. Absent, the entry is byte for byte as before. Not with
+   * an entry that holds its modules as data: the register is code.
+   */
+  readonly mcpApps?: string;
+  /**
    * The key the vertical's service accounts are recorded under in the tenant's identity directory
    * (#3524), with the roles the provision module exports as `SERVICE_ROLES`: the door mints one per
    * role at provision and hands routes a stub acting as each, and the host is told them all.
@@ -292,7 +301,7 @@ const RESERVED = new Set([
   'RouterAssertionError', 'IdentityDO', 'workerDoor', 'MODULES', 'ROLES', 'permissions', 'envSpec',
   'WORLD', 'API_DOCUMENT', 'ScopeDO', 'SweeperDO', 'Env', 'Node', 'DEV_NODE', 'OWNER_ROLE_KEY',
   'ENV_SPEC', 'OPERATIONS', 'nodeFor', 'hostFor', 'sweeper', 'door', 'stub', 'app',
-  'mountRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
+  'mountRoutes', 'mcpAppRoutes', 'EntryRoutes', 'DOOR', 'EntryDoor', 'WorkerDoorDeps', 'grantDeclaredShape', 'DECLARED',
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
@@ -346,6 +355,7 @@ export function renderEntry(config: EntryConfig): string {
   if (config.routes !== undefined) specifier('routes', config.routes);
   if (config.door !== undefined) specifier('door', config.door);
   if (config.host !== undefined) specifier('host', config.host);
+  if (config.mcpApps !== undefined) specifier('mcpApps', config.mcpApps);
   if (config.services !== undefined && !config.services.trim()) fail('services: name the key the service accounts are recorded under');
   const people = config.people;
   if (people !== undefined) {
@@ -420,6 +430,9 @@ export function renderEntry(config: EntryConfig): string {
     fail('host: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and configureHost is code; declare what it configures instead');
   }
   // `rolesFromMaster` is code: a dependent's people are not data yet.
+  if (declared && config.mcpApps !== undefined) {
+    fail('mcpApps: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and mcpAppRoutes is code; declare no mcpApps with routesFacet');
+  }
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
@@ -524,6 +537,7 @@ export function renderEntry(config: EntryConfig): string {
   }
   if (config.door !== undefined && !declared) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
+  if (config.mcpApps !== undefined) line(`import { mcpAppRoutes } from ${lit(config.mcpApps)};`);
   line();
   if (declared) {
     line('/**');
@@ -937,7 +951,12 @@ export function renderEntry(config: EntryConfig): string {
     line(`const CLIENT_SOURCE = ${JSON.stringify(config.client)};`);
   }
   const client = config.client !== undefined ? 'client: CLIENT_SOURCE, ' : '';
-  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}${client}modules: permissions.modules }, reads: true });`);
+  if (config.mcpApps !== undefined) {
+    line('// The person\'s other apps at /api/mcp (#4532): `apps_search` and `apps_call` over this app\'s register, each');
+    line('// call made over the platform\'s MCP line with a token the door exchanges for the person\'s own bearer.');
+  }
+  const mcp = config.mcpApps !== undefined ? ', mcp: { apps: door.mcpApps(mcpAppRoutes) }' : '';
+  line(`mountOperations(app, ${bag}, stub, { docs: { ${document}${client}modules: permissions.modules }, reads: true${mcp} });`);
   line();
   line('mountPlatformSurface<Env>(app, {');
   line('  platformSecret: (env) => env.PLATFORM_SECRET,');

@@ -161,7 +161,7 @@ import {
 import { mountOwnerClaim, type OwnerClaimRouteDeps } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountSession, sessionAnswer } from '@substrat-run/vertical-auth/session-route';
 import { admitDelegated, admitPerson, erasePerson, identityPeopleStore, type PeopleDeps } from '@substrat-run/vertical-auth/people';
-import { DelegatedTokenError, delegatedToken, sessionToken } from '@substrat-run/vertical-auth/delegate';
+import { DelegatedTokenError, delegatedToken, personTokenCache, sessionToken } from '@substrat-run/vertical-auth/delegate';
 import { identityRefreshStore } from '@substrat-run/vertical-auth/session-refresh';
 import { presentedPersonToken } from '@substrat-run/vertical-auth/provider';
 import { hardenFileResponse, serveAttachment } from './attachment-serve.js';
@@ -169,6 +169,7 @@ import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
 import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
 import { carriesAct } from './mcp-guard.js';
+import type { McpAppRoute } from './mcp-apps.js';
 import { peerClient, peerTargetLabel, type PeerTarget } from './peer-client.js';
 import type { MembersHook, PlatformSurfaceDeps, SeedWorldHook } from './index.js';
 
@@ -737,6 +738,15 @@ export interface DoorStoreCall {
   child?: string;
 }
 
+/** This app's register of the apps a person reaches through its MCP endpoint (#4532): each one's name and MCP resource. */
+export type DoorMcpAppRoutes<E extends object> = (c: Context<{ Bindings: E }>) => readonly McpAppRoute[] | Promise<readonly McpAppRoute[]>;
+
+/** `MountMcpOptions.apps` as the door makes it (#4532): the register, and a token for one of its resources as the person. */
+export interface DoorMcpApps<E extends object> {
+  readonly routes: DoorMcpAppRoutes<E>;
+  readonly token: (c: Context<{ Bindings: E }>, resource: string) => Promise<string>;
+}
+
 export interface WorkerDoor<E extends object> {
   /**
    * `/api/auth/*` (the login round-trip), `/api/me`, `/api/claim-owner`, `/api/member-invites*` when
@@ -809,6 +819,18 @@ export interface WorkerDoor<E extends object> {
     input?: unknown,
     options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
   ): Promise<O>;
+  /**
+   * The master's half of the MCP chain (#4532, D-96 step 6): what `mountOperations` takes as
+   * `mcp.apps`, so `/api/mcp` lists `apps_search` and `apps_call` for the person's other apps.
+   * `routes` is this app's own register, read per request; the door adds the `token`: the bearer the
+   * person presented at this endpoint, exchanged at this install's own issuer, as this install's own
+   * client, for a token naming one route's resource (vertical-auth's `personToken`, kept a minute per
+   * bearer and resource by `personTokenCache`). Only a bearer this door verified as issued to its own
+   * client with no `act` is exchanged: a cookie session, a delegated token and a bearer of another
+   * client get no token, and that app answers as unavailable. It admits nobody and grants nothing
+   * here: the target decides every call, as it decides one made to it directly.
+   */
+  mcpApps(routes: DoorMcpAppRoutes<E>): DoorMcpApps<E>;
   /**
    * The signed-in caller bound in this scope, or null for nobody (#3524): who `scope(c)` acts as,
    * without opening a scope. For a route that needs the principal itself, a live feed's subscriber
@@ -905,6 +927,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(headers ? { headers } : {}),
     });
   };
+
+  /** Person tokens for the MCP chain's master half (`mcpApps`), one per bearer and resource for at most a minute. */
+  const personTokens = personTokenCache();
 
   /** This instance's own OIDC client, or null when it signs nobody in at an issuer. */
   const clientOf = (instance: InstanceAuth) =>
@@ -1892,6 +1917,26 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         ...(options?.scopeId === undefined ? {} : { scopeId: options.scopeId }),
         ...(options?.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       });
+    },
+
+    mcpApps(routes) {
+      return {
+        routes,
+        token: async (c, resource) => {
+          const routed = deps.nodeFor(c.req.raw, c.env);
+          const instance = await wiring(c.env, routed, undefined, c.req.raw.headers);
+          // Resolved with no `delegated` option: a delegated bearer is nobody here, so it is never exchanged again.
+          const subject = await providerOf(instance, routed).resolve(c.req.raw.headers);
+          if (!subject) throw new HTTPException(401, { message: 'unauthorized' });
+          const own = clientOf(instance);
+          if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
+          const presented = presentedBearerOf(subject, own);
+          if (!presented) throw substratError('unauthenticated', 'reach your other apps with a bearer token issued to this app');
+          // A refusal is vertical-auth's `DelegatedTokenError` as it came: `apps_call` names the issuer's code, and
+          // the error carries no token.
+          return (await personTokens({ ...own, fetch: globalFetch }, { bearer: presented.token, resource })).token;
+        },
+      };
     },
 
     settings: async (env, node) => (await wiring(env, node)).settings,
