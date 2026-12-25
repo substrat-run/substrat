@@ -135,6 +135,35 @@ describe('releaseWithinMajorRefusal (K-65, #3539)', () => {
   });
 });
 
+describe('a base that recorded no artifacts (D-84, #3615)', () => {
+  const plugin = (extra: object = {}) => JSON.stringify({ model: { plugin: true }, ...extra });
+  const nothing = { model: null, openapi: null, permissions: null };
+
+  it('has its manifest compared with the head\'s alone, the three artifacts left out on both sides', () => {
+    const { classify, calls } = ranking('none');
+    expect(judge(side('a', '1.0.0', plugin()), side('b', '1.1.0', plugin({ outbound: ['x.example'] })), classify)).toBeNull();
+    expect(calls).toEqual([[{ ...nothing, manifest: plugin() }, { ...nothing, manifest: plugin({ outbound: ['x.example'] }) }]]);
+  });
+
+  it('is refused when the manifest comparison ranks the head major, over a head that recorded artifacts too', () => {
+    const widening: RankedReleaseChange = { level: 'major', artifact: 'manifest', path: 'outbound', detail: "gains 'x.example'" };
+    const refusal = judge(side('a', '1.0.0', plugin()), side('b', '1.1.0', plugin({ artifacts: ARTIFACTS })), ranking('major', [widening]).classify)!;
+    expect(refusal).toContain("manifest outbound: gains 'x.example'");
+    expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ extensions: { reason: BREAKING_WITHIN_MAJOR_REASON } });
+  });
+
+  it('with neither artifacts nor a readable manifest cannot be judged: a plugin over it is refused, any other app is not judged', () => {
+    for (const unreadable of [null, '{', '[]']) {
+      const { classify, calls } = ranking('none');
+      const refusal = judge(side('a', '1.0.0', unreadable), side('b', '1.1.0', plugin()), classify)!;
+      expect(refusal).toContain('recorded neither');
+      expect(refusal).toContain('cannot be judged');
+      expect(calls).toEqual([]);
+      expect(judge(side('a', '1.0.0', unreadable), side('b', '1.1.0', JSON.stringify({ model: {} })), classify)).toBeNull();
+    }
+  });
+});
+
 describe('a major\'s end date (K-65)', () => {
   const at = '2026-12-01T10:00:00.000Z';
   it('is 90 days after the next major, or the later date the publisher stated', () => {

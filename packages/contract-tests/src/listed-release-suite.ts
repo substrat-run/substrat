@@ -307,6 +307,30 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       });
     });
 
+    // D-84 (#3615): a base with a manifest and no artifacts (pushed before they were kept, or while the
+    // app was private, which is the one stored state) has its manifest compared on its own. Judged by
+    // the real classifier over stored rows, so the answer is not one a fake made up.
+    it('compares a plugin\'s manifest over a base that recorded no artifacts, so the widening is not passed unseen', async () => {
+      const plugin = (...hosts: string[]) => ({ outbound: hosts, manifest: { model: { plugin: true } } });
+      await withVertical(true, async ({ host, staff, slug, release, prod }) => {
+        const first = await release('1.0.0', null, { deploymentRef: 'a-1', ...plugin('api.one.example') });
+        await host.admin.promoteVersion(staff, slug, 'prod', first);
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', ...plugin('api.one.example', 'files.one.example') });
+        expectBreaking(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', wider)), 'manifest outbound', 'files.one.example');
+        expect(await prod()).toBe(first);
+        const same = await release('1.1.1', artifacts('items'), { deploymentRef: 'a-3', ...plugin('api.one.example') });
+        await host.admin.promoteVersion(staff, slug, 'prod', same);
+        expect(await prod()).toBe(same);
+      });
+      // The same base and a wider head, for an app that is no plugin: nothing to widen, so not judged.
+      await withVertical(true, async ({ host, staff, slug, release, prod }) => {
+        await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', null, { deploymentRef: 'a-1', outbound: ['api.one.example'] }));
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', outbound: ['api.one.example', 'files.one.example'] });
+        await host.admin.promoteVersion(staff, slug, 'prod', wider);
+        expect(await prod()).toBe(wider);
+      });
+    });
+
     it("does not judge a private app's promote, a new major included", async () => {
       await withVertical(false, async ({ host, staff, slug, release, prod }) => {
         await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', artifacts('items', 'orders')));
