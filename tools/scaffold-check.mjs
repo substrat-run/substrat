@@ -278,6 +278,16 @@ async function main() {
     //    picture rather than the first thing that broke.
     const results = [];
     for (const gate of GATES) {
+      // A push uploads source the platform builds with pnpm, so it refuses a tree with no
+      // pnpm-lock.yaml (#4433) — and `npm install` writes only package-lock.json. The refusal's own
+      // advice is `pnpm import`; take it, as a user going on to push must, before that gate.
+      if (gate.argv.includes('push')) {
+        log('\n## pnpm import (the lockfile a push needs)\n');
+        const imported = run('npx', ['--yes', 'pnpm@latest', 'import'], dir);
+        log(imported.output.trimEnd());
+        results.push({ name: 'pnpm import', ...imported });
+        if (!imported.ok) failed = true;
+      }
       log(`\n## ${gate.name}\n`);
       const r = run('npm', gate.argv, dir);
       log(r.output.trimEnd());
