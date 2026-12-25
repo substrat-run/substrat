@@ -889,6 +889,7 @@ export {
   type StudioRecordBackfillPage,
   type StudioRecordBackfillService,
 } from './studio-record-backfill.js';
+export { endTenantStudio, TENANT_STUDIO_RECHECK_MS, type TenantStudioEnd, type TenantStudioEndDeps, type TenantStudioRun } from './tenant-studio-end.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';

@@ -5062,7 +5062,9 @@ export class ControlPlaneDO extends DurableObject {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
-        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+        // #4379: the removal of its studio workspace with it, in one handoff, so a tenant reap is never
+        // armed without it. It waits for the reap, and a deployment with no studio drops it.
+        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }, { kind: 'studio', unit: tenantId, dueAt }]);
       }
       return before;
     };

@@ -42,10 +42,13 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * visit: before the reaps, so a scope reaped in the same alarm is not swept. `meter` (K-69, owner
  * decision 2026-12-21) is the tenant's meter reading of the day, its unit the tenant: never handed
  * over, the object adds it itself on its first alarm of a UTC day ({@link METERED_KEY}), and runs it
- * first, so the reading is the day's earliest this object can take.
+ * first, so the reading is the day's earliest this object can take. `studio` (#4379) is the removal of
+ * the tenant's own studio workspace, its unit the tenant: armed with every `tenant` reap and before a
+ * staff reap's last step, it acts only once the tenant is `reaped`, and is retried until the studio
+ * answers. Last, so a tenant reaped in the same alarm loses its workspace in it.
  */
-export type TenantDueKind = 'meter' | 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['meter', 'copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'meter' | 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant' | 'studio';
+const KIND_ORDER: readonly TenantDueKind[] = ['meter', 'copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant', 'studio'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
