@@ -150,6 +150,12 @@ twice the plan's parts, plus two, resume reads to 20 and completions to 5. Abort
 large upload is not cut off half way. The platform counts a start whether or not the upload
 finishes. Bytes are not counted per hour, as reads' are not: the open-bytes limit is the bound.
 
+**One person has five uploads open at once in a scope** (`SOURCE_UPLOADS_OPEN_PER_PERSON`). An upload
+counts as open from the moment its start is minted until it has completed, been aborted or expired. An
+app that takes many files at once should send them in a queue, five at a time, and start the next when
+one has completed or been aborted. A sixth start while five are open is refused `rate_limited` ("finish
+or abort one first"), and the 100 GiB declared across open uploads is refused the same way.
+
 Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the
 proof is minted, and the platform counts the person's hour once more across every scope of the install
 when the proof is redeemed. A person's hourly share is a tenth of the install's, so one member cannot use
