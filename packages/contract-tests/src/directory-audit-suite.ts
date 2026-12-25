@@ -423,6 +423,22 @@ const CASES: DirectoryCase[] = [
     },
   },
   {
+    // D-70, option 1: the retention's record of a deleted store script goes with its admin row.
+    action: 'deleteStoreScript',
+    write: { table: 'store_script_quiet', verb: 'DELETE' },
+    arrange: async (host, staff) => {
+      const slug = slugOf();
+      const scriptName = `substrat-store-audit-${slug}`;
+      const noted = await host.admin.noteStoreScriptQuiet(staff, { scriptName, driver: 'audit', vertical: slug });
+      return {
+        call: () => host.admin.recordStoreScriptDeleted(staff, { scriptName, driver: 'audit', vertical: slug, quietSince: noted.quietSince }),
+        state: () => host.admin.storeScriptQuiet(staff, { scriptName }),
+        changed: null,
+        row: { before: { quietSince: noted.quietSince }, after: { scriptName, driver: 'audit', vertical: slug } },
+      };
+    },
+  },
+  {
     action: 'unpruneVersionBundle',
     write: { table: 'vertical_versions', verb: 'UPDATE' },
     arrange: async (host, staff) => {

@@ -1329,7 +1329,19 @@ export {
   type StoreDriverRolloutState,
   type StoreDriverRolloutTarget,
   type StoreDriverState,
+  STORE_SCRIPT_QUIET_DAYS,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
 } from './store-driver-releases.js';
+export {
+  STORE_APP_HOLD_TRIES,
+  STORE_APP_HOLD_TTL_MS,
+  STORE_APP_HOLD_WAIT_MS,
+  storeAppHoldKey,
+  withStoreAppHold,
+} from './store-app-hold.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
   OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS,

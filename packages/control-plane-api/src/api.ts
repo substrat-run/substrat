@@ -47,6 +47,7 @@ import {
   ASSET_PART_PREFIX,
   assetHash,
   STORE_DRIVERS,
+  scopeStoreScriptName,
   storeDriverErasesSubjects,
   storeDriverServesVertical,
   storeCatalogOperation,
@@ -15821,6 +15822,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           await renew();
           const registration = (options.storeDrivers ?? STORE_DRIVERS).find((k) => k.driver === driver);
           if (!registration) throw new ControlPlaneError(403, `scope store driver '${driver}' is not registered`);
+          // D-70, option 1: a push or serve of the app starts the store-script retention's clock again,
+          // under the shared hold that its exclusive hold excludes, so no script is deleted from under it.
+          await admin.clearStoreScriptQuiet(actor, { scriptName: scopeStoreScriptName(slug, driver) });
           // Read under the shared hold (D-65): a revoke takes the driver exclusively, so one written
           // before this read is seen, and none is written until this upload is done.
           const approvals = await readStoreDriverApprovals(admin, actor, registration);

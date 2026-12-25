@@ -175,6 +175,20 @@ export {
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
 export {
+  STORE_SCRIPT_RETENTION_HOLD_MS,
+  STORE_SCRIPT_RETENTION_PER_PASS,
+  STORE_SCRIPT_RETENTION_SETTING,
+  pruneStoreScripts,
+  storeScriptDeleteRefusal,
+  storeScriptHold,
+  storeScriptHoldsOf,
+  storeScriptOwner,
+  storeScriptRetentionMode,
+  type StoreScriptHolds,
+  type StoreScriptPass,
+  type StoreScriptRetentionMode,
+} from './store-script-retention.js';
+export {
   DELETED_APP_COPY_PAGE, DELETED_APP_GUARD_READS, UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript,
   deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptDeleteRefusal, isMigrationTagRefusal, isSlugServingScript, registeredAppScripts,
   type DeletedAppBefore, type DeletedAppScriptHolds, type DeletedAppScripts,

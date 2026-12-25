@@ -514,12 +514,16 @@ export const INDEX_VALUE_EXPORTS = [
   // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
   'STORAGE_SAMPLE_DATASETS',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_APP_HOLD_TRIES',
+  'STORE_APP_HOLD_TTL_MS',
+  'STORE_APP_HOLD_WAIT_MS',
   'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'STORE_PROOF_DDL',
   // #2518: the idle window of a streamed connector response body.
+  'STORE_SCRIPT_QUIET_DAYS',
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
@@ -812,6 +816,7 @@ export const INDEX_VALUE_EXPORTS = [
   'clearSettledEmailIn',
   // #3374: every kind a settle clears — a mail-in address request's allowlist beside the email's message.
   'clearSettledIntentIn',
+  'clearStoreScriptQuietIn',
   'clearSwitchOwed',
   'clearedEmailPayload',
   'clearedIntentPayload',
@@ -1311,6 +1316,7 @@ export const INDEX_VALUE_EXPORTS = [
   'noteReservedKeys',
   // #3540: `ctx.scheduleDue`, one write both adapters wire.
   'noteScheduleDue',
+  'noteStoreScriptQuietIn',
   'noteTransitionInto',
   'noteUncheckedCompletion',
   'observeFinding',
@@ -1833,6 +1839,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'stillClean',
   'storageRetentionHorizon',
+  'storeAppHoldKey',
   'storeDriverApprovalsIn',
   'storeDriverRebuildIn',
   'storeDriverReleaseIn',
@@ -1843,6 +1850,7 @@ export const INDEX_VALUE_EXPORTS = [
   'storeDumpPages',
   // K-67: a host with no router in front of its store refuses a person's token, on both adapters.
   'storeOnBehalfUnverifiable',
+  'storeScriptQuietIn',
   'storesFencedRefusal',
   'strandJudgmentsOf',
   'streamPosition',
@@ -1945,6 +1953,7 @@ export const INDEX_VALUE_EXPORTS = [
   'withPersonalUses',
   'withPersonalUsesOfTargets',
   'withRecorded',
+  'withStoreAppHold',
   'withTransitions',
   'withheldKeysFor',
   'withheldNote',
