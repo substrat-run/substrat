@@ -433,6 +433,8 @@ export interface PeerCallTargetRowLike {
   boundHost?: true;
   /** D-89: for a call naming a contract, the members the target offers, each with its operation. */
   operations?: Record<string, string>;
+  /** D-89: on an ambiguous answer to a call naming a contract, the installs it is bound to. */
+  boundTo?: string[];
 }
 
 /**
@@ -968,6 +970,16 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   }
   // Ambiguity first: an ambiguous answer carries no target either, so testing for a missing
   // target before the count would report "not installed" for a tenant that runs two.
+  if (row.outcome === 'ambiguous' && contractTargetOf(target) !== null) {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message:
+        `this install's use of ${target} is bound to ${row.count} installs` +
+        (row.boundTo?.length ? ` (${row.boundTo.join(', ')})` : '') +
+        ' — a call cannot pick one; clear all but one of those bindings on its peers panel',
+    };
+  }
   if (row.outcome === 'ambiguous') {
     return {
       outcome: 'refused',

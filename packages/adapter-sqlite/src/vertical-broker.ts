@@ -35,6 +35,7 @@
  * without the token, which is never logged or echoed in an error.
  */
 import {
+  contractBindingFor,
   contractTargetOf,
   namedScopeRefusedMessage,
   PEER_CLIENT_OPERATION,
@@ -217,14 +218,17 @@ export function createLocalVerticalBroker(
   // The broker is one in-process harness spanning hosts; no individual host directory has
   // both endpoints. Production's directory keeps this row durably instead.
   const bindings = new Map<string, { targetScopeId: ScopeId; invalidated: boolean; archiveRevision: string | null; contracts: readonly string[] }>();
-  /** D-89: the app `from`'s choice for `contract` names, as the directory reads its binding rows. */
-  const boundAppFor = (from: LocalVerticalCallerRef, contract: string): string | undefined => {
-    for (const [key, choice] of bindings) {
-      const [tenant, scope, app] = JSON.parse(key) as [string, string, string];
-      if (tenant === from.tenantId && scope === from.scopeId && choice.contracts.includes(contract)) return app;
-    }
-    return undefined;
-  };
+  /** D-89: the binding `from`'s call naming `contract` goes through, by the rule the directory applies (`contractBindingFor`). */
+  const contractBindingOf = (from: LocalVerticalCallerRef, contract: string) =>
+    contractBindingFor(
+      [...bindings].flatMap(([key, choice]) => {
+        const [tenant, scope, app] = JSON.parse(key) as [string, string, string];
+        return tenant === from.tenantId && scope === from.scopeId
+          ? [{ vertical: app, targetScopeId: choice.targetScopeId, contracts: choice.contracts, invalidated: choice.invalidated }]
+          : [];
+      }),
+      contract,
+    );
   const bindingKey = (from: LocalVerticalCallerRef, target: string) =>
     JSON.stringify([from.tenantId, from.scopeId, target]);
   const archiveRevision = async (host: SqliteScopeHost, tenantId: TenantId, scopeId: ScopeId) =>
@@ -253,10 +257,19 @@ export function createLocalVerticalBroker(
         // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule. A contract (D-89)
         //    stands for the app this caller is bound to for it, and its member for the operation offered.
         const contract = contractTargetOf(target);
-        const boundApp = contract === null ? target : boundAppFor(caller, contract);
-        if (boundApp === undefined) {
+        const pick = contract === null ? null : contractBindingOf(caller, contract);
+        if (pick?.outcome === 'unbound') {
           throw substratError('not_found', `this install's use of ${contract} is bound to no install in this tenant; it is bound when an app offering it is installed`);
         }
+        if (pick?.outcome === 'ambiguous') {
+          throw substratError(
+            'conflict',
+            `this install's use of ${contract} is bound to ${pick.bound.length} installs ` +
+              `(${pick.bound.map((b) => `${b.vertical} (install ${b.targetScopeId})`).join(', ')}) — a call cannot pick one; clear all but one of those bindings`,
+          );
+        }
+        // An invalidated pick reaches its app's row below, which refuses it as a call by name is.
+        const boundApp = pick === null ? target : pick.vertical;
         const target_ = verticalSlug.parse(boundApp);
         if (contract !== null && operation !== PEER_CLIENT_OPERATION) {
           const offered = hooksOf(target_)?.offers?.[contract]?.operations;

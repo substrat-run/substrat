@@ -107,6 +107,49 @@ export type PeerCallRequest = z.infer<typeof peerCallRequest>;
  */
 export const contractTargetOf = (target: string): string | null => (parseContractName(target)?.canonical === target ? target : null);
 
+/** One of a caller install's peer bindings, as {@link contractBindingFor} reads it. */
+export interface ContractBindingRow {
+  /** The app the binding names. */
+  readonly vertical: string;
+  /** The install it names; null where the reader resolves the install itself (a named environment's pair). */
+  readonly targetScopeId?: string | null;
+  /** The contracts it was made for. */
+  readonly contracts: readonly string[];
+  /** Its bound install was archived, reaped or restored since: kept, and reaching nothing until bound again. */
+  readonly invalidated?: boolean;
+}
+
+/** Which binding a call naming a contract goes through: {@link contractBindingFor}'s answer. */
+export type ContractBindingPick =
+  | { readonly outcome: 'bound'; readonly vertical: string; readonly targetScopeId: string | null }
+  /** More than one live binding lists the contract: no call picks between them. */
+  | { readonly outcome: 'ambiguous'; readonly bound: readonly { readonly vertical: string; readonly targetScopeId: string | null }[] }
+  /** Only a binding whose install went away lists it: unavailable until the use is bound again. */
+  | { readonly outcome: 'invalidated'; readonly vertical: string }
+  | { readonly outcome: 'unbound' };
+
+/**
+ * The binding a call naming `contract` goes through (D-89): the one rule the directory, the local broker
+ * and `substrat serve` apply, so the same rows resolve one way everywhere. A live binding listing it wins
+ * over an invalidated one, so a use moved to another app after its install was archived reaches the new
+ * one. Two live bindings listing it are ambiguous and reach neither, whatever the apps are called. With
+ * none live, an invalidated one makes the call unavailable rather than unbound, as a call by name is.
+ */
+export function contractBindingFor(rows: readonly ContractBindingRow[], contract: string): ContractBindingPick {
+  const listing = rows.filter((r) => r.contracts.includes(contract));
+  const live = new Map<string, { vertical: string; targetScopeId: string | null }>();
+  for (const r of listing) {
+    if (r.invalidated === true) continue;
+    const target = { vertical: r.vertical, targetScopeId: r.targetScopeId ?? null };
+    live.set(JSON.stringify([target.vertical, target.targetScopeId]), target);
+  }
+  const bound = [...live.values()].sort((a, b) => a.vertical.localeCompare(b.vertical) || (a.targetScopeId ?? '').localeCompare(b.targetScopeId ?? ''));
+  if (bound.length === 1) return { outcome: 'bound', ...bound[0]! };
+  if (bound.length > 1) return { outcome: 'ambiguous', bound };
+  const invalidated = listing.map((r) => r.vertical).sort()[0];
+  return invalidated === undefined ? { outcome: 'unbound' } : { outcome: 'invalidated', vertical: invalidated };
+}
+
 /**
  * "Which OIDC client are you?" — the one built-in peer operation (#3161). A caller exchanging a
  * person's token for the target needs the target's client id to name as `audience`, and nothing

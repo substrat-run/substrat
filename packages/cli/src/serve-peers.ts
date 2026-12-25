@@ -39,6 +39,7 @@ import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_DEPTH_MAX,
   PEER_CLIENT_OPERATION,
+  contractBindingFor,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
   PLATFORM_SECRET_HEADER,
@@ -174,9 +175,18 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     // D-89: a contract stands for the served app this caller's use of it is bound to, and its member for
     // the operation that app offers it through. A call by name is the router's `calls` gate's.
     const contract = call.contract;
-    const named = contract === undefined
-      ? call.vertical!
-      : [...(deps.bindings ?? [])].find(([, list]) => list.some((b) => b.vertical === caller.slug && b.contracts.includes(contract)))?.[0];
+    // The rule the directory applies (`contractBindingFor`), over this caller's rows of the run's bindings.
+    const pick = contract === undefined
+      ? null
+      : contractBindingFor(
+          [...(deps.bindings ?? [])].flatMap(([app, list]) =>
+            list.filter((b) => b.vertical === caller.slug).map((b) => ({ vertical: app, targetScopeId: deps.node.scopeId, contracts: b.contracts }))),
+          contract,
+        );
+    if (pick?.outcome === 'ambiguous') {
+      return byCode('conflict', `this install's use of ${contract} is bound to ${pick.bound.map((b) => `'${b.vertical}'`).join(' and ')} — a call cannot pick one; serve one app offering it`);
+    }
+    const named = pick === null ? call.vertical! : pick.outcome === 'bound' ? pick.vertical : undefined;
     const incoming = request.headers.get(TRACEPARENT_HEADER);
     // The dispatch the calling request sits in, one hop below it, or none for a request a person made.
     const within = dispatchOf(caller.slug, traceIdOf(incoming));

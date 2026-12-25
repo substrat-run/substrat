@@ -19,7 +19,7 @@ import {
   type PeerTenant,
   type SwitchSql,
 } from '@substrat-run/kernel';
-import { appDependenciesOf, contractTargetOf, type ConnectionReach, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
+import { appDependenciesOf, contractBindingFor, contractTargetOf, type ContractBindingPick, type ConnectionReach, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
 
 /**
  * The directory's answer to "may this caller place a peer call to `vertical`, and to which
@@ -107,6 +107,8 @@ export interface PeerCallTargetRow {
    * call's member with it, so the caller names neither the app nor its operations.
    */
   operations?: Record<string, string>;
+  /** D-89: on an `ambiguous` answer to a call naming a contract, the installs it is bound to, each named. Never published. */
+  boundTo?: string[];
 }
 
 /**
@@ -239,6 +241,24 @@ const PINNED_HOSTNAME = (scope: string) =>
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
  * (`resolvePeerInstanceFrom`), the same rule the pure host and the local broker apply.
  */
+/**
+ * The peer bindings a named environment's app holds through its installs (live, primary): what a
+ * contract call from one of its environments goes through (D-89, D-83). The install each names is the
+ * install's, never the environment's, so it is left out: the pair rule resolves the target by app.
+ */
+function installBindingsOfApp(sql: SqlStorage, tenantId: string, vertical: string): { vertical: string; contracts: string[]; invalidated: boolean }[] {
+  return (sql
+    .exec(
+      `SELECT b.vertical, b.invalidated, b.contracts, s.kind, s.forked_from
+         FROM peer_bindings b JOIN scopes s ON s.scope_id = b.caller_scope_id AND s.tenant_id = b.tenant_id
+        WHERE b.tenant_id = ? AND s.vertical = ? AND s.status = 'active'`,
+      tenantId, vertical,
+    )
+    .toArray() as unknown as { vertical: string; invalidated: number; contracts: string | null; kind: string | null; forked_from: string | null }[])
+    .filter(isPrimaryScopeRow)
+    .map((r) => ({ vertical: r.vertical, contracts: contractListOf(r.contracts), invalidated: Number(r.invalidated) === 1 }));
+}
+
 export function readPeerCallTarget(
   sql: SqlStorage,
   tenantId: string,
@@ -276,6 +296,12 @@ export function readPeerCallTarget(
     serving?: string;
     /** D-96: extra write facts for the peer read model, computed off the person call's path. */
     publishWriteFacts?: boolean;
+    /**
+     * D-89 with D-83: a named environment's call naming a contract goes through the binding its app's
+     * install holds for it, and then reaches that app's pair. Only while the directory binds environments
+     * for contracts (`environmentBindingsHeld`); otherwise such a call reaches nothing.
+     */
+    environmentBindings?: boolean;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -305,10 +331,23 @@ export function readPeerCallTarget(
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
   const tenant: PeerTenant = { id: tenantId as TenantId, slug: caller?.peer_tenant_slug ?? null };
   const bindings = JSON.parse(caller?.bindings_json ?? '[]') as CallerBinding[];
-  // D-89: a contract stands for the app the caller's install is bound to for it, and for nothing else:
-  // with no such binding the contract's own spelling is read as the app, which no install has.
+  // D-89: a contract stands for the app the caller's install is bound to for it (`contractBindingFor`, the
+  // rule every resolver shares), and for nothing else: with no such binding the contract's own spelling is
+  // read as the app, which no install has. A named environment's scope holds no rows of its own: its
+  // bindings are derived from its app's installs (`scopeContractBindingsIn`), so it reads theirs and the
+  // pair rule below then reaches that app's pair, never its install.
   const contract = contractTargetOf(targetName);
-  const vertical = contract === null ? targetName : (bindings.find((b) => contractListOf(b.contracts).includes(contract))?.vertical ?? targetName);
+  const environmentCaller = contract !== null && opts?.environments === true && caller !== undefined &&
+    caller.tenant_id === tenantId && !isPrimaryScopeRow(caller);
+  const contractPick: ContractBindingPick | null = contract === null
+    ? null
+    : contractBindingFor(
+        environmentCaller
+          ? (opts?.environmentBindings === true && caller?.vertical ? installBindingsOfApp(sql, tenantId, caller.vertical) : [])
+          : bindings.map((b) => ({ vertical: b.vertical, targetScopeId: b.targetScopeId, contracts: contractListOf(b.contracts), invalidated: b.invalidated })),
+        contract,
+      );
+  const vertical = contractPick?.outcome === 'bound' || contractPick?.outcome === 'invalidated' ? contractPick.vertical : targetName;
   const candidates = sql
     .exec(
       `SELECT s.scope_id, s.tenant_id, s.vertical, s.status, s.kind, s.forked_from,
@@ -411,7 +450,9 @@ export function readPeerCallTarget(
       candidates.find((r) => r.scope_id === answered.instance.scopeId)?.vertical ?? null,
       binding,
     );
-  const resolution = masterUnbound ? { outcome: 'master-unbound' as const } : answered;
+  const resolution = contractPick?.outcome === 'ambiguous'
+    ? { outcome: 'ambiguous' as const, tenantId: tenant.id, vertical: targetName, count: contractPick.bound.length }
+    : masterUnbound ? { outcome: 'master-unbound' as const } : answered;
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   // Never for a call that names a scope: a recording is the answer of no scope at all.
   const recorded = opts?.recorded === true && named === undefined && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
@@ -474,6 +515,8 @@ export function readPeerCallTarget(
       ...(boundHost ? { boundHost: true as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
       ...(contract !== null && resolved !== null ? { operations: offeredOperationsOf(resolved.offers_json, contract) } : {}),
+      // D-89: the installs a contract is bound to more than once, named in the refusal.
+      ...(contractPick?.outcome === 'ambiguous' ? { boundTo: contractPick.bound.map((b) => `${b.vertical} (install ${b.targetScopeId})`) } : {}),
     },
     source: {
       target: resolved ? { serving_ref: resolved.serving_ref, version_ref: resolved.version_ref } : null,

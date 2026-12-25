@@ -318,8 +318,12 @@ Mekanismen är ett tokenbyte enligt OAuth (RFC 8693) i fem steg:
 2. **Den byter den token hos utfärdaren** och anger pluginets klient som mottagare. Den får
    tillbaka en token vars subjekt är personen, vars mottagare är pluginet, vars aktör är den första
    appen, och som lever i högst fem minuter. En avstängd person nekas här.
-3. **Den anropar över peer-transporten** med den token bifogad: `door.peerAs(c, 'notes',
-   'notes/add-note', { text })`.
+3. **Den anropar över peer-transporten** med den token bifogad, och namnger kontraktet den
+   använder och en av dess medlemmar i stället för pluginet: `door.peerAs(c, { contract:
+   '@notes/notepad@1' }, 'add', { text })`. Plattformen når den installation som den första appens
+   installation är bunden till för kontraktet, och kör den operation som installationen erbjuder
+   medlemmen genom. Bara detta synkrona anrop kan namnge ett kontrakt: ett köat anrop namnger
+   fortfarande en app.
 4. **Pluginet verifierar token själv**, slår upp personen genom personkontraktet precis som vid
    inloggning, och kör operationen som dem.
 5. **Kärnan håller anropet under ett tak.** Det som delegerades är ett tak som tillämpas på varje

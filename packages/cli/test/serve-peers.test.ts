@@ -135,6 +135,12 @@ describe('localPeerRouter', () => {
     expect(unoffered.status).toBe(404);
     expect(((await unoffered.json()) as { error: string }).error).toContain(`offers no member 'constructor' of ${CONTRACT}`);
     expect(sent).toHaveLength(1);
+    // Two served apps bound for it: no call picks one (the directory's rule, `contractBindingFor`).
+    const two = routerWith(new Map([['notes', [{ vertical: 'todo', contracts: [CONTRACT] }]], ['notes-two', [{ vertical: 'todo', contracts: [CONTRACT] }]]]));
+    const ambiguous = await two({ contract: CONTRACT, operation: 'list' });
+    expect(ambiguous.status).toBe(409);
+    expect(((await ambiguous.json()) as { error: string }).error).toContain("bound to 'notes' and 'notes-two'");
+    expect(sent).toHaveLength(1);
   });
 
   it("relays the target door's refusal with its status and words, and a door that is down as unavailable", async () => {

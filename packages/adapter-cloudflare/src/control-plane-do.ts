@@ -7027,6 +7027,9 @@ export class ControlPlaneDO extends DurableObject {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
+      // D-89 with D-83: an environment's contract call goes through its app's binding only while
+      // environments are bound for contracts at all, the one switch every derived binding reads.
+      environmentBindings: this.environmentBindingsHeld(),
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
       ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
     });

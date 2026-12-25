@@ -261,7 +261,7 @@ describe('substrat entry (#3525)', () => {
     ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which no entry names/],
     ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],
     ['no resolve operation', (s) => (s.entry.people = {}), /names the master's resolve operation/],
-    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /neither substrat\.dependencies names an app nor model\.json uses a contract/],
+    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /neither substrat\.dependencies names an app nor model\.json uses a contract as the person/],
   ])('people (#3161): refuses %s', async (_label, patch, refusal) => {
     declarePeople(patch);
     await expect(emitEntry(root)).rejects.toThrow(refusal);

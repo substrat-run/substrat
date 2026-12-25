@@ -39,7 +39,10 @@ export interface PeerCallKey {
   callerScopeId: string;
   /** The caller's vertical as the dispatch named it: the answer is computed for this spelling. */
   callerVertical: string;
-  /** The target as the call names it. */
+  /**
+   * The target as the call names it: an app's slug, or a contract (D-89). The two never meet, since a slug
+   * cannot hold `@` and a canonical contract name starts with it (`contractTargetOf`), so one field holds both.
+   */
   vertical: string;
   /** D-96: the scope the call names; absent for a call that names none. */
   scopeId?: string;

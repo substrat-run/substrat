@@ -107,13 +107,19 @@ interface Pkg {
   };
 }
 
-/** The contracts a vertical's `model.json` uses (D-89). One that cannot be read uses none here: `lint:model` and push say why. */
-function usedContracts(dir: string): string[] {
+/**
+ * The contracts a vertical's `model.json` uses as the person (D-89 part C): the calls a kept refresh token
+ * is for. A `model.json` that cannot be read throws its own reason, so a refusal names that and not a
+ * missing dependency.
+ */
+function personContracts(dir: string): string[] {
+  let model: ReturnType<typeof readDeclaredModel>;
   try {
-    return Object.keys(readDeclaredModel(dir)?.uses ?? {});
-  } catch {
-    return [];
+    model = readDeclaredModel(dir);
+  } catch (e) {
+    throw new CannotRun(`substrat.entry.refreshTokens: ${e instanceof Error ? e.message : String(e)}`);
   }
+  return Object.entries(model?.uses ?? {}).filter(([, use]) => (use as { as?: string }).as === 'person').map(([contract]) => contract);
 }
 
 /** The part of the vertical's model-emit the CLI calls. Typed here, never imported. */
@@ -450,9 +456,9 @@ export async function emitEntry(
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
-    // D-89: a contract the model uses is reached as the person too, through the install it is bound to.
-    if (calls.length === 0 && usedContracts(dir).length === 0) {
-      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract");
+    // D-89 part C: a contract the model uses as the person is called as them, through the install it is bound to.
+    if (calls.length === 0 && personContracts(dir).length === 0) {
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract as the person");
     }
   }
 
