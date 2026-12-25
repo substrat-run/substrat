@@ -90,6 +90,7 @@ import {
   mcpResourceOf,
   errorCodeOf,
   SOURCE_READ_PROOF_PREFIX,
+  SOURCE_UPLOAD_PROOF_PREFIX,
   WAIT_DEFAULT_SECONDS,
   WAIT_MAX_SECONDS,
 } from '@substrat-run/contracts';
@@ -721,8 +722,8 @@ const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
  * that says why, with the rest still beside it: the operation has already run, and a
  * mutation's answer is how the agent learns what it did.
  */
-/** A read proof's secret (`SOURCE_READ_PROOF_SHAPE`) anywhere in a tool's answer. */
-const READ_PROOF_IN_TEXT = new RegExp(`${SOURCE_READ_PROOF_PREFIX}[A-Za-z0-9_-]{43}`);
+/** A read or upload proof's secret (`SOURCE_READ_PROOF_SHAPE`, `SOURCE_UPLOAD_PROOF_PREFIX`) anywhere in a tool's answer. */
+const READ_PROOF_IN_TEXT = new RegExp(`(?:${SOURCE_READ_PROOF_PREFIX}|${SOURCE_UPLOAD_PROOF_PREFIX})[A-Za-z0-9_-]{43}`);
 
 function toolResult(
   result: unknown,
@@ -743,7 +744,7 @@ function toolResult(
         {
           type: 'text',
           text:
-            'The operation ran, but its answer carries a proof for reading a file at the customer\'s storage, ' +
+            'The operation ran, but its answer carries a proof for reading or uploading a file at the customer\'s storage, ' +
             'which is never handed to an agent, so the answer is withheld. The operation should be declared `mcp: false`.',
         },
       ],

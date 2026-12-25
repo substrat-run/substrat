@@ -1577,3 +1577,22 @@ takes the whole `s3-sigv4` scheme:
    signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
+
+## 18. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
+
+- **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
+  from the session rows (ended ones too, which are kept 90 days): 10 a minute and 120 an hour. Per
+  install (tenant, app) and hour, counted by the control plane before the proof of a **start** is
+  redeemed: 1 200, on the quota object the read caps use. One person's share of that hour across the
+  install's scopes, 120, counted after the redemption, which ends the session. Over any of them the
+  answer is `rate_limited`. Later steps are never counted, so an upload begun is not cut off.
+- **Bytes are not counted per hour**, because the read caps count none; the existing per-scope limits of
+  5 open uploads and 100 GiB declared stay the bound.
+- **The MCP mark.** The kernel already refused a mint, a continue and an abort made with a delegation
+  or through the MCP surface (`source_link_delegation`, §16). What was missing is the mount's guard: an
+  answer carrying an upload proof is withheld whole, as a read proof's is.
+- **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
+  uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,
+  vertical-host and kernel 0.292.0, contracts 0.283.0, checked against the pending changesets).

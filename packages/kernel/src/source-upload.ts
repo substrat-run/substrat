@@ -72,6 +72,11 @@ declare const crypto: {
   getRandomValues<T extends Uint8Array>(array: T): T;
 };
 
+/** How many uploads one person may start in a minute, in one scope (§4.14): a burst, as for reads. */
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE = 10;
+/** One person's share of an hour of upload starts, in one scope (§4.14): a tenth of the install's line. */
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR = 120;
+
 export const SOURCE_UPLOAD_DDL = `
   CREATE TABLE IF NOT EXISTS _substrat_source_uploads (
     -- The session id: not a secret. It survives a reload; only its minter continues it.
@@ -253,6 +258,18 @@ export async function mintSourceUpload(deps: SourceUploadVerbDeps, raw: SourceUp
   const now = Date.parse(deps.now);
   // Retention (§11 Q5): a session lives at most 7 days, so one started 90 days ago has long ended.
   deps.sql.exec('DELETE FROM _substrat_source_uploads WHERE started_at < ?', [at(now - SOURCE_UPLOAD_RETENTION_DAYS * DAY_MS)]);
+  // Starts, ended or not, from the same rows: the minute's burst and the hour's share.
+  const started = deps.sql.query<{ minute: number | null; hour: number }>(
+    `SELECT SUM(CASE WHEN started_at > ? THEN 1 ELSE 0 END) AS minute, COUNT(*) AS hour
+       FROM _substrat_source_uploads WHERE minted_by = ? AND started_at > ?`,
+    [at(now - 60_000), minter, at(now - 60 * 60_000)],
+  )[0];
+  if ((started?.minute ?? 0) >= SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE) {
+    throw substratError('rate_limited', `${MINT}: more than ${SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE} uploads a minute for one person; ask again shortly`);
+  }
+  if ((started?.hour ?? 0) >= SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR) {
+    throw substratError('rate_limited', `${MINT}: more than ${SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR} uploads an hour for one person; ask again later`);
+  }
   const open = deps.sql.query<{ n: number; bytes: number | null }>(
     `SELECT COUNT(*) AS n, SUM(size) AS bytes FROM _substrat_source_uploads
       WHERE minted_by = ? AND status IN ('minted', 'open') AND expires_at > ?`,

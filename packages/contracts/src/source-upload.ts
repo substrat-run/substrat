@@ -58,6 +58,13 @@ export const SOURCE_UPLOAD_PARTS_PER_CALL = 100;
 export const SOURCE_UPLOADS_OPEN_PER_PERSON = 5;
 /** Declared bytes of one person's open sessions in a scope (§4.14). */
 export const SOURCE_UPLOAD_OPEN_BYTES_PER_PERSON = 100 * GiB;
+/** Uploads one install (tenant, app) may start in an hour (§4.14, counted by the control plane). */
+export const SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR = 1200;
+/**
+ * One person's share of an install's hour of upload starts, across every scope of the install: a
+ * tenth of the install's line, as the read share is, so reaching the line takes many people.
+ */
+export const SOURCE_UPLOAD_STARTS_PER_INSTALL_PERSON_PER_HOUR = 120;
 /** The longest file name the grammar admits, as UTF-8. */
 export const SOURCE_UPLOAD_NAME_MAX_BYTES = 255;
 

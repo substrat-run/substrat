@@ -141,6 +141,12 @@ A refusal is a problem document whose `reason` names one of these. None names th
 |---|---|---|---|
 | Read links | 120 | 600 | 6 000 |
 | `process` calls | 60 | 300 | 3 000 |
+| Upload starts | 10 | 120 | 1 200 |
+
+Upload starts have two more limits in a scope, held per person: 5 open uploads, and 100 GiB declared
+across them. Only a start is counted against the hour; the steps of an upload already begun are not,
+so a large upload is never cut off half way. The platform counts a start whether or not the upload
+finishes. Bytes are not counted per hour, as reads' are not: the open-bytes limit is the bound.
 
 Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the
 proof is minted, and the platform counts the person's hour once more across every scope of the install
@@ -156,6 +162,47 @@ cannot list the bucket, write or delete, or read another key. The platform keeps
 in the scope (who, which entity, when, the outcome and the size). The row holds no item id, path or
 link, and no link appears in a log or an error. A link that has left the browser cannot be revoked
 before it expires.
+
+## Uploads to the customer's storage
+
+An app can let a person upload a file straight from the browser to the customer's storage, for a folder
+the tenant has set to **read and write** (the default is read). It declares `sourceWrites` beside
+`sourceReads`, and starts an upload from an operation of its own that holds the declared key. As with
+reads, declare that operation `mcp: false`: an upload proof is for the browser's own session, and the
+MCP surface can neither start, continue nor complete an upload. A call made for the person by another
+app or an agent is refused `source_link_delegation`, and the MCP mount withholds an answer that carries
+an upload proof, as it does a read proof.
+
+### What the customer's server must allow
+
+A browser upload is a cross-origin `PUT` from script, so it always needs CORS on the server, for the
+app's origin only:
+
+- `Access-Control-Allow-Origin: <the app's origin>`, never `*`;
+- methods `PUT`, `GET` and `HEAD`;
+- request headers `Content-Type` and `If-None-Match` (a single `PUT` sends both), and
+  `x-amz-checksum-sha256` when the app uses checksums;
+- `Access-Control-Max-Age` long enough that a large multipart upload does not preflight every part.
+
+**Exposing `ETag` is recommended, not required.** The platform completes an upload from the server's
+own list of the parts it received, never from the browser's, so a server that does not expose `ETag`
+still completes. When the browser reports `ETag`s they are compared with that list, and a mismatch is
+`source_upload_incomplete`. A server with no CORS gets no browser upload.
+
+**Add a lifecycle rule that aborts incomplete multipart uploads after 7 days.** The platform aborts
+the uploads it started when they expire, and when a connection is revoked or a folder is unbound or
+switched to read. An abort can fail, for example at a revoke when the credential is already refused,
+and an incomplete multipart upload is invisible in a listing and still costs storage. The rule is the
+only clean-up after that. The platform never aborts an upload it did not start, and never deletes a file.
+
+### What a leaked upload link gives
+
+An upload link writes one object, at one key the platform chose, for one `PUT` or one part, until it
+expires: at most five minutes. It cannot read, list or delete, and cannot write another key. A single
+`PUT` link carries `If-None-Match: *`, so on a server that honours it, it cannot replace a file. The
+platform never overwrites silently: a name that is taken is refused, or renamed when the app asked for
+that. A link that has left the browser cannot be revoked before it expires. A person's own session is
+the only thing that can start another.
 
 ## Before the switch goes on
 
@@ -174,3 +221,8 @@ Reads at the source need `@substrat-run/vertical-host` 0.289.0 or later and `@su
 0.280.0 or later, the releases after 0.288.0 and 0.279.0: `presign` with `sample`, `process`, `mountSourceItemOpen`, `presignSourceItem`,
 `processSourceItem`, and `audience` on the mint. `@substrat-run/kernel` is released with
 `vertical-host`, at the same version.
+
+Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.292.0 or later, and
+`@substrat-run/contracts` 0.283.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
+`uploadSourceItem`. An older app host answers no upload, and the caps and the MCP mark above are in
+that release too.

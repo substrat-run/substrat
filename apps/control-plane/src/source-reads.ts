@@ -2,6 +2,8 @@ import {
   SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR,
   SOURCE_PROCESS_CALLS_PER_INSTALL_PERSON_PER_HOUR,
   SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR,
+  SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR,
+  SOURCE_UPLOAD_STARTS_PER_INSTALL_PERSON_PER_HOUR,
   SOURCE_READ_LINKS_PER_INSTALL_PERSON_PER_HOUR,
   type TenantId,
 } from '@substrat-run/contracts';
@@ -11,7 +13,7 @@ import type { MailQuotaDO } from './mail-quota.js';
 /**
  * #4315 §4.14: the hourly caps on reads at a customer's own storage, per install (tenant, app) and per
  * person in it: read links on `/internal/connections/presign`, `process` calls on
- * `/internal/connections/process`. Each is its own count, on the quota object the typed-host count
+ * `/internal/connections/process`, and upload starts on `/internal/connections/upload/start`. Each is its own count, on the quota object the typed-host count
  * also uses, under a name of its own.
  */
 const HOUR_MS = 60 * 60_000;
@@ -20,11 +22,12 @@ export interface SourceReadCapEnv {
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
 }
 
-type Path = 'link' | 'process';
-const INSTALL_LINES = { link: SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR, process: SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR } as const;
+type Path = 'link' | 'process' | 'upload';
+const INSTALL_LINES = { link: SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR, process: SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR, upload: SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR } as const;
 const PERSON_LINES = {
   link: SOURCE_READ_LINKS_PER_INSTALL_PERSON_PER_HOUR,
   process: SOURCE_PROCESS_CALLS_PER_INSTALL_PERSON_PER_HOUR,
+  upload: SOURCE_UPLOAD_STARTS_PER_INSTALL_PERSON_PER_HOUR,
 } as const;
 
 /**

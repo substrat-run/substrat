@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  errorCodeOf,
   platformActorId,
   sourceUploadRecordKey,
   type Connection,
@@ -150,6 +151,8 @@ interface WorldOptions {
   /** The record write fails (the platform could not record the provider's upload). */
   recordWriteFails?: boolean;
   land?: () => void;
+  /** §4.14: the platform's counts of starts; `false` is a line reached. */
+  caps?: { install?: boolean; person?: boolean };
 }
 
 function world(over: WorldOptions = {}) {
@@ -159,6 +162,7 @@ function world(over: WorldOptions = {}) {
   const settled: SourceUploadSettleBody['event'][] = [];
   const landed: FileSourceChange[] = [];
   const faults: string[] = [];
+  const counts = { install: 0, person: 0 };
   let now = NOW;
   const host = {
     admin: {
@@ -213,6 +217,10 @@ function world(over: WorldOptions = {}) {
     uploader: prepared,
     now: () => now,
     linkRefused: (_, why) => void faults.push(why),
+    ...(over.caps && {
+      withinInstallCap: async () => (counts.install += 1, over.caps!.install !== false),
+      withinPersonCap: async () => (counts.person += 1, over.caps!.person !== false),
+    }),
   };
   const common = { tenantId: TENANT, scopeId: SCOPE, proof: PROOF, connectionId: 'conn-1', sessionId: SESSION };
   const step = <S extends SourceUploadStep>(s: S, more: Record<string, unknown> = {}) => relaySourceUpload(host, actor, s, { ...common, ...more }, options);
@@ -222,7 +230,7 @@ function world(over: WorldOptions = {}) {
   const cleanUp = () =>
     cleanUpExpiredSourceUploads({ host, uploader: prepared, settle: async (_, body) => void settled.push(body.event), now: () => now }, connection());
   return {
-    s3, state, redeems, settled, landed, faults, step, start, record, cleanUp,
+    s3, counts, state, redeems, settled, landed, faults, step, start, record, cleanUp,
     advance: (ms: number) => void (now += ms),
   };
 }
@@ -301,6 +309,31 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(await reasonOf(w.start())).toBe('source_upload_refused');
     expect(w.s3.calls).toEqual([]);
     expect(w.settled).toEqual([]);
+  });
+
+  it('rate_limited: an install over its hour of starts spends no proof and asks no provider', async () => {
+    const w = world({ caps: { install: false } });
+    const e = await w.start().then(() => undefined, (err: unknown) => err);
+    expect(errorCodeOf(e)).toBe('rate_limited');
+    expect(w.redeems).toEqual([]);
+    expect(w.s3.calls).toEqual([]);
+    expect(w.settled).toEqual([]);
+  });
+
+  it('rate_limited: a person over their share of the install has spent the proof, and the start is ended, asking no provider', async () => {
+    const w = world({ caps: { person: false } });
+    const e = await w.start().then(() => undefined, (err: unknown) => err);
+    expect(errorCodeOf(e)).toBe('rate_limited');
+    expect(w.redeems).toHaveLength(1);
+    expect(w.s3.calls).toEqual([]);
+    expect(ended(w)).toEqual([{ kind: 'ended', outcome: 'source_upload_refused' }]);
+  });
+
+  it('counts a start and nothing after it: a later step of an upload already begun is never refused by a cap', async () => {
+    const w = world({ caps: {} });
+    await w.start();
+    await w.step('parts', { parts: [{ number: 1 }] });
+    expect(w.counts).toEqual({ install: 1, person: 1 });
   });
 
   it('source_upload_expired: a later step of an upload the platform holds no record of', async () => {
