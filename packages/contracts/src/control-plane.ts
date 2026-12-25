@@ -1283,7 +1283,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'appStaffRead', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
@@ -1489,6 +1489,15 @@ export const delegatedReadRecord = z.union([
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
   }),
+  // #4737: a read an app declares it serves to staff (`staffReads`), asked through the control plane
+  // for one scope. The deployment answers it from its own code, so there is no co-located twin.
+  z.object({
+    method: z.literal('appStaffRead'),
+    tenantId,
+    scopeId,
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
   // A question to the console's assistant, written before the model is asked. It names no tenant: the
   // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
   // question's own words are not in it: how many characters and turns, and the id its usage line has.
@@ -1501,6 +1510,28 @@ export const delegatedReadRecord = z.union([
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;
+
+/**
+ * #4737: the reads an app serves to staff. An app declares each one by NAME on its platform surface
+ * (`staffReads`), and the control plane asks for it at exactly one route, `STAFF_READ_PATH` + name.
+ * The name is a single segment of lower-case letters, digits and hyphens, so no name can reach any
+ * other `/internal/*` route: what staff can reach is what the app declared, and nothing the platform
+ * serves there.
+ */
+export const staffReadName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, 'a staff read is named in lower-case letters, digits and hyphens');
+/** The one route a staff read is served at, followed by its name. */
+export const STAFF_READ_PATH = '/internal/staff-read/';
+/** The route that lists the names an app declares. */
+export const STAFF_READS_LIST_PATH = '/internal/staff-reads';
+/** The query names the platform sets on a staff read; staff cannot set them. */
+export const STAFF_READ_RESERVED_QUERY = ['tenantId', 'scopeId'] as const;
+/** How many query parameters staff may hand a read, and how long each value may be. */
+export const STAFF_READ_QUERY_MAX = 20;
+export const STAFF_READ_QUERY_VALUE_MAX = 500;
+/** The largest answer the control plane hands on, in bytes; a larger one is withheld whole. */
+export const STAFF_READ_ANSWER_MAX_BYTES = 1024 * 1024;
+/** How long the control plane waits for a staff read, the request and its whole answer. */
+export const STAFF_READ_DEADLINE_MS = 30_000;
 
 /**
  * One principal's membership of one org, as the directory holds it (K-21).

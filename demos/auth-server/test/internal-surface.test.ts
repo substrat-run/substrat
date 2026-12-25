@@ -107,6 +107,7 @@ function fakeAuth() {
           previewCalls.push({ doName, verb: 'ensure-machine', input });
           return previewAnswer.next as never;
         },
+        pauseMachineClient: async (input) => ({ ok: true, value: { clientId: input.appScopeId } }),
         removeMachineClient: async (input) => {
           previewCalls.push({ doName, verb: 'remove-machine', input });
           return previewAnswer.next as never;
@@ -202,6 +203,7 @@ it.each([
   ['POST', '/internal/preview-client', () => ({ tenantId: ulid(), scopeId: ulid(), parentScopeId: ulid(), parentRedirectUris: ['https://acme.test/callback'], previewScopeId: ulid(), redirectUri: 'https://acme.test/callback', postLogoutRedirectUri: 'https://acme.test/', clientName: 'Preview' })],
   ['DELETE', '/internal/preview-client', () => ({ tenantId: ulid(), scopeId: ulid(), previewScopeId: ulid() })],
   ['POST', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid(), clientName: 'Desk', scopes: ['read:users'] })],
+  ['PATCH', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid(), paused: true })],
   ['DELETE', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), hostname: 'acme.test', clientName: 'Acme' })],
   ['PATCH', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), paused: true })],

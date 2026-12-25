@@ -1358,8 +1358,9 @@ function bolagsverketConfig(env: ConnectorEnv): BolagsverketConfig {
  * and never the platform. Its probes and its dispatch are calls the control plane makes into
  * `runBolagsverketCall`, in this process, or for the probes through `substrat-connector-bolagsverket`
  * with `bolagsverket` in `REMOTE_CONNECTORS` (docs/rfc/connector-scripts.md, a TEST-only pilot). A
- * dispatch is scoped, which no hop carries yet, so it runs here either way; it carries the
- * environment's configuration in the call, as a probe does, rather than having it handed beside.
+ * dispatch (the lookup) runs here unless `CONNECTOR_DISPATCH_HOP` names it too (D-73's TEST pilot, set
+ * nowhere): then the script answers what it lands and this process lands it (`placedDispatch`). It
+ * carries the environment's configuration in the call, as a probe does, rather than having it handed beside.
  */
 function bolagsverketSpec(env: ConnectorEnv): ConnectorScriptSpec {
   const config = bolagsverketConfig(env);
@@ -1402,6 +1403,9 @@ function bolagsverketDispatch(env: ConnectorEnv, host: ScopeHost, opts?: { own: 
     config: true,
     scope: (id, scope, of) => host.getConnectorScope(connectionId.parse(id), scopeId.parse(scope), of),
     ...(opts?.own ? { own: true as const } : {}),
+    // D-73's TEST pilot: the lookup on its script (`CONNECTOR_DISPATCH_HOP`) or timed both ways
+    // (`CONNECTOR_HOP_TIMING`), both set in no environment; otherwise it runs here, as before.
+    env,
   });
 }
 

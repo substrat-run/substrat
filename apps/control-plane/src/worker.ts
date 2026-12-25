@@ -1,4 +1,5 @@
 import { projectClone } from './project-clone.js';
+import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
 import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
@@ -33,6 +34,7 @@ import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmi
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
+import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
 import {
   CONNECT_CREDENTIAL_TOKEN_FIELD,
   connectCredentialPostPaired,
@@ -86,6 +88,8 @@ import {
   CONNECT_REQUEST_PATH_PREFIX,
   CONNECT_CREDENTIAL_KIND,
   CONNECT_CREDENTIAL_PATH_PREFIX,
+  CONNECTOR_OAUTH_CALLBACK_PATH,
+  CONNECTOR_OAUTH_START_PATH,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   outsideConnectorProvider,
@@ -334,6 +338,11 @@ import {
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
+  completeConnectorOAuthRound,
+  refreshConnectorOAuth,
+  startConnectorOAuthRound,
+  type ConnectorOAuthCompleteDeps,
+  type CredentialResolverDeps,
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
   outsideConnectorBinder,
@@ -465,7 +474,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -2344,6 +2353,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SOURCE_ITEM_PRESIGN?: string;
   /**
+   * #4806: `on` runs the consent round (`/connect-oauth/start`, `/connect-oauth/callback`) and renews the
+   * tokens of an app-defined connector that declares `oauth`. Set in no environment: until it is, both
+   * routes answer 404, no round is minted for such a provider, and a due token is refused, never renewed.
+   */
+  APP_CONNECTOR_OAUTH?: string;
+  /**
+   * #4806: the apps' OAuth clients, a JSON secret keyed `<app slug>/<provider>`: each the client pair and
+   * the authorize and token hosts it is approved for (`connectorOAuthClients`). Never handed to an app.
+   */
+  APP_CONNECTOR_OAUTH_CLIENTS?: string;
+  /**
    * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
    * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
    * route answers 404 and reads nothing.
@@ -3533,6 +3553,82 @@ function resolveVerticalVersionFor(
 function servingConnectorDeclaration(env: Env, actor: PlatformActorId): VerticalConnectorDeclarationOf {
   return (provider, { tenantId, vertical }) =>
     resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), actor), { tenantId, vertical, scopeId: null, provider });
+}
+
+/** #4806: who reads and renews an app-defined connector's OAuth token: the platform, never a person. */
+const CONNECTOR_OAUTH_ACTOR = platformActorId.parse('01JZ00000000000000000000CB');
+
+/**
+ * #4806: what a round's mint takes for an app-defined provider, while the switch is on and this control
+ * plane knows its own public origin: the platform's start there, for a provider the app's serving version
+ * declares `oauth` for.
+ */
+function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<Parameters<typeof relayConnectUrl>[3]['appOAuth']> } {
+  if (!appConnectorOAuthOn(env) || !env.PLATFORM_CP_URL) return {};
+  return {
+    appOAuth: {
+      startUrl: `${env.PLATFORM_CP_URL.replace(/\/+$/, '')}${CONNECTOR_OAUTH_START_PATH}`,
+      declares: async (provider, { tenantId, vertical }) => {
+        const found = await resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), CONNECTOR_OAUTH_ACTOR), { tenantId, vertical, scopeId: null, provider });
+        return !('refused' in found) && found.declaration.oauth !== undefined;
+      },
+    },
+  };
+}
+
+/**
+ * #4806: the consent round's dependencies. The credential is stored by the upsert relay's core, as the
+ * platform's credential form stores a typed one (probe, then seal), keyed on the account the connector's
+ * probe names, so one person's round rotates that person's connection and never another's.
+ */
+function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectorOAuthCompleteDeps {
+  const host = hostFor(env);
+  const clients = connectorOAuthClientsOf(env.APP_CONNECTOR_OAUTH_CLIENTS);
+  const upsert = connectionUpsertOptionsFor(env, waitUntil, true);
+  return {
+    connectState: connectStateKeysOf(env),
+    publicOrigin: env.PLATFORM_CP_URL,
+    verticalOf: async (t, s) => (await host.admin.getScopeRecord(CONNECTOR_OAUTH_ACTOR, t, s))?.vertical ?? null,
+    declarationOf: (provider, { tenantId, vertical }) =>
+      resolveVerticalConnectorTarget(verticalConnectorReadsOf(host, CONNECTOR_OAUTH_ACTOR), { tenantId, vertical, scopeId: null, provider }),
+    client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
+    now: () => Date.now(),
+    fetch: (request) => fetch(request),
+    store: async (input) => {
+      const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
+        ...upsert,
+        accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
+      });
+      return { account: result.probe?.accountRef ?? null };
+    },
+    log: (line) => console.log(JSON.stringify(line)),
+  };
+}
+
+/** #4806: the resolver's renewal of a due OAuth token, while the switch is on. */
+function connectorOAuthRefreshFor(env: Env, host: ReturnType<typeof hostFor>): Pick<CredentialResolverDeps, 'refresh'> {
+  if (!appConnectorOAuthOn(env)) return {};
+  const clients = connectorOAuthClientsOf(env.APP_CONNECTOR_OAUTH_CLIENTS);
+  return {
+    refresh: (input) =>
+      refreshConnectorOAuth(
+        {
+          admin: host.admin,
+          actor: CONNECTOR_OAUTH_ACTOR,
+          reopen: async () => {
+            const row = (await host.admin.listConnections(CONNECTOR_OAUTH_ACTOR, { tenantId: input.tenantId, vertical: input.vertical, provider: input.provider })).find((c) => c.id === input.connectionId);
+            if (!row) return undefined;
+            const open = await host.admin.openConnection(input.tenantId, input.vertical, input.provider, row.externalAccountRef ?? undefined, row.ownerScopeId ?? undefined);
+            return open?.id === input.connectionId ? (open.secret as Record<string, string>) : undefined;
+          },
+          client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
+          fetch: (request) => fetch(request),
+          now: () => Date.now(),
+          log: (line) => console.log(JSON.stringify(line)),
+        },
+        input,
+      ),
+  };
 }
 
 /** The persona issuer's one object (#3108). */
@@ -4952,6 +5048,26 @@ function retainedReapDepsFor(
 }
 
 /**
+ * #4379: where the control plane has a build service, the arming of a tenant's `studio` due row
+ * (tenant-studio-end.ts) before a reap's last step. Without a due-work object nothing could retry
+ * the removal, so the arm refuses and the tenant stays `deleting` rather than end with its studio
+ * workspace kept for good.
+ */
+function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
+  if (!sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace) return {};
+  return {
+    tenantStudioEnd: {
+      async arm(tenant) {
+        if (!env.TENANT_DUE_WORK) {
+          throw new ControlPlaneError(503, `tenant ${tenant} is not reaped: nothing here could retry the removal of its studio workspace (TENANT_DUE_WORK is not bound)`);
+        }
+        await ensureTenantDueWork(env, tenant, [{ kind: 'studio', unit: tenant, dueAt: Date.now() }]);
+      },
+    },
+  };
+}
+
+/**
  * K-69 (#3540, #3650): whether the tenant's alarm runs a kind of due work here. Copy cleanup, lifecycle
  * deliveries, storage gauge readings and reaps have no switch any more: they are the alarm's wherever the
  * due-work object is bound and the deployment can reach what the work calls. The pass only hands them
@@ -5216,6 +5332,8 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
   for (const reap of due) {
     const items = byTenant.get(reap.tenantId) ?? [];
     items.push({ kind: reap.kind, unit: reap.scopeId ?? reap.tenantId, dueAt: Date.parse(reap.dueAt) });
+    // #4379: a tenant's reap is never handed over without the removal of its studio workspace, which waits for it.
+    if (reap.kind === 'tenant') items.push({ kind: 'studio', unit: reap.tenantId, dueAt: Date.parse(reap.dueAt) });
     byTenant.set(reap.tenantId, items);
   }
   const failures = await handOverTenantDueWork(env, 'reap', byTenant, (tenant, err) =>
@@ -5402,6 +5520,16 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       await reapTenantThroughScopes(admin, SWEEP_ACTOR, t, (tenant, scope) =>
         reapRetainedScope(deps, tenant, scope, { whileTenantDeleting: true, deletingBy }), { deletingBy });
       return 'done';
+    }
+    if (row.kind === 'studio') {
+      // #4379: the tenant's own studio workspace, removed once the tenant is reaped; retried until it is.
+      const days = parseRetentionDays(env.TENANT_RETENTION_DAYS);
+      return endTenantStudio({
+        admin,
+        actor: SWEEP_ACTOR,
+        studio: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace,
+        ...(days === undefined ? {} : { retentionDays: days }),
+      }, t, nowMs);
     }
     const s = scopeId.parse(row.unit);
     const record = await admin.getScopeRecord(SWEEP_ACTOR, t, s);
@@ -6229,6 +6357,8 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
             }
           : {}),
         ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
+        // #4806: a due OAuth token is renewed before it is injected, behind APP_CONNECTOR_OAUTH.
+        ...connectorOAuthRefreshFor(this.env, host),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -7254,6 +7384,17 @@ export default {
         // reapTenant — so the orchestrated per-scope wipe applies here without a separate
         // override. Left unset ⇒ the kernel skips the phase.
         reapDeletingAfterDays: parseRetentionDays(env.TENANT_RETENTION_DAYS),
+        // #4379: the pass reaps a tenant itself only where no due-work object is bound; there, as for a
+        // staff reap, the removal of its studio workspace is armed first, which refuses without one.
+        ...(withTenantStudioEnd(env).tenantStudioEnd
+          ? {
+              reapTenantFn: async (t: TenantId) => {
+                await withTenantStudioEnd(env).tenantStudioEnd!.arm(t);
+                await reapTenantThroughScopes(host.admin, SWEEP_ACTOR, t, (tenant, scope) =>
+                  reapRetainedScope(retainedReapDeps, tenant, scope, { whileTenantDeleting: true }));
+              },
+            }
+          : {}),
         ...(tenantOwnsDueWork(env, 'snapshot') ? { ownedReaps: { ensure: (due) => checkTenantReapAlarms(env, due) } } : {}),
         // Platform-intent drain (platform-intents.md B2/C): for each active scope, pull its pending
         // intents from the vertical's /internal surface (its DO lives in the vertical's deployment),
@@ -8127,6 +8268,21 @@ export default {
       }
     });
 
+    // #4379: a tenant's status, which the studio reads itself before it removes the tenant's own
+    // workspace, and does only for a `reaped` one. The same credential as the routes around it. An
+    // unknown tenant is `null` with a 200, so a 404 only ever means a plane without this door.
+    app.post('/internal/builder/tenant-status', async (c) => {
+      const gate = c.env.SERVICE_TOKEN
+        ? await serviceTokenAuth(c.env.SERVICE_TOKEN, SERVICE_ACTOR)(c.req.raw)
+        : null;
+      if (!gate) return refuse('forbidden', 'service token required');
+      const body = (await c.req.json().catch(() => ({}))) as { tenantId?: unknown };
+      const id = tenantId.safeParse(body.tenantId);
+      if (!id.success) return refuse('validation_failed', 'tenantId (a ULID) is required');
+      const record = await hostFor(c.env).admin.getTenant(SERVICE_ACTOR, id.data);
+      return c.json({ status: record?.status ?? null });
+    });
+
     // D-94: whether a login may build in the studio for one scope, the answer of the app holding the
     // scope to `@substrat/studio.builder@1` (`studioBuilderAnswerFor`). The same credential and setting
     // as the sign-in above. The login's issuer must be the one the platform recorded for the scope, and
@@ -8657,6 +8813,7 @@ export default {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
             connectState: connectStateKeysOf(c.env),
             flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(c.env),
             // #3410: a round asked for as the scope's own is held to the upsert relay's proof.
             scopeOwned: {
               proven: caller.proven,
@@ -8692,6 +8849,7 @@ export default {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
             connectState: connectStateKeysOf(c.env),
             flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(c.env),
             scopeOwned: {
               scopeOwnable,
               readLandings: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
@@ -8710,6 +8868,26 @@ export default {
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
     // event. The value is never logged, echoed, or written anywhere but the connection store. The
     // upsert relay above stays accepted until step 7.
+    // #4806: the consent round of an app-defined connector that declares `oauth`, on this origin and its one
+    // exact redirect address. A person's browser, sent here with the state the mint signed, is sent on to
+    // the provider with a PKCE challenge whose verifier stays in a cookie for that state; the callback
+    // exchanges the code at the declared token endpoint and stores the token through the upsert relay's
+    // core. The app's code never sees the code, the client or a token. Behind APP_CONNECTOR_OAUTH: 404 off.
+    app.get(CONNECTOR_OAUTH_START_PATH, async (c) => {
+      if (!appConnectorOAuthOn(c.env)) return c.notFound();
+      return connectorOAuthResponse(await startConnectorOAuthRound(connectorOAuthRoundDepsFor(c.env, (p) => c.executionCtx.waitUntil(p)), c.req.query('token') ?? ''));
+    });
+    app.get(CONNECTOR_OAUTH_CALLBACK_PATH, async (c) => {
+      if (!appConnectorOAuthOn(c.env)) return c.notFound();
+      const page = await completeConnectorOAuthRound(connectorOAuthRoundDepsFor(c.env, (p) => c.executionCtx.waitUntil(p)), {
+        state: c.req.query('state') ?? '',
+        code: c.req.query('code') ?? null,
+        error: c.req.query('error') ?? null,
+        cookieHeader: c.req.header('cookie') ?? null,
+      });
+      return connectorOAuthResponse(page);
+    });
+
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
@@ -8928,11 +9106,7 @@ export default {
               .catch((err) => console.error('[connector-webhook] the delivery did not run', err)),
           );
         }
-        if (ingress.status === 404) return refuse('not_found', 'not found');
-        if (ingress.status === 413) return refuseStatus(413, 'the body is larger than a webhook may be');
-        if (ingress.status === 429) return refuseStatus(429, 'too many requests');
-        if (ingress.status === 503) return refuseStatus(503, 'busy');
-        return c.json(ingress.body);
+        return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
         console.error('[connector-webhook] failed before the answer', err);
@@ -9366,6 +9540,7 @@ export default {
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        ...withTenantStudioEnd(env),
         serviceActor: SERVICE_ACTOR,
         askStudioBuilder: askStudioBuilder(env),
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),

@@ -4,11 +4,15 @@ import {
   CONNECTOR_WEBHOOK_MAX_BODY_BYTES,
   CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS,
   CONNECTOR_WEBHOOK_SEEN_MAX,
+  PROBLEM_CONTENT_TYPE,
   VERTICAL_CONNECTOR_WEBHOOK_SEEN_KEY,
   connectionId as connectionIdSchema,
   connectorWebhookDelivery,
   connectorWebhookSeen,
   isVerticalConnectorProvider,
+  problemForStatus,
+  substratError,
+  toProblem,
   type Connection,
   type ConnectorWebhookScheme,
 } from '@substrat-run/contracts';
@@ -91,13 +95,18 @@ export async function verifyConnectorWebhook(input: { scheme: ConnectorWebhookSc
   return { ok: true, id: `${ts}.${sig[1]!.toLowerCase()}`, ...(challenge !== undefined ? { challenge } : {}) };
 }
 
+/** A call whose declared length is past {@link CONNECTOR_WEBHOOK_MAX_BODY_BYTES}. */
+function declaresOversize(headers: Headers): boolean {
+  const declared = Number(headers.get('content-length') ?? '');
+  return Number.isFinite(declared) && declared > CONNECTOR_WEBHOOK_MAX_BODY_BYTES;
+}
+
 /**
  * The body of a call, or `'too-large'` past {@link CONNECTOR_WEBHOOK_MAX_BODY_BYTES}: refused on a
  * declared length before anything is read, and otherwise as soon as what arrives passes the bound.
  */
 export async function readConnectorWebhookBody(request: Request): Promise<Uint8Array | 'too-large'> {
-  const declared = Number(request.headers.get('content-length') ?? '');
-  if (Number.isFinite(declared) && declared > CONNECTOR_WEBHOOK_MAX_BODY_BYTES) return 'too-large';
+  if (declaresOversize(request.headers)) return 'too-large';
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -165,7 +174,20 @@ function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Rec
 }
 
 /**
- * One call to `/connectors/webhooks/:connectionId`, judged: under `admission`'s limits, the connection id
+ * What the provider is sent for an ingress answer. One refusal is one response, whatever was refused.
+ */
+export function connectorWebhookResponse(ingress: ConnectorWebhookIngress): Response {
+  if (ingress.status === 200) return Response.json(ingress.body);
+  const problem =
+    ingress.status === 404
+      ? toProblem(substratError('not_found', 'not found'))
+      : problemForStatus(ingress.status, ingress.status === 413 ? 'the body is larger than a webhook may be' : ingress.status === 429 ? 'too many requests' : 'busy');
+  return new Response(JSON.stringify(problem), { status: problem.status, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+}
+
+/**
+ * One call to `/connectors/webhooks/:connectionId`, judged: a declared length past the bound first, the
+ * same for every id; then, under `admission`'s limits, the connection id
  * is first held to its own limit and to the ids the directory recently did not know (the caller holds the
  * source to its limit); then the connection must be a live app-defined one, owned by no named
  * environment, whose serving version declares a webhook. Only then is the body read, when `body` is a
@@ -177,6 +199,7 @@ export async function receiveConnectorWebhook(
   deps: VerticalConnectorDeps,
   input: { connectionId: string | undefined; body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>); headers: Headers; admission?: WebhookAdmission },
 ): Promise<ConnectorWebhookIngress> {
+  if (declaresOversize(input.headers)) return tooLarge('the declared body is larger than a webhook may be');
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
   // Before the directory is asked anything: an id it recently did not know, and an id over its limit.
@@ -203,7 +226,7 @@ export async function receiveConnectorWebhook(
     return refused(e instanceof Error ? e.message : String(e));
   }
   const body = typeof input.body === 'function' ? await input.body() : input.body;
-  if (body === 'too-large') return tooLarge(`${connection.id}: the body is larger than a webhook may be`);
+  if (body === 'too-large') return refused(`${connection.id}: the body is larger than a webhook may be`);
   const now = Date.parse(deps.now());
   const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
   if (!verdict.ok) return refused(verdict.reason);
@@ -225,7 +248,7 @@ export async function receiveConnectorWebhook(
     headers: forwardedHeaders(webhook.scheme, input.headers),
     body: text,
   });
-  if (!delivery.success) return tooLarge(`${connection.id}: the delivery does not fit what an app is handed`);
+  if (!delivery.success) return refused(`${connection.id}: the delivery does not fit what an app is handed`);
   const remembered = await rememberDelivery(deps, connection, verdict.id, now, CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS[webhook.scheme]);
   if (remembered === 'seen') return { status: 200, body: { ok: true }, log: `${connection.id}: delivery ${verdict.id} already received; nothing ran` };
   if (remembered === 'busy') return { status: 503, body: { error: 'busy' }, log: `${connection.id}: delivery ${verdict.id} could not be remembered; the provider may retry` };

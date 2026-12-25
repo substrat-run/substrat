@@ -1,4 +1,4 @@
-import { instant, substratError, verticalOwnerPeriod, type VerticalOwnerPeriod } from '@substrat-run/contracts';
+import { instant, scriptFamiliesOverlap, scriptNameTakenRefusal, substratError, verticalOwnerPeriod, type VerticalOwnerPeriod } from '@substrat-run/contracts';
 import type { RedactionSql } from './subject-redaction.js';
 
 /**
@@ -122,4 +122,19 @@ export function listVerticalOwnerRows(sql: RedactionSql, slug: string): Vertical
     until: string | null;
   }[];
   return rows.map((r) => verticalOwnerPeriod.parse(r));
+}
+
+/**
+ * Refuse a slug whose scripts could share a name with another slug's (`scriptFamiliesOverlap`):
+ * any slug registered now, and any the history says was ever registered, since a deleted app's
+ * scripts and their Durable Objects can outlive its row. Run in the transaction that inserts the
+ * `verticals` row, so two registrations cannot both pass it. The refusal names only the slug asked
+ * for. Read in full rather than by index: a registration is rare, and the rule is a family of names,
+ * not one value a query could look up.
+ */
+export function assertScriptNamesFree(sql: RedactionSql, slug: string): void {
+  const rows = sql('SELECT slug FROM verticals UNION SELECT slug FROM _substrat_vertical_owners', []) as { slug: string }[];
+  if (rows.some((r) => scriptFamiliesOverlap(slug, r.slug))) {
+    throw substratError('conflict', scriptNameTakenRefusal(slug));
+  }
 }

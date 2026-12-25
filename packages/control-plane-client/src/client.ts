@@ -14,6 +14,7 @@ import type {
   ScopeTablePage,
   Tenant,
   TenantId,
+  TenantStatus,
 } from '@substrat-run/contracts';
 
 import { ControlPlaneError, ControlPlaneTransport } from './transport.js';
@@ -23,6 +24,7 @@ import {
   studioInstallResponse,
   studioSignInResponse,
   studioAdmittedScopesResponse,
+  studioTenantStatusResponse,
   type IdentityTenant,
   type StudioBuilderResponse,
   type StudioInstallResponse,
@@ -209,6 +211,24 @@ export class ControlPlaneClient extends ControlPlaneTransport {
       throw new ControlPlaneError(res.status, `studio-admitted-scopes returned an unexpected shape: ${parsed.error.message}`);
     }
     return parsed.data.scopeIds;
+  }
+
+  /**
+   * #4379: a tenant's status as the directory holds it now, or null for a tenant it does not know.
+   * The studio asks before it removes a tenant's own workspace, which it does only for a `reaped`
+   * one. Service-token gated. A plane without this door answers 404, which throws like any refusal:
+   * it never reads as a tenant the plane does not know.
+   */
+  async studioTenantStatus(tenantId: TenantId): Promise<TenantStatus | null> {
+    const res = await this.send('/internal/builder/tenant-status', {
+      method: 'POST',
+      body: JSON.stringify({ tenantId }),
+    });
+    const parsed = studioTenantStatusResponse.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) {
+      throw new ControlPlaneError(res.status, `tenant-status returned an unexpected shape: ${parsed.error.message}`);
+    }
+    return parsed.data.status;
   }
 
   /**

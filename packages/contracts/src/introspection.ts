@@ -270,6 +270,17 @@ export const queryScopeInput = z.object({
 export type QueryScopeInput = z.infer<typeof queryScopeInput>;
 
 /**
+ * #4737: values bound to a read-only statement's `?` placeholders, for a caller that puts a value it
+ * did not write into a statement (a staff read, from the query staff gave). Bound, so a value is
+ * never read as SQL. At most 100, the parameters a Durable Object's SQLite takes in one statement.
+ * The console's own routes take none.
+ */
+export const scopeQueryParams = z.array(z.union([z.string().max(10_000), z.number().finite(), z.null()])).max(100);
+export type ScopeQueryParams = z.infer<typeof scopeQueryParams>;
+/** What a host's read-only statement runs with: the console's input, and its bound values when a caller has some. */
+export type BoundQueryScopeInput = QueryScopeInput & { params?: ScopeQueryParams };
+
+/**
  * A bounded result of one read-only query. Positional rows aligned to `columns`
  * (JSON values, blob-as-null, like a table page); `truncated` is set when the
  * statement had more rows than SCOPE_QUERY_ROW_MAX — the cap is a ceiling, never

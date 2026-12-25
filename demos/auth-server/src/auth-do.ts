@@ -125,7 +125,7 @@ import {
   retirePreviewClients,
   type RegisterClientFn,
 } from './preview-clients.js';
-import { ensureMachineClient, machineClientTarget, removeMachineClient } from './app-machine-clients.js';
+import { ensureMachineClient, machineClientTarget, pauseMachineClient, removeMachineClient } from './app-machine-clients.js';
 import {
   ensureManagedClient,
   ensureStudioClient,
@@ -140,6 +140,7 @@ import type {
   EnsuredMachineClient,
   EnsuredManagedClient,
   MachineClientEnsure,
+  MachineClientPause,
   MachineClientRemove,
   ManagedClientEnsure,
   ManagedClientPause,
@@ -150,6 +151,7 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   RemovedMachineClient,
+  PausedMachineClient,
   PausedManagedClient,
   RemovedManagedClient,
   RemovedStudioClient,
@@ -884,6 +886,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         (fn) => this.ctx.storage.transactionSync(fn),
       ),
     );
+  }
+
+  /** Pause the app's machine client while the app is suspended, or resume it (#3134). */
+  async pauseMachineClient(input: MachineClientPause): Promise<PreviewClientOutcome<PausedMachineClient>> {
+    return this.previewCall(input, () => this.ctx.storage.transactionSync(() => pauseMachineClient(this.ctx.storage.sql, input)));
   }
 
   async removeMachineClient(input: MachineClientRemove): Promise<PreviewClientOutcome<RemovedMachineClient>> {
