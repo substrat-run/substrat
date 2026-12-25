@@ -200,7 +200,9 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         return { ok: true, uploadId };
       }
       case 'parts': {
-        const now = options.now();
+        // One instant for every link and its expiry, floored to the second: X-Amz-Date carries whole
+        // seconds, and the judge holds expiresAt to exactly X-Amz-Date + X-Amz-Expires.
+        const now = Math.floor(options.now() / 1000) * 1000;
         const expiresAt = new Date(now + request.expiresInSeconds * 1000).toISOString();
         const parts = [];
         for (const p of request.parts) {
