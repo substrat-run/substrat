@@ -15709,7 +15709,9 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async rollbackScopeFromFacetLocal(
     scopeId: ScopeId,
-    opts: { tenantId?: TenantId; maxBytes?: number; loadPieceRows?: number } = {},
+    /** `holdCallsMs`: how long a try that copied again holds the scope's calls at the supervisor's door, to
+     *  the route moved back (default `FACET_MOVE_CALL_HOLD_MS`, 0: never), as a move into a facet holds them. */
+    opts: { tenantId?: TenantId; maxBytes?: number; loadPieceRows?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
@@ -15732,12 +15734,23 @@ export class CloudflareScopeHost implements ScopeHost {
             );
           }
         }
+        // The route moves back inside the hold, so a call it held runs in the object form, not in the sealed facet.
+        let routedBack = false;
+        const routeBack = async (): Promise<void> => {
+          const routed = await to.setScopeClassHere('object', fence);
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+          routedBack = true;
+        };
         const sealed = await copyAndSeal({
           scopeId,
           tenantId,
           from: from as unknown as FacetMoveSide,
           to: to as unknown as FacetMoveSide,
           toClass: 'object',
+          // A busy scope: from this try's first copy again, the calls the route sends the facet wait at the
+          // supervisor's door, from the last page to the route moved back.
+          holdCallsMs: opts.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
+          afterSeal: routeBack,
           beforeAttempt,
           fence,
           beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
@@ -15750,8 +15763,8 @@ export class CloudflareScopeHost implements ScopeHost {
           ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
           ...(opts.loadPieceRows !== undefined ? { loadPieceRows: opts.loadPieceRows } : {}),
         });
-        const routed = await to.setScopeClassHere('object', fence);
-        if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+        // A facet this rollback had sealed already (a retry after the answer was lost) has its route left to move.
+        if (!routedBack) await routeBack();
         return { class: 'object' as const, ...sealed };
       });
     } catch (err) {

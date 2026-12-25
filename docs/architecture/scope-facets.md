@@ -426,10 +426,23 @@ that reaches the source past the door (a caller addressing the object form direc
 still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
 again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
-move holds the same way; a rollback holds nothing (its source is a facet behind its supervisor). Shown in
-local workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
+move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
+(`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
+pass (under a moved hint, and without one: the object form answers "moved" and the call is made at the
+supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
+made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
+the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
+held call then runs in the object form. Before this the way back held nothing, and in TEST a
+rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
+or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
+three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
+workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
 attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
-stage, its next wake finishing and a rollback after; and the source reset with a write held.
+stage, its next wake finishing and a rollback after; and the source reset with a write held. And for the way
+back (`busy-rollback.test.ts`), through the host's own rollback, a write with a moved hint and one without:
+the second attempt seals, the route is back before the hold ends, and the held write runs once, in the object
+form; and a hold the rollback never releases lets a held write in no sooner than its bound.
 
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
