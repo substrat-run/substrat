@@ -108,6 +108,7 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     const from = side(e.OBJECT_SCOPE, s);
     const waited: number[] = [];
     const held: Promise<unknown>[] = [];
+    const beforeSeal: boolean[] = [];
     let seals = 0;
     const slow: FacetMoveSide = {
       ...bound(from),
@@ -120,7 +121,12 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
       async wipeCarried(scope, stamp, away, opts) {
         // The first seal meets a write, so the try holds; every later one comes after the bound.
         if (seals++ === 0) await touch(t, s, 'late');
-        else await sleep(350);
+        else {
+          // Judged by order, not by a time: did the held write run before this seal was tried? Only the
+          // source's own bound ends the hold before a seal (the move releases it after), so a write still
+          // held after the generous wait means the bound did not end it. A slow machine only delays it.
+          beforeSeal.push(await Promise.race([Promise.all(held).then(() => true), sleep(5_000).then(() => false)]));
+        }
         return from.wipeCarried(scope, stamp, away, opts);
       },
     };
@@ -131,8 +137,10 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     ).rejects.toThrow(/copied again from the start 3 times and did not seal/);
     await Promise.all(held);
     expect(held).toHaveLength(FACET_MOVE_MAX_RESTARTS);
-    // Each held write ran once the source's own bound ended the hold, never once the seal was tried.
-    for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(80), expect(ms).toBeLessThan(350);
+    // Each held write ran once the source's own bound ended the hold, before every later seal was tried
+    // (the seals outlast the bound), and never earlier than the bound allows.
+    expect(beforeSeal).toEqual(Array(FACET_MOVE_MAX_RESTARTS).fill(true));
+    for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(80);
     expect(await routed.scopeClassLocal(s)).toBe('object');
     const written = 2 + 1 + held.length;
     expect(await notes(routed, t, s)).toEqual([written, written]);
