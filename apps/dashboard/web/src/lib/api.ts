@@ -705,7 +705,7 @@ export interface UploadModeView {
   conditionalCreate: boolean;
   /** The folder uploads go to, `bucket/prefix`. */
   folder: string;
-  /** The account is shared with the app by the person who connected it (D-99): only they may allow uploads. */
+  /** The account is the team's, shared with the app or landed in it, not the app's own (D-99): only the person who connected it may allow uploads. */
   holderOnly: boolean;
   /** Whether the person looking may choose read and upload. Anyone may go back to read only. */
   mayAllowUploads: boolean;

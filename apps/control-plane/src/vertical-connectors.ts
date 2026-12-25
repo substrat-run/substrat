@@ -57,6 +57,8 @@ export function verticalConnectorDepsFor(
   } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  /** #4315 (§5.8): where uploads are on, what an unbind settles the uploads it aborts first with (`sourceUploadEndingFor`). */
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
   const typedHosts = typedHostsSentBy(env);
@@ -64,6 +66,7 @@ export function verticalConnectorDepsFor(
   return {
     host,
     actor,
+    ...uploads,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     ...(typedHosts ? { typedHosts } : {}),
@@ -87,8 +90,9 @@ export function verticalConnectorBinderFor(
   env: { CONNECTOR_CALLS?: ConnectorCallsBinding },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): (connection: { provider: string }) => ConnectionBinder | undefined {
-  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor)) : undefined);
+  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor, uploads)) : undefined);
 }
 
 /**

@@ -40,10 +40,12 @@ const NOW = Date.parse('2026-12-25T12:00:00Z');
 const BOUND_AT = '2026-12-01T00:00:00.000Z';
 const target = { tenantId: TENANT, scopeId: SCOPE, connectionId: 'conn-1' };
 
+// The scope's own connection unless a test says otherwise: the scope's key is the rule for it.
 const connection = (over: Partial<Connection> = {}): Connection =>
-  ({ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null, createdBy: 'HOLDER', ...over }) as Connection;
+  ({ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: SCOPE, externalAccountRef: null, createdBy: 'HOLDER', ...over }) as Connection;
 
-function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean; noRoot?: boolean; abortFails?: boolean; shared?: boolean } = {}) {
+function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean; noRoot?: boolean; abortFails?: boolean; shared?: boolean; landed?: boolean } = {}) {
+  if (over.shared || over.landed) over = { conn: connection({ ownerScopeId: null }), ...over };
   const state = new Map<string, unknown>();
   // D-99: the tenant's connection, put on this scope's share list by the person who connected it.
   if (over.shared) state.set(CONNECTION_SHARES_KEY, { connectionId: 'conn-1', scopes: [{ scopeId: SCOPE, sharedBy: 'HOLDER', sharedAt: '2026-12-02T00:00:00.000Z' }] });
@@ -122,8 +124,12 @@ describe('the tenant door to a bound folder’s mode', () => {
     expect(w.audit.at(-1)).toMatchObject({ phase: 'applied', mode: 'read' });
   });
 
-  it('lets only the holder of a shared connection allow uploads, and anyone permitted switch back to read (D-99)', async () => {
-    const w = world({ shared: true });
+  // D-99, and §20 for the landing: a team connection, on the share list or bound by an every-install landing.
+  it.each([
+    ['shared with the scope', { shared: true }],
+    ['landed in every install, on no share list', { landed: true }],
+  ])('lets only the holder of a team connection %s allow uploads, and anyone permitted switch back to read', async (_name, how) => {
+    const w = world(how);
     expect(await readSourceBindingMode(w.host, actor, { ...target, askedBy: 'P2' }, w.options)).toMatchObject({ holderOnly: true, mayAllowUploads: false });
     expect(await readSourceBindingMode(w.host, actor, { ...target, askedBy: 'HOLDER' }, w.options)).toMatchObject({ holderOnly: true, mayAllowUploads: true });
     // A colleague holding the scope's key is refused before anything is written or recorded.
@@ -181,7 +187,8 @@ describe('the door over HTTP', () => {
       const s = scopeId.parse(ulid());
       const conn = connectionId.parse(ulid());
       await host.admin.createTenant(actor, { id: t, slug: 'acme', name: 'Acme' });
-      await host.admin.createConnection(actor, { id: conn, tenantId: t, vertical: 'files', provider: 'acme.files', label: 'Archive', secret: { token: 'v1' } });
+      // A team connection, so the person allowing uploads is the one who connected it.
+      await host.admin.createConnection(actor, { id: conn, tenantId: t, vertical: 'files', provider: 'acme.files', label: 'Archive', secret: { token: 'v1' }, createdBy: 'P1' });
       const w = world({ conn: { ...connection(), id: conn, tenantId: t } });
       const options: SourceBindingModeOptions = {
         ...w.options,
