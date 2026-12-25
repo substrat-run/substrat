@@ -152,9 +152,11 @@ export async function deleteDeletedAppScripts(
   // Every registered app (one read), and what the directory holds of these names in any tenant (one read
   // by name). Asked again immediately before each delete: a push and first promote of the slug, a move of
   // some scope's data onto the script or an environment's record of it can land in between.
+  // The registry is read last: a promote needs its app registered first, so a script a promote created before
+  // the delete is in that read, even when it landed while the holds were being read.
   const read = async (): Promise<DeletedAppScriptHolds> => {
-    const apps = await admin.listVerticals(actor);
     const held = await admin.scriptHolds(actor, { refs, vertical: slug, limit: DELETED_APP_COPY_PAGE });
+    const apps = await admin.listVerticals(actor);
     const registeredRefs = registeredAppScripts(apps, before.environments);
     for (const ref of held.environmentRefs) registeredRefs.add(ref);
     return { slug, registeredRefs, scopes: held.scopes, copies: held.copies };

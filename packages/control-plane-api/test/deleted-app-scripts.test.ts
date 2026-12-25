@@ -146,19 +146,27 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(namespace.has(ref)).toBe(true);
   });
 
-  it('keeps the script a promote of the same slug creates while the guard reads the directory', async () => {
-    const a = await push('raced', '0.1.0');
+  it.each([
+    ['its first read', 'raced', 1],
+    // #5265: the last read before the delete. The registry is read after the holds, so a promote that lands
+    // while the holds are read is in it.
+    ['the read immediately before the delete', 'raced-last', 2],
+  ] as const)('keeps the script a promote of the same slug creates during %s of the directory', async (_name, name, call) => {
+    const a = await push(name, '0.1.0');
     const ref = stableDeploymentRefFor(a.verticalSlug);
     expect(namespace.has(ref)).toBe(false);
-    // The same slug pushed again and promoted while the guard reads the directory, after its first read
-    // of the registry: that first promote creates the script, and nothing about it is in that read.
+    // The same slug pushed again and promoted while the guard reads the directory: that first promote
+    // creates the script, and nothing about it is in the holds the read answers.
     const list = host.admin.scriptHolds.bind(host.admin);
-    const spy = vi.spyOn(host.admin, 'scriptHolds').mockImplementationOnce(async (...args) => {
-      const again = await push('raced', '0.1.0');
+    const race = async (...args: Parameters<typeof list>) => {
+      const again = await push(name, '0.1.0');
       const promoted = await promote(again.verticalSlug, again.id);
       expect(promoted.status, await promoted.clone().text()).toBe(200);
       return list(...args);
-    });
+    };
+    const spy = vi.spyOn(host.admin, 'scriptHolds');
+    if (call === 2) spy.mockImplementationOnce(list);
+    spy.mockImplementationOnce(race);
     try {
       const gone = await del(a.verticalSlug);
       expect(gone.status, await gone.clone().text()).toBe(200);
