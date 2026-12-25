@@ -195,6 +195,16 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     }, /registered app/],
     ['a done copy of a live scope', 'holder-done-live', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'active', null), ref); }, /has a copy on it and is active/],
     ['a done copy of a reaped scope', 'holder-done-reaped', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'reaped', ref), ref); }, null],
+    // An environment's earlier majors that do not read as a list: a hold where the text may name the script,
+    // and nothing anywhere else, so one bad record cannot keep every app's scripts.
+    ['an unreadable earlier-majors record naming it', 'holder-unread-named', (ref: string) => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), `[{"major":1,"ref":"${ref}"`);
+    }, /could not be read: .*earlier majors naming the scripts/],
+    ['an unreadable earlier-majors record naming another script', 'holder-unread-other', () => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), `[{"major":1,"ref":"elsewhere-${ulid().toLowerCase()}"`);
+    }, null],
   ] as const)('the delete judges %s (#5265)', async (_name, app, plant, kept) => {
     const a = await push(app, '0.1.0');
     const ref = stableDeploymentRefFor(a.verticalSlug);

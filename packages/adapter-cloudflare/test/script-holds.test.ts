@@ -1,6 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { ulid, type ScriptHolds } from '@substrat-run/kernel';
+import { platformActorId } from '@substrat-run/contracts';
+import { ulid, webCryptoSecretBox, type ScriptHolds } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from './test-host.js';
+import { warmControlPlane } from './do-warmup.js';
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import { offendingSteps, planned, SqlWatch } from './sql-plan-guard.js';
 
@@ -113,5 +116,40 @@ describe('the read by script name (#5265)', () => {
     // The scope of each copy, in any status, so a reaped scope's done copy can be told from a live one's.
     expect(statuses((s) => s.servingRef === null && s.vertical === 'acme/other')).toEqual(['active', 'reaped']);
     expect(holds.environmentRefs).toEqual([ref]);
+  });
+
+  it('answers through the hosted host\'s admin, the entry the app delete uses, and refuses a full page', async () => {
+    await warmControlPlane(env.CONTROL_PLANE);
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    const staff = platformActorId.parse(ulid());
+    // Names of this case alone: the directory instance is the one every hosted host in this file addresses.
+    const ref = `gone-${ulid().toLowerCase()}`;
+    const app = `acme/${ref}`;
+    const major = `${ref}_m1`;
+    await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_i, state) => {
+      const sql = state.storage.sql;
+      const t = tenantIn(sql);
+      scopeIn(sql, t, 'acme/other', 'active', ref);
+      scopeIn(sql, t, 'acme/other', 'archived', ref);
+      scopeIn(sql, t, 'acme/other', 'reaped', ref);
+      scopeIn(sql, t, app, 'suspended', null);
+      const live = scopeIn(sql, t, 'acme/other', 'active', null);
+      const reaped = scopeIn(sql, t, 'acme/other', 'reaped', null);
+      for (const s of [live, reaped]) {
+        sql.exec(`INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'done')`, t, s, ref, ulid());
+      }
+      sql.exec(`INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, serving_ref) VALUES (?, 'acme/other', 'staging', ?, 'x', ?)`, tenantIn(sql), NOW, ref);
+      sql.exec(`INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)`,
+        tenantIn(sql), NOW, JSON.stringify([{ major: 1, ref: major }]));
+    });
+    const holds = await host.admin.scriptHolds(staff, { refs: [ref, major], vertical: app, limit: 100 });
+    const statuses = (pick: (s: ScriptHolds['scopes'][number]) => boolean) => holds.scopes.filter(pick).map((s) => s.status).sort();
+    expect(statuses((s) => s.servingRef === ref)).toEqual(['active', 'archived']);
+    expect(statuses((s) => s.vertical === app)).toEqual(['suspended']);
+    expect(holds.copies.map((c) => c.state)).toEqual(['done', 'done']);
+    expect(statuses((s) => s.servingRef === null && s.vertical === 'acme/other')).toEqual(['active', 'reaped']);
+    expect(holds.environmentRefs.sort()).toEqual([ref, major].sort());
+    // A statement answering as many rows as the page holds is refused through the same entry, never read as the whole answer.
+    await expect(host.admin.scriptHolds(staff, { refs: [ref, major], vertical: app, limit: 2 })).rejects.toThrow(/2 or more/);
   });
 });
