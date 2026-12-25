@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import type { TenantDueIndexDo } from './tenant-due-index-do.js';
+import type { TenantDueIndexDo, TenantDueNote } from './tenant-due-index-do.js';
 
 /**
  * K-69 (no scheduled walk over tenants), #3650: a tenant's reaps and copy cleanup run from the alarm
@@ -267,6 +267,22 @@ interface Noted {
   stamp: number;
 }
 /**
+ * `'note-first'`: the stamp of the newest note this object sent that was not a confirm, written before
+ * it leaves. A note recorded in `NOTED_KEY` is confirmed rather than written again only when nothing was
+ * sent after it ({@link confirmable}), so a confirm never stands in front of an older note still in flight.
+ * Removed at a clear, whose tombstone confirms nothing.
+ */
+const SENT_KEY = 'sent';
+
+/**
+ * Whether a note at `earliestAt` may be sent as a confirm of the recorded one (`unchangedSince`): the
+ * index took a note at this same earliest, and no note was sent after it. The index still writes when its
+ * row is not that note (it lost the row, or a later note landed), so a confirm never leaves it wrong.
+ */
+function confirmable(noted: Noted | undefined, sent: number | undefined, earliestAt: number): noted is Noted {
+  return noted !== undefined && noted.earliestAt === earliestAt && (sent ?? Number.NEGATIVE_INFINITY) <= noted.stamp;
+}
+/**
  * K-69's meter reading (owner decision 2026-12-21): the UTC day this object last read its tenant's
  * meter. Its first alarm of any other day adds a `meter` row before it runs anything, when the
  * deployment owns the kind. Kept through a clear, so a tenant whose work ends and starts again on one
@@ -300,6 +316,14 @@ export function defineTenantDueWorkDO<Env>(
      * says the same in storage. A reply in flight is lost with the instance, so memory is enough.
      */
     #clearedAt = 0;
+    /**
+     * The rows whose run is in flight, from just before `run` until its settle. A handoff that meets one
+     * moves its generation even when it changes nothing else: the run may have read the directory before
+     * the write behind the handoff, so its `done` must not drop the row. Any other row's unchanged handoff
+     * writes nothing, since a run that starts later reads the directory after the handoff's write. Memory
+     * is enough: a run in flight ends with this instance.
+     */
+    #inFlight = new Set<string>();
 
     /** The index to note into first, when this deployment or tenant orders the note before the arm. */
     #noteFirstIndex(tenantId: string): Pick<TenantDueIndexDo, 'note'> | undefined {
@@ -348,8 +372,12 @@ export function defineTenantDueWorkDO<Env>(
           // alarm, unless a failed run already has a back-off, which only fresh work ends.
           const attempts = fresh ? 0 : row.attempts;
           const nextAt = attempts === 0 ? Math.min(row.nextAt, item.dueAt) : row.nextAt;
-          const generation = row.generation + 1;
-          await this.ctx.storage.put(key, { ...row, nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
+          // Nothing moved and no run is in flight for it: the row stands as written (`#inFlight`). A fresh
+          // handoff's `freshAs` is read only by a run already in flight, so it needs no write either.
+          if (nextAt !== row.nextAt || attempts !== row.attempts || this.#inFlight.has(key)) {
+            const generation = row.generation + 1;
+            await this.ctx.storage.put(key, { ...row, nextAt, attempts, generation, ...(fresh ? { freshAs: { generation, dueAt: item.dueAt } } : {}) } satisfies TenantDueRow);
+          }
           check.heldDueAt = Math.min(check.heldDueAt ?? nextAt, nextAt);
           if (nextAt < now - overdueAfterMs) check.overdue += 1;
           else check.held += 1;
@@ -359,7 +387,7 @@ export function defineTenantDueWorkDO<Env>(
         return check;
       });
       if (noteFirst && syncReset !== undefined) await this.#sync(tenantId, noteFirst, syncReset);
-      else if (armed) await this.#note(tenantId, armed);
+      else if (armed) await this.#note(tenantId);
       if (config.onEnsured && items.length > 0) {
         try {
           await config.onEnsured(this.env, tenantId, items, check);
@@ -430,7 +458,7 @@ export function defineTenantDueWorkDO<Env>(
         const outcome: TenantDueRecheck['outcome'] = armed.earliestAt === null ? 'cleared' : overdue || lost ? 'armed' : 'on-time';
         return { armed, recheck: { outcome, rows, dropped, earliestAt: armed.earliestAt } satisfies TenantDueRecheck };
       });
-      await this.#note(tenantId, result.armed);
+      await this.#note(tenantId);
       return result.recheck;
     }
 
@@ -454,6 +482,7 @@ export function defineTenantDueWorkDO<Env>(
           continue;
         }
         let run: TenantDueRun;
+        this.#inFlight.add(key);
         try {
           run = await config.run(this.env, tenantId, row);
         } catch (err) {
@@ -461,27 +490,31 @@ export function defineTenantDueWorkDO<Env>(
           else console.error('tenant due work: a run failed; it is retried on its back-off', { tenantId, kind: row.kind, unit: row.unit, err });
           run = 'retry';
         }
-        await this.ctx.blockConcurrencyWhile(async () => {
-          const current = await this.ctx.storage.get<TenantDueRow>(key);
-          if (!current) return;
-          if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
-            // The work changed under the run, so its failure is not the new work's: no back-off.
-            await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
-          } else if (run === 'retry') {
-            const attempts = row.attempts + 1;
-            await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
-          } else if (current.generation !== row.generation) {
-            // The new handoff may have arrived after the directory read that produced this result.
-            await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
-          } else if (run === 'done') {
-            await this.ctx.storage.delete(key);
-            // The day this alarm began, never later than the day the run read: a run that crosses
-            // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
-            if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
-          } else {
-            await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
-          }
-        });
+        try {
+          await this.ctx.blockConcurrencyWhile(async () => {
+            const current = await this.ctx.storage.get<TenantDueRow>(key);
+            if (!current) return;
+            if (run === 'retry' && current.freshAs && current.freshAs.generation > row.generation) {
+              // The work changed under the run, so its failure is not the new work's: no back-off.
+              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.freshAs.dueAt, Date.now() + MIN_GAP_MS) });
+            } else if (run === 'retry') {
+              const attempts = row.attempts + 1;
+              await this.ctx.storage.put(key, { ...current, attempts, nextAt: Date.now() + backoffMs(attempts, row.kind) });
+            } else if (current.generation !== row.generation) {
+              // The new handoff may have arrived after the directory read that produced this result.
+              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
+            } else if (run === 'done') {
+              await this.ctx.storage.delete(key);
+              // The day this alarm began, never later than the day the run read: a run that crosses
+              // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
+              if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
+            } else {
+              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+            }
+          });
+        } finally {
+          this.#inFlight.delete(key);
+        }
       }
       const noteFirst = this.#noteFirstIndex(tenantId);
       if (noteFirst) {
@@ -489,8 +522,8 @@ export function defineTenantDueWorkDO<Env>(
         await this.#sync(tenantId, noteFirst, true);
         return;
       }
-      const armed = await this.ctx.blockConcurrencyWhile(() => this.#arm(Date.now(), true));
-      await this.#note(tenantId, armed);
+      await this.ctx.blockConcurrencyWhile(() => this.#arm(Date.now(), true));
+      await this.#note(tenantId);
     }
 
     /**
@@ -518,16 +551,27 @@ export function defineTenantDueWorkDO<Env>(
             // and the stamp floor outlives the clear.
             await this.#clear();
             await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
+            await this.ctx.storage.delete(SENT_KEY);
             this.#clearedAt = Math.max(this.#clearedAt, stamp);
+            return { stamp, want: null, since: undefined };
           }
-          return { stamp, want: rows.length === 0 ? null : Math.min(...rows.map((r) => r.nextAt)) };
+          const want = Math.min(...rows.map((r) => r.nextAt));
+          // The earliest the index took and nothing sent since: confirm it, which writes nothing on
+          // either side when the index still holds it. Otherwise this note is sent, and says so first.
+          if (confirmable(noted, await this.ctx.storage.get<number>(SENT_KEY), want)) return { stamp, want, since: noted.stamp };
+          await this.ctx.storage.put(SENT_KEY, stamp);
+          return { stamp, want, since: undefined };
         });
         want = read.want;
         try {
-          acknowledged = (await index.note(tenantId, read.stamp, read.want)) === 'kept';
+          const answer = await index.note(tenantId, read.stamp, read.want, read.since);
+          acknowledged = answer === 'kept' || answer === 'unchanged';
           if (!acknowledged) throw new Error('the index holds a newer note for this tenant than this one (stale)');
-          if (read.want !== null) taken = { earliestAt: read.want, stamp: read.stamp };
+          // A confirm the index answered `unchanged` is the recorded note, taken again now.
+          if (read.want !== null) taken = { earliestAt: read.want, stamp: answer === 'unchanged' && read.since !== undefined ? read.since : read.stamp };
         } catch (err) {
+          // A confirm that got no answer proves nothing about the index: the next note is a full one.
+          if (read.since !== undefined) await this.ctx.blockConcurrencyWhile(() => this.ctx.storage.put(SENT_KEY, read.stamp));
           if (attempt + 1 < noteAttempts) continue;
           if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
           else console.error('tenant due work: the index note failed; the rows are kept and an alarm it does not cover is withheld', { tenantId, err });
@@ -560,24 +604,58 @@ export function defineTenantDueWorkDO<Env>(
       return stamp;
     }
 
-    /** Note what an arm left in the index, after the arm's block, so the RPC never holds this object. */
-    async #note(tenantId: string, armed: Armed): Promise<void> {
+    /**
+     * Note the object's earliest due row in the index, after the arm's block, so the RPC never holds this
+     * object. The note the index took is recorded (`NOTED_KEY`), and the next note at the same earliest is
+     * a confirm (`unchangedSince`), which the index answers by a read when its row is still that note: a
+     * pass that changed nothing writes on neither side, and an index that lost the row is written again.
+     */
+    async #note(tenantId: string): Promise<void> {
       const index = config.index?.(this.env);
       if (!index) return;
       try {
-        const note = config.noteFirstFor
-          ? await this.ctx.blockConcurrencyWhile(async () => {
-              const prior = await this.ctx.storage.get<Noted>(NOTED_KEY);
-              const stamp = this.#stamp(prior);
-              if (!prior) return { stamp, earliestAt: armed.earliestAt };
-              // Rollback can replace the index row. Preserve the stamp across evictions and clear
-              // the old coverage before sending a fresh view of the alarm's rows.
-              const rows = await this.#rows();
-              await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
-              return { stamp, earliestAt: rows.length ? Math.min(...rows.map((row) => row.nextAt)) : null };
-            })
-          : { stamp: this.#stamp(undefined), earliestAt: armed.earliestAt };
-        await index.note(tenantId, note.stamp, note.earliestAt);
+        const note = await this.ctx.blockConcurrencyWhile(async () => {
+          const prior = await this.ctx.storage.get<Noted>(NOTED_KEY);
+          const rows = await this.#rows();
+          const earliestAt = rows.length ? Math.min(...rows.map((row) => row.nextAt)) : null;
+          const stamp = this.#stamp(prior);
+          if (earliestAt !== null && confirmable(prior, await this.ctx.storage.get<number>(SENT_KEY), earliestAt)) {
+            return { stamp, earliestAt, since: prior.stamp };
+          }
+          if (earliestAt === null) this.#clearedAt = Math.max(this.#clearedAt, stamp);
+          if (prior && earliestAt === null && !config.noteFirstFor) {
+            // A clear without a note-first pilot keeps nothing, as before notes were recorded (D-79).
+            await this.ctx.storage.delete([NOTED_KEY, SENT_KEY]);
+          } else if (prior) {
+            // Rollback can replace the index row. Preserve the stamp across evictions and clear the old
+            // coverage before sending, so a note whose reply is lost is never confirmed in its place.
+            await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp } satisfies Noted);
+          }
+          return { stamp, earliestAt, since: undefined as number | undefined };
+        });
+        let answer: TenantDueNote;
+        try {
+          answer = await index.note(tenantId, note.stamp, note.earliestAt, note.since);
+        } catch (err) {
+          // A confirm that got no answer proves nothing about the index: clear the coverage it stood on,
+          // as a sent note does, so the next note is a full one.
+          if (note.since !== undefined) {
+            await this.ctx.blockConcurrencyWhile(async () => {
+              if ((await this.ctx.storage.get<Noted>(NOTED_KEY))?.stamp === note.since) {
+                await this.ctx.storage.put(NOTED_KEY, { earliestAt: Number.POSITIVE_INFINITY, stamp: note.stamp } satisfies Noted);
+              }
+            });
+          }
+          throw err;
+        }
+        if (answer === 'kept' && note.earliestAt !== null) {
+          const taken: Noted = { earliestAt: note.earliestAt, stamp: note.stamp };
+          await this.ctx.blockConcurrencyWhile(async () => {
+            const noted = await this.ctx.storage.get<Noted>(NOTED_KEY);
+            // The newest note wins; one older than a clear, or than a note sent after it, is never recorded.
+            if (taken.stamp > this.#clearedAt && (!noted || noted.stamp <= taken.stamp)) await this.ctx.storage.put(NOTED_KEY, taken);
+          });
+        }
       } catch (err) {
         if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
         else console.error('tenant due work: the index note failed; the alarm and the pass still hold the work', { tenantId, err });
@@ -631,7 +709,7 @@ export function defineTenantDueWorkDO<Env>(
       if (current === null || current > earliest || reset) await this.ctx.storage.setAlarm(earliest);
     }
 
-    /** Under `'note-first'` the caller leaves its tombstone in `NOTED_KEY`; the default order never writes it. */
+    /** The caller leaves its tombstone in `NOTED_KEY`, or removes it (`#note` without a note-first pilot). */
     async #clear(): Promise<void> {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.delete(TENANT_KEY);

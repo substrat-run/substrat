@@ -6743,7 +6743,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   // -- scope lifecycle ------------------------------------------------------
 
-  // D-100: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
   // and clears its quiet records, so the store-script retention never deletes a script between a
   // scope coming or going and its own next look (`withStoreAppHold`). For a cut-over tenant the row
   // lands in the tenant's own object and reaches the directory's copy only after the drain; the window
@@ -9343,7 +9343,7 @@ export class CloudflareScopeHost implements ScopeHost {
         else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
         if (tick.dueAlarm && !gate.byCadence) byDate = gate.dueAt!;
@@ -9356,7 +9356,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
       if (now < dueAt - slack && !(alarm && schedule.purge)) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       // Due. Callers that overlap on this scope (a pass, its own alarm, a manual call) each read the
@@ -9368,7 +9368,7 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       try {
@@ -9406,7 +9406,7 @@ export class CloudflareScopeHost implements ScopeHost {
             if (pass.byAlarm) {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }
             if (pass.deferred) {
@@ -13324,7 +13324,7 @@ export class CloudflareScopeHost implements ScopeHost {
             `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
-        // D-100: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
         // store-script retention's quiet window.
         await withStoreAppHold(this.admin, actor, [rec.vertical], async () => {
           // Past every refusal, and before the flip: nothing visits a reaped scope again.

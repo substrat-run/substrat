@@ -6,7 +6,7 @@ import { ulid } from './ulid.js';
 declare const setTimeout: (fn: () => void, ms: number) => unknown;
 
 /**
- * D-100: the hold that keeps a scope of an app from coming or going while the store-script retention
+ * D-101: the hold that keeps a scope of an app from coming or going while the store-script retention
  * judges and deletes that app's store scripts. It is a key in the store-driver hold table,
  * `app:<slug>`, which no driver id can be (a driver id is `[a-z0-9]+`).
  *

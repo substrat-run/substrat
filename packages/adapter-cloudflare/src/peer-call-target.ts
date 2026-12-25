@@ -64,8 +64,7 @@ export interface PeerCallTargetRow {
   };
   /**
    * `master-unbound` (K-63): the target is the caller's people master, and the tenant did not bind it as
-   * one (`peer_bindings.people`). Answered only by a directory switched to enforce it
-   * (`PEOPLE_MASTER_BINDING=enforce`), and never published. A router from before reads it as no target, a refusal.
+   * one (`peer_bindings.people`). Never published. A router from before reads it as no target, a refusal.
    */
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
@@ -126,8 +125,8 @@ const readSql = (sql: SqlStorage): SwitchSql => ({
 
 /**
  * K-63: the app the caller's running version takes its people from, or null. Read from the version its
- * script runs, as its `calls` are (an earlier major's, on one). Only a directory enforcing the people
- * binding reads it, so the answer of one that does not costs no read.
+ * script runs, as its `calls` are (an earlier major's, on one). Read for every caller answered in its own
+ * tenant outside a named environment.
  */
 function callerPeopleMaster(sql: SqlStorage, callerScopeId: string): string | null {
   const row = sql
@@ -160,7 +159,7 @@ type CallerBinding = HeldPeerBinding & { contracts: string | null; people?: numb
 
 /**
  * K-63: the app the caller takes its people from, as its master's name reaches it in `tenant`
- * (`peopleMasterAppIn`), or null for none. Read only by a directory enforcing the people binding.
+ * (`peopleMasterAppIn`), or null for none.
  */
 function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, bindings: readonly CallerBinding[]) {
   const master = callerPeopleMaster(sql, callerScopeId);
@@ -208,7 +207,8 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
+ * on a request path, plus K-63's: one for the caller's people master, and one for that master's installs
+ * when the caller's version names one (`callerMasterApp`). The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
@@ -245,12 +245,6 @@ export function readPeerCallTarget(
      * naming exactly it reaches it as a person question (`asks`) when nothing else lets the caller name it.
      */
     serving?: string;
-    /**
-     * K-63: refuse an install's call to its people master unless the tenant bound that master as one
-     * (`master-unbound`). The directory's `PEOPLE_MASTER_BINDING=enforce`, never a router's choice: the
-     * read model publishes under it too, so a router answering from KV meets the same rule.
-     */
-    peopleMaster?: boolean;
     /** D-96: extra write facts for the peer read model, computed off the person call's path. */
     publishWriteFacts?: boolean;
   },
@@ -341,7 +335,8 @@ export function readPeerCallTarget(
     createdAt: r.created_at,
   }));
   const bindings = JSON.parse(caller?.bindings_json ?? '[]') as CallerBinding[];
-  const master = opts?.peopleMaster === true && perEnvironment === null && caller?.tenant_id === tenantId
+  // K-63: an install's call to its people master reaches only the install the tenant bound as its master.
+  const master = perEnvironment === null && caller?.tenant_id === tenantId
     ? callerMasterApp(sql, tenant, callerScopeId, bindings) : null;
   // Only the declared name and the chosen registration follow the pick. Keep an invalid pick
   // bound but unavailable, even when the other spelling still has a live install.
@@ -369,7 +364,7 @@ export function readPeerCallTarget(
   // K-63: an install's call to its people master is answered only through the install the tenant bound as
   // its master. Every other refusal stands as it is. An environment's caller is answered by its pair, and
   // the install a caller serves (D-96) is asked about a person by the serving rule, so neither is judged here.
-  const masterUnbound = opts?.peopleMaster === true && answered.outcome === 'resolved' && answered.via !== 'serving' &&
+  const masterUnbound = answered.outcome === 'resolved' && answered.via !== 'serving' &&
     perEnvironment === null && caller !== undefined && caller.tenant_id === tenantId &&
     // The app the call reached against the app the master's name reaches: two apps a tenant runs as `crm`
     // and `<tenantSlug>/crm` are two apps, and only the master's is judged.

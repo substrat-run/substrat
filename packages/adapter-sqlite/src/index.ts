@@ -4770,7 +4770,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.operations.set(name, handler as OperationHandler<never, unknown>);
   }
 
-  // D-100: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
   // and clears its quiet records, so the store-script retention never deletes a script between a
   // scope coming or going and its own next look (`withStoreAppHold`).
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
@@ -8520,7 +8520,7 @@ export class SqliteScopeHost implements ScopeHost {
         byRows !== undefined ? (byRows ?? Infinity) : lastRun === null ? -Infinity : lastRun + schedule.cadence.everyMinutes * 60_000;
       if (now < dueAt) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       // Due. Callers that overlap on this scope each read the last run above, and it is recorded only
@@ -8531,7 +8531,7 @@ export class SqliteScopeHost implements ScopeHost {
       const claim = this.scheduleClaims.take(claimKey, this.scheduleClaimMs);
       if (claim === null) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       try {
@@ -8545,7 +8545,7 @@ export class SqliteScopeHost implements ScopeHost {
         );
         if (rerun !== lastRunAt) {
           report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
         // Due — invoke through the system door (a fresh stub per schedule keeps the
@@ -16317,7 +16317,7 @@ export class SqliteScopeHost implements ScopeHost {
         const children = rec?.tenant_id === tenantId ? this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended', 'archived']) : [];
         for (const child of children) assertReapable(tenantId, child, opts);
         assertReapable(tenantId, scopeId, opts);
-        // D-100: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
         // store-script retention's quiet window, the children's apps with the parent's.
         const verticalOf = (id: string) =>
           (this.directory.prepare('SELECT vertical FROM scopes WHERE scope_id = ?').get(id) as { vertical: string | null } | undefined)?.vertical;

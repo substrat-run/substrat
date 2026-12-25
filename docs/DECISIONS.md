@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-184 decisions · 100 plan · 84 kernel
+185 decisions · 101 plan · 84 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -132,13 +132,13 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-56](decisions/K-056-a-runtime-installed-extension-acts-only-as-a-capability-the-vertical-mints-for-it.md) | 2026-10-23 | kernel | A runtime-installed extension acts only as a capability the vertical mints for it | #1671, #1672 |
 | [K-57](decisions/K-057-a-semantic-index-is-scope-local-a-semantic-read-is-declared-eventual-an-external-index-only-as-a-store-driver.md) | 2026-10-23 | kernel | A semantic index is scope-local; a semantic read is declared eventual; an external index only as a scope-store driver | #1576 |
 | [K-58](decisions/K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md) | 2026-10-23 | kernel | A call from the platform to a vertical carries an Ed25519 envelope, a deployed vertical holds public keys only, and its calls up to the control plane give way to its outbox <br>*amends K-27, K-31* <br>*amended by K-66* |  |
-| [D-64](decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md) | 2026-10-26 | plan | A vertical may define its own connector, and it runs in the vertical's worker with a capability narrowed to one connection <br>*amends D-18* <br>*amended by D-73* <br>*amended by D-81* <br>*amended by D-91* | #2614 |
+| [D-64](decisions/D-064-a-vertical-may-define-its-own-connector-and-it-runs-in-the-vertical-s-worker.md) | 2026-10-26 | plan | A vertical may define its own connector, and it runs in the vertical's worker with a capability narrowed to one connection <br>*amends D-18* <br>*amended by D-73* <br>*amended by D-81* <br>*amended by D-91* <br>*amended by D-100* | #2614 |
 | [D-65](decisions/D-065-a-store-driver-release-runs-after-a-person-approves-its-uploaded-bytes.md) | 2026-10-28 | plan | A store driver release runs after a person approves its uploaded bytes <br>*amends D-63* | #2210, #2297 |
 | [D-66](decisions/D-066-projects-use-github-or-artifacts-and-the-platform-builds-every-release.md) | 2026-10-28 | plan | Projects use GitHub or Cloudflare Artifacts and the platform builds every release <br>*supersedes D-53* |  |
 | [D-67](decisions/D-067-the-graph-driver-is-admitted-under-a-reviewed-release-isolation-lift.md) | 2026-10-31 | plan | The graph driver is admitted under a reviewed-release isolation lift <br>*amends D-63* <br>*amended by D-70* | #2210, #2394, #2830 |
 | [D-68](decisions/D-068-a-store-driver-release-may-carry-a-dependency-s-data-files.md) | 2026-11-01 | plan | A store-driver release may carry a dependency's data files beside its modules <br>*amends D-63* | #2300, #2390 |
 | [D-69](decisions/D-069-a-store-driver-moves-in-pages.md) | 2026-11-03 | plan | A store driver moves in pages, not in one call <br>*amends D-63, K-49* <br>*amended by D-71* | #2854, #2811, #2450 |
-| [D-70](decisions/D-070-a-store-driver-s-code-runs-in-its-own-loaded-isolate-outside-the-verifier-with-no-network.md) | 2026-11-04 | plan | A store driver's code runs in its own loaded isolate, outside the verifier, with no network <br>*amends D-63, D-67* <br>*amended by D-100* | #2830 |
+| [D-70](decisions/D-070-a-store-driver-s-code-runs-in-its-own-loaded-isolate-outside-the-verifier-with-no-network.md) | 2026-11-04 | plan | A store driver's code runs in its own loaded isolate, outside the verifier, with no network <br>*amends D-63, D-67* <br>*amended by D-101* | #2830 |
 | [K-59](decisions/K-059-a-store-object-admits-each-envelope-once.md) | 2026-11-04 | kernel | A store object admits each envelope once <br>*amends K-52* | #2830 |
 | [K-60](decisions/K-060-a-bind-link-binds-the-existing-member-it-names-when-their-own-session-presents-it.md) | 2026-11-04 | kernel | A bind link binds the existing member it names, when their own session presents it | #2817, #1686 |
 | [D-71](decisions/D-071-a-store-object-a-deletion-has-fenced-refuses-what-it-left-in-flight.md) | 2026-11-07 | plan | A store object a deletion has fenced refuses what that deletion left in flight <br>*amends D-63, D-69, K-50, K-52* | #2285 |
@@ -194,4 +194,5 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-98](decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md) | 2026-12-19 | plan | A connection may reach the address its customer typed in, for its own calls and no other <br>*amends D-46* | #4846 |
 | [K-84](decisions/K-084-the-backups-of-a-deleted-app-are-deleted-30-days-after-it.md) | 2026-12-22 | kernel | The backups of a deleted app are deleted 30 days after it <br>*amends K-79* | #36, #557 |
 | [D-99](decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md) | 2026-12-24 | plan | A tenant's connection may be used by the scopes its holder names, and by no other | #4823 |
-| [D-100](decisions/D-100-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md) | 2026-12-24 | plan | Existing store scripts stay where they are, and one whose app has nothing left is deleted <br>*amends D-70* | #4596 |
+| [D-100](decisions/D-100-the-platform-verifies-an-app-defined-connector-s-webhook-before-the-app-runs.md) | 2026-12-24 | plan | The platform verifies an app-defined connector's webhook before the app runs <br>*amends D-64* | #4806 |
+| [D-101](decisions/D-101-existing-store-scripts-stay-where-they-are-and-one-whose-app-has-nothing-left-is-deleted.md) | 2026-12-24 | plan | Existing store scripts stay where they are, and one whose app has nothing left is deleted <br>*amends D-70* | #4596 |

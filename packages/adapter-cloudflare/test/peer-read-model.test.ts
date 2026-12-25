@@ -578,40 +578,47 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
     });
   });
 
-  // K-63: an install's call to the app it takes its people from, under `PEOPLE_MASTER_BINDING=enforce`.
+  // K-63: an install's call to the app it takes its people from. The people binding is the only way to it:
+  // no switch turns the refusal on, and nothing answers an unbound master by name.
   it('refuses a call to the people master the tenant did not bind as one, in the directory and in the read model alike', async () => {
-    await runInDurableObject(stub(), async (_instance, state) => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
       const sql = state.storage.sql;
       const w = seed(sql);
       const takesPeople = (master: string | null) =>
         sql.exec(`UPDATE vertical_versions SET manifest_json = ? WHERE id = ?`,
           JSON.stringify({ outbound: [], calls: [w.to], ...(master ? { people: { master } } : {}) }), `${w.from}-v1`);
-      const read = (enforce: boolean) => readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, enforce ? { peopleMaster: true } : {}).row;
-      const entry = (enforce: boolean) => computeRouteReadModelEntry(sql, peerCallEntryKey(w.key), { peopleMaster: enforce });
+      const read = (opts: { scopeId?: string; serving?: string } = {}, to = w.to) => readPeerCallTarget(sql, w.tenant, w.caller, w.from, to, opts).row;
+      const entry = () => computeRouteReadModelEntry(sql, peerCallEntryKey(w.key));
       const bind = (people: 1 | null) => {
         sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
         sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, ?)`,
           w.tenant, w.caller, w.to, w.target, people);
       };
 
+      // A caller that takes its people from nobody, or from another app, is not judged.
+      for (const master of [null, 'elsewhere']) {
+        takesPeople(master);
+        expect(read()).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
+      }
       takesPeople(w.to);
-      // Off, the master resolves by name as it always has, and its answer is published.
-      expect(read(false)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
-      expect(entry(false)).toMatchObject({ target: { scope_id: w.target } });
-      // Enforced: no binding, and a binding that does not record the master, are both refused, with no target.
+      // No binding, and a binding that does not record the master, are both refused with no target: by the
+      // directory this test's environment sets no switch for, by the row read, and in the read model.
       for (const people of [undefined, null] as const) {
         if (people === null) bind(null);
-        expect(read(true)).toMatchObject({ outcome: 'master-unbound', target: null });
-        expect(entry(true)).toBeNull();
+        expect(dir.peerCallTarget(w.tenant, w.caller, w.from, w.to)).toMatchObject({ outcome: 'master-unbound', target: null });
+        expect(read()).toMatchObject({ outcome: 'master-unbound', target: null });
+        expect(entry()).toBeNull();
       }
-      expect(await decide(w.peer, w.to, read(true))).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
+      expect(await decide(w.peer, w.to, read())).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
       // A call naming the master's scope (D-96) is told the same, not that no such scope exists.
-      const unbound = read(true);
+      const unbound = read();
       const naming = createPeerCallResolver({ idFromName: () => 'id', get: () => ({ peerCallTarget: async () => unbound }) } as unknown as DurableObjectNamespace);
       expect(await naming(w.peer, w.to, w.target)).toMatchObject({ outcome: 'refused', code: 'conflict', message: expect.stringMatching(/people master/) });
       bind(1);
-      expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
-      expect(entry(true)).toMatchObject({ target: { scope_id: w.target } });
+      expect(dir.peerCallTarget(w.tenant, w.caller, w.from, w.to)).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
+      expect(read()).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target } });
+      expect(entry()).toMatchObject({ target: { scope_id: w.target } });
       // A tenant running the master's app and its own pinned app of the same name runs two apps: a call to
       // the pinned one is not a call to the master, though one name spells the other.
       const slug = (sql.exec(`SELECT slug FROM tenants WHERE tenant_id = ?`, w.tenant).one() as { slug: string }).slug;
@@ -623,51 +630,54 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
         pinned, w.tenant, `s-${pinned.toLowerCase()}`, pinnedApp, `${w.to}-v1`, `${w.to}-serving`, LATER,
       );
       sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
-      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, pinnedApp, { peopleMaster: true }).row)
-        .toMatchObject({ outcome: 'resolved', target: { scope_id: pinned } });
-      expect(read(true)).toMatchObject({ outcome: 'master-unbound' });
+      expect(read({}, pinnedApp)).toMatchObject({ outcome: 'resolved', target: { scope_id: pinned } });
+      expect(read()).toMatchObject({ outcome: 'master-unbound' });
       for (const [name, id] of [[w.to, w.target], [pinnedApp, pinned]] as const) {
         sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
         sql.exec(`INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, 1)`,
           w.tenant, w.caller, name, id);
-        expect(read(true)).toMatchObject({ outcome: 'resolved', target: { scope_id: id } });
-        expect(entry(true)).toMatchObject({ target: { scope_id: id } });
-        expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { peopleMaster: true, scopeId: id }).row.outcome).toBe('resolved');
+        expect(read()).toMatchObject({ outcome: 'resolved', target: { scope_id: id } });
+        expect(entry()).toMatchObject({ target: { scope_id: id } });
+        expect(read({ scopeId: id }).outcome).toBe('resolved');
       }
-      const named = { peopleMaster: true, scopeId: w.target };
-      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, named).row.outcome).toBe('not-installed');
-      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { ...named, serving: w.target }).row)
-        .toMatchObject({ outcome: 'resolved', target: { scope_id: w.target }, asks: 'person' });
+      // Bound to the pinned app, the master's own scope named is not this caller's master install; the install
+      // the caller serves (D-96) is asked about a person by the serving rule, and is not judged here.
+      expect(read({ scopeId: w.target }).outcome).toBe('not-installed');
+      expect(read({ scopeId: w.target, serving: w.target })).toMatchObject({ outcome: 'resolved', target: { scope_id: w.target }, asks: 'person' });
+      // A binding whose install went away, or was invalidated, is refused as before: never another master's answer.
       sql.exec(`UPDATE peer_bindings SET invalidated = 1 WHERE caller_scope_id = ?`, w.caller);
-      expect(read(true)).toMatchObject({ outcome: 'bound-unavailable', target: null });
-      expect(entry(true)).toBeNull();
+      expect(read()).toMatchObject({ outcome: 'bound-unavailable', target: null });
+      expect(entry()).toBeNull();
       sql.exec(`UPDATE peer_bindings SET invalidated = 0, target_scope_id = ? WHERE caller_scope_id = ?`, ulid(), w.caller);
-      expect(read(true)).toMatchObject({ outcome: 'bound-unavailable', target: null });
+      expect(read()).toMatchObject({ outcome: 'bound-unavailable', target: null });
       sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
       sql.exec(`DELETE FROM scopes WHERE scope_id = ?`, pinned);
-      // A caller that takes its people from nobody, or from another app, is not judged.
-      sql.exec(`DELETE FROM peer_bindings WHERE caller_scope_id = ?`, w.caller);
-      for (const master of [null, 'elsewhere']) {
-        takesPeople(master);
-        expect(read(true)).toMatchObject({ outcome: 'resolved' });
-      }
+      takesPeople(null);
 
-      // A deploy that moves the position re-marks every published peer answer, once; the same position re-marks nothing.
+      // A directory whose peer answers were published under the old position (`off`, before the switch
+      // went) re-marks every one of them once, on the first install of the publisher after this release.
+      // Absent any position, nothing was published under a rule, but the answers are computed again too.
       const kv: RouteKvWriter = { get: async () => null, put: async () => undefined, delete: async () => undefined };
       const queued = () => (sql.exec(`SELECT COUNT(*) AS n FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`).one() as { n: number }).n;
+      const position = () => (sql.exec(`SELECT after FROM route_read_model_cursor WHERE source = 'people-master-binding'`).toArray()[0] as { after: string } | undefined)?.after;
+      const apply = () => new RouteReadModelPublisher(sql, kv).applyPeopleMasterPosition();
       sql.exec(`INSERT INTO route_read_model_published (key, digest, at) VALUES (?, 'd', ?)`, peerCallEntryKey(w.key), AT);
-      const at = (peopleMaster: boolean) => new RouteReadModelPublisher(sql, kv, undefined, { peopleMaster }).applyPeopleMasterPosition();
-      const before = queued();
-      expect(at(true)).toBe(true);
-      expect(queued()).toBeGreaterThan(before);
-      expect(at(true)).toBe(false);
-      expect(at(false)).toBe(true);
-      expect(at(false)).toBe(false);
+      for (const held of ['off', undefined]) {
+        sql.exec(`DELETE FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`);
+        sql.exec(`DELETE FROM route_read_model_cursor WHERE source = 'people-master-binding'`);
+        if (held) sql.exec(`INSERT INTO route_read_model_cursor (source, after) VALUES ('people-master-binding', ?)`, held);
+        expect(apply()).toBe(true);
+        expect(queued()).toBeGreaterThan(0);
+        expect(position()).toBe('enforce');
+        sql.exec(`DELETE FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`);
+        expect(apply()).toBe(false);
+        expect(queued()).toBe(0);
+      }
       sql.exec(`DELETE FROM route_read_model_published WHERE key = ?`, peerCallEntryKey(w.key));
     });
   });
 
-  // K-63: under enforcement the answer reads the caller's people master off the version its serving script runs.
+  // K-63: the answer reads the caller's people master off the version its serving script runs.
   it("re-marks a published peer answer when the caller's app is promoted, since its people master may move", async () => {
     await runInDurableObject(stub(), async (_instance, state) => {
       const sql = state.storage.sql;
@@ -681,7 +691,7 @@ describe('#3707: PEER_READ_MODEL=on says where every peer answer came from', () 
       sql.exec(`DELETE FROM route_read_model_outbox WHERE key = ?`, key);
       sql.exec(`UPDATE verticals SET serving_version_id = ? WHERE slug = ?`, `${w.from}-v2`, w.from);
       expect(queued().n).toBeGreaterThan(0);
-      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to, { peopleMaster: true }).row.outcome).toBe('master-unbound');
+      expect(readPeerCallTarget(sql, w.tenant, w.caller, w.from, w.to).row.outcome).toBe('master-unbound');
       sql.exec(`DELETE FROM route_read_model_published WHERE key = ?`, key);
       sql.exec(`DELETE FROM route_read_model_outbox WHERE key = ?`, key);
     });

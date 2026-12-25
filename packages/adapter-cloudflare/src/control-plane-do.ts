@@ -2611,11 +2611,6 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
-/** K-63: whether the directory enforces the people binding (`PEOPLE_MASTER_BINDING=enforce`). Anything else is off. */
-export function peopleMasterEnforcedIn(env: unknown): boolean {
-  return env !== null && typeof env === 'object' && Reflect.get(env, 'PEOPLE_MASTER_BINDING') === 'enforce';
-}
-
 /**
  * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
  * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
@@ -2814,7 +2809,6 @@ export class ControlPlaneDO extends DurableObject {
     this.sql = ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
-    this.peopleMasterEnforced = peopleMasterEnforcedIn(env);
     this.installRouteReadModel(routeKvWriterOf(Reflect.get(env as object, 'ROUTES')));
     this.directoryMirror = directoryMirrorFor(env, durableMirrorSender(env), {
       sql: this.sql,
@@ -2862,13 +2856,6 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- K-68 step 3b: the dual-write to the split's objects (directory-mirror.ts) -----
-
-  /**
-   * K-63: `PEOPLE_MASTER_BINDING=enforce`. An install's peer call to its people master is answered only
-   * through the install the tenant bound as its master (`peer_bindings.people`), here and in the routing
-   * read model. Off (the default) answers as before.
-   */
-  private readonly peopleMasterEnforced: boolean;
 
   /** Set where `DIRECTORY_MIRROR` is on and the two object namespaces are bound; null otherwise. */
   private readonly directoryMirror: DirectoryMirror | null;
@@ -3517,13 +3504,12 @@ export class ControlPlaneDO extends DurableObject {
       return;
     }
     const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname), {
-      peopleMaster: this.peopleMasterEnforced,
       // K-68 step 3f: the peer re-evaluation reads each changed app's install index too, beside the copy.
       ...(installIndexWalksOn(this.env) ? { installTenants: (vertical: string) => this.installTenantsOfIndex(vertical) } : {}),
     });
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
-      // K-63: the peer answers KV holds follow the people binding's position, which a deploy may have moved.
+      // K-63: peer answers KV holds from before the people binding was the only way are computed again, once.
       publisher.applyPeopleMasterPosition();
     });
     this.routePublisher = publisher;
@@ -6006,7 +5992,7 @@ export class ControlPlaneDO extends DurableObject {
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
    *
-   * D-100: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
    * here to decide that no install of an app is left, and deletes the app's store script on that answer.
    * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
    * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
@@ -7073,7 +7059,6 @@ export class ControlPlaneDO extends DurableObject {
     opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
-      ...(this.peopleMasterEnforced ? { peopleMaster: true } : {}),
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),

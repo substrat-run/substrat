@@ -1,5 +1,5 @@
 ---
-id: D-100
+id: D-101
 date: 2026-12-24
 layer: plan
 title: "Existing store scripts stay where they are, and one whose app has nothing left is deleted"
@@ -9,7 +9,7 @@ amends: ["D-70"]
 tracking: ["#4596"]
 ---
 
-# D-100 — Existing store scripts stay where they are, and one whose app has nothing left is deleted
+# D-101 — Existing store scripts stay where they are, and one whose app has nothing left is deleted
 
 > **Decided by the owner, 2026-12-24:** option 1 of
 > [store-existing-data.md](../architecture/store-existing-data.md), with the deletion it leaves open

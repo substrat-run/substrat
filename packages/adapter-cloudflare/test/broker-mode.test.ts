@@ -7,9 +7,9 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { MAX_PENDING_PLATFORM_REQUESTS, PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { brokerModeContractSuite, listMod, type DriveHandler } from '@substrat-run/contract-tests';
-import { brokerName, CONNECTOR_DISPATCH_REQUESTED_BY, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
+import { brokerName, CONNECTOR_DISPATCH_REQUESTED_BY, MAX_PENDING_CONNECTOR_DISPATCHES, ulid, webCryptoSecretBox, type DeliveryMode } from '@substrat-run/kernel';
 import { scopePromptOf } from '../src/scope-prompt.js';
 import { kickControlPlane } from '../src/scope-wake.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -228,7 +228,7 @@ describe('the delivery mode on the wake answer (A5)', () => {
  * used to stop at neither holds a delivery back nor refuses a module's `ctx.requestPlatform`.
  * Routing exists on this adapter alone. The backlog is planted in one SQL batch.
  */
-describe('a broker-live scope refuses at nothing beside a connector backlog (B18, #4183)', () => {
+describe('a broker-live scope refuses at nothing beside a connector backlog, and only where the switch names its app (B18, #4183)', () => {
   it('routes a delivery and admits a module intent past the ceiling it used to stop at', async () => {
     const t = tenantId.parse(ulid());
     const s = scopeId.parse(ulid());
@@ -269,5 +269,54 @@ describe('a broker-live scope refuses at nothing beside a connector backlog (B18
     expect(routed).toBe(formerCeiling + 1);
     // The module's own intent is admitted too.
     await expect(scope.invoke<string>('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+  });
+
+  /**
+   * The twin an app not yet moved needs: `BROKER_SCOPE`'s class binds the platform's broker but not
+   * `SUBSTRAT_INTENT_CAPS`, which is a live production scope of an app `VERTICAL_INTENT_CAPS_BROKER`
+   * does not name. Both of today's caps hold there exactly: a routed delivery waits for room, and the
+   * module's intent is refused with the message it always had.
+   */
+  it('keeps both caps, as they always read, in a live scope whose app the switch does not name', async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const owner = principalId.parse(ulid());
+    const host = new CloudflareScopeHost({ scope: env.BROKER_SCOPE });
+    host.registerConnector('signer', 'test.order-placed', async () => undefined, { provider: 'signer' });
+    await host.provisionScopeLocal({
+      tenantId: t,
+      scopeId: s,
+      owner,
+      roles: [{ key: 'office-admin', permissions: [], source: 'vertical' }],
+      ownerRoleKey: 'office-admin',
+    });
+    await scopeOf(env.BROKER_SCOPE, s).applyDeliveryMode(t, s, 'live');
+    const stub = env.BROKER_SCOPE.get(env.BROKER_SCOPE.idFromName(s));
+    await runInDurableObject(stub, (_i, state: DurableObjectState) => {
+      const plant = (kind: string, requestedBy: string, n: number) => {
+        for (let i = 0; i < n; i++) {
+          state.storage.sql.exec(
+            `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+             VALUES (?, ?, '{}', ?, NULL, 'pending', 0, ?)`,
+            ulid(),
+            kind,
+            requestedBy,
+            new Date().toISOString(),
+          );
+        }
+      };
+      plant('connector:signer', CONNECTOR_DISPATCH_REQUESTED_BY, MAX_PENDING_CONNECTOR_DISPATCHES);
+      plant('provision-sibling', JSON.stringify(owner), MAX_PENDING_PLATFORM_REQUESTS);
+    });
+
+    const scope = await host.getScope(owner, t, s);
+    await scope.invoke('ordered/place', { orderId: ulid() });
+    expect(await host.drainDue(t, s)).toMatchObject({ attempted: 0, routedToPlatform: 0, awaitingRoom: 1, deadLettered: 0 });
+    await expect(() => scope.invoke('platform/request', { kind: 'provision-sibling', payload: {} })).rejects.toThrow(
+      `too many pending platform requests (${MAX_PENDING_PLATFORM_REQUESTS}); retry once some have drained`,
+    );
+    const held = await runInDurableObject(stub, (_i, state: DurableObjectState) =>
+      state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_platform_requests WHERE status = 'pending'`).one().n);
+    expect(held).toBe(MAX_PENDING_CONNECTOR_DISPATCHES + MAX_PENDING_PLATFORM_REQUESTS);
   });
 });

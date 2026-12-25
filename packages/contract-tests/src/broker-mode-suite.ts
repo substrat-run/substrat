@@ -30,15 +30,20 @@
  * (`SUBSTRAT_INTENT_CAPS=broker`, `intentCaps: 'broker'`), so a scope told `live` for production's
  * broker refuses at nothing rather than at `MAX_PENDING_PLATFORM_REQUESTS` (the drain pages, #4183),
  * while one that is off, and one of a named environment even when live, keeps the refusal as it
- * always read.
+ * always read. What the lift drops is the count alone: a lifted scope still refuses a kind past
+ * `MAX_PLATFORM_REQUEST_KIND_BYTES` and a kind the platform authors. A scope whose app the switch
+ * does not name is each adapter's own test, since the switch is a host option there.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   dataSubjectId,
   isUndecodablePlatformRequest,
   MAX_PENDING_PLATFORM_REQUESTS,
+  MAX_PLATFORM_REQUEST_KIND_BYTES,
   platformActorId,
   PRODUCTION_ENVIRONMENT,
+  PROVISION_RECONCILE_KIND,
+  SWEEP_RUNS_KIND,
   principalId,
   scopeId,
   tenantId,
@@ -198,6 +203,21 @@ export function brokerModeContractSuite(adapterName: string, makeFixture: () => 
       await fixture.applyMode(t, s, 'live');
       const ids = await fill(t, s, MAX_PENDING_PLATFORM_REQUESTS + 1);
       expect(new Set(ids).size).toBe(MAX_PENDING_PLATFORM_REQUESTS + 1);
+      expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS + 1);
+    });
+
+    it('live for production, past the cap, still refuses an over-long kind and a platform-authored one: the lift drops the count and nothing else (B18)', async () => {
+      const { t, s } = await fresh();
+      live.add(t);
+      await fixture.applyMode(t, s, 'live');
+      await fill(t, s, MAX_PENDING_PLATFORM_REQUESTS + 1);
+      const ask = async (kind: string) => (await host.getScope(alice, t, s)).invoke<string>('platform/request', { kind, payload: {} });
+      await expect(() => ask('k'.repeat(MAX_PLATFORM_REQUEST_KIND_BYTES + 1))).rejects.toThrow(
+        `kind is at most ${MAX_PLATFORM_REQUEST_KIND_BYTES} UTF-8 bytes`,
+      );
+      await expect(() => ask(SWEEP_RUNS_KIND)).rejects.toThrow(/platform authors that intent kind/);
+      await expect(() => ask(PROVISION_RECONCILE_KIND)).rejects.toThrow(/platform authors that intent kind/);
+      // Refused before the insert: the drain's journal holds what the lifted scope admitted, and no more.
       expect(await pending(t, s)).toHaveLength(MAX_PENDING_PLATFORM_REQUESTS + 1);
     });
 
