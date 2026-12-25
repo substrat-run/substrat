@@ -59,19 +59,28 @@ function assertLoopback(admin: string): void {
  * which workerd keeps open for minutes and the bridge never sees (docs/rfc/region-tcp-bridge.md §7).
  * Written from the same ports and limits as the bridge, so the two cannot differ.
  *
- * - Per source (IPv4 address or IPv6 /64): `perAddress` at once (reset beyond) and
- *   `newPerAddressPerMinute` new ones a minute with a burst of `perAddress` (dropped beyond).
+ * Every limit counts a connection once its TCP handshake has completed: on the first established
+ * packet from the client, the ACK a forged source address can never send. A SYN counts against
+ * nothing, so spoofed SYNs cannot fill a limit, and the kernel's SYN cookies absorb a SYN flood as
+ * before. A connection that passed is marked with one bit of its conntrack mark (`COUNTED`, the
+ * other bits kept), so it is judged once. A refusal is a TCP reset, after the handshake.
+ *
+ * - Per source (IPv4 address or IPv6 /64): `perAddress` at once and `newPerAddressPerMinute` new
+ *   ones a minute with a burst of `perAddress`.
  * - A source the per-source sets cannot take, because they hold `sources` already, is refused
  *   (reset): a rule whose set cannot take an element does not apply, so without the check after
  *   each insert the per-source limits would fail open.
- * - Across all sources: the bridge's total plus a tenth, for handshakes the bridge has not seen yet
- *   (reset beyond).
+ * - Across all sources: the bridge's total plus a tenth, for connections still in their TLS
+ *   handshake, which the bridge has not seen yet.
  *
  * Its own table, replaced whole on each load (atomically, by the delete-then-add idiom); it touches
  * no other table. Replacing it empties the connection counts, so it is loaded only before the bridge
  * starts, when nothing is open: if the table goes missing, the unit restarts the bridge (drained)
  * rather than load it beside open connections.
  */
+/** The conntrack mark bit of a connection the rules have counted; every other bit is left alone. */
+const COUNTED = '0x40000000';
+
 export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): string {
   const l = { ...DEFAULT_LIMITS, ...partial };
   const n = (v: number) => {
@@ -99,12 +108,12 @@ table inet tcp_bridge {
 
 	chain input {
 		type filter hook input priority filter - 10; policy accept;
-		tcp dport { ${ports.map(n).join(', ')} } ct state new jump new_connection
+		tcp dport { ${ports.map(n).join(', ')} } ct direction original ct state established ct mark and ${COUNTED} == 0 jump handshake_completed
 	}
 
-	chain new_connection {
-		update @rate4 { ip saddr ${rate} } drop
-		update @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } drop
+	chain handshake_completed {
+		meta l4proto tcp update @rate4 { ip saddr ${rate} } reject with tcp reset
+		meta l4proto tcp update @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } reject with tcp reset
 		meta l4proto tcp ip saddr != @rate4 reject with tcp reset
 		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @rate6 reject with tcp reset
 		meta l4proto tcp add @conn4 { ip saddr ct count over ${l.perAddress} } reject with tcp reset
@@ -112,6 +121,7 @@ table inet tcp_bridge {
 		meta l4proto tcp ip saddr != @conn4 reject with tcp reset
 		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @conn6 reject with tcp reset
 		meta l4proto tcp ct count over ${total} reject with tcp reset
+		ct mark set ct mark or ${COUNTED}
 	}
 }
 `;

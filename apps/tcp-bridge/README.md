@@ -47,7 +47,8 @@ itself (`signingJwk`), it names the file holding it, `signingJwkPath`, which the
 Copy `<dir>` to `/etc/tcp-bridge`, owned `root:tcp-bridge`, the directory mode 750 and its files
 640 (the bridge's user must be able to enter the directory to read them), the workerd binary to
 `/opt/tcp-bridge/workerd`, and the three units to `/etc/systemd/system`: `tcp-bridge.service`
-with `@ADMIN_PORT@` filled in, `tcp-bridge-firewall.service` and `tcp-bridge-firewall.timer`.
-Without the last two the bridge still loads its firewall rules at start, but nothing restarts it if
-they are later removed. The node's signing key is
+with `@ADMIN_PORT@` filled in, `tcp-bridge-firewall.service` and `tcp-bridge-firewall.timer`. The
+bridge requires the timer, so it does not start without it. Root loads `tcp-bridge.nft` before each
+start, and the unit refuses unless the file and `/etc/tcp-bridge` are owned by root and writable by
+root alone: whoever can write that file controls the node's whole firewall. The node's signing key is
 `signing.jwk` in that directory; the app holds only its public half.

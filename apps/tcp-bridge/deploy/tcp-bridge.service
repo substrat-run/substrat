@@ -11,7 +11,9 @@
 [Unit]
 Description=TCP to WebSocket bridge (workerd)
 After=network-online.target nftables.service
-Wants=network-online.target tcp-bridge-firewall.timer
+Wants=network-online.target
+# Required, not wanted: a missing timer unit fails the start instead of passing silently.
+Requires=tcp-bridge-firewall.timer
 PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 
@@ -19,8 +21,10 @@ ReloadPropagatedFrom=nftables.service
 User=tcp-bridge
 Group=tcp-bridge
 WorkingDirectory=/etc/tcp-bridge
-# `+`: as root, outside the sandbox below, which would refuse nft its netlink socket.
-ExecStartPre=+/usr/sbin/nft -f /etc/tcp-bridge/tcp-bridge.nft
+# `+`: as root, outside the sandbox below, which would refuse nft its netlink socket. Root loads
+# whatever the file says, flush ruleset included, so it is refused unless the file and its
+# directory are root's and writable by nobody else: the bridge's user must not own the firewall.
+ExecStartPre=+/bin/sh -c 'for f in /etc/tcp-bridge /etc/tcp-bridge/tcp-bridge.nft; do [ "$(stat -c %%u "$f")" = 0 ] && [ -z "$(find "$f" -maxdepth 0 -perm /022)" ] || { echo "$f must be owned by root and writable by root alone"; exit 1; }; done; exec /usr/sbin/nft -f /etc/tcp-bridge/tcp-bridge.nft'
 ExecStart=/opt/tcp-bridge/workerd serve /etc/tcp-bridge/config.capnp
 ExecReload=+/bin/sh -c '/usr/sbin/nft list table inet tcp_bridge >/dev/null 2>&1 || exec systemctl --no-block restart tcp-bridge.service'
 # A drained stop (RFC §9): refuse new connections, let the app say BYE to open ones, wait up to

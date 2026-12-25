@@ -48,7 +48,7 @@ describe('a node directory', () => {
     const f = files('127.0.0.1:19994');
     writeBridge(out, { ...f, tcp: ['10.0.0.1:993', '[2001:db8::1]:995'], config: { ...f.config, limits: { perAddress: 7 } } });
     const rules = readFileSync(join(out, 'tcp-bridge.nft'), 'utf8');
-    expect(rules).toContain('tcp dport { 993, 995 } ct state new');
+    expect(rules).toContain('tcp dport { 993, 995 } ct direction original ct state established');
     expect(rules).toContain('ct count over 7 } reject');
     expect(rules).toContain('meta l4proto tcp ct count over 1100 reject'); // the bridge's 1,000 and a tenth
   });

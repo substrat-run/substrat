@@ -184,26 +184,36 @@ it keeps a connection that never starts or never finishes its handshake open. Me
 connection and one that sent half a ClientHello were both still open after 300 seconds, and the
 bridge never saw either. So the node's firewall holds the limits before workerd does, in rules
 `writeBridge` writes beside `config.capnp` from the same listener ports and limits
-([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`):
+([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`). Every limit
+counts a connection once its TCP handshake has completed, on the first established packet from the
+client: the ACK a forged source address can never send. A SYN counts against nothing, so spoofed
+SYNs cannot fill the total, the sets or one office's rate, and the kernel's SYN cookies absorb a
+SYN flood as they would without the rules. A connection that passes is marked with one bit of its
+conntrack mark, the other bits kept, so it is judged once however many packets it carries. A
+refusal is a TCP reset just after the handshake, so workerd never accepts the connection. (The
+alternative, synproxy in front of the ports, needs conntrack settings that hold for the whole
+network namespace and so for every other service on a shared node.)
 
-- per source, the same two limits as the bridge: connections at once (reset beyond), and new ones
-  a minute (dropped beyond), by IPv4 address and by IPv6 /64;
-- across all sources, the bridge's total plus a tenth (reset beyond), since the bridge counts only
-  connections that finished their handshake. This is the fence against many sources, a botnet or
+- per source, the same two limits as the bridge: connections at once, and new ones a minute, by
+  IPv4 address and by IPv6 /64;
+- across all sources, the bridge's total plus a tenth, for connections still in their TLS
+  handshake, which the bridge has not seen yet. This is the fence against many sources, a botnet or
   one IPv6 /48 holding 65,536 /64s;
 - a new source the per-source sets cannot take, because they remember 50,000 already, is refused,
   as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
   without a check after each insert the per-source limits would fail open.
 
 The rules are their own nftables table. The unit loads them before every start, when nothing is
-open, and fails to start without them. Replacing the table beside open connections would start its
+open, and fails to start without them, or if the file or its directory is writable by anyone but
+root (root loads whatever it says). Replacing the table beside open connections would start its
 connection counts at zero, so it is never reloaded in place: the bridge restarts with nftables, and
 when nftables reloads (a stock `nftables.conf` begins with `flush ruleset`) or
 `tcp-bridge-firewall.timer` finds the table gone within 30 seconds, the bridge is restarted,
 drained, and loads it again. A per-source rate element is refreshed on each new connection and
 expires only after its bucket would have refilled. A test loads the rules into a Linux network
-namespace and probes each limit with real connections, including a source forgotten once its
-connections close; the node's own kernel is checked before the port opens (§13).
+namespace and probes each limit with real connections: a source whose handshakes never complete
+uses up none of them, a completed connection counts once, and a source is forgotten once its
+connections close. The node's own kernel is checked before the port opens (§13).
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
@@ -348,13 +358,33 @@ across renewals brings it under the included amount. Outgoing messages are free.
 
 ## 13. Open for phase 2
 
-- A public port 993 in the provider's firewall, a DNS name resolving to both nodes, and a
-  public certificate (§3.1), each the owner's decision.
-- On each node, before the port opens: the unit, `tcp-bridge-firewall.service` and its timer installed and
-  started, the firewall table seen loaded, a source seen forgotten in `conn4`/`conn6` once its
-  connections close on that kernel, and the unit's hardening (`SystemCallFilter`,
-  `RestrictAddressFamilies`, the capability set) checked against workerd starting and serving,
-  since the trial ran without it.
+Before port 993 opens, on each node, none of which is done yet:
+
+- [ ] The owner's yes on a public port 993 in the provider's firewall, a DNS name resolving to both
+  nodes, and a public certificate (§3.1).
+- [ ] The three units run on a real node: `tcp-bridge.service`, `tcp-bridge-firewall.service` and
+  its timer installed and started, the firewall table seen loaded, the bridge seen refusing to
+  start without the timer or with a `tcp-bridge.nft` the bridge's user could write, and restarted
+  after an `nft flush ruleset`.
+- [ ] `/etc/tcp-bridge` and `tcp-bridge.nft` owned by root and writable by root alone.
+- [ ] A source seen forgotten in `conn4`/`conn6` once its connections close, on that kernel.
+- [ ] Conntrack headroom beside the other services: the `ct count` rules turn on connection
+  tracking for the whole network namespace if nothing had, so every other service's traffic then
+  counts against `nf_conntrack_max`. Check it, or record it as chosen. The conntrack mark bit the
+  rules use (`0x40000000`) is checked against any other user of marks on the node.
+- [ ] The firewall's total sized from a measured cost of a connection still in its TLS handshake in
+  workerd, rather than from the bridge's 1,000 (six sources at 200 fill 1,100 today), and
+  `MemoryMax` raised if it needs room.
+- [ ] The unit's hardening checked against workerd starting and serving, with
+  `CAP_NET_BIND_SERVICE` for port 993 (`SystemCallFilter`, `RestrictAddressFamilies`, the
+  capability set): the trial ran without it.
+- [ ] The checks that the table is present compare its rules too, not only its name, so a flushed
+  chain is found as a missing table is.
+- [ ] One IPv6 /48 holds more /64s than the sets remember: a count per /48, a few times the
+  per-source limit, so a /48 is one large source.
+
+Later:
+
 - Many names on one port: one address per name, or SNI selection in workerd.
 - TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
   WebAssembly TLS cost per connection turns out acceptable.
