@@ -83,6 +83,9 @@ const readerFor = (world: World): PermissionTupleReader => {
     // `SYSTEM_SWITCH_OFF_PREDICATE`, over rows: a live `switch:off` tuple naming the subject.
     switchedOff: (subject) =>
       scopeRows.some((r) => r.subject === subject && r.relation === 'switch:off' && r.revoked_at === null),
+    // `REQUIREMENTS_OF_QUERY` and `anyRequirementQuery`, over rows (K-85).
+    requirements: (subject) => scopeRows.filter((r) => r.subject === subject && r.relation === 'required-key'),
+    hasRequirements: () => scopeRows.some((r) => r.relation === 'required-key' && r.revoked_at === null),
   };
   return {
     now: () => world.now ?? '2026-01-01T00:00:00.000Z',

@@ -891,6 +891,21 @@ export {
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
+export {
+  REQUIREMENTS_OF_QUERY,
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+} from './entity-requirement.js';
+export type { ContextFence, ContextFenceSource, Requirement, RequirementReader } from './entity-requirement.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';

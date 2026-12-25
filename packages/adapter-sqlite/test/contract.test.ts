@@ -40,6 +40,7 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
+  entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
   stubAttachmentsContractSuite,
   attachmentTextContractSuite,
@@ -937,6 +938,8 @@ uploadLinkReplayContractSuite('adapter-sqlite', orphanSweepFixture);
 
 // #113: an attachment refusal reaches the caller typed — the pure adapter's half of the parity.
 attachmentRefusalContractSuite('adapter-sqlite', attachmentHostFixture);
+// K-85 (#4855): a second key on part of a scope, on every read path, the attachment surface included.
+entityRequirementContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3140: a person's files ride the stub they act through.

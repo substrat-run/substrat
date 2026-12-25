@@ -3,6 +3,8 @@ import {
   capabilityByIdQuery,
   createTupleEvaluator,
   shapeProtectedTypesQuery,
+  REQUIREMENTS_OF_QUERY,
+  anyRequirementQuery,
   SYSTEM_SWITCH_OFF_QUERY,
   type CapabilityRow,
   type PermissionChecker,
@@ -171,6 +173,12 @@ export const scopeTupleReader = (sql: SqlStorage): ScopeTupleReader => ({
   // #1823: the kill switch's OFF marker, in this ScopeDO's own spine — the gate's predicate.
   switchedOff: (subject) =>
     Number((sql.exec(SYSTEM_SWITCH_OFF_QUERY, subject).toArray()[0] as { off: number } | undefined)?.off) === 1,
+  // K-85 (#4855): the marks on one entity, and whether this scope holds any.
+  requirements: (subject) => sql.exec(REQUIREMENTS_OF_QUERY, subject).toArray() as unknown as TupleRow[],
+  hasRequirements: () => {
+    const q = anyRequirementQuery();
+    return sql.exec(q.sql, ...q.params).toArray().length > 0;
+  },
 });
 
 export function createDoTupleChecker(deps: DoCheckerDeps): PermissionChecker {

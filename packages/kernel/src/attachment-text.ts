@@ -76,6 +76,7 @@
  * delete), and a trigger on `_substrat_attachments` removes the text row with it, which
  * takes its index entries out through the index's own triggers.
  */
+import { currentFenceOf, fencedRefsPredicate, type ContextFenceSource } from './entity-requirement.js';
 import {
   attachmentRecord,
   substratError,
@@ -703,6 +704,12 @@ export interface AttachmentSearchGate {
   readonly targets: ReadonlyMap<string, { readonly read: PermissionKey }>;
   /** `ctx.check`, as the surface's principal — with no entity, at the scope. */
   check(permission: PermissionKey, entity?: EntityRef): Promise<Decision>;
+  /**
+   * K-85 (#4855): the caller's fence (`contextFence(ctx)`). A type it reads at the scope is then
+   * every owner but the ones on or beneath a mark it does not pass. Absent, every live mark in the
+   * scope fences — closed, never open.
+   */
+  readonly fence?: ContextFenceSource;
 }
 
 /** The term-independent half of a search: what the caller may read among owners with text. */
@@ -816,11 +823,19 @@ export async function searchAttachments(
   const match = searchMatchExpression(term, 'prefix');
   const { wideTypes, owners } = await readableOwners(sql, gate);
   if (wideTypes.length === 0 && owners.length === 0) return [];
+  // An absent fence judges no edge expired (`''` sorts before every instant): wider, so closed.
+  const fence = gate.fence ? await gate.fence.judged() : currentFenceOf({}, sql);
+  const fenced = fencedRefsPredicate(`(a.entity_type || ':' || a.entity_id)`, fence.roots, fence.now);
+  const statement = fenced
+    ? ATTACHMENT_SEARCH_SQL.replace('\n  ORDER BY a.id DESC', `\n    AND ${fenced.sql}\n  ORDER BY a.id DESC`)
+    : ATTACHMENT_SEARCH_SQL;
+  if (fenced && statement === ATTACHMENT_SEARCH_SQL) throw new Error('attachment search: the fence did not compose');
   return sql
-    .query<AttachmentRowShape>(ATTACHMENT_SEARCH_SQL, [
+    .query<AttachmentRowShape>(statement, [
       match,
       JSON.stringify(wideTypes),
       JSON.stringify(owners),
+      ...(fenced?.params ?? []),
       searchLimit(limit),
     ])
     .map(attachmentRecordOfRow);

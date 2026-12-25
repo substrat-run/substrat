@@ -433,6 +433,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'REQUIREMENTS_OF_QUERY',
   // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
   'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
@@ -615,11 +617,15 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'allRequirementsQuery',
   'allowancePauseWriteRefusal',
   'allowedFor',
   'ancestorsWithin',
   // #4361 row 6: a read's token, for the live filter's refusal answers.
   'answerToken',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'anyRequirementQuery',
   'appDeclarations',
   'appDeclarationsOf',
   // K-68: the team that owns an app, read where the app's row is; a tenant's object is handed it.
@@ -643,6 +649,8 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertFindingPage',
   'assertFindingRuleExpiry',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'assertHeldForMark',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -831,6 +839,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'contextFence',
   'continueSourceUpload',
   // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
   'contractBindingTargetsIn',
@@ -962,6 +972,8 @@ export const INDEX_VALUE_EXPORTS = [
   'entitlementDenial',
   'entitlementDenialLine',
   'entitlementsOfTenants',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'entityOfRef',
   'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
@@ -1023,6 +1035,10 @@ export const INDEX_VALUE_EXPORTS = [
   'facetEvents',
   'fenceAttachmentSweep',
   'fencedOut',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'fencedRootsOf',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'fencedRowsPredicate',
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
@@ -1567,6 +1583,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseUnderDeletedManager',
   'refuseUnlicensedOrphanSweep',
   'refuseWhileManaging',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'registerContextFence',
   'registerMembershipExecutor',
   'registerTrashTargets',
   'registeredContainerPasses',
@@ -1583,6 +1601,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'releaseKeySql',
   'releaseNoticeVersionIds',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
@@ -1616,7 +1636,11 @@ export const INDEX_VALUE_EXPORTS = [
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'requireKeySql',
   'requiredEntitlementFor',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'requirementsAbove',
   // #2430: the refusal both adapters' raw grant doors and `ctx.grant` answer for a reserved key.
   'reservedGrantRefusal',
   // #2447: the refusal both adapters' role definitions (defineRole, a projected role set) answer.
