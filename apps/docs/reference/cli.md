@@ -647,7 +647,7 @@ A read made with `publicReadLine` is answered by the same rule, without the plat
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
 it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
-part. The call is refused unless your `substrat.calls` names the target (with the words a push
+part. The call is refused unless your `substrat.dependencies` names the target (with the words a push
 would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.

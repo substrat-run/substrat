@@ -300,6 +300,8 @@ export const adminAction = z.enum([
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
+  // #4823 (D-99) — a scope added to a tenant connection's share list, or taken off it.
+  'shareConnectionScope',
   // #2297/#2300 — a store driver's release: its bytes stored (by sha256, before or after the pin
   // lands), rolled out across the verticals that declare the driver, or rolled back to the
   // immediately previous good release. Each row names the driver, the sha256 and the rollout.
@@ -776,10 +778,10 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * than the field.
  *
  * `peopleChoice` is added beside `peopleFrom` when no binding of the install records that master
- * (`peer_bindings.people`), which a directory enforcing K-63 refuses its calls to the master for:
+ * (`peer_bindings.people`), which the directory refuses its calls to the master for (K-63):
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
  * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
- * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
+ * it, which an install or a promote would bind, and none has yet). ABSENT = bound, or not a dependent.
  *
  * `addressReserved` is the vertical's (#3202): present, `true`, only while the seat is unclaimed and
  * reserved for an address, so a sign-in whose issuer verified that address claims it though
@@ -1112,6 +1114,23 @@ export const connectionBindingAudit = z.object({
   requestedBy: z.string().min(1).max(200).optional(),
 }).strict();
 export type ConnectionBindingAudit = z.infer<typeof connectionBindingAudit>;
+
+/**
+ * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it. Written once
+ * the list moved. A removal also says whether it took the scope's binding off (`unbound`).
+ */
+export const connectionShareAudit = z.object({
+  tenantId,
+  scopeId,
+  connectionId,
+  provider: z.string().min(1),
+  /** `true`: the scope may now bind the connection. `false`: it may not, and its use has ended. */
+  shared: z.boolean(),
+  unbound: z.boolean().optional(),
+  /** The tenant principal who asked: the connection's holder for a share, anyone permitted for a removal. */
+  requestedBy: z.string().min(1).max(200).optional(),
+}).strict();
+export type ConnectionShareAudit = z.infer<typeof connectionShareAudit>;
 
 /**
  * How an identity pool relates to tenants (K-23) — the fact that decides whether the
@@ -1814,6 +1833,22 @@ export const MAX_PENDING_SWEEP_RUNS = 8;
 export const FRESHNESS_HEARTBEAT_MINUTES = 60;
 
 /**
+ * The pulse of a scope whose schedules were all simply not due (K-69 cost audit). A pass that
+ * ran nothing and failed nothing records nothing: a row per schedule per scope per pass was the
+ * largest write load on the directory, and said only "not yet". What a reader still needs from
+ * those rows is that the sweeper reached the scope (the dashboard's "sweeper silent" verdict reads
+ * the newest row of any outcome, and goes silent after 30 minutes), so one `skipped` schedule row
+ * per scope lands when a pass falls in the first {@link SCHEDULE_PULSE_WINDOW_MS} of each
+ * {@link SCHEDULE_PULSE_MINUTES}. It is a function of the pass's own time, so it needs no state
+ * to remember the last one, and the scope and the control plane read it the same way: the control
+ * plane drops a reason-less `skipped` schedule row from an older scope that falls outside it.
+ */
+export const SCHEDULE_PULSE_MINUTES = 10;
+export const SCHEDULE_PULSE_WINDOW_MS = 3 * 60_000;
+export const schedulePulseDue = (atMs: number): boolean =>
+  atMs % (SCHEDULE_PULSE_MINUTES * 60_000) < SCHEDULE_PULSE_WINDOW_MS;
+
+/**
  * One scope's schedule outcomes for ONE pass, batched — a pass every couple of
  * minutes times N schedules against the 32-pending journal cap cannot be one
  * intent each. Deliberately carries NO tenant/scope/vertical: the drain proves
@@ -2244,11 +2279,30 @@ export const ownConnectionSummary = z
   .strict();
 export type OwnConnectionSummary = z.infer<typeof ownConnectionSummary>;
 
+/**
+ * One of the tenant's live connections its holder shared with the scope reading it (#4823, D-99).
+ * An allow-list: its label and status, never the secret, nor which other scopes it is shared with.
+ */
+export const sharedConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    label: z.string().min(1),
+    /** `expired` or `error` says the credential needs attention, from whoever connected it. */
+    status: connectionStatus,
+    /** Whether it is bound to the scope now. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type SharedConnectionSummary = z.infer<typeof sharedConnectionSummary>;
+
 export const connectionBindingsResult = z
   .object({
     bindings: z.array(connectionBindingStatus),
     /** The scope's own live connections (`connections: true` only). */
     connections: z.array(ownConnectionSummary).optional(),
+    /** The tenant's live connections shared with this scope (`connections: true` only, #4823). */
+    shared: z.array(sharedConnectionSummary).optional(),
   })
   .strict();
 export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
@@ -3376,6 +3430,20 @@ export const wireAuthRecord = z
         routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
         platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
       })
+      .strict()
+      .optional(),
+    /**
+     * K-64 (#4187): the uploaded release runs on the platform's prebuilt host (`platformHostDecision`:
+     * the host is the release's entry and the script carries no code of its own beside it), and this is
+     * the sha256 of the host module's bytes, lowercase hex. Read off the bundle the uploader sent, never
+     * declared by the app. A fact, not a verdict: whether the build is trusted is judged by each reader
+     * against its own `PLATFORM_HOST_BUILDS`, at every use, so a build revoked later stops being
+     * believed without a new upload. The router reads it to decide whether a store proof's confirmation
+     * came from platform code (`STORE_PROOF_ATTESTED`). Absent on every other upload, and on a record
+     * written before uploads read it. A walk, which changes no code, carries it forward.
+     */
+    platformHost: z
+      .object({ digest: z.string().regex(/^[0-9a-f]{64}$/) })
       .strict()
       .optional(),
     /**

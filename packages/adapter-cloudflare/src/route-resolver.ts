@@ -860,6 +860,34 @@ export function createScopeLinkReader(
   };
 }
 
+/** K-64 (#4187): what the router reads of a deployment's capability record. */
+export interface DeploymentHostRecord {
+  /** The app the record's upload was for. */
+  readonly verticalSlug: string;
+  /** sha256 of the platform host module the upload recorded; null for a release on its own entry. */
+  readonly digest: string | null;
+}
+
+/** The one method `createDeploymentHostReader` needs from the control-plane DO. */
+interface DeploymentHostReaderDo {
+  deploymentPlatformHost(deploymentRef: string): Promise<DeploymentHostRecord | undefined>;
+}
+
+/**
+ * K-64 (#4187): the platform host build the last upload of a script recorded, read from the directory:
+ * what the router judges a store proof's confirmation by, for an app `STORE_PROOF_ATTESTED` names.
+ * Undefined for a script with no record. The stub is made per call, as `createScopeLinkReader`'s is.
+ */
+export function createDeploymentHostReader(
+  controlPlane: DurableObjectNamespace,
+): (deploymentRef: string) => Promise<DeploymentHostRecord | undefined> {
+  return async (deploymentRef) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as DeploymentHostReaderDo;
+    const row = await cp.deploymentPlatformHost(deploymentRef);
+    return row && { verticalSlug: row.verticalSlug, digest: row.digest };
+  };
+}
+
 /**
  * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
@@ -911,8 +939,8 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
   }
-  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
-  // caller's people master this way when the tenant has not bound which install that is. Before the
+  // K-63: the directory answers a call to the caller's people master this way when the tenant has not
+  // bound which install that is. Before the
   // named-scope guard, so a call naming its master's scope is told what it lacks, not that no such scope exists.
   if (row.outcome === 'master-unbound') {
     return {

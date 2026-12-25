@@ -53,6 +53,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
+export { readConnectionShares, shareConnectionScope, sharedWithScope, unshareConnectionScope } from './connection-shares.js';
 export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
@@ -817,9 +818,15 @@ export {
   verticalConnectorSweeper,
   verticalConnectorPresigner,
   verticalConnectorProcessor,
+  runVerticalConnectorWebhook,
   verticalConnectorUploader,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
+// #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
+export { readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
 // #4315: a read link for one item at the customer's own storage.
 export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceReadRelayOptions } from './source-item-presign.js';
 export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';

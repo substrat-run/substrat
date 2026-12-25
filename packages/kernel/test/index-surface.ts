@@ -922,6 +922,7 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: the capability record's read, which the adapters' listWireAuth runs.
   // Both directory adapters share the bounded deployment projection and its audit reads.
   'deploymentPage',
+  'deploymentPlatformHostOf',
   'deploymentWireAuthOf',
   'deriveMigrationDigestsBatch',
   'deriveVersionMigrationDigest',
@@ -1351,7 +1352,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
   // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
-  // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
+  // rule the directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
   'peopleColumnAfter',
   'peopleMasterAppIn',
   'peopleMasterUnbound',

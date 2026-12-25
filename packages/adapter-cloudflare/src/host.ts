@@ -187,6 +187,7 @@ import {
   memberChangeAudit,
   peerBindingAudit,
   connectionBindingAudit,
+  connectionShareAudit,
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
@@ -9303,7 +9304,7 @@ export class CloudflareScopeHost implements ScopeHost {
         else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
         if (tick.dueAlarm && !gate.byCadence) byDate = gate.dueAt!;
@@ -9316,7 +9317,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
       if (now < dueAt - slack && !(alarm && schedule.purge)) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       // Due. Callers that overlap on this scope (a pass, its own alarm, a manual call) each read the
@@ -9328,7 +9329,7 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       try {
@@ -9366,7 +9367,7 @@ export class CloudflareScopeHost implements ScopeHost {
             if (pass.byAlarm) {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }
             if (pass.deferred) {
@@ -14135,6 +14136,10 @@ export class CloudflareScopeHost implements ScopeHost {
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
         await this.recordAdmin(actor, 'bindConnectionScope', { tenantId, scopeId }, null, after);
+      },
+      recordConnectionShareChange: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
+        await this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);

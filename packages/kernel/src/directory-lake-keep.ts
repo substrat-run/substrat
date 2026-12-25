@@ -280,6 +280,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ...PHASE, 'connectionId', 'provider', 'operation', 'permission', 'kind', 'form', 'years', 'firstPass', 'writeback.read',
     'writeback.record', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
   ),
+  shareConnectionScope: after('connectionId', 'provider', 'shared', 'unbound', 'requestedBy'),
   mintConnectLink: after('id', 'provider', 'createdBy', 'expiresAt'),
   revokeConnectLink: both(['status'], LINK),
   consumeConnectLink: both(['status'], LINK),
