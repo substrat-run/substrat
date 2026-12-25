@@ -1090,6 +1090,7 @@ export async function reconcileOwnConnectionScope(
       connection,
     );
     console.log(JSON.stringify({
+      message: `environment-own-reconcile ${outcome.outcome}`,
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1098,6 +1099,7 @@ export async function reconcileOwnConnectionScope(
     }));
   } catch (e) {
     console.error(JSON.stringify({
+      message: 'environment-own-reconcile failed',
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -2963,7 +2965,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -4464,7 +4466,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
         heldTruncatedReportedAt = now;
         const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
-        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        console.error(JSON.stringify({ message: 'deployment-values-truncated', substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
         void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
       }
       return Object.assign(digests, { truncated: true as const });
