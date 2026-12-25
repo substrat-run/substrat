@@ -28,6 +28,7 @@ const TODO = join(ROOT, 'demos', 'todo');
 const PROJECT = join(TODO, '.workerd-uploaded', 'local-env');
 
 import { CONFIG, ISSUER } from './config.mjs';
+import { assertHome, childEnv, isOurs, writeMarker } from './safety.mjs';
 const WORKERD_VERSION = '1.20261217.1';
 
 const paths = (home = CONFIG.home) => ({
@@ -43,15 +44,11 @@ const paths = (home = CONFIG.home) => ({
 const P = paths();
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-const alive = (pid) => {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** A process this environment started: its pid, and a fragment only its own command line holds. */
+const keeperTag = () => `keeper ${CONFIG.home}`;
+const nodeTag = (name) => `do-storage=${P.node(name)}`;
+const s3Tag = () => join(CONFIG.home, 's3', 'data');
+const alive = (pid, tag) => isOurs(pid, tag);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function workerdBin() {
@@ -95,8 +92,10 @@ async function prepareProject(cluster) {
 
 async function start() {
   const state = readJson(P.state, null);
-  if (state && alive(state.keeper)) return console.log('already running; see `status`');
+  if (state && alive(state.keeper, keeperTag())) return console.log('already running; see `status`');
   workerdBin();
+  mkdirSync(CONFIG.home, { recursive: true });
+  writeMarker(CONFIG.home);
   mkdirSync(P.node('a'), { recursive: true });
   mkdirSync(P.node('b'), { recursive: true });
   mkdirSync(P.outbox, { recursive: true });
@@ -110,10 +109,10 @@ async function start() {
   writeJson(P.control, { cluster, want: cluster ? { a: true, b: true } : { a: true, b: false } });
   const tsx = join(TODO, 'node_modules', '.bin', 'tsx');
   const logFd = (await import('node:fs')).openSync(P.log, 'a');
-  const keeper = spawn(tsx, [fileURLToPath(import.meta.url), 'keeper'], {
+  const keeper = spawn(tsx, [fileURLToPath(import.meta.url), 'keeper', CONFIG.home], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
-    env: { ...process.env, LOCAL_ENV_DIR: CONFIG.home },
+    env: childEnv({ LOCAL_ENV_DIR: CONFIG.home }),
   });
   keeper.unref();
   writeJson(P.state, { keeper: keeper.pid, startedAt: new Date().toISOString(), nodes: {}, lastRequest: Date.now() });
@@ -121,32 +120,48 @@ async function start() {
   while (Date.now() < deadline) {
     const s = readJson(P.state, {});
     if (s.ready) return status();
-    if (!alive(keeper.pid)) throw new Error(`the keeper exited; see ${P.log}`);
+    if (!alive(keeper.pid, keeperTag())) {
+      await stop(); // whatever it started before it failed goes with it
+      throw new Error(`the keeper exited; see ${P.log}`);
+    }
     await sleep(500);
   }
+  await stop();
   throw new Error(`not ready in 120 s; see ${P.log}`);
 }
 
-function killTree(pid, signal = 'SIGTERM') {
+/** Signal `pid` only while it is still the process `tag` names: a pid the system has reused is left alone. */
+function signal(pid, tag, sig = 'SIGTERM') {
+  if (!isOurs(pid, tag)) return false;
   try {
-    process.kill(pid, signal);
+    process.kill(pid, sig);
+    return true;
   } catch {
-    // already gone
+    return false;
   }
 }
 
+/** Every process the state file names, each only if it is still ours. */
+const named = (state) => [
+  [state?.keeper, keeperTag()],
+  ...Object.entries(state?.nodes ?? {}).map(([n, v]) => [v?.pid, nodeTag(n)]),
+  [state?.s3?.pid, s3Tag()],
+];
+
 async function stop() {
   const state = readJson(P.state, null);
-  if (!state || !alive(state.keeper)) {
-    for (const n of Object.values(state?.nodes ?? {})) if (alive(n.pid)) killTree(n.pid);
-    writeJson(P.state, {});
-    return console.log('stopped (nothing was running)');
+  if (!existsSync(CONFIG.home)) return console.log('stopped (nothing was running)');
+  const mine = () => named(readJson(P.state, state)).filter(([pid, tag]) => alive(pid, tag));
+  if (alive(state?.keeper, keeperTag())) {
+    signal(state.keeper, keeperTag());
+    const deadline = Date.now() + 20_000;
+    while (alive(state.keeper, keeperTag()) && Date.now() < deadline) await sleep(200);
   }
-  killTree(state.keeper);
-  const deadline = Date.now() + 20_000;
-  while (alive(state.keeper) && Date.now() < deadline) await sleep(200);
-  for (const n of Object.values(readJson(P.state, state).nodes ?? {})) if (alive(n.pid)) killTree(n.pid, 'SIGKILL');
-  if (alive(state.keeper)) killTree(state.keeper, 'SIGKILL');
+  for (const [pid, tag] of mine()) signal(pid, tag); // a node or the store the keeper did not take down
+  const deadline = Date.now() + 10_000;
+  while (mine().length > 0 && Date.now() < deadline) await sleep(200);
+  for (const [pid, tag] of mine()) signal(pid, tag, 'SIGKILL');
+  writeJson(P.state, {});
   console.log('stopped');
 }
 
@@ -161,12 +176,12 @@ function diskMb() {
 
 function status() {
   const s = readJson(P.state, {});
-  const running = alive(s.keeper);
+  const running = alive(s.keeper, keeperTag());
   const lines = [`environment: ${running ? 'running' : 'stopped'}  (data: ${CONFIG.home})`];
   if (running) {
     lines.push(`sign-in:     ${ISSUER}  (people: ada, bjorn, cleo)`);
     for (const [n, node] of Object.entries(s.nodes ?? {})) {
-      const up = alive(node.pid);
+      const up = alive(node.pid, nodeTag(n));
       lines.push(`node ${n}:      ${up ? `pid ${node.pid}, ${rssMb(node.pid)} MB of ${CONFIG.memMb}` : 'down'}  http://127.0.0.1:${CONFIG.nodes[n].public}${node.cluster ? `  cluster 127.0.0.1:${CONFIG.nodes[n].cluster}` : ''}`);
     }
     lines.push(`disk:        ${diskMb()} MB of ${CONFIG.diskMb}`);
@@ -179,6 +194,7 @@ function status() {
 }
 
 async function reset() {
+  if (!existsSync(CONFIG.home)) return console.log('reset: nothing to remove');
   await stop();
   rmSync(CONFIG.home, { recursive: true, force: true });
   rmSync(PROJECT, { recursive: true, force: true });
@@ -198,8 +214,7 @@ async function nodeCommand(name, verb) {
   control.want[name] = false;
   writeJson(P.control, control);
   const pid = s.nodes?.[name]?.pid;
-  if (!alive(pid)) return console.log(`node ${name} is not running`);
-  killTree(pid, verb === 'kill' ? 'SIGKILL' : 'SIGTERM');
+  if (!signal(pid, nodeTag(name), verb === 'kill' ? 'SIGKILL' : 'SIGTERM')) return console.log(`node ${name} is not running`);
   console.log(`node ${name}: ${verb === 'kill' ? 'kill -9' : 'SIGTERM (planned stop)'} sent to ${pid}`);
 }
 
@@ -211,7 +226,6 @@ async function keeper() {
   const log = (m) => process.stdout.write(`${new Date().toISOString()} ${m}\n`);
   const cli = (f) => import(pathToFileURL(join(ROOT, 'packages', 'cli', 'dist', f)).href);
   const { localPlatform, localRouter, loadState, LOCAL_CLIENT_ID } = await cli('serve.js');
-  const { createServer } = await import('node:http');
   const { owner, secret } = readJson(P.owner, {});
 
   // The issuer: a real OIDC provider, in this process, on loopback only.
@@ -222,6 +236,39 @@ async function keeper() {
   const issuerServer = serve({ fetch: createDevIssuer({ personas: PERSONAS }).fetch, port: CONFIG.issuerPort, hostname: '127.0.0.1' });
 
   const nodes = {};
+  const routers = [];
+  let clusterCfg;
+  let stopping = false;
+  /** Everything this keeper started, taken down; on a signal, a ceiling, or any failure of its own. */
+  const shutdown = async (why, code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    log(`stopping: ${why}`);
+    for (const r of routers) r.close();
+    issuerServer.close();
+    for (const n of Object.values(nodes)) n.child.kill('SIGTERM');
+    const deadline = Date.now() + 15_000;
+    while (Object.keys(nodes).length > 0 && Date.now() < deadline) await sleep(200);
+    for (const n of Object.values(nodes)) n.child.kill('SIGKILL');
+    try {
+      await clusterCfg?.stop?.();
+    } catch {
+      // the store is the last thing to go, and is killed with the process group below if it is not
+    }
+    writeJson(P.state, {});
+    process.exit(code);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('uncaughtException', (e) => void shutdown(`uncaught: ${e?.message ?? e}`, 1));
+  process.on('unhandledRejection', (e) => void shutdown(`unhandled: ${e?.message ?? e}`, 1));
+  try {
+    await run();
+  } catch (e) {
+    await shutdown(`failed: ${e?.message ?? e}`, 1);
+  }
+
+  async function run() {
   const saveState = (extra = {}) => {
     const cur = readJson(P.state, {});
     writeJson(P.state, { ...cur, ...extra, nodes: Object.fromEntries(Object.entries(nodes).map(([k, v]) => [k, { pid: v.pid, cluster: v.cluster }])) });
@@ -236,7 +283,7 @@ async function keeper() {
     const args = ['serve', '--experimental', '-d', `do-storage=${P.node(name)}`, '-s', `http=127.0.0.1:${n.inner}`];
     if (cluster) args.push('--cluster-addr', `127.0.0.1:${n.cluster}`, '--cluster-advertise', `127.0.0.1:${n.cluster}`);
     args.push(P.config, 'config');
-    const env = { ...process.env, ...(cluster?.env ?? {}) };
+    const env = childEnv(cluster?.env ?? {});
     const child = spawn(workerdBin(), args, { stdio: ['ignore', 'inherit', 'inherit'], env });
     child.on('exit', (code, sig) => {
       log(`node ${name} exited (${sig ?? code})`);
@@ -264,7 +311,7 @@ async function keeper() {
 
   const control0 = readJson(P.control, { want: { a: true } });
   const clusterEnv = control0.cluster ? (await import('./cluster.mjs')).clusterEnv(CONFIG, P, log, saveState) : undefined;
-  const clusterCfg = clusterEnv ? await clusterEnv : undefined;
+  clusterCfg = clusterEnv ? await clusterEnv : undefined;
   if (control0.want.a) spawnNode('a', clusterCfg);
   await ready(CONFIG.nodes.a.inner);
   if (control0.want.b) spawnNode('b', clusterCfg);
@@ -287,7 +334,6 @@ async function keeper() {
   const drain = () => {
     draining = draining.then(() => platform.drain()).catch((e) => log(`drain: ${e.message}`));
   };
-  const routers = [];
   const listen = (name) => {
     const router = localRouter(CONFIG.nodes[name].inner, drain);
     router.prependListener('request', touch);
@@ -300,27 +346,8 @@ async function keeper() {
   };
   await listen('a');
   await listen('b');
-  void createServer;
   saveState({ ready: true });
   log('ready');
-
-  let stopping = false;
-  const shutdown = async (why) => {
-    if (stopping) return;
-    stopping = true;
-    log(`stopping: ${why}`);
-    for (const r of routers) r.close();
-    issuerServer.close();
-    for (const n of Object.values(nodes)) killTree(n.pid, 'SIGTERM');
-    const deadline = Date.now() + 15_000;
-    while (Object.keys(nodes).length > 0 && Date.now() < deadline) await sleep(200);
-    for (const n of Object.values(nodes)) killTree(n.pid, 'SIGKILL');
-    if (clusterCfg?.stop) await clusterCfg.stop();
-    writeJson(P.state, {});
-    process.exit(0);
-  };
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
-  process.on('SIGINT', () => void shutdown('SIGINT'));
 
   // The ceilings, and the nodes the control file asks for, every 3 s.
   setInterval(() => {
@@ -333,7 +360,7 @@ async function keeper() {
       const mb = rssMb(n.pid);
       if (mb !== null && mb > CONFIG.memMb) {
         log(`node ${name} holds ${mb} MB, over ${CONFIG.memMb}: killed`);
-        killTree(n.pid, 'SIGKILL');
+        n.child.kill('SIGKILL');
       }
     }
     const disk = diskMb();
@@ -341,12 +368,14 @@ async function keeper() {
     if (Date.now() - lastRequest > CONFIG.idleMin * 60_000) void shutdown(`idle for ${CONFIG.idleMin} min`);
     saveState({ lastRequest });
   }, 3000);
+  }
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
 const usage = 'usage: local-env <start [--cluster]|stop|reset|status|node <a|b> <stop|kill|start>|prove>';
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
+    if (cmd !== undefined && cmd !== 'prove') assertHome(CONFIG.home, { repo: ROOT, mayCreate: cmd === 'start' });
     if (cmd === 'start') await start();
     else if (cmd === 'stop') await stop();
     else if (cmd === 'reset') await reset();

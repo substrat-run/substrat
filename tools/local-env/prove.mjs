@@ -267,7 +267,7 @@ async function failover(ada, a, b) {
     const w = writer(ada, bases, l.id, verb);
     await sleep(2000);
     run('node', name, verb);
-    await sleep(CONFIG.failoverWindowMs ?? 45_000);
+    await sleep(45_000);
     const out = await w.stop();
     const stored = await itemsOf(ada, bases[name === 'a' ? 1 : 0], l.id);
     const lost = [...out.acked].filter((id) => !stored.has(id));

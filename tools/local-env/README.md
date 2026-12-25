@@ -24,7 +24,7 @@ pnpm local-env node a stop      # planned stop (SIGTERM);  `node a kill` is kill
 
 ## Rules it keeps
 
-- Loopback only: every listener is `127.0.0.1`, and the worker's own network is `local` alone, so it
+- Loopback only: every listener is `127.0.0.1` (MinIO's API also answers on `[::1]`, still loopback), and the worker's own network is `local` alone, so it
   reaches the issuer and nothing else (no internet, no cloud credential, no sign-in to TEST or production).
 - Ports `8940`–`8949`, none a demo's (`LOCAL_ENV_*_PORT` overrides). Data under
   `~/.substrat-local/workerd-env` (`LOCAL_ENV_DIR`), outside the repo. The scratch copy of Todo is
@@ -36,9 +36,23 @@ pnpm local-env node a stop      # planned stop (SIGTERM);  `node a kill` is kill
 - Nothing is installed globally. The cluster needs a `minio` at `~/.substrat-local/bin/minio` (or on PATH, or
   `LOCAL_ENV_MINIO`); its API and console bind 127.0.0.1, with throwaway keys made on first start, test data
   only. MinIO is archived and gets no security fixes, so keep it to this use. Get the official binary and
-  check its sum before making it executable:
+  check its sum before making it executable (the tool also refuses a `minio` whose sha256 is not the pinned one,
+  unless `LOCAL_ENV_MINIO_UNVERIFIED=1`):
   `gh release download RELEASE.2025-09-07T16-13-09Z -R minio/minio -p 'minio.darwin-arm64.RELEASE.2025-09-07T16-13-09Z*'`,
   `shasum -a 256` against the `.sha256sum` file, then `install -m 755` it into `~/.substrat-local/bin/minio`.
+
+## What it will and will not touch
+
+- The data folder must be absolute, and is never `/`, your home, the repository, a parent of either, or a
+  place inside the repository; never a symbolic link. `start` makes it with a `.substrat-local-env` marker,
+  and `stop`, `reset` and `node` act only on a folder holding it. An empty `LOCAL_ENV_DIR` is unset.
+- It signals a process only while that process's command line still names this environment (the keeper's
+  folder, a node's `do-storage` folder, the store's data folder), so a pid the system has reused is left alone.
+- A start that fails takes down what it had started, workerd and the store included.
+- Children get a small allow-list of the shell's environment (never `AWS_*` from your shell), and a ceiling
+  that is not a positive number is refused rather than turned off.
+- Tests: `pnpm test:local-env` (the folder and pid rules; also run in CI). `failed-start.test.mjs` runs the
+  failed-start case against real workerd and MinIO, and skips where they are not installed.
 
 ## What `prove` shows
 

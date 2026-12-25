@@ -6,12 +6,15 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { childEnv } from './safety.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const BUCKET = 'substrat-local-cluster';
 const ACCESS = 'substrat-local';
+/** The sha256 of the one MinIO release this environment runs (minio/minio RELEASE.2025-09-07T16-13-09Z, darwin-arm64). */
+export const MINIO_SHA256 = '7c3b3039b76e55a1b80935848ed83998d5e8d317374f87851f46a019ff5c0aa4';
 
 const hmac = (k, d) => createHmac('sha256', k).update(d).digest();
 const sha = (d) => createHash('sha256').update(d).digest('hex');
@@ -46,6 +49,9 @@ export async function clusterEnv(CONFIG, P, log, saveState) {
   const local = join(homedir(), '.substrat-local', 'bin', 'minio');
   const minio = process.env.LOCAL_ENV_MINIO ?? (existsSync(local) ? local : spawnSync('which', ['minio'], { encoding: 'utf8' }).stdout.trim());
   if (!minio || !existsSync(minio)) throw new Error('no minio on PATH (or LOCAL_ENV_MINIO): the cluster needs an S3-compatible store');
+  if (createHash('sha256').update(readFileSync(minio)).digest('hex') !== MINIO_SHA256 && process.env.LOCAL_ENV_MINIO_UNVERIFIED !== '1') {
+    throw new Error(`${minio} is not the pinned MinIO release (sha256 ${MINIO_SHA256}); LOCAL_ENV_MINIO_UNVERIFIED=1 to run another build`);
+  }
   const dir = join(CONFIG.home, 's3');
   mkdirSync(join(dir, 'data'), { recursive: true });
   const credFile = join(dir, 'credentials.json');
@@ -53,21 +59,26 @@ export async function clusterEnv(CONFIG, P, log, saveState) {
   const { secret, key } = JSON.parse(readFileSync(credFile, 'utf8'));
   const child = spawn(minio, ['server', join(dir, 'data'), '--address', `127.0.0.1:${CONFIG.s3Port}`, '--console-address', `127.0.0.1:${CONFIG.s3Port + 1}`, '--quiet'], {
     stdio: ['ignore', 'ignore', 'inherit'],
-    env: { ...process.env, MINIO_ROOT_USER: ACCESS, MINIO_ROOT_PASSWORD: secret },
+    env: childEnv({ MINIO_ROOT_USER: ACCESS, MINIO_ROOT_PASSWORD: secret }),
   });
-  log(`bucket store started, pid ${child.pid}`);
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${CONFIG.s3Port}/minio/health/live`);
-      if (r.ok) break;
-    } catch {
-      // not yet
+  try {
+    log(`bucket store started, pid ${child.pid}`);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${CONFIG.s3Port}/minio/health/live`);
+        if (r.ok) break;
+      } catch {
+        // not yet
+      }
+      if (Date.now() > deadline) throw new Error('the bucket store did not come up in 30 s');
+      await new Promise((r) => setTimeout(r, 300));
     }
-    if (Date.now() > deadline) throw new Error('the bucket store did not come up in 30 s');
-    await new Promise((r) => setTimeout(r, 300));
+    await makeBucket(CONFIG.s3Port, secret);
+  } catch (e) {
+    child.kill('SIGKILL');
+    throw e;
   }
-  await makeBucket(CONFIG.s3Port, secret);
   saveState({ s3: { pid: child.pid } });
   return {
     env: {

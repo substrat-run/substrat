@@ -1,10 +1,11 @@
 /** Ports, folders and ceilings of the local environment, in one place; every one can be set by variable. */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { positive } from './safety.mjs';
 
-const num = (name, fallback) => (process.env[name] ? Number(process.env[name]) : fallback);
+const num = (name, fallback) => positive(name, fallback);
 export const CONFIG = {
-  home: process.env.LOCAL_ENV_DIR ?? join(homedir(), '.substrat-local', 'workerd-env'),
+  home: process.env.LOCAL_ENV_DIR?.trim() || join(homedir(), '.substrat-local', 'workerd-env'),
   // A private block next to the demos' (CLAUDE.md): 8940-8949, none of them a demo's.
   issuerPort: num('LOCAL_ENV_ISSUER_PORT', 8940),
   nodes: {
