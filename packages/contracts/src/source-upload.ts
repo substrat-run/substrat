@@ -1,0 +1,439 @@
+import { z } from 'zod';
+import { entityRef } from './events.js';
+import { instant, permissionKey, scopeId, tenantId } from './ids.js';
+import { connectionProvider } from './connections.js';
+import { isKernelNamespace } from './object-ref.js';
+import { uploadLinkContentType } from './attachments.js';
+import {
+  SOURCE_ITEM_ID_MAX_BYTES,
+  SOURCE_READ_REASON,
+  judgeSigV4Link,
+  sourceItemIdRefusal,
+  type FileSourceRoot,
+  type SigV4LinkTarget,
+  type SourceLinkJudgement,
+} from './source-item.js';
+
+/**
+ * Presigned uploads of one file straight to the customer's own storage (#4315,
+ * `docs/rfc/source-item-presign.md` §5). The vocabulary and the pure rules, beside the read half in
+ * `source-item.ts`, so the kernel, the hosts and the control plane read one rule:
+ *
+ * - {@link providerUploadLimits}: what a connector declares its provider enforces, refused at push when
+ *   it contradicts itself (§5.2);
+ * - {@link planSourceUpload}: one `PUT` up to 16 MiB, else equal 16 MiB parts raised only as far as the
+ *   provider's part count needs (§5.2, the owner's 16 MiB);
+ * - {@link sourceUploadNameRefusal} and {@link sourceUploadKey}: the key is built by the platform from
+ *   grammar segments, never taken from the app (§5.3); {@link renamedSourceUploadName} is the `rename`
+ *   rule's name, picked by the platform, never by the provider (§5.4);
+ * - {@link judgeSourceUploadLink} and {@link sourceUploadLinkHeaders}: a single `PUT` or a part link,
+ *   judged by the same SigV4 core as a read (§4.6, §5.6);
+ * - {@link sourceBindingModeOf}: a binding is `read` unless its tenant chose `read-write` for that very
+ *   binding (§5.3, §11 Q4).
+ *
+ * Everything here sits behind the platform's switch: nothing in an environment calls an upload yet.
+ */
+
+const MiB = 1024 * 1024;
+const GiB = 1024 * MiB;
+
+/** The largest file a single `PUT` carries, and the size of every part but the last (§5.2, the owner's choice). */
+export const SOURCE_UPLOAD_PART_BYTES = 16 * MiB;
+/** The platform's ceiling on one file in v1 (§5.2). A declaration's `maxBytes` sits under it. */
+export const SOURCE_UPLOAD_MAX_BYTES = 50 * GiB;
+/** How long an upload proof may wait for its redemption: one hop, as a read proof (§5.3). */
+export const SOURCE_UPLOAD_PROOF_TTL_SECONDS = 60;
+/** A session with no call for this long has expired (§5.5). */
+export const SOURCE_UPLOAD_IDLE_SECONDS = 24 * 60 * 60;
+/** A session expires this long after its start, however active (§5.5). */
+export const SOURCE_UPLOAD_MAX_LIFE_SECONDS = 7 * 24 * 60 * 60;
+/** How long an upload's audit row is kept after its start, then deleted (§11 Q5). */
+export const SOURCE_UPLOAD_RETENTION_DAYS = 90;
+/** Part links one call presigns (§5.1). */
+export const SOURCE_UPLOAD_PARTS_PER_CALL = 100;
+/** Open sessions one person may hold in a scope (§4.14). */
+export const SOURCE_UPLOADS_OPEN_PER_PERSON = 5;
+/** Declared bytes of one person's open sessions in a scope (§4.14). */
+export const SOURCE_UPLOAD_OPEN_BYTES_PER_PERSON = 100 * GiB;
+/** The longest file name the grammar admits, as UTF-8. */
+export const SOURCE_UPLOAD_NAME_MAX_BYTES = 255;
+
+/** What an upload proof's secret starts with, so a secret scanner can flag a leaked one. */
+export const SOURCE_UPLOAD_PROOF_PREFIX = 'sbsu_';
+/** The prefix, then 32 random bytes as unpadded base64url. */
+export const SOURCE_UPLOAD_PROOF_SHAPE = /^sbsu_[A-Za-z0-9_-]{43}$/;
+export const isSourceUploadProofShape = (proof: unknown): proof is string => typeof proof === 'string' && SOURCE_UPLOAD_PROOF_SHAPE.test(proof);
+
+/**
+ * The reasons an upload is refused for (§5.11), each the `reason` of a problem document and, where it
+ * ends a session, the outcome its audit row records. The read reasons for the shared checks
+ * (`source_disconnected`, `source_unreachable`, …) are {@link SOURCE_READ_REASON}'s.
+ */
+export const SOURCE_UPLOAD_REASON = {
+  /** The binding is `read`, or no module declares which key uploads to the provider. */
+  writeRefused: 'source_write_refused',
+  /** The proof does not verify, or the caller is not the session's minter (an abort excepted). */
+  uploadRefused: 'source_upload_refused',
+  /** The session ended, or passed its idle or total life. */
+  uploadExpired: 'source_upload_expired',
+  /** The directory or the name is outside the grammar. */
+  nameRefused: 'source_name_refused',
+  /** Over the declaration, the platform's 50 GiB, or the provider's limits. */
+  tooLarge: 'source_upload_too_large',
+  /** The type is not admitted by the declaration, or is active and not named exactly. */
+  typeRefused: 'source_type_refused',
+  /** The name is taken (`fail`), at the start or at completion. */
+  itemExists: 'source_item_exists',
+  /** At completion the parts do not match the plan, or the total the declared size. The session stays open. */
+  uploadIncomplete: 'source_upload_incomplete',
+} as const;
+export type SourceUploadReason = (typeof SOURCE_UPLOAD_REASON)[keyof typeof SOURCE_UPLOAD_REASON];
+const UPLOAD_REASONS = Object.values(SOURCE_UPLOAD_REASON) as SourceUploadReason[];
+const SHARED_REASONS = [
+  SOURCE_READ_REASON.disconnected,
+  SOURCE_READ_REASON.presignUnsupported,
+  SOURCE_READ_REASON.itemGone,
+  SOURCE_READ_REASON.unreachable,
+  SOURCE_READ_REASON.credentialRefused,
+] as const;
+export type SourceUploadRefusal = SourceUploadReason | (typeof SHARED_REASONS)[number];
+export const sourceUploadReason = z.enum([...UPLOAD_REASONS, ...SHARED_REASONS] as unknown as [SourceUploadRefusal, ...SourceUploadRefusal[]]);
+
+/**
+ * How a session ended (§5.10): `completed`, `aborted` (by the person, or on revoke, unbind or the
+ * switch to `read`), `expired`, `landed-by-sync` (a single `PUT` whose browser never completed), or the
+ * reason it was refused.
+ */
+export const sourceUploadOutcome = z.union([z.enum(['completed', 'aborted', 'expired', 'landed-by-sync']), sourceUploadReason]);
+export type SourceUploadOutcome = z.infer<typeof sourceUploadOutcome>;
+
+/** The calls of one upload, each behind its own proof (§5.1, §5.3). `start` is minted with the session. */
+export const sourceUploadStep = z.enum(['start', 'parts', 'status', 'complete', 'abort']);
+export type SourceUploadStep = z.infer<typeof sourceUploadStep>;
+/** The steps `ctx.sourceItems.continueUpload` mints. */
+export const sourceUploadContinueStep = z.enum(['parts', 'status', 'complete', 'abort']);
+export type SourceUploadContinueStep = z.infer<typeof sourceUploadContinueStep>;
+
+/** What happens when the name is taken (§5.4). No `replace` in v1. */
+export const sourceUploadConflict = z.enum(['fail', 'rename']);
+export type SourceUploadConflict = z.infer<typeof sourceUploadConflict>;
+
+// ─── The binding's mode (§5.3, §11 Q4) ───────────────────────────────────────────────────────────
+
+/** Whether a connected folder only reads, or may also be uploaded to. `read` unless the tenant chose otherwise. */
+export const sourceBindingMode = z.enum(['read', 'read-write']);
+export type SourceBindingMode = z.infer<typeof sourceBindingMode>;
+export const SOURCE_BINDING_MODE_DEFAULT: SourceBindingMode = 'read';
+
+/**
+ * The connector-state key the tenant's choice is kept under, beside the binding and never inside it:
+ * the binding travels on every connector call, whose wire an older app parses strictly, so a field
+ * there would refuse every sweep of a connection whose tenant chose `read-write`. Outside both
+ * `vc:binding:` and `vc:state:`, so neither the binding listing nor the connector's state carries it.
+ */
+export const SOURCE_BINDING_MODE_PREFIX = 'vc:mode:';
+export function sourceBindingModeKey(scopeId: string): string {
+  return `${SOURCE_BINDING_MODE_PREFIX}${scopeId}`;
+}
+
+/**
+ * The stored choice: the mode, when it was chosen, and the `boundAt` of the binding it was chosen for.
+ * A binding made again (unbound and bound, or re-bound to another folder) has another `boundAt`, so a
+ * choice made for the old one reads as `read` for the new one, and is never carried over silently.
+ */
+export const storedSourceBindingMode = z.object({ mode: sourceBindingMode, boundAt: instant, setAt: instant }).strict();
+export type StoredSourceBindingMode = z.infer<typeof storedSourceBindingMode>;
+
+/** The binding's mode: `read-write` only when the stored choice says so for this very binding. Anything unreadable is `read`. */
+export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknown): SourceBindingMode {
+  const parsed = storedSourceBindingMode.safeParse(stored);
+  if (!parsed.success || parsed.data.boundAt !== binding.boundAt) return SOURCE_BINDING_MODE_DEFAULT;
+  return parsed.data.mode;
+}
+
+// ─── The provider's limits and the plan (§5.2) ───────────────────────────────────────────────────
+
+const bytes = z.number().int().positive();
+
+/**
+ * The limits a connector declares its provider enforces, read from the provider's documentation
+ * (§5.2). The platform plans within them and refuses a size above them before anything is sent. A
+ * declaration that contradicts itself is refused at push.
+ */
+export const providerUploadLimits = z
+  .object({
+    singlePutMaxBytes: bytes,
+    partMinBytes: bytes,
+    partMaxBytes: bytes,
+    maxParts: z.number().int().min(1).max(10_000),
+    maxObjectBytes: bytes,
+    /** Every part but the last must be the same size. The platform's plan always is, so this only documents the provider. */
+    uniformParts: z.boolean(),
+  })
+  .strict()
+  .superRefine((l, ctx) => {
+    const say = (message: string) => ctx.addIssue({ code: 'custom', message });
+    if (l.partMinBytes > l.partMaxBytes) say('partMinBytes is larger than partMaxBytes');
+    if (l.partMaxBytes > l.maxObjectBytes) say('partMaxBytes is larger than maxObjectBytes');
+    if (l.singlePutMaxBytes > l.maxObjectBytes) say('singlePutMaxBytes is larger than maxObjectBytes');
+  });
+export type ProviderUploadLimits = z.infer<typeof providerUploadLimits>;
+
+/**
+ * What a connector declares beside `presign` when its code answers uploads (§5.1): its provider's
+ * limits, and whether the provider honours `If-None-Match: *` on `PutObject` and
+ * `CompleteMultipartUpload` (§5.4). A connector that declares `false` gets a second `HEAD` just before
+ * completing, and the connection's page states the window that leaves (§11 Q3).
+ */
+export const sourceUploadDeclaration = z.object({ limits: providerUploadLimits, conditionalCreate: z.boolean() }).strict();
+export type SourceUploadDeclaration = z.infer<typeof sourceUploadDeclaration>;
+
+/** One `PUT`, or `partCount` parts of `partSize` with a shorter or equal last part (§5.2). */
+export const sourceUploadPlan = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('single') }).strict(),
+  z.object({ kind: z.literal('multipart'), partSize: bytes, partCount: z.number().int().min(1).max(10_000) }).strict(),
+]);
+export type SourceUploadPlan = z.infer<typeof sourceUploadPlan>;
+
+/**
+ * The plan for `size` bytes (§5.2), or why there is none. A single `PUT` up to 16 MiB (and the
+ * provider's single-`PUT` maximum); above, parts of 16 MiB, raised to the provider's minimum part, and
+ * raised again to the smallest size that keeps the count within its maximum. Every part but the last
+ * is the same size. `ceiling` is the declaration's (or a mint's narrower) maximum, under the platform's
+ * 50 GiB.
+ */
+export function planSourceUpload(size: number, limits: ProviderUploadLimits, ceiling = SOURCE_UPLOAD_MAX_BYTES): { plan: SourceUploadPlan } | { refused: 'too-large' | 'invalid' } {
+  if (!Number.isSafeInteger(size) || size < 0) return { refused: 'invalid' };
+  if (size > Math.min(ceiling, SOURCE_UPLOAD_MAX_BYTES, limits.maxObjectBytes)) return { refused: 'too-large' };
+  if (size <= Math.min(SOURCE_UPLOAD_PART_BYTES, limits.singlePutMaxBytes)) return { plan: { kind: 'single' } };
+  let partSize = Math.min(Math.max(SOURCE_UPLOAD_PART_BYTES, limits.partMinBytes), limits.partMaxBytes);
+  if (Math.ceil(size / partSize) > limits.maxParts) partSize = Math.ceil(size / limits.maxParts);
+  if (partSize > limits.partMaxBytes) return { refused: 'too-large' };
+  return { plan: { kind: 'multipart', partSize, partCount: Math.ceil(size / partSize) } };
+}
+
+/** The size of part `number` (1-based) of a multipart plan for `size` bytes. */
+export function sourceUploadPartSize(plan: Extract<SourceUploadPlan, { kind: 'multipart' }>, size: number, number: number): number {
+  if (!Number.isInteger(number) || number < 1 || number > plan.partCount) throw new RangeError('a part outside the plan');
+  return number < plan.partCount ? plan.partSize : size - plan.partSize * (plan.partCount - 1);
+}
+
+// ─── The key (§5.3, §5.4) ────────────────────────────────────────────────────────────────────────
+
+/**
+ * Why `directory` and `name` do not make a key the platform builds, or `null`. The directory is `''`
+ * (the bound folder itself) or grammar segments, relative to the bound prefix; the name is ONE grammar
+ * segment of at most 255 bytes. The answer never echoes either.
+ */
+export function sourceUploadNameRefusal(directory: unknown, name: unknown): string | null {
+  if (typeof directory !== 'string' || typeof name !== 'string') return 'not strings';
+  if (directory !== '') {
+    const why = sourceItemIdRefusal(directory);
+    if (why !== null) return `the directory: ${why}`;
+  }
+  if (name.includes('/')) return 'the name is more than one segment';
+  const why = sourceItemIdRefusal(name);
+  if (why !== null) return `the name: ${why}`;
+  if (new TextEncoder().encode(name).length > SOURCE_UPLOAD_NAME_MAX_BYTES) return `the name is longer than ${SOURCE_UPLOAD_NAME_MAX_BYTES} bytes`;
+  return null;
+}
+
+/**
+ * The key the platform writes to: `prefix/directory/name` from the binding's stored root, never a key
+ * from the app. `null` when the parts are outside the grammar or the key would pass S3's 1024 bytes.
+ */
+export function sourceUploadKey(root: Pick<FileSourceRoot, 'prefix'>, directory: string, name: string): string | null {
+  if (sourceUploadNameRefusal(directory, name) !== null) return null;
+  const key = [root.prefix, directory, name].filter((s) => s !== '').join('/');
+  return new TextEncoder().encode(key).length <= SOURCE_ITEM_ID_MAX_BYTES ? key : null;
+}
+
+/**
+ * The name the `rename` rule writes under (§5.4): `name (xxxxxxxx).ext`, the eight characters the last
+ * of the session id, lower case. Picked by the platform, never by the provider, so the session's own
+ * record says which name it wrote. A name whose only dot leads it (`.env`) has no extension.
+ */
+export function renamedSourceUploadName(name: string, sessionId: string): string {
+  const tag = sessionId.slice(-8).toLowerCase();
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? `${name.slice(0, dot)} (${tag})${name.slice(dot)}` : `${name} (${tag})`;
+}
+
+// ─── The links (§4.6, §5.6) ──────────────────────────────────────────────────────────────────────
+
+/** A SHA-256 as S3's `x-amz-checksum-sha256` carries it: 32 bytes, padded base64. */
+export const sourceUploadSha256 = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, 'a SHA-256 as padded base64');
+
+/** What a single `PUT` or a part link must say, beside where it points (§4.6, §5.6). */
+export type SourceUploadLinkExpectation = SigV4LinkTarget &
+  (
+    | { kind: 'put'; sha256?: string }
+    | { kind: 'part'; partNumber: number; uploadId: string; sha256?: string }
+  );
+
+/**
+ * Judge a presigned upload link before the app sees it (§4.6), by the SigV4 core a read is judged by:
+ *
+ * - a single `PUT`: no query parameter but SigV4's (and `x-id=PutObject`), and `X-Amz-SignedHeaders`
+ *   exactly `content-length;content-type;host;if-none-match`;
+ * - a part: exactly `partNumber` and `uploadId` with the planned values (and `x-id=UploadPart`), and
+ *   `X-Amz-SignedHeaders` exactly `content-length;host`. `If-None-Match` is never signed into a part:
+ *   UploadPart takes no conditional, and a server answering 501 to one would break every upload (§5.4);
+ * - either adds `x-amz-checksum-sha256` to the signed set when the client gave a checksum.
+ *
+ * A signed header's VALUE is not in the link, so it cannot be judged here: the platform hands the client
+ * the values it chose ({@link sourceUploadLinkHeaders}), and a link signed over other values is refused
+ * by the provider's own signature check.
+ */
+export function judgeSourceUploadLink(url: string, expect: SourceUploadLinkExpectation): SourceLinkJudgement {
+  const checksum = expect.sha256 !== undefined ? ';x-amz-checksum-sha256' : '';
+  if (expect.kind === 'put') {
+    return judgeSigV4Link(url, expect, { kind: 'a single PUT link', extras: {}, xId: 'PutObject', signedHeaders: `content-length;content-type;host;if-none-match${checksum}` });
+  }
+  return judgeSigV4Link(url, expect, {
+    kind: 'a part link',
+    extras: { partNumber: String(expect.partNumber), uploadId: expect.uploadId },
+    xId: 'UploadPart',
+    signedHeaders: `content-length;host${checksum}`,
+  });
+}
+
+/**
+ * The headers the client must send with an upload link (§5.6): every one signed, every value the
+ * platform's. `Content-Length` is the browser's own to set; it is named so a client that sets it
+ * otherwise fails at the provider rather than writing a different length.
+ */
+export function sourceUploadLinkHeaders(
+  input: { kind: 'put'; contentLength: number; contentType: string; sha256?: string } | { kind: 'part'; contentLength: number; sha256?: string },
+): Record<string, string> {
+  const headers: Record<string, string> = { 'content-length': String(input.contentLength) };
+  if (input.kind === 'put') {
+    headers['content-type'] = input.contentType;
+    headers['if-none-match'] = '*';
+  }
+  if (input.sha256 !== undefined) headers['x-amz-checksum-sha256'] = input.sha256;
+  return headers;
+}
+
+// ─── The app's declaration (§5.3) ────────────────────────────────────────────────────────────────
+
+const sourceProvider = connectionProvider.refine((p) => p.includes('.'), 'a namespaced provider is <namespace>.<name>');
+const sourceEntityType = z.string().min(1).refine((t) => !isKernelNamespace(t), { message: "an entity type in the kernel's namespace is not an app's" });
+
+/**
+ * Which key uploads to a connector's storage, on which of the app's entities (the folder or the parent
+ * the file goes under), how large a file may be, and which types (§5.3). A module manifest carries these
+ * as `sourceWrites`, rendered into `PERMISSIONS.md` as K-54's `uploadLinks` are, so a new or widened
+ * upload door is a reviewed permission diff. Reading never implies writing: `sourceReads` is separate.
+ * `contentTypes` is K-54's allowlist: a family admits no active type, an exact entry admits itself.
+ * Absent, any well-formed type that is not active.
+ */
+export const sourceWriteDeclaration = z
+  .object({
+    provider: sourceProvider,
+    permission: permissionKey,
+    entityType: sourceEntityType,
+    maxBytes: z.number().int().positive().max(SOURCE_UPLOAD_MAX_BYTES),
+    contentTypes: z.array(uploadLinkContentType).min(1).max(32).optional(),
+  })
+  .strict();
+export type SourceWriteDeclaration = z.infer<typeof sourceWriteDeclaration>;
+
+// ─── The wires (§5.1) ────────────────────────────────────────────────────────────────────────────
+
+export const sourceUploadProofSecret = z.string().regex(SOURCE_UPLOAD_PROOF_SHAPE, { message: 'not a source upload proof' });
+
+/** What a start names, checked against its session row at redemption. */
+export const sourceUploadTarget = z
+  .object({
+    directory: z.string().max(SOURCE_ITEM_ID_MAX_BYTES),
+    name: z.string().min(1).max(1024),
+    size: z.number().int().nonnegative().max(SOURCE_UPLOAD_MAX_BYTES),
+    contentType: z.string().min(1).max(127),
+    conflict: sourceUploadConflict,
+  })
+  .strict();
+export type SourceUploadTarget = z.infer<typeof sourceUploadTarget>;
+
+/**
+ * What `ctx.sourceItems.mintUpload` and `continueUpload` return. `proof` is the secret; the scope keeps
+ * only its SHA-256. The session id is no secret: it survives a reload, and only its minter continues it.
+ * A start carries its `target`, which host code hands the platform beside the proof.
+ */
+export interface SourceUploadProof {
+  readonly proof: string;
+  readonly sessionId: string;
+  readonly step: SourceUploadStep;
+  readonly provider: string;
+  readonly connectionId: string;
+  readonly entity: z.infer<typeof entityRef>;
+  readonly target?: SourceUploadTarget;
+  readonly expiresAt: string;
+}
+
+/** The deployment routes the platform redeems an upload proof on, and settles its session on, in the scope that minted it. */
+export const SOURCE_UPLOAD_REDEEM_PATH = '/internal/source-upload/redeem';
+export const SOURCE_UPLOAD_SETTLE_PATH = '/internal/source-upload/settle';
+
+/** What the platform sends the deployment to redeem an upload proof: everything the rows bind, checked against them. */
+export const sourceUploadRedeemBody = z
+  .object({
+    tenantId,
+    scopeId,
+    proof: sourceUploadProofSecret,
+    provider: sourceProvider,
+    connectionId: z.string().min(1).max(64),
+    sessionId: z.string().min(1).max(64),
+    step: sourceUploadStep,
+    /** A start's file; absent on every other step. */
+    target: sourceUploadTarget.optional(),
+  })
+  .strict();
+export type SourceUploadRedeemBody = z.infer<typeof sourceUploadRedeemBody>;
+
+/** What a redeemed upload proof tells the platform. */
+export const sourceUploadRedeemed = z
+  .object({
+    sessionId: z.string().min(1).max(64),
+    step: sourceUploadStep,
+    /** Who minted this step's proof: the session's minter, or a holder of the write key aborting it. */
+    mintedBy: z.string().min(1).max(128),
+    sessionMintedBy: z.string().min(1).max(128),
+    entity: entityRef,
+    size: z.number().int().nonnegative(),
+    contentType: z.string().min(1).max(127),
+    conflict: sourceUploadConflict,
+    /** The declaration's ceiling at the mint, which the plan is held under. */
+    maxBytes: z.number().int().positive(),
+    plan: sourceUploadPlan.nullable(),
+  })
+  .strict();
+export type SourceUploadRedeemed = z.infer<typeof sourceUploadRedeemed>;
+
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, 'a SHA-256 as hex');
+
+/**
+ * What the platform sends to move a session on (§5.10): `started` with its plan, `activity` counting
+ * part links and resumes, or `ended` with its outcome. On completion it sends the final size and the
+ * SHA-256 of the etag and of the key, never either itself.
+ */
+export const sourceUploadSettleBody = z
+  .object({
+    scopeId,
+    sessionId: z.string().min(1).max(64),
+    event: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('started'), plan: sourceUploadPlan }).strict(),
+      z.object({ kind: z.literal('activity'), partLinks: z.number().int().nonnegative().max(SOURCE_UPLOAD_PARTS_PER_CALL), resumed: z.boolean() }).strict(),
+      z
+        .object({
+          kind: z.literal('ended'),
+          outcome: sourceUploadOutcome,
+          finalSize: z.number().int().nonnegative().optional(),
+          etagHash: sha256Hex.optional(),
+          keyHash: sha256Hex.optional(),
+        })
+        .strict(),
+    ]),
+  })
+  .strict();
+export type SourceUploadSettleBody = z.infer<typeof sourceUploadSettleBody>;

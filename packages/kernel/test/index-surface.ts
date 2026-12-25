@@ -491,6 +491,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SOURCE_READS_PER_PERSON_PER_MINUTE',
   // #4315: presigned source reads — both adapters mint, redeem and settle here.
   'SOURCE_READ_DDL',
+  // #4315: presigned uploads — both adapters mint, redeem and settle here.
+  'SOURCE_UPLOAD_DDL',
   // #3313: the daily stale-scopes report, shared by both directories.
   'STALE_SCOPES_DDL',
   'STALE_SCOPES_LIMIT_DEFAULT',
@@ -829,6 +831,7 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  'continueSourceUpload',
   // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
   'contractBindingTargetsIn',
   'contractBindingsToIn',
@@ -1253,6 +1256,7 @@ export const INDEX_VALUE_EXPORTS = [
   'mintBindLinkAsPrincipal',
   'mintCapabilitySecret',
   'mintSourceRead',
+  'mintSourceUpload',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'mintStoreProof',
   'missingAttachmentStore',
@@ -1541,6 +1545,7 @@ export const INDEX_VALUE_EXPORTS = [
   'redactSubjectScopeText',
   'redeemOrReplayUploadLink',
   'redeemSourceRead',
+  'redeemSourceUpload',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'redeemStoreProof',
   'redeemUploadLinkInTransaction',
@@ -1758,6 +1763,7 @@ export const INDEX_VALUE_EXPORTS = [
   'settleOutsideConnectorDeliveryIn',
   'settlePlatformRequestIn',
   'settleSourceRead',
+  'settleSourceUpload',
   'shapeProtectedTypesQuery',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'shapeReadInput',
@@ -1767,6 +1773,8 @@ export const INDEX_VALUE_EXPORTS = [
   'snapshotReapDueAt',
   'socketStateOf',
   'sourceReadRefused',
+  'sourceUploadRefused',
+  'sourceWriteTypeAdmitted',
   'spineColumnAdditions',
   'splitManifestMigrations',
   'splitSqlStatements',
