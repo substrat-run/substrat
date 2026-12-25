@@ -101,7 +101,7 @@ describe('the install binding a dependent to its master (K-63)', () => {
       status: 200,
       body: { outcome: 'bound', master: 'todo', targetScopeId: master, changed: true, operationId: expect.any(String) },
     });
-    // K-63: the row records that it is the master's, which is what an enforcing directory reads.
+    // K-63: the row records that it is the master's, which is what the directory reads.
     expect(await host.admin.peerBinding(staff, t, dependent, 'todo')).toMatchObject({ targetScopeId: master, invalidated: false, people: true });
     const log = await app.request(`/admin-log?tenantId=${t}&scopeId=${dependent}&action=setPeerBinding`, { headers: asStaff });
     expect(((await log.json()) as { entries: { after: { phase: string } }[] }).entries.map((r) => r.after.phase)).toEqual(['intent', 'applied']);

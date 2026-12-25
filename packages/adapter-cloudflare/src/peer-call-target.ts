@@ -125,8 +125,8 @@ const readSql = (sql: SqlStorage): SwitchSql => ({
 
 /**
  * K-63: the app the caller's running version takes its people from, or null. Read from the version its
- * script runs, as its `calls` are (an earlier major's, on one). Only a directory enforcing the people
- * binding reads it, so the answer of one that does not costs no read.
+ * script runs, as its `calls` are (an earlier major's, on one). Read for every caller answered in its own
+ * tenant outside a named environment.
  */
 function callerPeopleMaster(sql: SqlStorage, callerScopeId: string): string | null {
   const row = sql
@@ -207,7 +207,8 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
+ * on a request path, plus K-63's: one for the caller's people master, and one for that master's installs
+ * when the caller's version names one (`callerMasterApp`). The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule

@@ -35,11 +35,12 @@ The platform applies that rule at three moments:
 
 1. **An install, and its resume**: the `people` step.
 2. **A promote** onto a release that takes its people from a master: each install the promote moved
-   onto the release, **only where `PEOPLE_BINDING_BACKFILL=on`**, the backfill's own switch. There the
-   answer lists what it bound (`peopleBindings.bound`). Where the switch is off, the promote writes
-   nothing: its answer says `dryRun: true` and lists what it would bind (`peopleBindings.wouldBind`).
-   Either way it lists the installs whose tenant must still choose (`peopleBindings.choiceNeeded`),
-   and `substrat promote` prints all of it, saying when nothing was bound.
+   onto the release, whatever `PEOPLE_BINDING_BACKFILL` says, as the install step does. The refusal
+   has no switch, so a promote that ran dry would leave every install it moved refused until each
+   tenant chose. Its answer lists what it bound (`peopleBindings.bound`) and the installs whose tenant
+   must still choose (`peopleBindings.choiceNeeded`), and `substrat promote` prints both. A control
+   plane from before this answered `dryRun: true` and `wouldBind` where the switch was off, and the CLI
+   still reads that.
 3. **The staff backfill**, `POST /people-bindings/backfill`, for installs made before the binding
    recorded the master.
 
@@ -87,23 +88,49 @@ console.log(`${apps.length} apps; ${lines.length} installs take their people fro
 console.table(open);
 ```
 
-**Clear** is `0 are not current`: every install that takes its people from a master already holds a
-binding that records it. Otherwise each line is an install whose calls to its master are refused:
+**Clear** is `0 are not current`: every install the dry run lists already holds a binding that records
+its master. Otherwise, by line:
 
-- `would-mark` and `would-bind` the platform can settle itself. Set `PEOPLE_BINDING_BACKFILL=on` in the
-  control plane's variables, deploy, run the same calls with `"dryRun": false` (following
-  `nextCursor`, retrying a `failed` line), and read again.
-- `undecided` is the tenant's to settle on the peers panel: several installs of the master
-  (`ambiguous`), none (`not-installed`), or one that went away (`bound-unavailable`). Staff do not choose
-  for them. Either every one is settled, or the owner accepts, by name, that those installs' calls to
-  their master are refused.
+- `would-mark` and `would-bind` are refused, and the platform can settle them itself. Set
+  `PEOPLE_BINDING_BACKFILL=on` in the control plane's variables, deploy, run the same calls with
+  `"dryRun": false` (following `nextCursor`, retrying a `failed` line), and read again.
+- `undecided` / `ambiguous` (several installs of the master) is refused, and is the tenant's to settle
+  on the peers panel. Staff do not choose for them.
+- `undecided` / `not-installed` is refused with or without the binding: with no install of the master,
+  a call by name reaches nothing either.
+- `undecided` / `bound-unavailable` whose bound install went away is likewise refused with or without
+  it. One whose bound install is a live **child** of the master, bound for a contract, is not: a call by
+  name reached that child, and the binding refuses it. The tenant cannot settle it on the peers panel
+  without losing the contract use, since an app holds one binding per app it calls. Check each
+  `bound-unavailable` line's `targetScopeId`.
 
-The dry run lists primary, parentless installs, which are what a call to the master comes from.
+Either every refused line is settled, or the owner accepts, by name, that those installs' calls to their
+master are refused.
 
-**Leave `PEOPLE_BINDING_BACKFILL=on` once it is set.** Off, a promote onto a release that
-takes its people from a master binds nothing, so an install that gains a master by an update is refused
-until its tenant chooses, even where the platform could have bound its one install.
+**What the dry run cannot list.** It walks the live, primary, parentless installs whose running version
+it can name, as they stand when it runs. The directory judges more callers than that, and refuses these
+without the dry run showing them:
 
-**Watch**: a refused call answers `master-unbound` on the router and in the drain, naming the
-app and its master. There is no switch to take it back: the way back is a release that restores the
-answer by name.
+- a **child scope** that calls the master itself: the directory judges any caller in its own tenant
+  under its own scope, and nothing binds a child;
+- an install **suspended** when the dry run reads, refused once it is resumed;
+- an install whose script is neither its app's serving one nor an earlier major's: the directory reads
+  the serving version's master for it, while the backfill and the drain find no running version and
+  skip it;
+- anything installed or promoted after the read. An install binds at its `people` step and a promote at
+  its own, so these are refused only where the tenant still owes a choice.
+
+**The backfill switch** gates only `POST /people-bindings/backfill`'s writes. Install, resume, the peers
+panel and a promote write without it.
+
+**Watch**: a refused call answers `master-unbound` on the router, and `precondition_failed` in the
+drain, naming the app and its master. A queued call refused in the drain settles `failed` for good: work
+queued while an install was unbound is lost, not delayed until the tenant binds. If the drain cannot read
+whether the target is the caller's master, the call stays `pending` and is tried again; that read runs
+for every queued peer call, a caller with no master included.
+
+**The way back** is per install: the tenant, or staff with the backfill switch on, binds the master.
+That does not help an install whose binding names a contract child, nor a queued call already settled
+`failed`. There is no runtime switch any more: otherwise, the way back is a release that restores the
+answer by name. A revert of the release that removed the switch reads `PEOPLE_MASTER_BINDING` again
+where the environment still sets it, so it stays enforcing until that value is removed as well.
