@@ -1,4 +1,4 @@
-import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, RoleSeatTakeBack, RoleSeatTakeBackInput, RoleSeats, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, ConnectionShares, EntitlementGrant, EntitlementGrantInput, NotBillableInput, NotBillableReading, OpsFailureEntry, Page, RoleSeatTakeBack, RoleSeatTakeBackInput, RoleSeats, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -111,6 +111,22 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   /** Take one scope off the connection: its landing key there and its binding. The connection and its other bindings stay. */
   removeConnectionBinding(tenantId: string, connectionId: string, scopeId: string): Promise<{ connectionId: string; scopeId: string; unbound: true; auditWarning?: string }> {
     return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/bindings/${seg(scopeId)}`, this.write('DELETE'));
+  }
+
+  /** #4823: the scopes one of the tenant's connections is shared with. */
+  listConnectionShares(tenantId: string, connectionId: string): Promise<ConnectionShares> {
+    return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/shares`);
+  }
+
+  /** #4823: let one scope bind the tenant's connection. `sharedBy` must be the person who connected it. */
+  shareConnectionScope(tenantId: string, connectionId: string, scopeId: string, sharedBy: string): Promise<ConnectionShares> {
+    return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/shares/${seg(scopeId)}`, this.write('PUT', { sharedBy }));
+  }
+
+  /** #4823: end one scope's use of the tenant's connection: off the list, its landing key and binding taken back. */
+  unshareConnectionScope(tenantId: string, connectionId: string, scopeId: string, unsharedBy?: string): Promise<ConnectionShares & { unbound: boolean }> {
+    const query = unsharedBy ? `?unsharedBy=${encodeURIComponent(unsharedBy)}` : '';
+    return this.read(`/tenants/${seg(tenantId)}/connections/${seg(connectionId)}/shares/${seg(scopeId)}${query}`, this.write('DELETE'));
   }
 
   listConnectionBindings(tenantId: string, connectionId: string): Promise<ConnectionScopeBinding[]> {

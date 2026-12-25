@@ -38,7 +38,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         host: ScopeHost;
         staff: PlatformActorId;
         slug: string;
-        release: (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[]; permissionDigest?: string }) => Promise<string>;
+        release: (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[]; permissionDigest?: string; manifest?: Record<string, unknown> }) => Promise<string>;
         prod: () => Promise<string | undefined>;
       }) => Promise<void>,
     ) => {
@@ -49,7 +49,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       try {
         await host.admin.registerVertical(staff, { slug, name: 'Listed release', source: 'builtin' });
         if (listed) await fixture.directorySql(`UPDATE verticals SET listed = 1 WHERE slug = '${slug}'`);
-        const release = async (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[]; permissionDigest?: string }) => {
+        const release = async (version: string, recorded: ReleaseArtifacts | null, script?: { deploymentRef: string; outbound?: string[]; permissionDigest?: string; manifest?: Record<string, unknown> }) => {
           const id = ulid();
           await host.admin.publishVersion(staff, {
             id, verticalSlug: slug, version, manifestDigest: `m-${id}`, permissionDigest: script?.permissionDigest ?? 'p',
@@ -57,6 +57,7 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
             ...(await heldMigrations('g', {
               ...(recorded ? { artifacts: recorded } : {}),
               ...(script?.outbound ? { outbound: script.outbound } : {}),
+              ...script?.manifest,
             })),
           });
           await host.admin.admitVersion(staff, id);
@@ -243,6 +244,29 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
       });
     });
 
+    // D-84, plugin-listing.md §6 (#3615): a listed plugin's release that adds to what its install
+    // review showed (here an outbound host) ranks major, from the two stored manifests; the same
+    // release of an app that is not a plugin, and a plugin's release that adds nothing, pass.
+    it('refuses a listed plugin release that widens what its install review showed, and no other', async () => {
+      const host = (...hosts: string[]) => ({ outbound: hosts, manifest: { model: { plugin: true, uses: { '@acme/lists@1': { operations: { list: { input: { type: 'object' }, output: { type: 'object' } } } } } } } });
+      await withVertical(true, async ({ host: h, staff, slug, release, prod }) => {
+        const first = await release('1.0.0', artifacts('items'), { deploymentRef: 'a-1', ...host('api.one.example') });
+        await h.admin.promoteVersion(staff, slug, 'prod', first);
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', ...host('api.one.example', 'files.one.example') });
+        expectBreaking(await refusalOf(h.admin.promoteVersion(staff, slug, 'prod', wider)), 'manifest outbound', 'files.one.example', 'the install review the admin read no longer shows it');
+        expect(await prod()).toBe(first);
+        const same = await release('1.1.1', artifacts('items', 'orders'), { deploymentRef: 'a-3', ...host('api.one.example') });
+        await h.admin.promoteVersion(staff, slug, 'prod', same);
+        expect(await prod()).toBe(same);
+      });
+      await withVertical(true, async ({ host: h, staff, slug, release, prod }) => {
+        await h.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', artifacts('items'), { deploymentRef: 'a-1', outbound: ['api.one.example'] }));
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', outbound: ['api.one.example', 'files.one.example'] });
+        await h.admin.promoteVersion(staff, slug, 'prod', wider);
+        expect(await prod()).toBe(wider);
+      });
+    });
+
     // Decided on #3539 (2026-11-30): until each major has a serving script of its own, a new major
     // would replace what every install runs, so it is refused whatever it changes.
     it('admits an additive promote within the major, and refuses a new major, additive or not, moving nothing', async () => {
@@ -280,6 +304,30 @@ export function listedReleaseContractSuite(adapterName: string, makeFixture: () 
         const unrecorded = await release('1.2.0', null);
         expectBreaking(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', unrecorded)), 'recorded no model.json', 'cannot be ranked');
         expect(await prod()).toBe(recorded);
+      });
+    });
+
+    // D-84 (#3615): a base with a manifest and no artifacts (pushed before they were kept, or while the
+    // app was private, which is the one stored state) has its manifest compared on its own. Judged by
+    // the real classifier over stored rows, so the answer is not one a fake made up.
+    it('compares a plugin\'s manifest over a base that recorded no artifacts, so the widening is not passed unseen', async () => {
+      const plugin = (...hosts: string[]) => ({ outbound: hosts, manifest: { model: { plugin: true } } });
+      await withVertical(true, async ({ host, staff, slug, release, prod }) => {
+        const first = await release('1.0.0', null, { deploymentRef: 'a-1', ...plugin('api.one.example') });
+        await host.admin.promoteVersion(staff, slug, 'prod', first);
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', ...plugin('api.one.example', 'files.one.example') });
+        expectBreaking(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', wider)), 'manifest outbound', 'files.one.example');
+        expect(await prod()).toBe(first);
+        const same = await release('1.1.1', artifacts('items'), { deploymentRef: 'a-3', ...plugin('api.one.example') });
+        await host.admin.promoteVersion(staff, slug, 'prod', same);
+        expect(await prod()).toBe(same);
+      });
+      // The same base and a wider head, for an app that is no plugin: nothing to widen, so not judged.
+      await withVertical(true, async ({ host, staff, slug, release, prod }) => {
+        await host.admin.promoteVersion(staff, slug, 'prod', await release('1.0.0', null, { deploymentRef: 'a-1', outbound: ['api.one.example'] }));
+        const wider = await release('1.1.0', artifacts('items'), { deploymentRef: 'a-2', outbound: ['api.one.example', 'files.one.example'] });
+        await host.admin.promoteVersion(staff, slug, 'prod', wider);
+        expect(await prod()).toBe(wider);
       });
     });
 

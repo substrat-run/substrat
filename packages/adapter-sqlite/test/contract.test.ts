@@ -29,6 +29,7 @@ import {
   scopeStoreContractSuite,
   storeProofContractSuite,
   sourceReadContractSuite,
+  sourceUploadContractSuite,
   STORE_PROOF_HOST,
   findingsAtomicContractSuite,
   capabilityAttachmentContractSuite,
@@ -39,7 +40,9 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
+  entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
+  stubAttachmentsContractSuite,
   attachmentTextContractSuite,
   capabilityContractSuite,
   becomeMintContractSuite,
@@ -338,6 +341,23 @@ sourceReadContractSuite('adapter-sqlite', async () => {
     advance: (ms: number) => void clock.advance(ms),
     redeem: (scope, input) => host.sourceReadRedeemLocal(scope, input),
     settle: (scope, input) => host.sourceReadSettleLocal(scope, input),
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #4315: presigned uploads — the session a person's operation opens and the proofs the platform redeems.
+sourceUploadContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-source-upload-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read });
+  return {
+    host,
+    advance: (ms: number) => void clock.advance(ms),
+    redeem: (scope, input) => host.sourceUploadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceUploadSettleLocal(scope, input),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -918,8 +938,12 @@ uploadLinkReplayContractSuite('adapter-sqlite', orphanSweepFixture);
 
 // #113: an attachment refusal reaches the caller typed — the pure adapter's half of the parity.
 attachmentRefusalContractSuite('adapter-sqlite', attachmentHostFixture);
+// K-85 (#4855): a second key on part of a scope, on every read path, the attachment surface included.
+entityRequirementContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
+// #3140: a person's files ride the stub they act through.
+stubAttachmentsContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {

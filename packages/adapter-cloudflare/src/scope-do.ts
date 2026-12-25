@@ -15,6 +15,9 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   domainEvent,
   domainEventInput,
   eventId,
@@ -44,6 +47,7 @@ import {
   type PlatformRequestFilter,
   type Coverage,
   type EntitlementView,
+  type Decision,
   type EntityRef,
   type EventAuthorization,
   type PermissionKey,
@@ -549,6 +553,13 @@ import {
   settleSourceRead,
   sourceReadRefused,
   type SourceReadPolicy,
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  type SourceWritePolicy,
   redeemStoreProof,
   confirmStoreProof,
   createAttachmentVerbs,
@@ -806,6 +817,20 @@ import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import {
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+  type Requirement,
+} from '@substrat-run/kernel';
 
 /**
  * `defineScopeDO` — one Durable Object per scope, the CF analogue of a single
@@ -1208,6 +1233,73 @@ export type ProjectedEntitlementRow = { entitlement_key: string; expires_at: str
 export type ProjectedConnectionKeyRow = { connection_id: string; provider: string; key_id: string; public_key: string };
 
 /**
+ * One projected table's statements, written out in full so no table name is ever computed (an
+ * INSERT with a computed target is what `lint:attachment-writers` refuses). `keys` and `values`
+ * are the columns after `tenant_id`, in the order `select` returns them and `insert` and `remove`
+ * bind them.
+ */
+type ProjectedTable = {
+  readonly keys: readonly string[];
+  readonly values: readonly string[];
+  readonly select: string;
+  readonly remove: string;
+  readonly insert: string;
+};
+const PROJECTED_TENANT_TUPLES: ProjectedTable = {
+  keys: ['subject', 'relation', 'object'],
+  values: ['expires_at', 'revoked_at'],
+  select: 'SELECT subject, relation, object, expires_at, revoked_at FROM _substrat_tenant_tuples WHERE tenant_id = ?',
+  remove: 'DELETE FROM _substrat_tenant_tuples WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ?',
+  insert: 'INSERT OR REPLACE INTO _substrat_tenant_tuples (tenant_id, subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?)',
+};
+const PROJECTED_ENTITLEMENTS: ProjectedTable = {
+  keys: ['entitlement_key'],
+  values: ['expires_at', 'quota', 'plan'],
+  select: 'SELECT entitlement_key, expires_at, quota, plan FROM _substrat_entitlements WHERE tenant_id = ?',
+  remove: 'DELETE FROM _substrat_entitlements WHERE tenant_id = ? AND entitlement_key = ?',
+  insert: 'INSERT OR REPLACE INTO _substrat_entitlements (tenant_id, entitlement_key, expires_at, quota, plan) VALUES (?, ?, ?, ?, ?)',
+};
+const PROJECTED_IDENTITY_LINKS: ProjectedTable = {
+  keys: ['provider', 'external_id'],
+  values: ['principal_id', 'scope_id'],
+  select: 'SELECT provider, external_id, principal_id, scope_id FROM _substrat_identity_links WHERE tenant_id = ?',
+  remove: 'DELETE FROM _substrat_identity_links WHERE tenant_id = ? AND provider = ? AND external_id = ?',
+  insert: 'INSERT OR REPLACE INTO _substrat_identity_links (tenant_id, provider, external_id, principal_id, scope_id) VALUES (?, ?, ?, ?, ?)',
+};
+const PROJECTED_CONNECTION_KEYS: ProjectedTable = {
+  keys: ['connection_id'],
+  values: ['provider', 'key_id', 'public_key'],
+  select: 'SELECT connection_id, provider, key_id, public_key FROM _substrat_connection_keys WHERE tenant_id = ?',
+  remove: 'DELETE FROM _substrat_connection_keys WHERE tenant_id = ? AND connection_id = ?',
+  insert: 'INSERT OR REPLACE INTO _substrat_connection_keys (tenant_id, connection_id, provider, key_id, public_key) VALUES (?, ?, ?, ?, ?)',
+};
+
+/**
+ * Converge one tenant's rows of a projected table on `want`, writing only the difference: a stored
+ * row the snapshot leaves out is deleted, a missing or differing one is written, and an equal one is
+ * not touched. The same end state as deleting the tenant's rows and inserting `want` (a duplicate key
+ * in `want` ends as its last row, as `INSERT OR REPLACE` left it), without the four or so rows written
+ * per unchanged row a full replace costs on every fan-out and reconcile. The difference is taken
+ * against the STORED rows, so a row edited behind the projection's back is still repaired. No write
+ * statement runs when nothing differs, so an unchanged projection does not even bump the write revision.
+ */
+function convergeTenantRows(sql: SqlStorage, table: ProjectedTable, tenantId: string, want: readonly Record<string, unknown>[]): void {
+  const keyOf = (row: Record<string, unknown>) => JSON.stringify(table.keys.map((k) => row[k] ?? null));
+  const desired = new Map<string, Record<string, unknown>>();
+  for (const row of want) desired.set(keyOf(row), row);
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const row of sql.exec(table.select, tenantId)) stored.set(keyOf(row), row);
+  for (const [key, row] of stored) {
+    if (!desired.has(key)) sql.exec(table.remove, tenantId, ...table.keys.map((k) => row[k]));
+  }
+  for (const [key, row] of desired) {
+    const held = stored.get(key);
+    if (held && table.values.every((v) => (held[v] ?? null) === (row[v] ?? null))) continue;
+    sql.exec(table.insert, tenantId, ...[...table.keys, ...table.values].map((c) => row[c]));
+  }
+}
+
+/**
  * #2555: the directory's current permission state for one scope, as a fan-out projects it
  * (`tenantProjection` and the vertical's connection keys), written by a control-plane-full load in
  * its own transaction after the dump's rows are in. The roles are judged there against the state
@@ -1601,6 +1693,7 @@ const KERNEL_DDL = `
   -- of one store operation. Spine (kernel-written), shared with the other adapter from the kernel.
   ${STORE_PROOF_DDL}
   ${SOURCE_READ_DDL}
+  ${SOURCE_UPLOAD_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -2865,6 +2958,8 @@ function scopeClass(
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
      */
     readonly #scheduleClaims = new ScheduleClaims();
+    /** The executor attempts under way here, by delivery and event (`claimExecutorAttempt`). In memory only, like the schedule claims. */
+    readonly #executorClaims = new ScheduleClaims();
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
     private readonly operationIdempotencyOptOut = new Set<string>();
     /** #2821: the operations that declared `impersonation: 'refused'` — no session may invoke them. */
@@ -2960,6 +3055,8 @@ function scopeClass(
     private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
     /** #4315: file-source provider → the key that reads its items, and the entity it is checked on. */
     private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
+    /** #4315: file-source provider → the key, entity type, size and types its uploads are held to. */
+    private readonly sourceWritePolicies = new Map<string, SourceWritePolicy>();
     /**
      * entityType → the declared live-read gate (#938): the key a subscriber must hold
      * ON THAT ENTITY before a change to it is announced. Absent = announced to nobody;
@@ -3385,6 +3482,21 @@ function scopeClass(
           throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
         }
         this.sourceReadPolicies.set(read.provider, policy);
+      }
+      // #4315: which key uploads to a file-source provider's storage, on which entity, how large and
+      // which types. Declared alike twice is idempotent; differently is refused, as reads are.
+      for (const write of manifest.sourceWrites ?? []) {
+        const policy: SourceWritePolicy = {
+          permission: write.permission as PermissionKey,
+          entityType: write.entityType,
+          maxBytes: write.maxBytes,
+          contentTypes: write.contentTypes ?? null,
+        };
+        const known = this.sourceWritePolicies.get(write.provider);
+        if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+          throw new Error(`conflicting sourceWrites for provider '${write.provider}'`);
+        }
+        this.sourceWritePolicies.set(write.provider, policy);
       }
       // Live-read targets (#938): entityType → the read key a subscriber must pass ON
       // THAT ENTITY before a change to it is announced. Validated exactly like the
@@ -4767,36 +4879,12 @@ function scopeClass(
      * fail-closed direction an unlinked identity takes.
      */
     private replaceConnectionKeysIn(tenantId: string, connectionKeys: readonly ProjectedConnectionKeyRow[]): void {
-      this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
-      for (const k of connectionKeys) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_connection_keys
-             (tenant_id, connection_id, provider, key_id, public_key)
-           VALUES (?, ?, ?, ?, ?)`,
-          tenantId,
-          k.connection_id,
-          k.provider,
-          k.key_id,
-          k.public_key,
-        );
-      }
+      convergeTenantRows(this.sql, PROJECTED_CONNECTION_KEYS, tenantId, connectionKeys);
     }
 
-    /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
+    /** The tenant's projected entitlements, fully replaced, in the caller's unit (only the difference is written). */
     private replaceEntitlementsIn(tenantId: string, entitlements: readonly ProjectedEntitlementRow[]): void {
-      this.sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ?`, tenantId);
-      for (const e of entitlements) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_entitlements
-             (tenant_id, entitlement_key, expires_at, quota, plan)
-           VALUES (?, ?, ?, ?, ?)`,
-          tenantId,
-          e.entitlement_key,
-          e.expires_at,
-          e.quota,
-          e.plan,
-        );
-      }
+      convergeTenantRows(this.sql, PROJECTED_ENTITLEMENTS, tenantId, entitlements);
     }
 
     /** The seat and the recorded-off positions, in the caller's unit. */
@@ -5169,7 +5257,7 @@ function scopeClass(
             if (checkedAt) {
               const checked = await this.judgeAnswers(reads, answers, ran.records, ran.rows, ran.at, checkedAt);
               for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
-              this.signals.charge(principal, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+              this.signals.charge(principal, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
               if (own) this.signals.rememberGiven(principal, reads, checked);
             }
             // K-35 and #1745, as `invoke` records them: after the rollback, so they survive it.
@@ -8229,6 +8317,13 @@ function scopeClass(
       const rowChecks = new Map<string, Promise<boolean>>();
       const ancestors = new Map<string, Promise<Set<string>>>();
       /**
+       * K-85 (#4855): the marks above each row, read once per pass, and only in a scope that holds
+       * any. A `within` subscriber's frame is otherwise decided by its root alone, which says
+       * nothing about a mark below the root.
+       */
+      const marked = parents.hasRequirements();
+      const marksAbove = new Map<string, Promise<Requirement[] | undefined>>();
+      /**
        * How long the memos above may be trusted (#938, Codex #2077 r4, r5). They are decisions
        * about authorization (a grant, a parent edge), and a later socket or row awaits after
        * they are taken, so each carries the conditions it stays true under rather than the
@@ -8402,6 +8497,25 @@ function scopeClass(
                 if (!allowed) rowChecks.set(memo, (allowed = ask()));
               }
               if (!(await allowed)) return 'skip';
+            }
+          }
+          if (within && marked) {
+            // K-85: a row beneath a mark reaches this subscriber only if it passes that mark, by
+            // its own check, as every other read would. A walk too deep to answer refuses.
+            const ref = `${row.entity_type}:${row.entity_id}`;
+            let above = marksAbove.get(ref);
+            if (!above) marksAbove.set(ref, (above = requirementsAbove(parents, ref, now)));
+            const marks = await above;
+            if (!marks) return 'skip';
+            for (const m of marks) {
+              const memo = `${subscriber.principal}\n${m.permission}\n${m.entity}`;
+              // A remote authority's verdict is never reused (`Epoch`), so it is asked each time.
+              let passes = e.remote ? undefined : rowChecks.get(memo);
+              if (!passes) {
+                passes = context().check(m.permission, entityOfRef(m.entity)).then((d) => d.allowed, () => false);
+                if (!e.remote) rowChecks.set(memo, passes);
+              }
+              if (!(await passes)) return 'skip';
             }
           }
           if (within?.vouched !== undefined || within?.checked !== undefined) {
@@ -8768,6 +8882,41 @@ function scopeClass(
         if (!(await this.holdsScope())) return false;
         await this.ensureMigrations();
         return this.queue.enqueue(() => settleSourceRead({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, input));
+      });
+    }
+
+    /**
+     * #4315: redeem a source upload proof for the platform (`redeemSourceUpload`): spent on this
+     * scope's queue, then its minter's key checked again under the tenant the platform acts for. A
+     * scope this deployment does not hold, or one recorded for another tenant, is refused like an
+     * unknown proof.
+     */
+    sourceUploadRedeemReply(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<DoReply<SourceUploadRedeemed>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope()) || this.tenantVerdict(input.tenantId).verdict === 'foreign') throw sourceUploadRefused();
+        const tenantId = input.tenantId;
+        await this.ensureMigrations();
+        return redeemSourceUpload(
+          {
+            sql: doSpineSql(this.sql),
+            now: instant.parse(new Date().toISOString()),
+            queue: (work) => this.queue.enqueue(work),
+            writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            checkAs: async (principal, permission, entity) =>
+              (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId, scopeId }, entity)).allowed,
+          },
+          input.proof,
+          input,
+        );
+      });
+    }
+
+    /** #4315: move an upload session on once (`settleSourceUpload`); false when its state does not admit the move. */
+    sourceUploadSettleReply(input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<DoReply<boolean>> {
+      return replyOf(async () => {
+        if (!(await this.holdsScope())) return false;
+        await this.ensureMigrations();
+        return this.queue.enqueue(() => settleSourceUpload({ sql: doSpineSql(this.sql), now: instant.parse(new Date().toISOString()) }, input.sessionId, input.event));
       });
     }
 
@@ -9281,7 +9430,7 @@ function scopeClass(
     private searchAttachmentsAs(ctx: OperationContext, term: string, limit: number): Promise<AttachmentRecord[]> {
       return searchAttachments(
         doSpineSql(this.sql),
-        { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity) },
+        { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity), fence: contextFence(ctx) },
         term,
         limit,
       );
@@ -10887,6 +11036,23 @@ function scopeClass(
       return { token, lastRunAt: await this.scheduleLastRun(operation) };
     }
 
+    /**
+     * A caller's claim on making one executor attempt, or null while another caller's attempt of the same
+     * delivery is under way, or when the delivery is no longer due (a terminal row, or a retry not yet
+     * due): the caller read its due list before another attempt was recorded. An attempt is journaled only
+     * after its handler ran, so without this a tail and a pass that overlap both ran the handler, and an
+     * outside system saw the event twice. Asked and taken in one call, so no attempt falls between.
+     */
+    async claimExecutorAttempt(eventId: string, deliveryId: string, claimMs: number): Promise<string | null> {
+      if (!this.executorDeliveryDue(eventId, deliveryId, new Date().toISOString())) return null;
+      return this.#executorClaims.take(`${deliveryId}\u0000${eventId}`, claimMs);
+    }
+
+    /** Give back the claim `claimExecutorAttempt` handed out, once the attempt is journaled. */
+    async releaseExecutorAttempt(eventId: string, deliveryId: string, token: string): Promise<void> {
+      this.#executorClaims.release(`${deliveryId}\u0000${eventId}`, token);
+    }
+
     /** Give back the claim `claimScheduleRun` handed out, once its run is recorded or did not happen. */
     async releaseScheduleRun(operation: string, token: string): Promise<void> {
       this.#scheduleClaims.release(operation, token);
@@ -10968,6 +11134,12 @@ function scopeClass(
       kind: ScheduleStateKind,
       invocationId?: string | null,
     ): Promise<void> {
+      // A row written costs 1000 times a row read: write only when what readers use (the time, the
+      // status, the call that ran) differs from the row already there.
+      const current = this.sql
+        .exec(`SELECT last_run_at, last_status, invocation_id FROM _substrat_schedule_state WHERE kind = ? AND schedule_op = ?`, kind, unit)
+        .toArray()[0] as { last_run_at: string | null; last_status: string | null; invocation_id: string | null } | undefined;
+      if (current && current.last_run_at === at && current.last_status === status && current.invocation_id === (invocationId ?? null)) return;
       this.sql.exec(
         `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
            VALUES (?, ?, ?, ?, ?)
@@ -16226,10 +16398,11 @@ function scopeClass(
       // Lifted so `grant` reuses the SAME check the operation itself passes —
       // a delegation check that could differ from the operation's would be a
       // second opinion about what the caller holds.
-      const decideUncounted = async (unparsed: PermissionKey, entity?: EntityRef) => {
-        // #1642: parsed before the system actor's early return, which never reaches
-        // the checker — a cast key would otherwise become that path's proof relation.
-        const permission = assertPermissionKey(unparsed);
+      /**
+       * The decision itself, recorded nowhere: what a check answers, and what the caller's fenced
+       * roots are judged by (K-85), so judging them adds no authorization to the invocation's events.
+       */
+      const decideRaw = async (permission: PermissionKey, entity?: EntityRef): Promise<Decision> => {
         if (withheld?.has(permission) || outsideCeiling(ceiling, permission)) {
           return { allowed: false as const, checked: permission, node: { tenantId, scopeId } };
         }
@@ -16247,8 +16420,42 @@ function scopeClass(
             ],
           };
         }
-        const decision = await checker.check(subject, permission, { tenantId, scopeId }, entity);
-        if (decision.allowed) {
+        return checker.check(subject, permission, { tenantId, scopeId }, entity);
+      };
+      /**
+       * K-85 (#4855): the marked entities this caller is fenced from, judged once per invocation by
+       * its own check, on its first check — the pure adapter's rule, word for word. `ctx.page` and
+       * `ctx.search` are synchronous and cannot ask, so before that first check every mark fences.
+       */
+      let fenced: readonly string[] | undefined;
+      /** The instant a fenced read judges parent edges live at: the invocation's own. */
+      const fenceAt: string = at;
+      const marksNow = (): Requirement[] => {
+        const any = anyRequirementQuery();
+        if (sql.exec(any.sql, ...any.params).toArray().length === 0) return [];
+        const all = allRequirementsQuery();
+        return sql.exec(all.sql, ...all.params).toArray() as unknown as Requirement[];
+      };
+      const fencedRoots = async (): Promise<readonly string[]> =>
+        (fenced ??= systemActor ? [] : await fencedRootsOf(marksNow(), decideRaw));
+      const fencedNow = (): readonly string[] => {
+        if (systemActor) return [];
+        const marks = marksNow();
+        if (marks.length === 0) return [];
+        return fenced ?? [...new Set(marks.map((m) => m.entity))];
+      };
+      /** After a write that can change who is fenced (a mark, a grant): judged again, now. */
+      const refence = async (): Promise<void> => {
+        fenced = undefined;
+        await fencedRoots();
+      };
+      const decideUncounted = async (unparsed: PermissionKey, entity?: EntityRef) => {
+        // #1642: parsed before the system actor's early return, which never reaches
+        // the checker — a cast key would otherwise become that path's proof relation.
+        const permission = assertPermissionKey(unparsed);
+        const decision = await decideRaw(permission, entity);
+        if (fenced === undefined && !systemActor) await fencedRoots();
+        if (decision.allowed && !systemActor) {
           const grant = grantRefFromProof(permission, decision.proof);
           const entry: EventAuthorization = grant ? { permission, grant } : { permission };
           if (!passed.some((p) => p.permission === entry.permission && p.grant === entry.grant)) {
@@ -16480,7 +16687,7 @@ function scopeClass(
           const permission = assertPermissionKey(unparsed);
           return grantedEntitiesForContext(
             checker, subject, permission, { tenantId, scopeId }, entityType, options, runCheck, withheld,
-            Boolean(systemActor), ceiling,
+            Boolean(systemActor), ceiling, fencedRoots,
           );
         },
         canAssign: runCanAssign,
@@ -16498,6 +16705,8 @@ function scopeClass(
             // #119: active rows unless the archive is asked for.
             searchStateWhere(statePlans, entityType, options?.view),
             options?.where,
+            // K-85: never a hit the caller is fenced from.
+            { roots: fencedNow(), now: fenceAt },
           );
           return (sql.exec(q.sql, ...q.params).toArray() as unknown as { id: string; rank: number }[]).map(
             (row) => ({ entityType, id: row.id, rank: row.rank }),
@@ -16521,6 +16730,8 @@ function scopeClass(
             filters: params.filters,
             // #119: the bin is the checked reader's, never this one's.
             view: uncheckedView('ctx.page', entityType, params.view),
+            // K-85: never a row the caller is fenced from, in the page or in its total.
+            fenced: fencedRowsPredicate(entityType, plan.idColumn, fencedNow(), fenceAt),
           });
           const rows = sql.exec(q.sql, ...q.params).toArray() as unknown as Record<
             string,
@@ -16566,6 +16777,7 @@ function scopeClass(
           }
           // #2071: an explicit grant, so it clears a tombstone `revoke` left.
           writeExplicitTupleIn(this.switchSql(), `principal:${principal}`, `granted:${permission}`, `${entity.entityType}:${entity.entityId}`, { kind: 'delegated' });
+          await refence();
         },
         /**
          * Deliberately NOT the #1856 grammar check `grant` and `link` make: a revoke writes
@@ -16585,6 +16797,27 @@ function scopeClass(
           // able to tell a key taken back from one never held.
           const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
           sql.exec(r.sql, ...r.params);
+          await refence();
+        },
+        // K-85 (#4855): a second key on part of the scope — the pure adapter's guardrails.
+        requireKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+          assertWrites('ctx.requireKey');
+          entityObjectRef(entity, 'ctx.requireKey');
+          const permission = assertPermissionKey(unparsed);
+          const reserved = reservedGrantRefusal([permission], this.reservedKeys);
+          if (reserved) throw substratError('forbidden', reserved);
+          assertHeldForMark(await runCheck(permission, entity), 'mark', permission, entity);
+          const q = requireKeySql(entity, permission);
+          sql.exec(q.sql, ...q.params);
+          await refence();
+        },
+        releaseKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+          assertWrites('ctx.releaseKey');
+          const permission = assertPermissionKey(unparsed);
+          assertHeldForMark(await runCheck(permission, entity), 'release', permission, entity);
+          const q = releaseKeySql(entity, permission, at);
+          sql.exec(q.sql, ...q.params);
+          await refence();
         },
         // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
         // discarded, so a held entity's watch counts only what the operation kept.
@@ -16625,9 +16858,9 @@ function scopeClass(
                 sql: doSpineSql(sql),
                 subject,
                 consumer: Boolean(systemActor),
-                // The MCP surface's mark is not carried to the context yet: such a call is refused by
-                // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
-                throughAgent: false,
+                // §4.2: a call an app or an agent makes for the person (the MCP surface's person
+                // exchange, a peer's call, any delegation) mints no link, which would reach that caller.
+                throughAgent: delegation !== undefined,
                 now: instant.parse(new Date().toISOString()),
                 check: runCheck,
                 assertWrites,
@@ -16635,6 +16868,38 @@ function scopeClass(
                 readOf: (provider) => this.sourceReadPolicies.get(provider),
               },
               input,
+            ),
+          // #4315: an upload's start, and each later call of it, proven for the platform to redeem.
+          mintUpload: (input) =>
+            mintSourceUpload(
+              {
+                sql: doSpineSql(sql),
+                subject,
+                consumer: Boolean(systemActor),
+                throughAgent: false,
+                now: instant.parse(new Date().toISOString()),
+                check: runCheck,
+                assertWrites,
+                minted,
+                writeOf: (provider) => this.sourceWritePolicies.get(provider),
+              },
+              input,
+            ),
+          continueUpload: (sessionId, step) =>
+            continueSourceUpload(
+              {
+                sql: doSpineSql(sql),
+                subject,
+                consumer: Boolean(systemActor),
+                throughAgent: false,
+                now: instant.parse(new Date().toISOString()),
+                check: runCheck,
+                assertWrites,
+                minted,
+                writeOf: (provider) => this.sourceWritePolicies.get(provider),
+              },
+              sessionId,
+              step,
             ),
         },
         // #1672: mint / revoke / list, written once in the kernel — the pure adapter hands
@@ -16712,6 +16977,11 @@ function scopeClass(
           emit: (event) => writeEvent(event, 'kernel'),
           assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
+          // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
+          fence: () => ({ roots: fencedNow(), now: fenceAt }),
+          edgesChanged: () => {
+            fenced = undefined;
+          },
         }),
         // #119: archive and trash — the pure adapter's wiring, over the raw spine seam.
         ...createEntityStateVerbs({
@@ -16765,6 +17035,11 @@ function scopeClass(
       };
       kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
       if (outside) markOutsideMembers(ctxRef, outside, () => this.permissionSourceIsRemote());
+      // K-85: the fence a kernel read handed this context asks (the attachment search).
+      registerContextFence(ctxRef, {
+        judged: async () => ({ roots: await fencedRoots(), now: fenceAt }),
+        current: () => ({ roots: fencedNow(), now: fenceAt }),
+      });
       return ctxRef;
     }
 
@@ -17039,19 +17314,36 @@ function scopeClass(
       // #2531: judged before the first write of the unit, on what the scope holds now.
       if (judgement) this.refuseRoleSetInUnit(tenantId, roles.map(roleShapeOfRow), judgement);
       // Written before any guard below can return early, so every projection leaves it.
-      this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
+      this.putMetaIfChanged(PROVISIONED_FOR_KEY, tenantId);
       // #2531: a role the new set leaves out is TOMBSTONED, not deleted: it keeps the keys and the
       // holder it had, and grants nothing (every reader skips a revoked row). Kept for good, as
       // evidence (K-21): the reserved-key rule reads a system-held tombstone as the stored
       // definition it was, so a release that drops a role and a later one that adds it back
       // are judged as one that kept it. A row already tombstoned keeps its first `revoked_at`;
       // a role the set names is written live again below, which clears it.
-      this.sql.exec(
-        `UPDATE _substrat_roles SET revoked_at = ? WHERE tenant_id = ? AND revoked_at IS NULL`,
-        new Date().toISOString(),
-        tenantId,
-      );
-      for (const r of roles) {
+      //
+      // Every table below is written as the DIFFERENCE between the snapshot and the rows this
+      // scope stores, read in this unit: the end state is the full replace's, and an unchanged
+      // projection writes nothing. Read from the stored rows, never from a digest of the last
+      // snapshot, so a scope whose rows drifted is still repaired by the next reconcile.
+      // Roles: every live role the set leaves out is tombstoned (a row already tombstoned keeps its
+      // first `revoked_at`), and a role the set names is written live only where its stored row does
+      // not already say exactly that.
+      const holderOf = (r: ProjectedRoleRow) => (r.holder === 'system' ? 'system' : r.holder == null ? null : 'person');
+      const wantRoles = new Map<string, ProjectedRoleRow>();
+      for (const r of roles) wantRoles.set(r.role_key, r);
+      const storedRoles = this.sql
+        .exec(`SELECT role_key, permissions, source, holder, revoked_at FROM _substrat_roles WHERE tenant_id = ?`, tenantId)
+        .toArray() as { role_key: string; permissions: string; source: string; holder: string | null; revoked_at: string | null }[];
+      const roleRows = new Map(storedRoles.map((r) => [r.role_key, r]));
+      const tombstonedAt = new Date().toISOString();
+      for (const r of storedRoles) {
+        if (r.revoked_at !== null || wantRoles.has(r.role_key)) continue;
+        this.sql.exec(`UPDATE _substrat_roles SET revoked_at = ? WHERE tenant_id = ? AND role_key = ? AND revoked_at IS NULL`, tombstonedAt, tenantId, r.role_key);
+      }
+      for (const r of wantRoles.values()) {
+        const h = roleRows.get(r.role_key);
+        if (h && h.revoked_at === null && h.permissions === r.permissions && h.source === r.source && h.holder === holderOf(r)) continue;
         this.sql.exec(
           `INSERT OR REPLACE INTO _substrat_roles (tenant_id, role_key, permissions, source, holder, revoked_at)
            VALUES (?, ?, ?, ?, ?, NULL)`,
@@ -17059,23 +17351,10 @@ function scopeClass(
           r.role_key,
           r.permissions,
           r.source,
-          r.holder === 'system' ? 'system' : r.holder == null ? null : 'person',
+          holderOf(r),
         );
       }
-      this.sql.exec(`DELETE FROM _substrat_tenant_tuples WHERE tenant_id = ?`, tenantId);
-      for (const t of tuples) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_tenant_tuples
-             (tenant_id, subject, relation, object, expires_at, revoked_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          tenantId,
-          t.subject,
-          t.relation,
-          t.object,
-          t.expires_at,
-          t.revoked_at,
-        );
-      }
+      convergeTenantRows(this.sql, PROJECTED_TENANT_TUPLES, tenantId, tuples);
       if (entitlements !== undefined) {
         this.replaceEntitlementsIn(tenantId, entitlements);
         // #304: once a scope has been projected WITH entitlements even once, its gate
@@ -17083,27 +17362,13 @@ function scopeClass(
         // denies). Left unset, a scope provisioned before #304 keeps trusting upstream
         // until a projection (fanOut / reconcile / re-provision) back-fills it — so the
         // enforcement flip is per-scope and never strands an un-back-filled scope.
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('entitlements_enforced', '1')`,
-        );
+        this.putMetaIfChanged('entitlements_enforced', '1');
       }
       // #406: identity links ride the same snapshot. Full replace, so an unlink is
       // durable against every later projection — unlike the compiled-in map this
       // replaces, where a version rollback silently resurrected a removed login.
       if (identities !== undefined) {
-        this.sql.exec(`DELETE FROM _substrat_identity_links WHERE tenant_id = ?`, tenantId);
-        for (const i of identities) {
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_identity_links
-               (tenant_id, provider, external_id, principal_id, scope_id)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId,
-            i.provider,
-            i.external_id,
-            i.principal_id,
-            i.scope_id,
-          );
-        }
+        convergeTenantRows(this.sql, PROJECTED_IDENTITY_LINKS, tenantId, identities);
       }
       // #687: connection sealing keys ride the same snapshot.
       if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
@@ -17118,6 +17383,7 @@ function scopeClass(
       // of the owner seat or of a `system:` schedule grant on the next reconcile. And a
       // module switched off (#1666) gets no `system:` grant seated, new or old.
       for (const st of scopeTuples ?? []) {
+        if (this.seatIsNoOp(st)) continue;
         const seat = seatScopeTuple(st.subject, st.relation, st.object, st.expires_at);
         this.sql.exec(seat.sql, ...seat.params);
       }
@@ -17155,10 +17421,27 @@ function scopeClass(
       // regardless of this flag, so the owner grant is written above in the same unit — this
       // guard is the belt to that suspenders, and it protects the CP-backed flip outright.)
       if (roles.length > 0 && !this.hasEffectiveRoleGrant(tenantId)) return switched;
-      this.sql.exec(
-        `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('permission_source', 'local')`,
-      );
+      this.putMetaIfChanged('permission_source', 'local');
       return switched;
+    }
+
+    /**
+     * Whether `seatScopeTuple` would change nothing for this tuple: its row is there and either
+     * revoked (a seat leaves a revoke alone, #1659) or live with the same expiry. Anything else runs
+     * the seat as before, switch-off predicate and all.
+     */
+    private seatIsNoOp(st: { subject: string; relation: string; object: string; expires_at: string | null }): boolean {
+      const row = this.sql
+        .exec(`SELECT expires_at, revoked_at FROM _substrat_tuples WHERE subject = ? AND relation = ? AND object = ?`, st.subject, st.relation, st.object)
+        .toArray()[0] as { expires_at: string | null; revoked_at: string | null } | undefined;
+      return row !== undefined && (row.revoked_at !== null || row.expires_at === st.expires_at);
+    }
+
+    /** A `_substrat_meta` value written only when it differs from the stored one, so an unchanged projection writes none. */
+    private putMetaIfChanged(key: string, value: string): void {
+      const row = this.sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, key).toArray()[0] as { value: string } | undefined;
+      if (row?.value === value) return;
+      this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
     }
 
     /**

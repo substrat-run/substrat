@@ -17,6 +17,9 @@ import {
   storeAnswerOf,
   storeProofConfirmAnswer,
   TRACEPARENT_HEADER,
+  platformHostBuildState,
+  wireRolloutOf,
+  type PlatformHostBuild,
   type StoreCallRequest,
   type StoreResponse,
 } from '@substrat-run/contracts';
@@ -78,6 +81,19 @@ export interface StoreCallEnv {
   readonly scopeLink?: ScopeLinkReader;
   /** The platform credential every `/internal` call presents; the ask to the scope carries it. */
   readonly PLATFORM_SECRET?: string;
+  /**
+   * K-64 (#4187): the apps whose store calls are confirmed only by platform code, read as K-58's
+   * rollout settings are (`wireRolloutOf`): unset or `off`, `canary:<app>`, or `fleet`. For an app it
+   * names, the proof is asked of the deployment only where that deployment's capability record (the
+   * uploader's, never the app's) says the release runs on a platform host build this router trusts,
+   * and every other call is refused unsent. Every app it does not name keeps the B5 ask as it was.
+   * Off in every environment.
+   */
+  readonly STORE_PROOF_ATTESTED?: string;
+  /** K-64 (#4187): the platform host a deployment's capability record names, read from the directory. */
+  readonly deploymentHost?: (deploymentRef: string) => Promise<{ readonly verticalSlug: string; readonly digest: string | null } | undefined>;
+  /** The host builds judged against: contracts' `PLATFORM_HOST_BUILDS` unless a test hands in its own. */
+  readonly platformHostBuilds?: readonly PlatformHostBuild[];
   /**
    * The router's own signature on the ask, as on every call it makes into a deployment (`routerCall`,
    * the platform row). Absent (a test), the ask goes with the platform credential alone.
@@ -250,6 +266,10 @@ async function confirmProof(
     return unavailable('this router is not configured to confirm store proofs');
   }
   const secret = env.PLATFORM_SECRET;
+  if (attestedApp(env.STORE_PROOF_ATTESTED, caller.vertical)) {
+    const unattested = await attestationRefusal(env, caller, deploymentRef, request);
+    if (unattested) return unattested;
+  }
   const body = JSON.stringify({ scopeId: request.scopeId, proof, binding: request.binding, operation: request.operation });
   const unsigned = (): Request =>
     new Request(`https://vertical${STORE_PROOF_CONFIRM_PATH}`, {
@@ -285,6 +305,73 @@ async function confirmProof(
     return unavailable("the scope could not confirm this store call's proof");
   }
   return undefined;
+}
+
+/** The last refused `STORE_PROOF_ATTESTED` this isolate warned about. */
+let warnedAttestedRefusal: string | undefined;
+
+/**
+ * K-64 (#4187): whether `STORE_PROOF_ATTESTED` names `vertical`. A refused value names none, as off,
+ * which is B5's ask unchanged, and the isolate warns once per reason, naming the reason, never guessing.
+ */
+function attestedApp(value: string | undefined, vertical: string): boolean {
+  const setting = wireRolloutOf(value);
+  if ('refused' in setting) {
+    if (setting.refused !== warnedAttestedRefusal) {
+      warnedAttestedRefusal = setting.refused;
+      console.warn(JSON.stringify({ substrat: 'store-proof-attested-refused', reason: setting.refused }));
+    }
+    return false;
+  }
+  return setting.kind === 'fleet' || (setting.kind === 'canary' && setting.vertical === vertical);
+}
+
+/**
+ * K-64 (#4187), the first step of "the platform, not the app, attests a store proof": for an app
+ * `STORE_PROOF_ATTESTED` names, the deployment the call came from is asked only when the platform's own
+ * record of it says its answer is platform code. That record is the deployment's capability record,
+ * which the uploader writes from the bundle it sent (`platformHost`), never the app; and its build is
+ * judged here, at every call, by this router's own `PLATFORM_HOST_BUILDS`, so a build revoked since the
+ * upload stops being believed at once. A release on the platform's host runs no code the app wrote in
+ * its script's isolate, so the confirm route there is the platform's (vertical-host's, over the scope's
+ * own record), and an app cannot answer it for itself. Refused unsent, as a call with no live proof is:
+ * a script with no record or no host, a record for another app, and a build this router does not
+ * trust. A directory that cannot be read refuses too, rather than sending the call unattested. The
+ * record is read for every call, with no memory, and it never names more than the script runs: an
+ * upload that drops or changes the host the record names writes the record without it before anything
+ * is sent, and is refused when that write fails (`withdrawPlatformHostBefore` in control-plane-api);
+ * a new host is named only after its upload.
+ *
+ * What this attests: that platform code asked the scope. The answer still comes from the scope
+ * facet's kernel, which `substrat push` builds from the app's dependencies, so an app shipping a
+ * modified adapter in its facet can still confirm a forged proof.
+ */
+async function attestationRefusal(
+  env: StoreCallEnv,
+  caller: StoreCallCaller,
+  deploymentRef: string,
+  request: StoreCallRequest,
+): Promise<StoreCallRefusal | undefined> {
+  if (!env.deploymentHost) {
+    console.warn('scope store call refused: STORE_PROOF_ATTESTED names the app and the router reads no deployment records');
+    return unavailable('this router is not configured to read the platform record of a deployment');
+  }
+  let record;
+  try {
+    record = await env.deploymentHost(deploymentRef);
+  } catch (error) {
+    console.warn(`scope store call refused: the record of ${deploymentRef} could not be read (${dispatchFailure(error)})`);
+    return unavailable("the platform's record of this deployment could not be read");
+  }
+  const state = record?.verticalSlug === caller.vertical ? platformHostBuildState(record.digest, env.platformHostBuilds) : 'unknown';
+  if (state === 'trusted') return undefined;
+  console.warn(JSON.stringify({ substrat: 'store-proof-unattested', vertical: caller.vertical, deploymentRef, state: record === undefined ? 'no-record' : record.digest === null ? 'no-host' : state }));
+  return refused(
+    403,
+    PLATFORM_STORE_CODE.proofRequired,
+    `store call refused: '${request.operation}' is confirmed only by the platform for this app, and its deployment does not run on a platform host build ` +
+      'this router trusts, so its scope cannot be asked for it. Push the app on substrat.entry.platformHost (K-64).',
+  );
 }
 
 /** The runtime's fetch, called rather than handed on (workerd checks the receiver). Stable, so its key cache is too. */

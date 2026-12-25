@@ -1227,6 +1227,10 @@ export class BackfillControlPlaneDO extends ControlPlaneDO {
   protected override directoryVerifyLimits() {
     return { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000 };
   }
+  /** The route read's wait for a tenant object, short so a fallback is seen at once; two comparisons at once. */
+  protected override routeReadLimits() {
+    return { timeoutMs: 200, comparesInFlight: 2 };
+  }
 }
 /** K-68 step 3e: the backfill directory above, with the registry deciding each flip (directory-cutover-authority.test.ts). */
 export class RegistryCutoverControlPlaneDO extends BackfillControlPlaneDO {
@@ -1313,6 +1317,8 @@ interface ScopeSweeperEnv {
  */
 export const ScopeSweeperDO = defineScopeSweeperDO<ScopeSweeperEnv>({
   intervalMs: 60_000,
+  // Wall-clock dependent otherwise: the idle-pass test asserts a pass with nothing due queues nothing.
+  schedulePulse: () => false,
   runJobs: true,
   startJobs: async () => {},
   jobStartIntervalMs: 24 * 60 * 60 * 1000,
@@ -1789,21 +1795,29 @@ export const TenantDueNudgeBoundsDO = nudgeWorkDO(TENANT_DUE_NUDGE_BOUNDS_INDEX)
  * note and keeps its reply until `release`, as a slow reply does. `forget` drops a tenant's row, as an
  * index reset does.
  */
-export type TenantDueIndexFault = 'down' | 'once' | 'lost-reply' | 'hold';
+export type TenantDueIndexFault = 'down' | 'once' | 'lost-reply' | 'hold' | 'hold-before';
 export class TenantDueFaultyIndexDO extends defineTenantDueIndexDO<unknown>() {
   #held = new Map<string, () => void>();
-  override async note(tenantId: string, stamp: number, earliestAt: number | null) {
+  /** Every note this index took, as `<tenant>:<written|unchanged|stale>`, so a test can count the writes. */
+  #seen: string[] = [];
+  override async note(tenantId: string, stamp: number, earliestAt: number | null, unchangedSince?: number) {
     const fault = await this.ctx.storage.get<TenantDueIndexFault>(`fault:${tenantId}`);
     if (fault === 'down') throw new Error('the index is down');
-    if (fault === 'once' || fault === 'hold') await this.ctx.storage.delete(`fault:${tenantId}`);
+    if (fault === 'once' || fault === 'hold' || fault === 'hold-before') await this.ctx.storage.delete(`fault:${tenantId}`);
     if (fault === 'once') throw new Error('the index refused one note');
-    const noted = await super.note(tenantId, stamp, earliestAt);
+    // `hold-before`: the note arrives late, after notes sent behind it.
+    if (fault === 'hold-before') await new Promise<void>((resolve) => this.#held.set(tenantId, resolve));
+    const noted = await super.note(tenantId, stamp, earliestAt, unchangedSince);
+    this.#seen.push(`${tenantId}:${noted === 'kept' ? 'written' : noted}`);
     if (fault === 'lost-reply') throw new Error('the reply was lost after the write');
     if (fault === 'hold') await new Promise<void>((resolve) => this.#held.set(tenantId, resolve));
     return noted;
   }
   async isHeld(tenantId: string): Promise<boolean> {
     return this.#held.has(tenantId);
+  }
+  async seen(tenantId: string): Promise<string[]> {
+    return this.#seen.filter((l) => l.startsWith(`${tenantId}:`)).map((l) => l.slice(tenantId.length + 1));
   }
   async release(tenantId: string): Promise<void> {
     this.#held.get(tenantId)?.();
@@ -1836,3 +1850,33 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
   indexOrder: 'note-first',
   onIndexError: () => undefined,
 });
+
+/**
+ * Due-work rows whose runs the test holds (#unchanged-writes): a row whose unit starts `hold` waits in its
+ * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
+ * twice shows. No index: only the rows and their settle are under test.
+ */
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const runCounts = new Map<string, number>();
+export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
+  owned: () => true,
+  run: async (_env, tenant, row) => {
+    const key = `${tenant}:${row.unit}`;
+    runCounts.set(key, (runCounts.get(key) ?? 0) + 1);
+    if (!row.unit.startsWith('hold')) return 'done';
+    return new Promise((resolve) => heldRuns.set(key, resolve));
+  },
+  onError: () => undefined,
+}) {
+  async isRunning(tenant: string, unit: string): Promise<boolean> {
+    return heldRuns.has(`${tenant}:${unit}`);
+  }
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+    const key = `${tenant}:${unit}`;
+    heldRuns.get(key)?.(answer);
+    heldRuns.delete(key);
+  }
+  async runs(tenant: string, unit: string): Promise<number> {
+    return runCounts.get(`${tenant}:${unit}`) ?? 0;
+  }
+}

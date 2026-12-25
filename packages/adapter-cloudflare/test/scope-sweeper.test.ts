@@ -149,14 +149,13 @@ describe('defineScopeSweeperDO (workerd alarm → roster → due schedules, CP-l
     expect(await ticksOn(sA)).toBe(1);
   });
 
-  it('each pass leaves ONE batched sweep-runs intent per scope — skips included, version from env (#1232)', async () => {
-    // The two passes above (fired, then skipped) each enqueued a batch on each scope:
-    // a CP-less pass's only road to _substrat_sweep_runs is its own intent journal.
+  it('a pass with a run queues ONE batched sweep-runs intent per scope; a pass with nothing due queues none (#1232)', async () => {
+    // Two passes ran above (fired, then not due). Only the first wrote anything: a schedule that is not
+    // due has no row, so the second pass added no intent and no directory row to pay for.
     const pending = await host().listPlatformRequests(t, sA);
     const sweeps = pending.filter(isPlatformRequest).filter((r) => r.kind === SWEEP_RUNS_KIND);
-    expect(sweeps).toHaveLength(2);
+    expect(sweeps).toHaveLength(1);
     const first = sweepRunsPayload.parse(sweeps[0]!.payload);
-    const second = sweepRunsPayload.parse(sweeps[1]!.payload);
     // First pass: the schedule fired, and the freshness evaluator (#1232) saw the
     // event it just emitted — both join ONE batch, each under its own kind. TWO
     // modules declare this event type (scheduleMod 1h/24h, freshnessMod 48h), and
@@ -170,13 +169,6 @@ describe('defineScopeSweeperDO (workerd alarm → roster → due schedules, CP-l
     const fresh = first.entries.find((e) => e.kind === 'freshness')!;
     expect(fresh.eventType).toBe('sched.ticked');
     expect(fresh.observedAt).not.toBeNull();
-    // Second pass: the schedule's skip is REPORTED (absence of even skips is the
-    // missed-run signal); the freshness verdict is UNCHANGED inside its heartbeat,
-    // so it deliberately reports nothing — that is the change-gating, observed.
-    expect(second.entries.map((e) => `${e.kind}:${e.outcome}`)).toEqual([
-      'schedule:skipped',
-      'schedule:skipped',
-    ]);
     // #1288: one of the two schedule entries is named exactly like the freshness
     // entry's gating key, and they are still two separate units here.
     expect(first.entries.filter((e) => e.kind === 'schedule').map((e) => e.operation).sort()).toEqual([

@@ -866,6 +866,7 @@ describe('substrat push --check — the permission preflight as a command (#1205
       JSON.stringify({ name: '@acme/helpdesk', version: '1.0.0', substrat: { permissions: 'perms.mjs' }, ...pkg }),
     );
     writeFileSync(join(dir, 'perms.mjs'), entry);
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), ''); // `--check` judges the source a push sends (#4433)
     return dir;
   }
 

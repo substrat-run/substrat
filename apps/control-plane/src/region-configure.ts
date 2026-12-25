@@ -18,6 +18,9 @@ export async function regionalConfig(
   // A placement is authoritative even while its key or route is unavailable.
   return {
     async configureInstance(input, { deadlineMs } = {}) {
+      // A region answers a delivery with 204 and nothing else, so it cannot say what its issuer
+      // enforces (#4395). A question (no entries) is answered here as naming nothing, and not sent.
+      if (input.entries.length === 0) return { enforces: [] };
       const signal = AbortSignal.timeout(deadlineMs ?? 10_000);
       const secret = await regionCredential(db, bindings, region.id, 'platform', region.platform_secret_ref).catch(() => undefined);
       if (typeof secret !== 'string' || secret.length < 32 || scope.status !== 'active' || scope.jurisdiction !== 'global' ||
@@ -37,6 +40,7 @@ export async function regionalConfig(
         const { status, message } = fleetConfigureRefusal(result?.status);
         throw new ControlPlaneError(status, message);
       }
+      return { enforces: [] };
     },
   };
 }

@@ -12,7 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { MAX_PENDING_PLATFORM_REQUESTS, PROVISION_RECONCILE_KIND, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { listMod } from '@substrat-run/contract-tests';
-import { markCopyOrigin, ulid, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
+import { markCopyOrigin, ROLE_NOT_ON_SCOPE_TYPE, ulid, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 import { WAKE_VERSION, WAKE_VERSION_CONTROL_PLANE_URL } from './worker.js';
@@ -192,6 +192,34 @@ describe('the on-wake provision reconcile, the scope’s half (K-69)', () => {
     setVersion('01JWAKER3000000000000000AA');
     await wake(s);
     expect(await asks(s)).toHaveLength(4);
+  });
+
+  it('does not ask again on a version whose reconcile cannot pass, and asks afresh on the next promote (#4137)', async () => {
+    const { s } = await install('01JWAKEC1000000000000000AA');
+    const v2 = '01JWAKEC2000000000000000AA';
+    setVersion(v2);
+    await wake(s);
+    const failLatest = (versionId: string) =>
+      runInDurableObject(object(s), (_i, state) => {
+        state.storage.sql.exec(
+          `UPDATE _substrat_platform_requests SET status = 'failed', result = ?
+            WHERE id = (SELECT id FROM _substrat_platform_requests WHERE kind = ? ORDER BY id DESC LIMIT 1)`,
+          JSON.stringify({ outcome: 'cannot-reconcile', versionId, reason: ROLE_NOT_ON_SCOPE_TYPE }),
+          PROVISION_RECONCILE_KIND,
+        );
+      });
+    // Refused for an earlier version (the directory had not caught up): the version it runs is asked once more.
+    await failLatest('01JWAKEC1000000000000000AA');
+    await wake(s);
+    expect(await asks(s)).toHaveLength(2);
+    // Refused for the version it runs: asking again re-runs the same code to the same refusal.
+    await failLatest(v2);
+    await wake(s);
+    await wake(s);
+    expect(await asks(s)).toHaveLength(2);
+    setVersion('01JWAKEC3000000000000000AA');
+    await wake(s);
+    expect(await asks(s)).toHaveLength(3);
   });
 
   it('a migration that fails on the wake answers the request with its failure and asks nothing; the wake that applies it asks once', async () => {

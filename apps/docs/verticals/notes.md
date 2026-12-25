@@ -96,7 +96,7 @@ To see the person contract at work:
 4. As Ada, switch Björn off. Within 30 seconds Notes refuses him again.
 
 Notes keeps an answer from Todo for 30 seconds so this can be watched (`ttlSeconds` in
-`substrat.people`); the door's own default is five minutes.
+the `people` of its `substrat.dependencies` entry); the door's own default is five minutes.
 
 Todo's own screens show the plugin in this run: the notes on a list's items, and a **Notes** tab
 with every note on the items of lists you can see. The browser asks Todo only, and Todo reads the

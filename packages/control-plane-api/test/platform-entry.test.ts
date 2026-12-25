@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { invocationLog } from '@substrat-run/vertical-host';
 import { createWfpUploader, passBoxApplicationName } from '../src/wfp.js';
+import { wireUploadFor, wireUploadGiven } from '../src/wire-upload.js';
 import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
@@ -963,6 +964,18 @@ describe('the platform\'s own host as a release\'s main module (RFC §6.4, scope
     for (const [modules, entry, why] of cases) {
       expect(await platformHostDecision(release(modules, entry)), String(why)).toEqual({ refuse: expect.stringMatching(why) });
     }
+  });
+
+  // K-64 (#4187): the capability record names the host build an upload carried, read off the bundle, so
+  // the router can judge the deployment by the platform's record rather than by the app's answer.
+  it('records the host build on the capability record of an upload, and nothing for a release on its own entry', async () => {
+    const digest = createHash('sha256').update(HOST).digest('hex');
+    const upload = (b: Pick<VerticalBundle, 'entry' | 'modules'>) => wireUploadFor(undefined, { vertical: 'widgets', deploymentRef: 'widgets-serving', bundle: b });
+    expect((await upload(release([host, data, ...facets]))).record.platformHost).toEqual({ digest });
+    expect((await upload(bundle())).record).not.toHaveProperty('platformHost');
+    // A walk rebuilds the record from what the stored one says of the bundle, and keeps it.
+    const walked = await wireUploadGiven(undefined, { vertical: 'widgets', deploymentRef: 'widgets-serving', entry: { envelope: null, entrySkipped: 'x', platformHost: { digest } } });
+    expect(walked.record.platformHost).toEqual({ digest });
   });
 
   it('is uploaded behind the platform\'s routes module, its data a Text module however it was read back', () => {

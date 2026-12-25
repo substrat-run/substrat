@@ -645,6 +645,15 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261217.1
+      '@substrat-run/adapter-sqlite':
+        specifier: workspace:^
+        version: link:../../packages/adapter-sqlite
+      '@substrat-run/contract-tests':
+        specifier: workspace:^
+        version: link:../../packages/contract-tests
+      '@substrat-run/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
       '@substrat-run/vertical-auth':
         specifier: workspace:^
         version: link:../../packages/vertical-auth
@@ -654,6 +663,9 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      hono:
+        specifier: ^4.13.13
+        version: 4.13.28
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -1526,6 +1538,9 @@ importers:
       '@substrat-run/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
+      '@substrat-run/platform-host':
+        specifier: workspace:^
+        version: link:../../packages/platform-host
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../../packages/vertical-host
@@ -1545,6 +1560,9 @@ importers:
       '@substrat-run/contract-tests':
         specifier: workspace:^
         version: link:../../packages/contract-tests
+      '@substrat-run/control-plane-api':
+        specifier: workspace:^
+        version: link:../../packages/control-plane-api
       '@substrat-run/model-emit':
         specifier: workspace:*
         version: link:../../packages/model-emit
@@ -1563,6 +1581,9 @@ importers:
       concurrently:
         specifier: ^9.0.0
         version: 9.2.5
+      miniflare:
+        specifier: ^4.20260310.0
+        version: 4.20260730.0
       tsx:
         specifier: ^4.19.0
         version: 4.23.16

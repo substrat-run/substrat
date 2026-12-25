@@ -108,6 +108,8 @@ const readerFor = (opts: {
     parents: (object) => rows.filter((r) => r.subject === object && r.relation === 'parent'),
     shapeProtectedTypes: (relation) => (relation === `granted:${READ}` ? (opts.protectedTypes ?? []) : []),
     switchedOff: () => false,
+    requirements: () => [],
+    hasRequirements: () => false,
     ...(opts.withCapabilityRead === false
       ? {}
       : { capability: (id: string) => (opts.cap && opts.cap.id === id ? opts.cap : undefined) }),

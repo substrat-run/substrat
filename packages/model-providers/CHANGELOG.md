@@ -1,5 +1,33 @@
 # @substrat-run/model-providers
 
+## 0.9.1
+
+### Patch Changes
+
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
+## 0.9.0
+
+### Minor Changes
+
+- 741077c: A `decide` reply that reports no token usage is no longer free: its line counts the request bytes sent (`unit: 'request-byte'`) and is priced as an estimate, as `transcribe` prices audio. `scriptedDecisionBinding` moves to `@substrat-run/vertical-host/model/testing`, so a production entry cannot wire it in.
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+
 ## 0.8.0
 
 ### Minor Changes

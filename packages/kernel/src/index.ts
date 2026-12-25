@@ -388,6 +388,8 @@ export {
   parentlessScopeRefusal,
   provisionedParent,
   provisionedScopeType,
+  ROLE_NOT_ON_SCOPE_TYPE,
+  roleNotOnScopeType,
   SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
@@ -441,6 +443,9 @@ export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './do
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
 export {
   SOURCE_READ_DDL,
+  SOURCE_PROCESS_PER_PERSON_PER_HOUR,
+  SOURCE_PROCESS_PER_PERSON_PER_MINUTE,
+  SOURCE_READS_PER_PERSON_PER_HOUR,
   SOURCE_READS_PER_PERSON_PER_MINUTE,
   listSourceReads,
   mintSourceRead,
@@ -453,6 +458,21 @@ export {
   type SourceReadRedeemDeps,
   type SourceReadVerbDeps,
 } from './source-read.js';
+// #4315: presigned uploads — the session, its proofs, redemption and settlement, for both adapters.
+export {
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  sourceWriteTypeAdmitted,
+  type SourceUploadMintInput,
+  type SourceUploadRedeemDeps,
+  type SourceUploadRedeemExpect,
+  type SourceUploadVerbDeps,
+  type SourceWritePolicy,
+} from './source-upload.js';
 export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
@@ -871,6 +891,21 @@ export {
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
+export {
+  REQUIREMENTS_OF_QUERY,
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+} from './entity-requirement.js';
+export type { ContextFence, ContextFenceSource, Requirement, RequirementReader } from './entity-requirement.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
@@ -1244,6 +1279,8 @@ export {
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   wireAuthAccessTarget,
   WIRE_AUTH_FILTER_TEXT_MAX,
   writeDeploymentWireAuth,

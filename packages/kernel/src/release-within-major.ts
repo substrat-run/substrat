@@ -18,10 +18,14 @@
  *
  *   - **A first promote** has nothing to compare with, and is not judged.
  *   - **A base that recorded no artifacts** (pushed before the field, or by a vertical that was
- *     private when it was pushed, whose artifacts the control plane did not keep) is not judged:
- *     the rule starts at the first version that recorded them. Judging it as unrankable would
- *     refuse every listed app's next promote until it shipped a new major. A new major over it is
- *     refused all the same: that refusal reads only the version labels.
+ *     private when it was pushed, whose artifacts the control plane did not keep) has no model.json,
+ *     openapi.json or PERMISSIONS.md to rank by, and those are not judged: the rule for them starts
+ *     at the first version that recorded them. Judging it as unrankable would refuse every listed
+ *     app's next promote until it shipped a new major. Its manifest is still compared with the
+ *     head's, alone, so a plugin that widens what its install review showed ranks major over it too
+ *     (D-84, #3615). A base with neither artifacts nor a readable manifest cannot be compared: a
+ *     plugin promoted over it is refused as not judgeable, any other app is not judged.
+ *     A new major over it is refused all the same: that refusal reads only the version labels.
  *   - **A head that recorded none** cannot be ranked, so it is major.
  *   - **A new major** is a head whose semver major is greater than the base's. A label that is
  *     not semver has no major to read, so it never goes to a new major. A new major is not ranked:
@@ -42,6 +46,10 @@
  *   - **A rollback** is a promote like any other: an older version over the current one, ranked by
  *     the same rules. Rolling back what a release added removes it from the installs that already
  *     use it, which ranks major, and is refused within the major.
+ *   - **A listed plugin that widens what its install review showed** (a key added to a role or to
+ *     `ownerGrants`, a delegation, an imported event, a call target, an outbound host or a connector)
+ *     ranks major from the two stored manifests, so the admin sees it at the move to a new major
+ *     (D-84, plugin-listing.md §6, #3615). Only an app whose model says `plugin: true` is judged so.
  *   - **An artifact the classifier cannot open** (not JSON) cannot be ranked, so it is major.
  *   - **No acknowledgement passes it.** K-65 states no override, and none is invented here.
  *
@@ -61,8 +69,8 @@ export interface RankedReleaseChange {
 
 /** The classifier's verdict on two sets of artifacts: `classify` from `@substrat-run/model-view/bump`. */
 export type ReleaseClassifier = (
-  base: ReleaseArtifacts,
-  head: ReleaseArtifacts,
+  base: ReleaseArtifacts & { readonly manifest?: string | null },
+  head: ReleaseArtifacts & { readonly manifest?: string | null },
 ) => { readonly bump: 'none' | 'patch' | 'minor' | 'major'; readonly changes: readonly RankedReleaseChange[] };
 
 /** One side of a promote: the version id, its label, and its stored manifest. */
@@ -128,6 +136,23 @@ export function releaseArtifactsOf(manifestJson: string | null): ReleaseArtifact
   return parsed.success ? parsed.data : null;
 }
 
+/** A stored manifest as an object, or `null` when it is absent, not JSON or not an object. */
+function parseObject(manifestJson: string | null): Record<string, unknown> | null {
+  if (!manifestJson) return null;
+  try {
+    const raw: unknown = JSON.parse(manifestJson);
+    return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a stored manifest's model says `plugin: true`: the one app that has an install review to widen. */
+function declaresPlugin(manifestJson: string | null): boolean {
+  const model = parseObject(manifestJson)?.model;
+  return model !== null && typeof model === 'object' && (model as { plugin?: unknown }).plugin === true;
+}
+
 /**
  * The sentence a promote of `head` over `base` is refused with, when the vertical is listed, or
  * `null` when K-65 lets it through. `base` is what the channel names now (`null`: a first promote).
@@ -171,9 +196,6 @@ export function releaseWithinMajorRefusal(input: {
       `No acknowledgement passes this refusal.`
     );
   }
-  const baseArtifacts = releaseArtifactsOf(base.manifestJson);
-  if (!baseArtifacts) return null;
-
   const wayOut = (() => {
     if (baseMajor === null) {
       return `Its current version label '${base.version}' is not semver, so no major can be read from it: label releases ` +
@@ -190,6 +212,42 @@ export function releaseWithinMajorRefusal(input: {
     : ' No acknowledgement passes this refusal. A breaking change is a new major (K-65), and until each major is ' +
       'served by a script of its own, a new major is refused too for now.';
 
+  const baseArtifacts = releaseArtifactsOf(base.manifestJson);
+  if (!baseArtifacts) {
+    // No artifacts to rank the three files by, which is not judged (see the header). The manifests are
+    // still there to compare: what a listed plugin's install review showed is read from them alone.
+    const baseManifest = parseObject(base.manifestJson);
+    if (!baseManifest) {
+      // Neither artifacts nor a manifest: whether the head widens what the admin read cannot be told.
+      // For a plugin that is a refusal, not a pass; any other app has no install review to widen.
+      if (!declaresPlugin(head.manifestJson)) return null;
+      return (
+        `${subject} is refused: ${base.version} recorded neither model.json, openapi.json and PERMISSIONS.md nor a readable ` +
+        `manifest, so what the install review of plugin ${head.version} adds to it cannot be judged, and what cannot ` +
+        `be judged is major (K-65, D-84). ${wayOut}${tail}`
+      );
+    }
+    // A head whose manifest cannot be read has nothing to compare: the classifier reads it as "no change",
+    // which for a plugin base would pass a release nobody could judge.
+    if (!parseObject(head.manifestJson) && declaresPlugin(base.manifestJson)) {
+      return (
+        `${subject} is refused: ${head.version} recorded no readable manifest, so what the install review of plugin ` +
+        `${base.version} showed cannot be compared with it, and what cannot be judged is major (K-65, D-84). ${wayOut}${tail}`
+      );
+    }
+    let widened: ReturnType<ReleaseClassifier>;
+    try {
+      widened = classify(
+        { model: null, openapi: null, permissions: null, manifest: base.manifestJson },
+        { model: null, openapi: null, permissions: null, manifest: head.manifestJson },
+      );
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      return `${subject} is refused: the change cannot be ranked (${why}), and what cannot be ranked is major (K-65). ${wayOut}${tail}`;
+    }
+    return widened.bump === 'major' ? majorRefusal(subject, widened, wayOut, tail) : null;
+  }
+
   const headArtifacts = releaseArtifactsOf(head.manifestJson);
   if (!headArtifacts) {
     return (
@@ -200,7 +258,9 @@ export function releaseWithinMajorRefusal(input: {
   }
   let ranked: ReturnType<ReleaseClassifier>;
   try {
-    ranked = classify(baseArtifacts, headArtifacts);
+    // The stored manifests go beside the three artifacts: a listed plugin that widens what its install
+    // review showed ranks major from them (D-84, #3615), and any other app is ranked as before.
+    ranked = classify({ ...baseArtifacts, manifest: base.manifestJson }, { ...headArtifacts, manifest: head.manifestJson });
   } catch (e) {
     // An artifact the classifier cannot open (not JSON, not an object) cannot be ranked either.
     const why = e instanceof Error ? e.message : String(e);
@@ -209,7 +269,11 @@ export function releaseWithinMajorRefusal(input: {
       `${wayOut}${tail}`
     );
   }
-  if (ranked.bump !== 'major') return null;
+  return ranked.bump === 'major' ? majorRefusal(subject, ranked, wayOut, tail) : null;
+}
+
+/** The sentence for a release ranked major within its major, naming the first few changes. */
+function majorRefusal(subject: string, ranked: ReturnType<ReleaseClassifier>, wayOut: string, tail: string): string {
   const majors = ranked.changes.filter((c) => c.level === 'major');
   const named = majors.slice(0, NAMED).map((c) => `${c.artifact} ${c.path}: ${c.detail}`);
   const more = majors.length > NAMED ? `; and ${majors.length - NAMED} more` : '';

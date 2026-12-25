@@ -35,6 +35,10 @@ const FENCED_ALARM = name('01J00000000000000000000S08');
 const RESTARTED = name('01J00000000000000000000S09');
 const MOVED_IN = name('01J00000000000000000000S10');
 const ROLLED = name('01J00000000000000000000S11');
+// Cross-tenant: the same vertical, scope id and binding under another tenant. Only the tenant differs.
+const OTHER_TENANT = '01JTESTATTACHTENANT000000B';
+const TENANT_A = ONE;
+const TENANT_B = scopeStoreObjectName(OTHER_TENANT, 'docs', '01J00000000000000000000S01', 'GRAPH');
 
 const CONTROL_PLANE_API = fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href);
 const persist = mkdtempSync(join(tmpdir(), 'store-supervisor-'));
@@ -81,6 +85,18 @@ beforeAll(async () => {
         durableObjects: objects,
       },
       {
+        // Addresses the store's object class directly, under an id of its own choosing.
+        name: 'probe',
+        modules: true,
+        script: `export default { async fetch(request, env) {
+          const name = new URL(request.url).searchParams.get('name') ?? '';
+          const object = env.SUBSTRAT_STORE.get(env.SUBSTRAT_STORE.idFromName(name));
+          return object.fetch(new Request(request.url, { method: 'POST', headers: request.headers, body: await request.arrayBuffer() }));
+        } }`,
+        compatibilityDate: loaded.compatibilityDate,
+        durableObjects: { SUBSTRAT_STORE: { className: 'SubstratStoreObject', scriptName: 'store', useSQLite: true } },
+      },
+      {
         // The same script, pinned to other bytes: the supervisor loads nothing.
         name: 'mispinned',
         modules: loaded.modules,
@@ -119,7 +135,7 @@ afterAll(async () => {
   rmSync(persist, { recursive: true, force: true });
 });
 
-async function call(objectName: string, op: string, opts: { aud?: 'caller' | 'platform'; worker?: string } = {}) {
+async function call(objectName: string, op: string, opts: { aud?: 'caller' | 'platform'; worker?: string; addressed?: string } = {}) {
   const body = JSON.stringify({ operation: op, input: { by: 1 }, objectName });
   const aud = opts.aud ?? 'caller';
   const issued = await issueScopeStoreEnvelope({
@@ -131,7 +147,8 @@ async function call(objectName: string, op: string, opts: { aud?: 'caller' | 'pl
     body,
     actor: aud === 'platform' ? 'platform' : 'app',
   });
-  const res = await (await mf.getWorker(opts.worker ?? 'store')).fetch('https://store/invoke', {
+  const url = opts.addressed === undefined ? 'https://store/invoke' : `https://probe/invoke?name=${encodeURIComponent(opts.addressed)}`;
+  const res = await (await mf.getWorker(opts.worker ?? (opts.addressed === undefined ? 'store' : 'probe'))).fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature },
     body,
@@ -156,11 +173,22 @@ describe('a driver behind the supervised store entry (D-70)', () => {
     expect((await call(ONE, 'storage')).result).toEqual({ keys: ['n'], tables: [] });
   });
 
-  it('gives each object an isolate of its own', async () => {
+  it('gives each object an isolate of its own, one scope under two tenants included (#2830)', async () => {
     const one = (await call(ONE, 'mark')).result;
     expect((await call(ONE, 'mark')).result).toBe(one);
     expect((await call(TWO, 'mark')).result).not.toBe(one);
     expect((await call(TWO, 'read')).result).toBe(0);
+    // The same vertical, scope and binding under another tenant: no isolate and no data of ONE's.
+    expect(await call(ONE, 'increment')).toMatchObject({ result: expect.any(Number) });
+    expect((await call(TENANT_B, 'mark')).result).not.toBe(one);
+    expect((await call(TENANT_B, 'read')).result).toBe(0);
+  });
+
+  it("refuses a call signed for tenant A's object at tenant B's, and writes nothing there (#2830)", async () => {
+    const before = (await call(TENANT_B, 'read')).result;
+    const forged = await call(TENANT_A, 'increment', { addressed: TENANT_B });
+    expect(`${forged.status} ${forged.text}`).toBe('401 unauthorized: object');
+    expect((await call(TENANT_B, 'read')).result).toBe(before);
   });
 
   it('loads nothing when the bytes are not the release the script is pinned to', async () => {
@@ -227,8 +255,9 @@ describe("a driver's alarm behind the supervised store entry (D-70)", () => {
   });
 
   it('does not reach the driver of a fenced object (D-71)', async () => {
-    await call(FENCED_ALARM, 'arm');
+    // The alarm is made due only after the fence, so no slow call can let it run first: any run is past the fence.
     expect((await call(FENCED_ALARM, 'substrat.fence', { aud: 'platform' })).status).toBe(200);
+    expect((await call(FENCED_ALARM, 'substrat.selfcheck', { aud: 'platform' })).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect((await call(FENCED_ALARM, 'substrat.erase', { aud: 'platform' })).result).toEqual({ alarms: 0 });
   });
