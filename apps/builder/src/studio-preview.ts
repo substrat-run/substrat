@@ -453,11 +453,11 @@ const personTokens = new Map<string, Promise<string | MintRefusal>>();
 
 type MintRefusal = { status: number; sentence: string };
 
-/** A refusal's sentence: the problem's `detail`, its deprecated `error`, or the status alone. */
+/** A refusal's sentence: the problem's `detail`, or, for a 500 that carries none, `internal error`, or the status alone. */
 async function planeSentence(res: Response): Promise<string> {
-	const body = (await res.json().catch(() => null)) as { detail?: unknown; error?: unknown } | null;
-	const said = typeof body?.detail === 'string' ? body.detail : typeof body?.error === 'string' ? body.error : null;
-	return said ?? `the control plane answered ${res.status}`;
+	const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+	const said = typeof body?.detail === 'string' ? body.detail : null;
+	return said ?? (res.status === 500 ? 'internal error' : `the control plane answered ${res.status}`);
 }
 
 /**

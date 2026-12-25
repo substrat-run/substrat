@@ -25,12 +25,12 @@ import { planeFor, viaPlane, WorkspaceUnauthorized } from './plane.js';
 const plane = (controlPlaneUrl: string, header: Record<string, string>): ControlPlaneBuilderClient =>
   planeFor(controlPlaneUrl, header, { contentType: 'application/json' });
 
-/** A refusal reads `<status>: <the body's `error`, else the body>`. */
+/** A refusal reads `<status>: <the problem's `detail`, else the body>`. */
 function refused(e: ControlPlaneError): Error {
   const body = e.body ?? '';
   let message = body;
   try {
-    message = (JSON.parse(body) as { error?: string }).error ?? body;
+    message = (JSON.parse(body) as { detail?: string }).detail ?? body;
   } catch {
     // Not JSON — the raw body is the message.
   }

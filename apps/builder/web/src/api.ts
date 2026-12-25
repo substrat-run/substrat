@@ -155,9 +155,17 @@ export class ApiError extends Error {
 	}
 }
 
+/**
+ * What a failed response says: the problem's `detail`. A 500 carries none (nobody reviewed the
+ * throw), and the sentence shown for it has always been `internal error`, so that stays.
+ */
+function refusalSentence(res: Response, body: { detail?: string } | null): string {
+	return body?.detail ?? (res.status === 500 ? 'internal error' : `HTTP ${res.status}`);
+}
+
 async function j<T>(res: Response): Promise<T> {
-	const body = (await res.json()) as T & { error?: string; detail?: string };
-	if (!res.ok) throw new ApiError(body.error ?? body.detail ?? `HTTP ${res.status}`, res.status, body);
+	const body = (await res.json()) as T & { detail?: string };
+	if (!res.ok) throw new ApiError(refusalSentence(res, body), res.status, body);
 	return body;
 }
 
@@ -401,8 +409,8 @@ export async function streamTurn(
 		body: JSON.stringify({ message }),
 	});
 	if (!res.ok || !res.body) {
-		const body = (await res.json().catch(() => ({}))) as { error?: string };
-		throw new Error(body.error ?? `HTTP ${res.status}`);
+		const body = (await res.json().catch(() => ({}))) as { detail?: string };
+		throw new Error(refusalSentence(res, body));
 	}
 	const reader = res.body.getReader();
 	const decoder = new TextDecoder();

@@ -55,6 +55,14 @@ describe('scope restore backup provenance (#1880)', () => {
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('backup origin is unknown'));
   });
 
+  it("says a refused restore with the problem's detail, once", async () => {
+    const file = join(dir, 'refused.dump.json');
+    writeFileSync(file, JSON.stringify({ tenantId: sourceTenant, scopeId: sourceScope, capturedAt, tables }));
+    globalThis.fetch = (async () =>
+      Response.json({ title: 'Unprocessable', status: 422, detail: 'restore refused: the backup has no tables — not a scope dump' }, { status: 422 })) as unknown as typeof fetch;
+    await expect(restoreScope(opts(file))).rejects.toThrow(/^restore refused: the backup has no tables — not a scope dump$/);
+  });
+
   it('a full pull that carries scope stores restores them: it is written as the JSON dump, not .sqlite', async () => {
     const stores = [
       { binding: 'GRAPH', driver: 'graph', tables: [{ name: 'nodes', ddl: 'CREATE TABLE nodes (id TEXT PRIMARY KEY)', columns: ['id'], rows: [['g1']] }] },

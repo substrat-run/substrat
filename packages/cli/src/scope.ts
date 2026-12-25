@@ -292,16 +292,10 @@ export async function restoreScope(opts: {
         ...(stores === undefined ? {} : { stores }),
       }),
     (e) => {
-      // The CP shapes an unloadable-dump failure as `{ error, detail }` (#321); surface the detail
-      // too, or the builder sees only a generic message and can't act on it (#332).
-      //
-      // Deliberately NOT on `problemDetail` (#971), which is the only read in this file that
-      // is not: here `detail` is ADDITIONAL to `error` — the loader's complaint beside the
-      // refusal — where everywhere else it is the RFC 9457 duplicate OF it. Reading one in
-      // place of the other would drop half of the only message that says what to fix.
-      const body = refusalBody(e) as { error?: string; detail?: string } | null;
-      const base = body?.error ?? `restore refused: ${e.status} ${e.statusText}`;
-      return new Error(body?.detail ? `${base} — ${body.detail}` : base);
+      // A problem document: `detail` is the sentence (#971). It used to read `error` beside it, and
+      // joined the two, which a problem's duplicate turned into the same sentence twice.
+      const body = refusalBody(e) as { detail?: string } | null;
+      return new Error(body?.detail ?? `restore refused: ${e.status} ${e.statusText}`);
     },
   );
   console.log(`✓ restored ${tables.length} tables (${rows} rows) into scope ${opts.scopeId}`);

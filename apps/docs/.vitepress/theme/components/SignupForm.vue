@@ -88,15 +88,15 @@ async function submit() {
     }
     /**
      * The desk answers in problem+json. `detail` is the field RFC 9457 puts the
-     * this-time explanation in; `error` is the deprecated twin the SPAs still read.
+     * this-time explanation in.
      * A 429 gets its own words because "something went wrong" is wrong — nothing did,
      * the desk is simply full for the hour.
      */
-    const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+    const body = (await res.json().catch(() => ({}))) as { detail?: string };
     problem.value =
       res.status === 429
         ? 'That is a lot of signups this hour. Try again shortly — nothing was lost.'
-        : (body.detail ?? body.error ?? 'That did not go through. Try again in a moment.');
+        : (body.detail ?? 'That did not go through. Try again in a moment.');
     status.value = 'failed';
   } catch {
     // A network failure, an offline browser, or a CSP that does not name this desk.
