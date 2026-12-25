@@ -233,6 +233,7 @@ import {
   personUsesOf,
   pushedIssuerScopeProblems,
 } from '@substrat-run/contracts';
+import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
   ScopeDumpChange,
@@ -443,6 +444,7 @@ import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
+import { readConnectionShares, shareConnectionScope, unshareConnectionScope } from './connection-shares.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
@@ -3304,6 +3306,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
   // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
+  // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/credential$/, pin: 'path' },
   // #2100: the PUBLIC certificate a connection signs in with — same pin as the credential view.
@@ -6805,6 +6811,51 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             connectionId: c.req.param('id'),
             ...(removedBy ? { removedBy } : {}),
           },
+          { landings },
+        ),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+
+  /**
+   * #4823 (D-99): the scopes one of the tenant's connections is shared with, and the two changes to that
+   * list (`connection-shares.ts`). Tenant-callable, as taking a scope off a binding is: the dashboard checks
+   * the person's right first and names them. A share is refused unless `sharedBy` is the person who made
+   * the connection; a removal ends the scope's use at once and may be asked by anyone the caller permits.
+   */
+  const shareInput = (c: Context<{ Variables: Vars }>) => ({
+    tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+    connectionId: z.string().min(1).parse(c.req.param('id')),
+  });
+  app.get('/tenants/:tenantId/connections/:id/shares', async (c) => {
+    try {
+      return c.json(await readConnectionShares(c.var.host, c.get('actor'), shareInput(c)));
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.put('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const body = z.object({ sharedBy: z.string().min(1).max(200) }).strict().parse(await c.req.json());
+    try {
+      return c.json(
+        await shareConnectionScope(c.var.host, c.get('actor'), { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), sharedBy: body.sharedBy }),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.delete('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const landings = options.connectionLandings;
+    if (!landings) return refuseStatus(c, 501, 'this control plane binds no connection landings');
+    const unsharedBy = z.string().min(1).max(200).optional().parse(c.req.query('unsharedBy') || undefined);
+    try {
+      return c.json(
+        await unshareConnectionScope(
+          c.var.host,
+          c.get('actor'),
+          { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), ...(unsharedBy ? { unsharedBy } : {}) },
           { landings },
         ),
       );
@@ -15728,8 +15779,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
+    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
+  };
+
+  /**
+   * K-64 (#4187): the capability record never claims more than the script runs. The router believes a
+   * script's store-proof confirmation, for an app `STORE_PROOF_ATTESTED` names, only while the record
+   * names a trusted platform host build, and the record of an upload is written after it, with a failed
+   * write swallowed. A serving script is re-uploaded in place by every promote, re-serve and backout,
+   * so before an upload that drops the host the script's record names, or carries another build, the
+   * record is written again without it, and a read or a write that fails refuses the upload with nothing
+   * sent. A new host is named only by the record written after the upload succeeds, so a lost write
+   * there leaves the record claiming less, which the router refuses.
+   */
+  const withdrawPlatformHostBefore = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    next: WireAuthRecord['platformHost'],
+  ): Promise<void> => {
+    if (!admin.listWireAuth || !admin.recordWireAuth) return;
+    const refuse = (what: string) =>
+      new ControlPlaneError(
+        503,
+        `'${ref}' was not uploaded: its capability record ${what}, and it may name a platform host build this upload does not carry, ` +
+          'which the router would go on believing for code the app wrote (K-64). Nothing was sent; retry the upload',
+      );
+    let stored: DeploymentWireAuth | undefined;
+    try {
+      [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 });
+    } catch {
+      throw refuse('could not be read');
+    }
+    const held = stored?.record.platformHost;
+    if (!stored || !held || held.digest === next?.digest) return;
+    const { platformHost: _dropped, ...record } = stored.record;
+    try {
+      await admin.recordWireAuth(actor, { ...stored, record, recordedAt: new Date().toISOString() });
+    } catch {
+      throw refuse('could not be written without the platform host it names');
+    }
   };
 
   /**

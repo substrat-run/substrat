@@ -338,7 +338,7 @@ connector stops it at the next call. A connection whose provider the running ver
 declares fails its call with a reason naming that, and its bindings are left in place for a later
 version that declares it again.
 
-### 6.5 Webhook ingress (#4806, D-99)
+### 6.5 Webhook ingress (#4806, D-100)
 
 A connector whose provider calls back declares it, and the platform verifies the call:
 
@@ -455,7 +455,7 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 
 - **OAuth consent rounds.** The platform owns those `redirect_uri`s. A namespaced OAuth provider
   needs its own client and a token-refresh hook. Pasted credentials first.
-- **Webhook ingress** was here until D-99 (#4806), which built it behind a switch (§6.5).
+- **Webhook ingress** was here until D-100 (#4806), which built it behind a switch (§6.5).
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.

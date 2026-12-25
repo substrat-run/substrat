@@ -1,5 +1,5 @@
 ---
-id: D-99
+id: D-100
 date: 2026-12-24
 layer: plan
 title: "The platform verifies an app-defined connector's webhook before the app runs"
@@ -9,7 +9,7 @@ amends: ["D-64"]
 tracking: ["#4806"]
 ---
 
-# D-99 — The platform verifies an app-defined connector's webhook before the app runs
+# D-100 — The platform verifies an app-defined connector's webhook before the app runs
 
 > **Decided by the owner, 2026-12-24** (#4806): build it as recommended. Built behind
 > `CONNECTOR_WEBHOOKS`, which no environment sets. What is built is in

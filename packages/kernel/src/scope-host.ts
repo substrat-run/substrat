@@ -63,6 +63,7 @@ import type {
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
+  ConnectionShareAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
   StudioRecordBackfillAudit,
@@ -6159,6 +6160,12 @@ export interface HostAdmin {
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
+  /**
+   * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it, written once
+   * the list moved, naming the connection, the scope and the person who asked. Throws when the row
+   * cannot be written.
+   */
+  recordConnectionShareChange(actor: PlatformActorId, entry: ConnectionShareAudit): Promise<void>;
 
   recordPeerBindingChange(actor: PlatformActorId, entry: PeerBindingAudit): Promise<void>;
 

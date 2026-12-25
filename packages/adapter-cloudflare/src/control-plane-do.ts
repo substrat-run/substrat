@@ -235,6 +235,8 @@ import {
   readWireDownChannel,
   type WireDownChannelRecord,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   forgetVerticalWireAuth,
   writeDeploymentWireAuth,
   type DeploymentWireAuthFilter,
@@ -7978,6 +7980,15 @@ export class ControlPlaneDO extends DurableObject {
    */
   listWireAuth(filter: DeploymentWireAuthFilter): DeploymentWireAuth[] {
     return deploymentWireAuthOf(this.kernelSql, filter);
+  }
+
+  /**
+   * K-64 (#4187): the platform host build the last upload of one script recorded, with the app it was
+   * for; undefined for a script with no record. The router reads it, by the script a dispatch named, to
+   * decide whether a store proof's confirmation came from platform code. Read-only, one row by key.
+   */
+  deploymentPlatformHost(deploymentRef: string): DeploymentPlatformHost | undefined {
+    return deploymentPlatformHostOf(this.kernelSql, deploymentRef);
   }
 
   /** Point a scope's routing at the serving script its data now lives in (#286). False when a
