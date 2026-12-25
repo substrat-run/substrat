@@ -105,6 +105,12 @@ export interface SourceReadRelayOptions {
    * nothing is counted.
    */
   withinInstallCap?(install: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+  /**
+   * §4.14: counts one call against the person's hourly share of the install, across all its scopes;
+   * false when the share is used. The person is known only from the redemption, so it is asked after
+   * it: a refused call has spent its proof, and its row is settled refused. Absent: nothing is counted.
+   */
+  withinPersonCap?(install: { tenantId: TenantId; vertical: string; person: string }): Promise<boolean>;
 }
 
 /** The redeemed read, its connection and scope, and the two ways out that settle its row. */
@@ -149,6 +155,14 @@ export async function redeemedSourceRead(
   if (!redeemed) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
   const settle: RedeemedRead['settle'] = (outcome, more = {}) =>
     options.settle(at, { scopeId: input.scopeId, readId: redeemed.readId, outcome, ...more });
+  if (
+    options.withinPersonCap &&
+    !(await options.withinPersonCap({ tenantId: scope.tenantId, vertical: scope.vertical, person: redeemed.mintedBy }))
+  ) {
+    // The row's outcome stays within the reasons a deployment already reads; the caller is told why.
+    await settle(SOURCE_READ_REASON.readRefused);
+    throw substratError('rate_limited', "one person's hourly share of reads at the customer's storage for this app is used; ask again later");
+  }
   return {
     scope,
     connection,

@@ -104,7 +104,7 @@ import {
   isUndecodablePlatformRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SubstratError as SourceReadError } from '@substrat-run/contracts';
+import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
@@ -219,6 +219,8 @@ import {
   createControlPlaneApi,
   gateAllowanceCache,
   wireCountsCache,
+  fleetConnectionsComparer,
+  type FleetConnectionsComparer,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   pruneArchiveScripts,
@@ -423,6 +425,9 @@ import {
   type SourceReadRelayOptions,
   verticalConnectorProcessor,
   verticalConnectorPresigner,
+  relaySourceUpload,
+  cleanUpExpiredSourceUploads,
+  verticalConnectorUploader,
   sourceReadHeadersAdmit,
 } from '@substrat-run/control-plane-api';
 import {
@@ -521,7 +526,7 @@ import {
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
 import { typedHostDoorFor } from './typed-hosts.js';
-import { sourceReadInstallCap } from './source-reads.js';
+import { sourceReadInstallCap, sourceReadPersonCap } from './source-reads.js';
 import { sourceHeaderCheckFor, verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -878,6 +883,16 @@ export function reconcileWarmupStarterFor(
     (ns.get(ns.idFromName(reconcileWarmupName(vertical))) as unknown as ReconcileWarmupDo).start(vertical, versionId);
 }
 
+/** #4315: the deployment that serves a scope, which redeems and settles its source reads and uploads. */
+function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
+  return async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
+    const rec = await host.admin.getScopeRecord(CONNECTION_RELAY_ACTOR, at.tenantId, at.scopeId);
+    const client = rec?.vertical ? await resolveVerticalForScopeFor(env)(rec) : undefined;
+    if (!client) throw new Error(`no deployment serves scope ${at.scopeId}`);
+    return client;
+  };
+}
+
 /**
  * K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep when
  * `CONNECTOR_SWEEP_OWNER` selects it (`connection-sweep.ts`). The sweep is the pass's own
@@ -890,7 +905,24 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
-    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle() }, connection);
+    // #4315: the connection's expired uploads are aborted from its own alarm, as the connection (§5.8).
+    const cleanUpUploads =
+      env.SOURCE_ITEM_UPLOAD === 'on'
+        ? async (c: Connection) => {
+            if (!isVerticalConnectorProvider(c.provider)) return;
+            const report = await cleanUpExpiredSourceUploads(
+              {
+                host,
+                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)),
+                settle: async (at, body) => (await sourceDeploymentFor(env, host)(at)).sourceUploadSettle(body),
+                now: () => Date.now(),
+              },
+              c,
+            );
+            if (report.aborted + report.landedBySync + report.expired + report.failed > 0) console.log('source-upload-clean-up', { connectionId: c.id, ...report });
+          }
+        : undefined;
+    return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle(), ...(cleanUpUploads ? { cleanUpUploads } : {}) }, connection);
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
@@ -1088,6 +1120,7 @@ export async function reconcileOwnConnectionScope(
       connection,
     );
     console.log(JSON.stringify({
+      message: `environment-own-reconcile ${outcome.outcome}`,
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1096,6 +1129,7 @@ export async function reconcileOwnConnectionScope(
     }));
   } catch (e) {
     console.error(JSON.stringify({
+      message: 'environment-own-reconcile failed',
       cp: 'environment-own-reconcile',
       tenantId: connection.tenantId,
       scopeId: connection.ownerScopeId,
@@ -1486,10 +1520,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * default): the directory's copy. `registry`: the team list (`GET /tenants`) reads the summary each
    * tenant object projects into the registry, with `asOf`; it needs `DIRECTORY_TENANT_SUMMARY` on and its
    * backfill run, or tenants at rest are missing. Off in every environment until the owner says go.
-   * The fleet's connection list (`GET /connections/health` naming no tenant) then reads the lake, where
-   * `DIRECTORY_CONNECTIONS_LAKE` feeds it.
+   * The fleet's connection list has its own switch, `DIRECTORY_CONNECTION_LIST`.
    */
   DIRECTORY_FLEET_LISTS?: string;
+  /**
+   * K-68 step 3f, part B3: where the fleet's connection list (`GET /connections/health` naming no tenant)
+   * reads. Unset, `off` or `copy` (the default): the directory's copy. `compare`: the copy answers, and
+   * after the answer the lake's list (fed by `DIRECTORY_CONNECTIONS_LAKE`) is read and compared, at most one
+   * comparison at a time and one a minute per isolate, each given 20 s, as counts on a log line. `lake`: the
+   * lake answers, dated, the copy where it cannot be read. Needs the lake bound (`LAKE_BUCKET`); without it
+   * `compare` says so once a minute and `lake` reads the copy. Anything else refuses to start. Off in every environment.
+   */
+  DIRECTORY_CONNECTION_LIST?: string;
   /**
    * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
    * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
@@ -2296,6 +2338,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SOURCE_ITEM_PRESIGN?: string;
   /**
+   * #4315: `on` serves `/internal/connections/upload/{start,parts,status,complete,abort}`, an upload
+   * straight to a customer's own storage, and the clean-up of expired uploads from each connection's
+   * alarm. Set in no environment, and not to be until the platform signs (source-item-presign.md
+   * §11 Q2): until it is, the routes answer 404 and nothing is started. Turned off again, the clean-up
+   * stops too, so open uploads are left to the customer's lifecycle rule.
+   */
+  SOURCE_ITEM_UPLOAD?: string;
+  /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
    * record, exactly as before. Sent through the same `EMAIL` binding as the relay, so
@@ -2953,7 +3003,7 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
   if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
-    console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+    console.log(JSON.stringify({ message: `archive-script-retention ${pass.mode}`, substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
       deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
   }
 }
@@ -3015,6 +3065,18 @@ function fleetListsFor(env: Env): { fleetListsFrom?: 'registry' } {
   if (value === 'registry') return { fleetListsFrom: 'registry' };
   throw new Error(`DIRECTORY_FLEET_LISTS must be 'copy' or 'registry', not ${JSON.stringify(value)}`);
 }
+
+/** K-68 step 3f, part B3: `DIRECTORY_CONNECTION_LIST`, the fleet connection list's source. A typo refuses to start. */
+function connectionListFor(env: Env): { connectionListFrom?: 'compare' | 'lake'; fleetConnectionsCompare?: FleetConnectionsComparer } {
+  const value = env.DIRECTORY_CONNECTION_LIST;
+  if (value === undefined || value === '' || value === 'off' || value === 'copy') return {};
+  if (value === 'compare') return { connectionListFrom: 'compare', fleetConnectionsCompare: FLEET_CONNECTIONS_COMPARER };
+  if (value === 'lake') return { connectionListFrom: 'lake' };
+  throw new Error(`DIRECTORY_CONNECTION_LIST must be 'off', 'compare' or 'lake', not ${JSON.stringify(value)}`);
+}
+
+/** One per isolate: the plane builds its API per request, and the comparisons are bounded per isolate. */
+const FLEET_CONNECTIONS_COMPARER = fleetConnectionsComparer();
 
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {
   if (!env.CF_ACCOUNT_ID || !env.R2_SQL_TOKEN || !env.LAKE_BUCKET) return undefined;
@@ -4442,7 +4504,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       if (now - heldTruncatedReportedAt >= HELD_TRUNCATED_REPORT_MS) {
         heldTruncatedReportedAt = now;
         const message = `the held per-deployment digests outgrew ${DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX} records; an unknown value now costs a read of the named scope's script`;
-        console.error(JSON.stringify({ substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
+        console.error(JSON.stringify({ message: 'deployment-values-truncated', substrat: 'deployment-values-truncated', records: DEPLOYMENT_VALUE_PAGES_MAX * LIST_PAGE_MAX }));
         void admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'relay.deployment-values', stage: 'held-truncated', message }).catch(() => undefined);
       }
       return Object.assign(digests, { truncated: true as const });
@@ -6507,11 +6569,13 @@ function peerInvokeDepsFor(env: Env, host: ReturnType<typeof hostFor>, resolveVe
  * D-88 (owner, 2026-12-21): a team paused at its allowance has its app's mail, connector calls and
  * queued peer calls left waiting, on every path into the drain, the broker's own delivery included.
  * Never the sign-in issuer's or the billing app's: a person signs in to read, and a card is what lifts
- * the pause. Read only while `BILLING_ALLOWANCE_PAUSE` is on, the one switch that writes a pause.
+ * the pause. A team held at the serving ceiling waits the same way (#4280). Read only while
+ * `BILLING_ALLOWANCE_PAUSE` or `BILLING_SERVING_CEILING` is on, the two switches that write a pause or
+ * a hold: with both off, nothing is read and nothing waits.
  */
 function drainBackgroundPauseFor(env: Env, host: ReturnType<typeof hostFor>, t: TenantId, vertical: string) {
   return drainAllowancePause(host.admin, SWEEP_ACTOR, t, vertical, {
-    on: env.BILLING_ALLOWANCE_PAUSE === 'on',
+    on: env.BILLING_ALLOWANCE_PAUSE === 'on' || env.BILLING_SERVING_CEILING === 'on',
     exempt: (app) => isIssuerMailBrokerApp(env, app) || app === env.BILLING_APP?.trim(),
   });
 }
@@ -8421,6 +8485,7 @@ export default {
               redeem: async (at, redeem) => (await deployment(at)).sourceReadRedeem(redeem),
               settle: async (at, settle) => (await deployment(at)).sourceReadSettle(settle),
               withinInstallCap: sourceReadInstallCap(c.env, path),
+              withinPersonCap: sourceReadPersonCap(c.env, path),
             }),
           );
         } catch (e) {
@@ -8459,6 +8524,38 @@ export default {
         'process',
       ),
     );
+    // #4315: one step of an upload straight to the customer's own storage (source-item-presign.md §5),
+    // for the person whose operation minted the step's proof. The same gate as a read; every link is
+    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on, which no environment sets.
+    app.post(`${SOURCE_UPLOAD_RELAY_PREFIX}:step`, async (c) => {
+      if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
+      const step = sourceUploadStep.safeParse(c.req.param('step'));
+      if (!step.success) return refuse('not_found', 'no such route');
+      const body: unknown = await c.req.json().catch(() => ({}));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+      if (unauthorized) return unauthorized;
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      if (!caller.ok) return refuse('forbidden', caller.error);
+      const host = hostFor(c.env);
+      const deployment = sourceDeploymentFor(c.env, host);
+      try {
+        return c.json(
+          await relaySourceUpload(host, CONNECTION_RELAY_ACTOR, step.data, body, {
+            proven: caller.proven,
+            redeem: async (at, redeem) => (await deployment(at)).sourceUploadRedeem(redeem),
+            settle: async (at, settle) => (await deployment(at)).sourceUploadSettle(settle),
+            uploader: verticalConnectorUploader(verticalConnectorDepsFor(c.env, host, CONNECTION_RELAY_ACTOR)),
+            now: () => Date.now(),
+            linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),
+          }),
+        );
+      } catch (e) {
+        if (e instanceof ConnectionRelayError) return refuseRelayed(e);
+        // An upload refusal is answered with its code and reason; it names no key, name or link.
+        if (e instanceof SourceReadError) return problemForThrow(e);
+        throw e;
+      }
+    });
     app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
     // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
     app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
@@ -9274,6 +9371,8 @@ export default {
         lakeQuery: lakeQueryFor(env),
         // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
         ...directoryRegistryFor(env),
+        // K-68 3f, B3: the fleet's connection list, off unless `DIRECTORY_CONNECTION_LIST` says otherwise.
+        ...connectionListFor(env),
         ...(env.REFUSE_OLD_SPELLINGS?.trim() === 'on' ? { refuseOldSpellings: true } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.

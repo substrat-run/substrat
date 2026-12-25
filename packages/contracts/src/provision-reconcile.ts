@@ -40,6 +40,12 @@ export const provisionReconcileResult = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('switched-off'), deliveryPath }),
   /** The scope is not an active primary install, so nothing reconciles it. */
   z.object({ outcome: z.literal('not-an-install'), reason: z.string().min(1), deliveryPath }),
+  /**
+   * #4137: the deployment refused the reconcile against `versionId` for a reason no retry on that
+   * version can lift (`reason`, the refusal's own: `role_not_on_scope_type`). Carried on a `failed`
+   * settle, so the scope asks again only once it runs another version.
+   */
+  z.object({ outcome: z.literal('cannot-reconcile'), versionId: z.string().min(1), reason: z.string().min(1), deliveryPath }),
 ]);
 export type ProvisionReconcileResult = z.infer<typeof provisionReconcileResult>;
 

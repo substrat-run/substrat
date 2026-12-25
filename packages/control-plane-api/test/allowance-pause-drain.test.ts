@@ -222,6 +222,16 @@ describe('drainAllowancePause: whose requests the pause reaches', () => {
     expect(drainAllowancePause({}, actor, ctx.tenantId, 'demo-vert', { on: true, now })).toBeUndefined();
   });
 
+  it("reads a team's serving hold with its pause, in the one read, so a held team's mail and calls wait too (#4280)", async () => {
+    const asked: string[] = [];
+    const held = {
+      backgroundHoldOf: async () => (asked.push('hold'), '2027-01-01T00:00:00.000Z'),
+      backgroundPauseOf: async () => (asked.push('pause'), null),
+    };
+    expect(await drainAllowancePause(held, actor, ctx.tenantId, 'demo-vert', { on: true, now })!.pausedUntil()).toBe('2027-01-01T00:00:00.000Z');
+    expect(asked).toEqual(['hold']);
+  });
+
   it('never reaches the sign-in issuer or the billing app', () => {
     const a = admin('2027-01-01T00:00:00.000Z');
     const exempt = (app: string) => app === 'acme/billing' || app.split('/').at(-1) === 'auth-server';

@@ -358,6 +358,9 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'downloadLinkResolveReply',
       'uploadLinkInspectReply',
       'attachmentRedeemUploadLinkReply',
+      // A source upload's proof spent and its session moved on (#4315): new work here, not older state.
+      'sourceUploadRedeemReply',
+      'sourceUploadSettleReply',
     ]);
     const shaped = SCOPE_RPC_METHODS.filter((m) => SHAPE.test(m));
     expect(shaped.filter((m) => BROKER_GUARD_CLEARED_BY.has(m) === BRINGS_NOTHING_IN.has(m))).toEqual([]);

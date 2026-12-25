@@ -210,3 +210,17 @@ describe('the background pause a scope holds (D-88)', () => {
     expect(ran).toEqual(['SELECT 1', 'WITH x AS (SELECT 1) SELECT * FROM x']);
   });
 });
+
+describe('the serving hold a scope holds (D-88, #4280)', () => {
+  const now = new Date('2026-12-21T12:00:00.000Z');
+  const HELD = '2027-01-01T00:00:00.000Z' as ScopeLifecycle['at'];
+
+  it('holds the background doors until the lapse, and refuses no write: the router already refuses the traffic', () => {
+    expect(backgroundPauseRefusal({ heldUntil: HELD }, now)).toMatch(/held until 2027-01-01.*serving limit/);
+    expect(backgroundPauseRefusal({ heldUntil: '2026-12-21T12:00:00.000Z' as ScopeLifecycle['at'] }, now)).toBeNull();
+    const held: Pick<ScopeLifecycle, 'pausedUntil' | 'heldUntil'> = { heldUntil: HELD };
+    expect(pausedUntilAt(held, now)).toBeNull();
+    // Both delivered: the pause's words, since the pause also refuses writes.
+    expect(backgroundPauseRefusal({ pausedUntil: HELD, heldUntil: HELD }, now)).toMatch(/paused until/);
+  });
+});

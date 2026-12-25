@@ -418,6 +418,72 @@ describe('Findings view', () => {
       expect(host.querySelector('[role="alert"]')).toBeNull();
     });
 
+    describe('stays current (#4454)', () => {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get');
+      const later = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      beforeEach(() => {
+        // Only the clock the view polls on: `settle` waits on real timers.
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+        visibility.mockReturnValue('visible');
+      });
+      afterEach(() => vi.useRealTimers());
+
+      it('asks again every five minutes while visible, keeps the pages walked, and asks nothing while hidden', async () => {
+        const list = open(5);
+        const client = fake(list, [], 2);
+        await mount(client);
+        await click(button('Load more'));
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(4);
+        const asked = () => client.calls.list!.length;
+        const before = asked();
+        // A finding that appeared after the page was opened, newer than all of them.
+        list.push(finding({ id: 'zz', title: 'newest', lastSeen: '2026-10-02T00:00:00.000Z' }));
+        visibility.mockReturnValue('hidden');
+        await later(600_000);
+        await settle();
+        expect(asked()).toBe(before);
+        expect(host.textContent).not.toContain('newest');
+        visibility.mockReturnValue('visible');
+        await later(300_000);
+        await settle();
+        // One look is one read of each tab's first page: four tabs.
+        expect(asked()).toBe(before + 4);
+        expect(host.textContent).toContain('newest');
+        // The page "Load more" walked is still there, and so is the button for the rest.
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(5);
+        expect(button('Load more')).toBeTruthy();
+      });
+
+      it('a status change made while a look is in flight is not put back by the look', async () => {
+        const list = open(2);
+        const client = fake(list);
+        await mount(client);
+        // The look's reads were issued before the write and answer after it, with the old status.
+        let release!: () => void;
+        const real = client.listFindings;
+        const gate = new Promise<void>((r) => { release = r; });
+        client.listFindings = async (i) => { const page = await real(i); await gate; return page; };
+        await later(300_000);
+        await click(button('Acknowledge'));
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(1); // moved to the acknowledged tab
+        client.listFindings = real;
+        await act(async () => release());
+        await settle();
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(1);
+        expect(host.textContent).not.toContain(list[0]!.title);
+      });
+
+      it('says nothing when a refresh fails: the list stays, with no alert', async () => {
+        const client = fake(open(2));
+        await mount(client);
+        client.listFindings = async () => { throw new ApiError(502, 'bad gateway', null); };
+        await later(300_000);
+        await settle();
+        expect(host.querySelectorAll('[data-finding]')).toHaveLength(2);
+        expect(host.querySelector('[role="alert"]')).toBeNull();
+      });
+    });
+
     it('drops a page that lands after a refresh began, rather than mixing it into the new list', async () => {
       const client = fake(open(5), [], 2);
       await mount(client);
