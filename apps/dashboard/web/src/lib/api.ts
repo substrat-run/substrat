@@ -349,6 +349,9 @@ export type RetireScopesResult = Out<'retireScopes'>;
 /** K-65 (#3539 part 3): what an app is told about its vertical's releases — an update within its major, a newer major. */
 export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
 
+/** D-84 (#3614): the install review of the newer major an app may move to, or null. */
+export type AppMoveReview = NonNullable<Out<'getAppMoveReview'>['review']>;
+
 /** One snapshot (test copy) of an app's data — a fork's directory row. */
 export type SnapshotRow = Out<'listAppSnapshots'>[number];
 

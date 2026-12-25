@@ -88,7 +88,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type InstallReview } from '@substrat-run/control-plane-api';
 import { TenantPlane, type TenantPlaneOptions, type HostnameBindingRow } from '@substrat-run/control-plane-api/app-install';
 import type { DeclaredSchedule } from './flow-graph.js';
 
@@ -1908,12 +1908,26 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
+   * #3613, D-84: the install review of the version a new install of `vertical` would bind, which is
+   * the newest major's. Null when the plane has none (nothing serves yet) or predates the read.
+   */
+  async installReview(vertical: string): Promise<InstallReview | null> {
+    try {
+      return await this.call<InstallReview>(`/tenants/${this.tenantId}/install-review?vertical=${encodeURIComponent(vertical)}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 409) && e.problemCode === undefined) return null;
+      throw e;
+    }
+  }
+
+  /**
    * K-65 (#3539 part 3): move this install from an earlier major onto the newest one, by the team's
    * choice. `major` is the one the team was shown; the plane refuses a newer one since.
    */
-  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement }): Promise<AdoptMajorResult> {
+  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } }): Promise<AdoptMajorResult> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/adopt-major`, {
       major,
+      ...(opts?.review ? { review: opts.review } : {}),
       ...(opts?.acknowledge?.exportBreak ? { acknowledge: { exportBreak: true } } : {}),
     });
   }

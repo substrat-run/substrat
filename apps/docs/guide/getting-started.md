@@ -78,7 +78,9 @@ workerd (`substrat serve`) beside a dev issuer you sign in at by picking a name 
 
 There is no `wrangler.jsonc` and you never write one. The `substrat` block in
 `package.json` declares what the deploy needs — the entry, the durable-object stores — and
-[`substrat push`](/guide/deploying) derives the rest.
+[`substrat push`](/guide/deploying) derives the rest. The project is one pnpm package with one
+lockfile at its root: a screen's dependencies go in that same `package.json`, and `substrat push`
+refuses a second lockfile anywhere below it.
 
 ### The gates
 
