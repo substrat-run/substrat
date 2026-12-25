@@ -2829,7 +2829,8 @@ export class ControlPlaneDO extends DurableObject {
       },
     });
     this.directoryBackfill = directoryBackfillFor(env, this.directoryMirror, this.directoryBackfillLimits());
-    this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits());
+    const backfill = this.directoryBackfill;
+    this.directoryVerify = directoryVerifyFor(env, this.directoryMirror, this.directoryVerifyLimits(), backfill ? (owner) => backfill.filled(owner) : undefined);
     this.directoryCutoverStorage = { sql: this.sql, transaction: (fn) => ctx.storage.transactionSync(fn) };
     this.directoryCutover = directoryCutoverFor(env, durableCutoverSender(env), {
       ...this.directoryCutoverStorage,

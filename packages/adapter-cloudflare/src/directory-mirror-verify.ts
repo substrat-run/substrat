@@ -49,7 +49,7 @@ import {
   type MirrorSender,
   type MirrorValue,
 } from './directory-mirror.js';
-import { readOwnerRows } from './directory-mirror-backfill.js';
+import { ownerFilledByBackfill, readOwnerRows } from './directory-mirror-backfill.js';
 import { computeRouteReadModelEntry, routeEntryOfRead } from './route-read-model-publisher.js';
 import { publicReadOf } from './route-read-model.js';
 
@@ -273,6 +273,8 @@ export interface DirectoryVerifyOptions {
   transaction: <T>(fn: () => T) => T;
   sender: MirrorVerifySender;
   quiet: () => boolean;
+  /** Whether 3c's backfill has filled an owner (`DirectoryBackfill.filled`), where it is on; else read from its tables. */
+  filledOf?: (owner: string) => boolean | null;
   limits?: Partial<VerifyLimits>;
   now?: () => number;
 }
@@ -357,33 +359,6 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     return (this.sql.exec(`SELECT * FROM ${OWNERS} WHERE owner = ?`, owner).toArray()[0] as unknown as OwnerRow | undefined) ?? null;
   }
 
-  /**
-   * Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on).
-   * A tenant the run never reached, because it was created after the walk passed, is filled when it was
-   * created after every mirrored table was switched on: the dual-write captured each row it has, so no
-   * row of it predates the mirror and nothing is left to fill. Without this, a tenant created after a run
-   * finished could never be cut over until something started a new run.
-   */
-  private filledByBackfill(owner: string): boolean | null {
-    const has = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'directory_mirror_fill'`).toArray().length > 0;
-    if (!has) return null;
-    const row = this.sql.exec(
-      `SELECT f.filled_at FROM directory_mirror_fill f JOIN directory_mirror_fill_run r ON r.id = 1 AND r.run = f.run WHERE f.owner = ?`,
-      owner,
-    ).toArray()[0] as { filled_at: string | null } | undefined;
-    if (row) return row.filled_at !== null;
-    return owner.startsWith(tenantPrefix) && this.createdAfterMirror(owner.slice(tenantPrefix.length));
-  }
-
-  /** The tenant's row was written after the last mirrored table was switched on (strictly: a write in the same millisecond may predate it). */
-  private createdAfterMirror(tenantId: string): boolean {
-    const at = this.sql.exec(
-      `SELECT t.created_at AS created, (SELECT MAX(since) FROM directory_mirror_tables) AS since FROM tenants t WHERE t.tenant_id = ?`,
-      tenantId,
-    ).toArray()[0] as { created: string | null; since: string | null } | undefined;
-    return !!at?.created && !!at.since && at.created > at.since;
-  }
-
   /** The owner the next page is for: the one in progress, else the registry, else the next tenant. Null: the run is done. */
   private nextOwner(run: RunRow): string | null {
     if (run.current) return run.current;
@@ -406,7 +381,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     this.sql.exec(
       `INSERT INTO ${OWNERS} (owner, run, ord, after, tally, started_at, checked_at, result) VALUES (?, ?, 0, NULL, ?, ?, NULL, NULL)
          ON CONFLICT (owner) DO UPDATE SET run = excluded.run, ord = 0, after = NULL, tally = excluded.tally, started_at = excluded.started_at`,
-      owner, run.run, JSON.stringify(emptyTally(this.filledByBackfill(owner))), this.iso(),
+      owner, run.run, JSON.stringify(emptyTally(this.options.filledOf ? this.options.filledOf(owner) : ownerFilledByBackfill(this.sql, owner))), this.iso(),
     );
     return owner;
   }
@@ -710,7 +685,12 @@ const verifySenderOf = (sender: MirrorSender): MirrorVerifySender | null =>
  * The directory's comparison as its environment sets it, attached to its mirror: null when
  * `DIRECTORY_VERIFY` is off or refused, or there is no mirror. Its tables are created only when on.
  */
-export function directoryVerifyFor(env: unknown, mirror: DirectoryMirror | null, limits?: Partial<VerifyLimits>): DirectoryVerify | null {
+export function directoryVerifyFor(
+  env: unknown,
+  mirror: DirectoryMirror | null,
+  limits?: Partial<VerifyLimits>,
+  filledOf?: (owner: string) => boolean | null,
+): DirectoryVerify | null {
   let on: boolean;
   try {
     on = parseDirectoryVerify(Reflect.get(env as object, 'DIRECTORY_VERIFY'));
@@ -729,7 +709,9 @@ export function directoryVerifyFor(env: unknown, mirror: DirectoryMirror | null,
     console.error('directory verify: the mirror cannot reach the objects for a comparison; nothing is compared');
     return null;
   }
-  const verify = new DirectoryVerify({ sql, transaction, sender: verifySender, quiet, ...(limits ? { limits } : {}), ...(now ? { now } : {}) });
+  const verify = new DirectoryVerify({
+    sql, transaction, sender: verifySender, quiet, ...(filledOf ? { filledOf } : {}), ...(limits ? { limits } : {}), ...(now ? { now } : {}),
+  });
   transaction(() => {
     for (const stmt of VERIFY_DDL) sql.exec(stmt);
   });
