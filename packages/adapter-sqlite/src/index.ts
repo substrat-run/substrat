@@ -596,6 +596,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -13810,6 +13811,8 @@ export class SqliteScopeHost implements ScopeHost {
         const createdAt = verticalOwnerNow();
         // #2501: the slug's ownership period opens with its row, in the same transaction.
         this.directoryWriteAndAudit(() => {
+          // Each script name belongs to one slug for good, judged beside the insert.
+          assertScriptNamesFree(redactionSqlOf(this.directory), parsed.slug);
           const changed = this.directory
             .prepare(
               'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
