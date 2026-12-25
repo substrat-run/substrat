@@ -11,7 +11,7 @@ import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connect
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
-import { sourceUploadDeclaration } from './source-upload.js';
+import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -627,6 +627,22 @@ function connectorCallRequestOf<
           scopeId,
           binding: verticalConnectorBinding,
           request: sourcePresignRequest,
+          state: connectorCallState,
+        })
+        .strict(),
+      // #4315 (source-item-presign.md §5.1): one step of an upload to the scope's binding, asked by the
+      // platform after it redeemed a person's proof. Scoped, like a presign: the binding is the scope's,
+      // and the key is the one the platform built. The answer's `result` is the step's
+      // (`sourceUploadAnswers`), and the platform judges every link and resolution before anyone sees
+      // it. `state` is the scope's; an upload step writes none that matters.
+      z
+        .object({
+          role: z.literal('upload'),
+          provider,
+          connection,
+          scopeId,
+          binding: verticalConnectorBinding,
+          request: sourceUploadCall,
           state: connectorCallState,
         })
         .strict(),
