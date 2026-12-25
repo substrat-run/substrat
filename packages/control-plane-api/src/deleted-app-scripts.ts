@@ -1,5 +1,5 @@
-import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Scope, type Vertical } from '@substrat-run/contracts';
-import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
+import { verticalScriptStem, type AppEnvironment, type PlatformActorId, type Vertical } from '@substrat-run/contracts';
+import type { HostAdmin, ScopeScriptCopy, ScriptHoldScope } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
 
@@ -18,8 +18,10 @@ import { DeployUploadError, stableDeploymentRefFor, type DeleteVerticalScriptFn 
  * they still hold. A scope's backups live in the backup store, not in the script.
  *
  * The guard reads the whole directory, not the deleted app's rows alone: every registered app, and
- * every tenant's scopes and copy ledger, since a scope bound to another app now can keep its only copy
- * of some data on this script. A read that fails, or that would not fit one request, keeps every script.
+ * every scope, copy-ledger entry and environment in any tenant that names the scripts, since a scope
+ * bound to another app now can keep its only copy of some data on this script. That second half is one
+ * read by script name (`HostAdmin.scriptHolds`, #5265), not a walk of every tenant, so it costs the same
+ * whatever the number of tenants. A read that fails, or that would not fit one page, keeps every script.
  *
  * Reading the old script's tag and uploading over it instead was rejected: any code uploaded to a
  * script reaches every object of its classes by name, so a re-created app would run beside whatever
@@ -59,10 +61,16 @@ export function registeredAppScripts(
 /** What the guard reads, after the app's registry rows are gone. */
 export interface DeletedAppScriptHolds {
   readonly slug: string;
-  /** {@link registeredAppScripts} of every registered app, and of the deleted app's environments read before the delete. */
+  /**
+   * {@link registeredAppScripts} of every registered app and of the deleted app's environments read before
+   * the delete, and each judged script any environment in the directory serves from or records.
+   */
   readonly registeredRefs: ReadonlySet<string>;
-  /** Every scope the directory records, in every tenant and status. */
-  readonly scopes: readonly Pick<Scope, 'id' | 'tenantId' | 'status' | 'servingRef' | 'vertical'>[];
+  /**
+   * The scopes the directory records that bear on the scripts judged: every one of the slug or served from
+   * one of them (a reaped one may be left out), and every one, in any status, a copy below names.
+   */
+  readonly scopes: readonly ScriptHoldScope[];
   /** Every copy-ledger entry, of any scope and in any state, that names one of the scripts judged. */
   readonly copies: readonly Pick<ScopeScriptCopy, 'tenantId' | 'scopeId' | 'scriptRef' | 'state'>[];
 }
@@ -110,12 +118,9 @@ export async function deletedAppBefore(admin: HostAdmin, actor: PlatformActorId,
 }
 
 /**
- * The most directory reads one delete spends on the guard: one per registered app with an owner (its
- * environments) and two per tenant (its scopes, its copy ledger). Past it every script is kept, and the
- * delete says so: the request shares its subrequests with everything else the delete does.
+ * Each statement of the guard's read by script name answers at most this many rows; a full page keeps
+ * every script. The read is a fixed number of index lookups, whatever the number of tenants (#5265).
  */
-export const DELETED_APP_GUARD_READS = 400;
-/** One tenant's copy ledger is read in one page of this many entries; a full page keeps every script. */
 export const DELETED_APP_COPY_PAGE = 5000;
 
 /** What the app's delete did with its scripts. */
@@ -142,28 +147,23 @@ export async function deleteDeletedAppScripts(
     ...(before.vertical.earlierMajors ?? []).map((m) => m.ref),
   ].filter((r): r is string => typeof r === 'string' && isSlugServingScript(slug, r)))];
   const out: DeletedAppScripts = { deleted: [], kept: [] };
+  if (refs.length === 0) return out;
   const keepAll = (reason: string): DeletedAppScripts => ({ deleted: [], kept: refs.map((ref) => ({ ref, reason })) });
+  // Every registered app (one read), and what the directory holds of these names in any tenant (one read
+  // by name). Asked again immediately before each delete: a push and first promote of the slug, a move of
+  // some scope's data onto the script or an environment's record of it can land in between.
+  // The registry is read last: a promote needs its app registered first, so a script a promote created before
+  // the delete is in that read, even when it landed while the holds were being read.
+  const read = async (): Promise<DeletedAppScriptHolds> => {
+    const held = await admin.scriptHolds(actor, { refs, vertical: slug, limit: DELETED_APP_COPY_PAGE });
+    const apps = await admin.listVerticals(actor);
+    const registeredRefs = registeredAppScripts(apps, before.environments);
+    for (const ref of held.environmentRefs) registeredRefs.add(ref);
+    return { slug, registeredRefs, scopes: held.scopes, copies: held.copies };
+  };
   let holds: DeletedAppScriptHolds;
   try {
-    const apps = await admin.listVerticals(actor);
-    const tenants = await admin.listTenants(actor);
-    const owned = apps.filter((v) => v.ownerTenant);
-    const reads = owned.length + 2 * tenants.length;
-    if (reads > DELETED_APP_GUARD_READS) {
-      return keepAll(`the guard would read the directory ${reads} times, more than the ${DELETED_APP_GUARD_READS} one delete may`);
-    }
-    const environments = [...before.environments];
-    for (const v of owned) environments.push(...await admin.listEnvironments(actor, v.ownerTenant!, v.slug));
-    const scopes: Scope[] = [];
-    const copies: ScopeScriptCopy[] = [];
-    const judged = new Set(refs);
-    for (const t of tenants) {
-      scopes.push(...await admin.listScopes(actor, { tenantId: t.id }));
-      const page = await admin.listScopeScriptCopies(actor, { tenantId: t.id, limit: DELETED_APP_COPY_PAGE });
-      if (page.length >= DELETED_APP_COPY_PAGE) throw new Error(`the copy ledger of tenant ${t.id} fills a page of ${DELETED_APP_COPY_PAGE}`);
-      copies.push(...page.filter((c) => judged.has(c.scriptRef)));
-    }
-    holds = { slug, registeredRefs: registeredAppScripts(apps, environments), scopes, copies };
+    holds = await read();
   } catch (err) {
     return keepAll(`its holds could not be read: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -174,16 +174,13 @@ export async function deleteDeletedAppScripts(
       continue;
     }
     try {
-      // The registry again, immediately before the delete: the walk above takes many reads, and a push
-      // and first promote of a slug can land during it. A promote needs its app registered first, so an
-      // app this read does not find cannot have created the script before the delete below.
-      // An environment's script carries `_e`, so it is never one of the names judged here.
-      if (registeredAppScripts(await admin.listVerticals(actor), []).has(ref)) {
-        out.kept.push({ ref, reason: `the script '${ref}' of the deleted app '${slug}' is kept: a registered app derives or records it` });
+      const again = deletedAppScriptDeleteRefusal({ ...(await read()), ref });
+      if (again !== null) {
+        out.kept.push({ ref, reason: again });
         continue;
       }
     } catch (err) {
-      out.kept.push({ ref, reason: `the registry could not be read again before the delete: ${err instanceof Error ? err.message : String(err)}` });
+      out.kept.push({ ref, reason: `its holds could not be read again before the delete: ${err instanceof Error ? err.message : String(err)}` });
       continue;
     }
     try {
