@@ -2757,6 +2757,7 @@ export function permissionContractSuite(
 
       const connProbe = async (permission: PermissionKey) => {
         const stub = await host.getConnectorScope(connId as never, s1);
+        expect(stub.attachments).toBeUndefined(); // #3140: a connection's stub carries no person's files
         return stub.invoke<{ allowed: boolean; proof?: unknown[] }>('perm/probe', { permission });
       };
 

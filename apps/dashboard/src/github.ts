@@ -25,6 +25,120 @@ export async function installationAccount(cfg: GithubConfig, installationId: str
   return body.account?.login ?? null;
 }
 
+/** The App's OAuth client: what turns the install callback's `code` into the person's own GitHub token. */
+export interface GithubUserAuth {
+  clientId: string;
+  clientSecret: string;
+}
+
+/** The App's OAuth client from the worker's secrets, or null while either is unset. */
+export function githubUserAuth(env: { GITHUB_APP_CLIENT_ID?: string; GITHUB_APP_CLIENT_SECRET?: string }): GithubUserAuth | null {
+  if (!env.GITHUB_APP_CLIENT_ID || !env.GITHUB_APP_CLIENT_SECRET) return null;
+  return { clientId: env.GITHUB_APP_CLIENT_ID, clientSecret: env.GITHUB_APP_CLIENT_SECRET };
+}
+
+/** Why an install callback's installation was not confirmed as the person's own. */
+export type InstallationRefusal = 'code-rejected' | 'lookup-failed' | 'not-admin' | 'too-many' | 'no-repositories' | 'no-account';
+
+/** How many pages of an installation's repositories are read, on either side, before refusing (100 each). */
+export const INSTALLATION_REPOSITORY_PAGES = 10;
+
+/** One page-walked repository list: each repository's id and, on the person's side, whether they administer it. */
+type RepositoryList = { refused: InstallationRefusal } | { total: number; repos: Map<number, boolean> };
+
+async function readRepositories(cfg: GithubConfig, path: string, auth: string): Promise<RepositoryList> {
+  const repos = new Map<number, boolean>();
+  let total = 0;
+  for (let page = 1; ; page++) {
+    if (page > INSTALLATION_REPOSITORY_PAGES) return { refused: 'too-many' };
+    let body: { total_count?: unknown; repositories?: Array<{ id?: unknown; permissions?: { admin?: unknown } }> };
+    try {
+      const res = await gh(cfg, `${path}?per_page=100&page=${page}`, auth);
+      if (!res.ok) return { refused: res.status === 404 || res.status === 403 ? 'not-admin' : 'lookup-failed' };
+      body = (await res.json()) as typeof body;
+    } catch {
+      return { refused: 'lookup-failed' };
+    }
+    if (typeof body.total_count !== 'number' || !Array.isArray(body.repositories)) return { refused: 'lookup-failed' };
+    total = body.total_count;
+    if (total > INSTALLATION_REPOSITORY_PAGES * 100) return { refused: 'too-many' };
+    for (const r of body.repositories) {
+      if (typeof r.id !== 'number') return { refused: 'lookup-failed' };
+      repos.set(r.id, r.permissions?.admin === true);
+    }
+    if (body.repositories.length < 100 || repos.size >= total) break;
+  }
+  return { total, repos };
+}
+
+/** Revoke a user token the callback has finished with. Best effort: it expires on its own regardless. */
+async function revokeUserToken(cfg: GithubConfig, auth: GithubUserAuth, token: string): Promise<void> {
+  try {
+    await gh(cfg, `/applications/${encodeURIComponent(auth.clientId)}/token`, `Basic ${btoa(`${auth.clientId}:${auth.clientSecret}`)}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ access_token: token }),
+    });
+  } catch {
+    // Nothing to do: the token was never stored and expires within hours.
+  }
+}
+
+/**
+ * Confirm the installation an install callback names with the person's own GitHub account. The
+ * callback's `code` is exchanged for their user token, and the installation is accepted only if
+ * they administer every repository it covers: the repositories their token sees in it
+ * (`GET /user/installations/{id}/repositories`, each with their `permissions`) must be exactly the
+ * installation's own (`GET /installation/repositories`), by id and by total count, every one with
+ * `admin`. Every page is read; a list longer than the cap, an empty one, or any failed read
+ * refuses. The token is used for these reads alone, revoked after, and never stored or logged.
+ *
+ * Answers the installation's account login (the connection's `externalAccountRef`), or why not.
+ */
+export async function confirmUserInstallation(
+  cfg: GithubConfig,
+  auth: GithubUserAuth,
+  code: string,
+  installationId: string,
+): Promise<{ account: string } | { refused: InstallationRefusal }> {
+  let token: string;
+  try {
+    const res = await cfg.fetchImpl('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'substrat-dashboard' },
+      body: JSON.stringify({ client_id: auth.clientId, client_secret: auth.clientSecret, code }),
+    });
+    if (!res.ok) return { refused: 'lookup-failed' };
+    // A bad, used or expired code answers 200 with an `error` field and no token.
+    const body = (await res.json()) as { access_token?: unknown };
+    if (typeof body.access_token !== 'string' || body.access_token === '') return { refused: 'code-rejected' };
+    token = body.access_token;
+  } catch {
+    return { refused: 'lookup-failed' };
+  }
+  try {
+    const id = encodeURIComponent(installationId);
+    const theirs = await readRepositories(cfg, `/user/installations/${id}/repositories`, `Bearer ${token}`);
+    if ('refused' in theirs) return theirs;
+    let installationAuth: string;
+    try {
+      installationAuth = `token ${await installationToken(cfg, installationId)}`;
+    } catch {
+      return { refused: 'lookup-failed' };
+    }
+    const all = await readRepositories(cfg, '/installation/repositories', installationAuth);
+    if ('refused' in all) return all;
+    if (all.total === 0 || all.repos.size === 0) return { refused: 'no-repositories' };
+    const same = theirs.total === all.total && theirs.repos.size === all.repos.size && all.repos.size === all.total
+      && [...all.repos.keys()].every((r) => theirs.repos.has(r));
+    if (!same || [...theirs.repos.values()].some((admin) => !admin)) return { refused: 'not-admin' };
+    const account = await installationAccount(cfg, installationId).catch(() => null);
+    return account ? { account } : { refused: 'no-account' };
+  } finally {
+    await revokeUserToken(cfg, auth, token);
+  }
+}
+
 /** One repository, trimmed to what the import UI needs. */
 export interface GithubRepo {
   fullName: string;

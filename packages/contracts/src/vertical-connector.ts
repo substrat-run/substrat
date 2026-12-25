@@ -10,6 +10,7 @@ import { recordedConnector } from './dev-recording.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
+import { sourceUploadDeclaration } from './source-upload.js';
 import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
@@ -126,6 +127,9 @@ export const verticalConnectorDeclaration = z
     presign: sourcePresignDeclaration.optional(),
     // #4315 §4.11: the code answers a `process` call for one item of a binding, for the tasks named here.
     process: sourceProcessDeclaration.optional(),
+    // #4315 (§5.1, §5.2): the code answers the upload calls, within these provider limits. Signed by
+    // the `presign` scheme and judged by its rules, so it is refused without `presign`.
+    upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
     // #4806: the platform runs the connector's consent round and refreshes its token
@@ -148,6 +152,9 @@ export const verticalConnectorDeclaration = z
       for (const [i, f] of d.fields.entries()) {
         if (f.key !== d.oauth.accessField && !f.optional) refuse(`'${f.key}' is not filled by the consent round, so it is optional on a connector the platform connects by OAuth`, ['fields', i, 'optional']);
       }
+    }
+    if (d.upload && !d.presign) {
+      ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
     }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {

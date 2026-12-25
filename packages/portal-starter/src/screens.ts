@@ -3,7 +3,7 @@
  * Screens section. `render` is a Lit template, so `.prop=${…}` sets an element's property
  * and `@event=${…}` listens to it.
  */
-import type { Column, RowAction } from '@substrat-run/elements';
+import type { Column, FieldSpec, RowAction } from '@substrat-run/elements';
 import { html, type TemplateResult } from 'lit';
 import { act, api, keptCurrent, reads, shown, tableOf } from './api.js';
 import type { Item } from './api.generated.js';
@@ -52,19 +52,14 @@ async function deleteItem(id: string): Promise<void> {
   location.hash = '#/items';
 }
 
-async function addItem(event: SubmitEvent): Promise<void> {
-  event.preventDefault();
-  const form = event.target as HTMLFormElement;
-  try {
-    // `act`: every read on the page is asked for again once the write is done, so the table, kept
-    // current by `keptCurrent`, shows the new item without being told to.
-    await act(() => api.addItem({ name: String(new FormData(form).get('name') ?? '') }));
-  } catch (err) {
-    alert(err instanceof Error ? err.message : String(err));
-    return;
-  }
-  form.reset();
-}
+/**
+ * The add form is `<sub-entity-form>`: a list of fields and a `save`. It checks the required name,
+ * shows the server's refusal on the field it names, and empties itself for the next item.
+ * `act` asks every read on the page again once the write is done, so the table, kept current by
+ * `keptCurrent`, shows the new item without being told to.
+ */
+const ITEM_FIELDS: FieldSpec[] = [{ key: 'name', label: 'Name', required: true }];
+const addItem = (payload: Record<string, unknown>) => act(() => api.addItem({ name: String(payload.name ?? '') }));
 
 export const screens: Screen[] = [
   {
@@ -72,10 +67,7 @@ export const screens: Screen[] = [
     label: 'Items',
     render: () => html`
       <h1>Items</h1>
-      <form class="row" @submit=${addItem}>
-        <wa-input name="name" label="Name" required></wa-input>
-        <wa-button type="submit" variant="brand">Add</wa-button>
-      </form>
+      <sub-entity-form .fields=${ITEM_FIELDS} .save=${addItem} submit-label="Add"></sub-entity-form>
       <sub-entity-table ${keptCurrent(reads.listItems({}))} label="Items" empty="Nothing here yet."
         .source=${ITEMS} .columns=${ITEM_COLUMNS} .actions=${ITEM_ACTIONS} row-click @sub-row-click=${openItem}></sub-entity-table>
     `,

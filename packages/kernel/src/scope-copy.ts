@@ -3,6 +3,7 @@ import { CAPABILITY_TABLE_NAMES } from './capability.js';
 import { DOWNLOAD_LINK_TABLE_NAMES } from './download-link.js';
 import { STORE_PROOF_TABLE_NAMES } from './store-proof.js';
 import { SOURCE_READ_TABLE_NAMES } from './source-read.js';
+import { SOURCE_UPLOAD_TABLE_NAMES } from './source-upload.js';
 import { UPLOAD_LINK_TABLE_NAMES } from './upload-link.js';
 import type { SwitchSql } from './system-switch.js';
 import { clearSettledIntentIn, pendingClearableIds } from './email-intent.js';
@@ -55,6 +56,8 @@ const CAPABILITY_TABLES: ReadonlySet<string> = new Set<string>([
   ...STORE_PROOF_TABLE_NAMES,
   // #4315: a read proof and its audit row are this scope's alone; a copy starts with none.
   ...SOURCE_READ_TABLE_NAMES,
+  // #4315: an upload session and its proofs are this scope's alone; a copy starts with none.
+  ...SOURCE_UPLOAD_TABLE_NAMES,
 ]);
 
 /**

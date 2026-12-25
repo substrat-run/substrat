@@ -54,8 +54,12 @@ import type { SqlExec } from './introspect.js';
  */
 export const RESOURCES_KEY_PREFIX = MCP_RESOURCES_CONFIG_PREFIX;
 
-/** More than any vertical has hostnames for; a bound on what one delivery may write. */
-const MAX_RESOURCES_PER_APP = 32;
+/**
+ * A bound on what one delivery may write. The dashboard registers two resources per hostname, the
+ * MCP endpoint and the API (#4395), so this is twice the hostnames a vertical's client may carry
+ * (`MAX_CLIENT_REDIRECT_HOSTNAMES`).
+ */
+const MAX_RESOURCES_PER_APP = 64;
 
 /** One vertical's desired set, parsed and validated. */
 export interface ResourcesDelivery {

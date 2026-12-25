@@ -1,5 +1,35 @@
 # @substrat-run/cli
 
+## 0.106.1
+
+### Patch Changes
+
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
+## 0.106.0
+
+### Minor Changes
+
+- 1fe352f: A platform build can build a release whose routes run in their facet, or that runs on the platform's own host, but only when it is told the plane ships each one. `entryVerdict` has its own `platformHost` option, so a build told only about the routes facet still refuses a release on the host. In the builder, `ROUTES_FACETS` and `PLATFORM_HOST` are set beside `SCOPE_FACETS`, and in no environment (RFC §6.4).
+
+### Patch Changes
+
+- e3d0875: `substrat push --check` now refuses a source with no pnpm lockfile, as a push does. An app inside a pnpm workspace that does not list it is refused only when its `dependencies` name something the root `package.json` lacks and no hoisting setting is in play; anything else the check cannot prove is a note naming the names. A missing `pnpm` is reported as such.
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/control-plane-client@0.26.0
+
 ## 0.105.0
 
 ### Minor Changes

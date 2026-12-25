@@ -179,7 +179,8 @@ function lastAsk(sql: WakeSql): AskRecord | null {
 /**
  * Whether a scope that already asked for `version` should ask again: the ask it last wrote or leaned
  * on is settled, and either gave up or was answered for a version other than `version`, and `version`
- * has not had `RECONCILE_ASKS_PER_VERSION` asks yet. A pending ask, an answer for `version`, a
+ * has not had `RECONCILE_ASKS_PER_VERSION` asks yet. A failure the platform marked `cannot-reconcile`
+ * for `version` itself (#4137) is not asked again: only another version can change its answer. A pending ask, an answer for `version`, a
  * switched-off handler and a scope that is not an install all say no, and so does a scope that has
  * no record of its ask (it recorded the version at its provision, or before this rule).
  */
@@ -190,6 +191,11 @@ export function reaskDue(sql: WakeSql, version: string): boolean {
     | { status: string; result: string | null }
     | undefined;
   if (!row || row.status === 'pending') return false;
+  if (row.status === 'failed') {
+    // #4137: refused for a reason no retry on this version lifts: the same code would meet the same refusal.
+    const answer = provisionReconcileResult.safeParse(parseJson(row.result));
+    if (answer.success && answer.data.outcome === 'cannot-reconcile' && answer.data.versionId === version) return false;
+  }
   if (row.status === 'done') {
     const answer = provisionReconcileResult.safeParse(parseJson(row.result));
     if (!answer.success || !('versionId' in answer.data)) return false;

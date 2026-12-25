@@ -56,6 +56,22 @@ describe('the background pause (D-88)', () => {
     expect(await pauses('manager', 'managed', 'nested', 'late', 'other')).toEqual({ manager: null, managed: null, nested: null, late: null, other: null });
   });
 
+  it("answers the later of the pause and the serving hold on the tenant's own row, as background work reads it (#4280)", async () => {
+    const LATER = '2027-02-01T00:00:00.000Z';
+    const holds = async () => Promise.all(['managed', 'other'].map((n) => host.admin.backgroundHoldOf!(staff, t[n]!)));
+    expect(await holds()).toEqual([null, null]);
+    await host.admin.setServingHold!(staff, t['managed']!, UNTIL);
+    expect(await holds()).toEqual([UNTIL, null]);
+    await host.admin.setBackgroundPause!(staff, t['managed']!, LATER);
+    expect(await holds()).toEqual([LATER, null]);
+    // The pause's own read still names the pause alone: the dashboard tells a pause from a hold.
+    await host.admin.setBackgroundPause!(staff, t['managed']!, null);
+    expect(await host.admin.backgroundPauseOf!(staff, t['managed']!)).toBeNull();
+    expect(await holds()).toEqual([UNTIL, null]);
+    await host.admin.setServingHold!(staff, t['managed']!, null);
+    expect(await holds()).toEqual([null, null]);
+  });
+
   it('refuses a tenant no row has', async () => {
     await expect(host.admin.setBackgroundPause!(staff, id(), UNTIL)).rejects.toMatchObject({ code: 'not_found' });
   });
