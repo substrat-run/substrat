@@ -173,6 +173,11 @@ export {
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
+export {
+  DELETED_APP_SCOPES_READ, STALE_SERVING_SCRIPT_REASON, StaleServingScript,
+  deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptDeleteRefusal, isMigrationTagRefusal, isSlugServingScript,
+  type DeletedAppBefore, type DeletedAppScriptHolds, type DeletedAppScripts,
+} from './deleted-app-scripts.js';
 export { PRUNED_MARKS_MAX, type ListNamespaceScriptsFn, type PrunedMarksResult, type PrunedMarksUndoResult } from './pruned-marks.js';
 export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,

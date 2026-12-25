@@ -411,6 +411,7 @@ import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
+import { STALE_SERVING_SCRIPT_REASON, StaleServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import {
@@ -15458,8 +15459,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // Delete a vertical + its versions and channels. Refused below the seam while any
-  // scope is still bound — surfaces as a 4xx via mapError, naming the count. Dispatch
-  // scripts become orphans for cleanup (#248).
+  // scope is still bound — surfaces as a 4xx via mapError, naming the count.
+  //
+  // #5254: then the scripts named after the slug alone (its serving script, each earlier major's) are
+  // deleted, past `deletedAppScriptDeleteRefusal`, since a push of the same slug would otherwise meet
+  // them and every promote would fail. The answer's `scripts` says which went and why any stayed; the
+  // app is deleted either way. The version archive scripts, named with a ULID, are left to the orphan
+  // cleanup (#248), as before.
   //
   // A CONFINED principal deletes only what its tenant owns (#977). This route had no
   // ownership check at all, because it was staff-only and the dashboard — which calls
@@ -15470,8 +15476,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // 404, not 403: a slug this tenant does not own reads as absent, the same
     // existence-hiding reflex the registry's other per-slug reads use (K-3).
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'not_found', 'not found');
-    await c.var.admin.deleteVertical(c.get('actor'), slug);
-    return c.json({ slug, deleted: true });
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
+    const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
+    await admin.deleteVertical(actor, slug);
+    if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
+    const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
+    console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
+    return c.json({ slug, deleted: true, scripts });
   });
 
   // Who owned a vertical slug when (#2501): every period, opened when the slug was registered and
@@ -16158,7 +16171,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined,
     );
     const servedBefore = prior?.versionId ?? null;
-    const wire = !opts.promoting ? await upload() : await retryingSlowStartup(upload, {
+    // #5254: a script the directory has no record of, which the runtime holds already at another tag,
+    // was left by an earlier app of this slug. Refused in words, never uploaded over: it can hold that app's data.
+    const uploadOnce = async (): Promise<WireUpload> => {
+      try {
+        return await upload();
+      } catch (e) {
+        if (!prior && isMigrationTagRefusal(e)) throw new StaleServingScript(slug, ref);
+        throw e;
+      }
+    };
+    const wire = !opts.promoting ? await uploadOnce() : await retryingSlowStartup(uploadOnce, {
       waits: options.startupRetryWaitsMs,
       // On the record whatever the next try answers: an app this close to the limit is refused again.
       onRefused: ({ error, attempt, attempts, waitMs }) => recordFailure({
@@ -17367,6 +17390,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // have filed it under reads only the sentence.
         // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
+        if (!served && e instanceof StaleServingScript) {
+          const said = e.message;
+          const withheld = withheldFailure(c, {
+            operation: 'promote.serve', stage: 'serve-in-place', vertical: slug, version: versionId,
+            tenantId: (await failureSubject(c)).tenantId, status: 409, message: `${said} (the runtime holds '${e.ref}' at another migration tag)`,
+          }, e, (reference) => `${said} (reference ${reference})`);
+          c.set('failureRecorded', true);
+          return refuse(c, 'conflict', `${said} (reference ${withheld.reference})`, { reason: STALE_SERVING_SCRIPT_REASON, reference: withheld.reference });
+        }
         const tooSlow = !served && isStartupTooSlow(e);
         const sentence = (reference: string): string => {
           if (e instanceof ServeRecordBehindScript) {
