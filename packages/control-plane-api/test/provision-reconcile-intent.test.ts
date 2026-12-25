@@ -163,6 +163,8 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     expect(report).toMatchObject({ failed: 1, pending: 0, done: 0 });
     expect(settled).toEqual([expect.objectContaining({ status: 'failed', lastError: expect.stringContaining(ROLE_DETAIL) })]);
     expect(settled[0]!.lastError).toMatch(/v4.*retry cannot succeed/);
+    // The version it cannot pass on, kept on the intent so the scope's next wake on it asks nothing more.
+    expect(provisionReconcileResult.parse((settled[0] as { result?: unknown }).result)).toEqual({ outcome: 'cannot-reconcile', versionId: 'v4', reason: ROLE_NOT_ON_SCOPE_TYPE });
     // No receipt: the version was not reconciled. One terminal row, not a give-up a hundred passes later.
     expect(calls).toEqual(['read', 'reconcile v4']);
     expect(filed.map((f) => f.stage)).toContain('terminal');

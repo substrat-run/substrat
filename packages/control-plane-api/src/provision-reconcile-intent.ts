@@ -16,8 +16,8 @@
  * attempt ceiling, which files an ops-failure row (#570). Except a refusal no retry can lift on this
  * version (`CannotReconcileVersion`, #4137): the intent settles `failed` on that attempt, which files
  * the terminal ops-failure pair and journals the reason in the scope, and the next version asks again.
- * The batched pass stays on behind its own switch until the progress count has been watched through several promotes, so a scope whose
- * intent gave up is still reached.
+ * The batched pass stays on behind its own switch until the progress count has been watched through
+ * several promotes, so a scope whose intent gave up is still reached.
  *
  * What no ask covers runs from the tenant's alarm instead (`runOwnedReconcile`, `RECONCILE_OWNER`):
  * an install with no receipt, one whose receipt left something open, and one the warm-up woke that
@@ -140,8 +140,15 @@ export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): P
       return done(await reconcileInstall(deps, ctx.tenantId, ctx.scopeId));
     } catch (e) {
       if (!(e instanceof CannotReconcileVersion)) throw e;
-      // Terminal: the drain files the ops-failure pair once and journals this sentence on the intent.
-      return { status: 'failed', error: e.message, failure: { origin: 'platform', code: 'forbidden', permission: null } };
+      // Terminal: the drain files the ops-failure pair once and journals this sentence on the intent. The
+      // result names the version, so the scope's next wake on it asks nothing more (`reaskDue`).
+      const result: ProvisionReconcileResult = { outcome: 'cannot-reconcile', versionId: e.versionId, reason: ROLE_NOT_ON_SCOPE_TYPE };
+      return {
+        status: 'failed',
+        result: deps.deliveryPath === undefined ? result : { ...result, deliveryPath: deps.deliveryPath },
+        error: e.message,
+        failure: { origin: 'platform', code: 'forbidden', permission: null },
+      };
     }
   };
 }
