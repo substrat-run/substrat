@@ -2,7 +2,10 @@ import type { Connection, ConnectionInfo, Handler } from './contract.js';
 import { ImapSyntaxError } from './errors.js';
 import { CommandReader, type ReaderEvent } from './reader.js';
 import type { ParsedCommand, Token } from './tokens.js';
-import type { Authenticator, FolderInfo, MailStore } from './store.js';
+import { after, imapDate, parseFetchItems, type FetchItem } from './fetch.js';
+import { bodyStructure, envelope, fromBinaryString, parseMessage, sectionOf, type ParsedMessage } from './mime.js';
+import { parseSequenceSet, resolveSequenceSet } from './sequence.js';
+import type { Authenticator, FolderInfo, MailStore, MessageInfo } from './store.js';
 import { decodeMailboxName, encodeMailboxName } from './utf7.js';
 
 export interface ImapDeps {
@@ -36,6 +39,8 @@ const SMALL_LITERAL = 8 * 1024;
 const CAPABILITIES = 'IMAP4rev1 ID NAMESPACE CHILDREN UNSELECT SPECIAL-USE LITERAL+';
 const FLAGS = '(\\Seen \\Answered \\Flagged \\Deleted \\Draft)';
 const STATUS_ITEMS = new Set(['MESSAGES', 'RECENT', 'UIDNEXT', 'UIDVALIDITY', 'UNSEEN']);
+/** How many messages one FETCH reads from the store at a time. */
+const FETCH_PAGE = 100;
 const dec = new TextDecoder();
 
 export const quote = (s: string): string => `"${s.replace(/[\\"]/g, '\\$&')}"`;
@@ -240,6 +245,26 @@ export class ImapHandler implements Handler<ImapState> {
         await c.write(selectResponse(f));
         return ok(`[${readOnly ? 'READ-ONLY' : 'READ-WRITE'}] ${cmd.name} completed`);
       }
+      case 'FETCH': {
+        if (s.phase !== 'selected') return bad('no mailbox selected');
+        if (args.length !== 2) return bad('FETCH takes a sequence set and items');
+        const set = text(args[0]);
+        if (set === null) return bad('invalid sequence set');
+        const items = parseFetchItems(args[1]);
+        const by = cmd.uid ? 'uid' : 'seq';
+        if (cmd.uid && !items.some((i) => i.kind === 'simple' && i.name === 'UID')) items.unshift({ kind: 'simple', name: 'UID' });
+        const f = await store.folder(s.selected!.name);
+        if (!f) return no('mailbox is gone');
+        let ranges = resolveSequenceSet(parseSequenceSet(set), by === 'uid' ? f.uidNext - 1 : f.exists);
+        for (;;) {
+          const page = await store.messages(s.selected!.name, { by, ranges }, FETCH_PAGE);
+          for (const m of page) await this.fetchOne(c, store, s.selected!.name, m, items);
+          if (page.length < FETCH_PAGE) break;
+          const last = page.at(-1)!;
+          ranges = after(ranges, by === 'uid' ? last.uid : last.seq);
+        }
+        return ok(`${cmd.uid ? 'UID ' : ''}FETCH completed`);
+      }
       case 'UNSELECT':
       case 'CLOSE':
         if (s.phase !== 'selected') return bad('no mailbox selected');
@@ -250,6 +275,58 @@ export class ImapHandler implements Handler<ImapState> {
       default:
         return bad('unknown or unsupported command');
     }
+  }
+
+  /** One message's untagged FETCH response. Bytes are read only when an item needs them. */
+  private async fetchOne(c: Connection<ImapState>, store: MailStore, folder: string, m: MessageInfo, items: FetchItem[]): Promise<void> {
+    const needsBytes = items.some((i) => i.kind === 'section' || (i.kind === 'simple' && (i.name === 'ENVELOPE' || i.name === 'BODY' || i.name === 'BODYSTRUCTURE')));
+    const raw = needsBytes ? await store.raw(folder, m.uid) : null;
+    if (needsBytes && !raw) return; // expunged since the page was read: a client learns of it by its own EXPUNGE
+    let parsed: ParsedMessage | undefined;
+    const msg = () => (parsed ??= parseMessage(raw!));
+    let head = `* ${m.seq} FETCH (`;
+    let first = true;
+    const field = (text: string) => {
+      head += (first ? '' : ' ') + text;
+      first = false;
+    };
+    for (const i of items) {
+      if (i.kind === 'section') {
+        let data = sectionOf(raw!, msg(), i.section, i.fields);
+        if (i.partial && data) data = data.subarray(Math.min(i.partial.start, data.byteLength), Math.min(i.partial.start + i.partial.length, data.byteLength));
+        field(data ? `${i.label} {${data.byteLength}}\r\n` : `${i.label} NIL`);
+        if (data) {
+          await c.write(fromBinaryString(head));
+          await c.write(data);
+          head = '';
+        }
+        continue;
+      }
+      switch (i.name) {
+        case 'UID':
+          field(`UID ${m.uid}`);
+          break;
+        case 'FLAGS':
+          field(`FLAGS (${m.flags.join(' ')})`);
+          break;
+        case 'INTERNALDATE':
+          field(`INTERNALDATE "${imapDate(m.internalDate)}"`);
+          break;
+        case 'RFC822.SIZE':
+          field(`RFC822.SIZE ${m.size}`);
+          break;
+        case 'ENVELOPE':
+          field(`ENVELOPE ${envelope(msg())}`);
+          break;
+        case 'BODY':
+          field(`BODY ${bodyStructure(msg(), false)}`);
+          break;
+        case 'BODYSTRUCTURE':
+          field(`BODYSTRUCTURE ${bodyStructure(msg(), true)}`);
+          break;
+      }
+    }
+    await c.write(fromBinaryString(`${head})\r\n`));
   }
 
   private async login(c: Connection<ImapState>, s: ImapState, cmd: ParsedCommand): Promise<void> {
