@@ -185,23 +185,28 @@ connection and one that sent half a ClientHello were both still open after 300 s
 bridge never saw either. So the node's firewall holds the limits before workerd does, in rules
 `writeBridge` writes beside `config.capnp` from the same listener ports and limits
 ([`scripts/config.ts`](../../apps/tcp-bridge/scripts/config.ts), `renderFirewall`). Every limit
-counts a connection once its TCP handshake has completed, on the first established packet from the
-client: the ACK a forged source address can never send. A SYN counts against nothing, so spoofed
-SYNs cannot fill the total, the sets or one office's rate, and the kernel's SYN cookies absorb a
-SYN flood as they would without the rules. A connection that passes is marked with one bit of its
-conntrack mark, the other bits kept, so it is judged once however many packets it carries. A
-refusal is a TCP reset just after the handshake, so workerd never accepts the connection. (The
-alternative, synproxy in front of the ports, needs conntrack settings that hold for the whole
-network namespace and so for every other service on a shared node.)
+counts a connection once its TCP handshake has completed. The client's SYN and the node's SYN-ACK
+on the listener ports are left untracked, so connection tracking first meets a connection at the
+client's ACK, the packet a forged source address can never send, and takes it up as new there (the
+kernel's default, `nf_conntrack_tcp_loose`; no setting is changed). A SYN counts against nothing,
+so spoofed SYNs cannot fill the total or the sets, and the kernel's SYN cookies absorb a SYN flood
+as they would without the rules. A blind ACK is taken up as well, but the node answers it with a
+reset, which closes its entry, so it counts for that round trip rather than for the minute a
+half-open SYN would. A connection is judged once, when it is taken up, however many packets it
+carries. A refusal is a TCP reset just after the handshake, so workerd never accepts the
+connection. (The alternative, synproxy in front of the ports, wants `nf_conntrack_tcp_loose` off,
+and that setting holds for the whole network namespace and so for every other service on a shared
+node.)
 
-- per source, the same two limits as the bridge: connections at once, and new ones a minute, by
-  IPv4 address and by IPv6 /64;
+- per source, connections at once, by IPv4 address and by IPv6 /64. The rate of new connections is
+  left to the bridge, after TLS: before the handshake a blind ACK from a spoofed address would spend
+  that address's rate, and so let anyone shut out an office whose address they know;
 - across all sources, the bridge's total plus a tenth, for connections still in their TLS
   handshake, which the bridge has not seen yet. This is the fence against many sources, a botnet or
   one IPv6 /48 holding 65,536 /64s;
 - a new source the per-source sets cannot take, because they remember 50,000 already, is refused,
   as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
-  without a check after each insert the per-source limits would fail open.
+  without a check after each insert the per-source limit would fail open.
 
 The rules are their own nftables table. The unit loads them before every start, when nothing is
 open, and fails to start without them, or if the file or its directory is writable by anyone but
@@ -209,11 +214,10 @@ root (root loads whatever it says). Replacing the table beside open connections 
 connection counts at zero, so it is never reloaded in place: the bridge restarts with nftables, and
 when nftables reloads (a stock `nftables.conf` begins with `flush ruleset`) or
 `tcp-bridge-firewall.timer` finds the table gone within 30 seconds, the bridge is restarted,
-drained, and loads it again. A per-source rate element is refreshed on each new connection and
-expires only after its bucket would have refilled. A test loads the rules into a Linux network
-namespace and probes each limit with real connections: a source whose handshakes never complete
-uses up none of them, a completed connection counts once, and a source is forgotten once its
-connections close. The node's own kernel is checked before the port opens (§13).
+drained, and loads it again. A test loads the rules into a Linux network namespace and probes each
+limit with real connections from a second namespace, a veth hop away as a remote client is: a
+source whose handshakes never complete uses up none of them, a blind ACK leaves no count behind, a
+completed connection counts once, and a source is forgotten once its connections close. The node's own kernel is checked before the port opens (§13).
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
@@ -370,8 +374,11 @@ Before port 993 opens, on each node, none of which is done yet:
 - [ ] A source seen forgotten in `conn4`/`conn6` once its connections close, on that kernel.
 - [ ] Conntrack headroom beside the other services: the `ct count` rules turn on connection
   tracking for the whole network namespace if nothing had, so every other service's traffic then
-  counts against `nf_conntrack_max`. Check it, or record it as chosen. The conntrack mark bit the
-  rules use (`0x40000000`) is checked against any other user of marks on the node.
+  counts against `nf_conntrack_max`. Check it, or record it as chosen.
+- [ ] The node's other rules let the handshake through as the table expects: an untracked SYN on
+  the port is accepted (no rule drops `ct state untracked`), the client's ACK taken up as new is
+  not dropped (no `ct state new tcp flags != syn drop`), and `nf_conntrack_tcp_loose` reads 1.
+  Read, never changed: it holds for every service on the node.
 - [ ] The firewall's total sized from a measured cost of a connection still in its TLS handshake in
   workerd, rather than from the bridge's 1,000 (six sources at 200 fill 1,100 today), and
   `MemoryMax` raised if it needs room.

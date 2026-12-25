@@ -40,12 +40,6 @@ function load(limits: Partial<Limits> = {}): void {
   inServer('nft', '-f', join(dir, 'rules.nft'));
 }
 
-/**
- * A refill fast enough not to bind, to test the counts alone. The burst is `perAddress`, so a
- * slower one (100,000 a minute) still dropped a SYN among 25 back-to-back attempts on CI.
- */
-const unlimitedRate = { newPerAddressPerMinute: 6_000_000 };
-
 const added = new Set<string>();
 /** Gives the client namespace each source address it does not have yet. */
 function own(srcs: string[]): void {
@@ -127,6 +121,23 @@ for s in held: out['ok' if alive(s) else 'reset'] += 1
 print(json.dumps(out))
 `,
   );
+  // Blind ACKs, as from a spoofed address: no handshake before them.
+  writeFileSync(
+    join(dir, 'ack.py'),
+    `import random, socket, struct, sys
+src, dst, port, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+def csum(b):
+    if len(b) % 2: b += b'\\0'
+    s = sum(struct.unpack('!%dH' % (len(b) // 2), b)); s = (s >> 16) + (s & 0xffff); s += s >> 16
+    return ~s & 0xffff
+r = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP); r.bind((src, 0))
+for i in range(n):
+    sport = 40000 + i
+    h = struct.pack('!HHIIBBHHH', sport, port, random.getrandbits(32), random.getrandbits(32), 5 << 4, 0x10, 64240, 0, 0)
+    pseudo = socket.inet_aton(src) + socket.inet_aton(dst) + struct.pack('!BBH', 0, socket.IPPROTO_TCP, len(h))
+    r.sendto(h[:16] + struct.pack('!H', csum(pseudo + h)) + h[18:], (dst, 0))
+`,
+  );
   for (const ns of [server, client]) {
     execFileSync('sudo', ['-n', 'ip', 'netns', 'add', ns]);
     exec(ns, 'ip', 'link', 'set', 'lo', 'up');
@@ -153,16 +164,8 @@ afterAll(() => {
 
 // About 12 s: each never-completed connect waits out its 0.5 s timeout (11 of them).
 describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 }, () => {
-  it('resets a source opening new connections faster than its rate, past a burst of its share', () => {
-    load({ newPerAddressPerMinute: 10, perAddress: 10 });
-    const r = probe(['10.99.0.1'], 15, 'close'); // each closed at once, so only the rate binds
-    expect(r.ok).toBeGreaterThanOrEqual(10);
-    expect(r.ok).toBeLessThanOrEqual(11);
-    expect(r.reset).toBe(15 - r.ok);
-  });
-
   it('resets a source holding more than its share, counting an IPv6 /64 as one source', () => {
-    load({ ...unlimitedRate, perAddress: 20 });
+    load({ perAddress: 20 });
     expect(probe(['10.99.0.3'], 25)).toEqual({ ok: 20, reset: 5, dropped: 0 });
     expect(probe(['2001:db8:1:2::1', '2001:db8:1:2::2'], 25)).toEqual({ ok: 20, reset: 5, dropped: 0 });
     // Another /64 is another source.
@@ -170,21 +173,21 @@ describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 
   });
 
   it('resets connections past the total across all sources, a tenth above the bridge’s own', () => {
-    load({ ...unlimitedRate, total: 10 });
+    load({ total: 10 });
     const sources = Array.from({ length: 12 }, (_, i) => `10.99.1.${i + 1}`);
     expect(probe(sources, 12)).toEqual({ ok: 11, reset: 1, dropped: 0 });
   });
 
   it('refuses a new source while the per-source sets are full, rather than let it past them', () => {
-    load({ ...unlimitedRate, sources: 2, perAddress: 3 });
+    load({ sources: 2, perAddress: 3 });
     // Two sources fill the sets; a known one still gets in, the third is refused.
     expect(probe(['10.99.2.1', '10.99.2.2', '10.99.2.1', '10.99.2.3', '10.99.2.3'], 5)).toEqual({ ok: 3, reset: 2, dropped: 0 });
   });
 
-  it('counts nothing for a source whose handshakes never complete: neither its share nor its rate', () => {
-    load({ perAddress: 3, newPerAddressPerMinute: 1 });
+  it('counts nothing for a source whose handshakes never complete', () => {
+    load({ perAddress: 3 });
     forged('10.99.5.0/24', () => expect(probe(['10.99.5.1'], 5)).toEqual({ ok: 0, reset: 0, dropped: 5 }));
-    // Its whole share and burst are still there.
+    // Its whole share is still there.
     expect(probe(['10.99.5.1'], 3)).toEqual({ ok: 3, reset: 0, dropped: 0 });
   });
 
@@ -197,10 +200,15 @@ describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 
   });
 
   it('counts a completed connection once, however many packets it carries', () => {
-    load({ perAddress: 3, newPerAddressPerMinute: 1 }); // a burst of 3, hardly refilled
-    expect(probe(['10.99.8.1'], 2, 'chatty')).toEqual({ ok: 2, reset: 0, dropped: 0 });
-    // Two tokens spent, one left: the third connection gets in and the fourth does not.
-    expect(probe(['10.99.8.1'], 2, 'close')).toEqual({ ok: 1, reset: 1, dropped: 0 });
+    load({ perAddress: 3 });
+    expect(probe(['10.99.8.1'], 4, 'chatty')).toEqual({ ok: 3, reset: 1, dropped: 0 });
+  });
+
+  it('counts a blind ACK from a source no longer than until the node resets it', () => {
+    load({ perAddress: 3, total: 3 }); // a total of 4
+    own(['10.99.9.1']);
+    inClient('python3', join(dir, 'ack.py'), '10.99.9.1', SERVER4, String(PORT), '20');
+    expect(probe(['10.99.9.1'], 4)).toEqual({ ok: 3, reset: 1, dropped: 0 });
   });
 
   it('admits 50 connections at once from one source under the first values', () => {
@@ -211,8 +219,6 @@ describe.skipIf(!usable)('the firewall before the handshake', { timeout: 30_000 
   it('forgets a source once its connections have closed', () => {
     load();
     probe(['10.99.3.1'], 3); // the probe's exit closes all three
-    // The rate set keeps it for two minutes, so the address is listed as this expects.
-    expect(inServer('nft', 'list', 'set', 'inet', 'tcp_bridge', 'rate4')).toContain('10.99.3.1');
     const listed = () => inServer('nft', 'list', 'set', 'inet', 'tcp_bridge', 'conn4');
     const until = Date.now() + 10_000;
     while (listed().includes('10.99.3.1') && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);

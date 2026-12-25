@@ -48,15 +48,10 @@ describe('a node directory', () => {
     const f = files('127.0.0.1:19994');
     writeBridge(out, { ...f, tcp: ['10.0.0.1:993', '[2001:db8::1]:995'], config: { ...f.config, limits: { perAddress: 7 } } });
     const rules = readFileSync(join(out, 'tcp-bridge.nft'), 'utf8');
-    expect(rules).toContain('tcp dport { 993, 995 } ct direction original ct state established');
+    expect(rules).toContain('tcp dport { 993, 995 } tcp flags & (fin | syn | rst | ack) == syn notrack');
+    expect(rules).toContain('tcp dport { 993, 995 } ct state new jump handshake_completed');
     expect(rules).toContain('ct count over 7 } reject');
     expect(rules).toContain('meta l4proto tcp ct count over 1100 reject'); // the bridge's 1,000 and a tenth
-  });
-
-  it('keeps a rate element until its bucket would have refilled, refreshed on each new connection', () => {
-    const rules = renderFirewall([993], { perAddress: 200, newPerAddressPerMinute: 1 });
-    expect(rules).toContain('timeout 12060s;'); // 200 minutes to refill, and one more
-    expect(rules).toContain('update @rate4 { ip saddr limit rate over 1/minute burst 200 packets }');
   });
 
   it('makes a node key the app can verify and nobody but its owner can read', () => {

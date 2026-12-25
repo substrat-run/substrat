@@ -59,17 +59,19 @@ function assertLoopback(admin: string): void {
  * which workerd keeps open for minutes and the bridge never sees (docs/rfc/region-tcp-bridge.md §7).
  * Written from the same ports and limits as the bridge, so the two cannot differ.
  *
- * Every limit counts a connection once its TCP handshake has completed: on the first established
- * packet from the client, the ACK a forged source address can never send. A SYN counts against
- * nothing, so spoofed SYNs cannot fill a limit, and the kernel's SYN cookies absorb a SYN flood as
- * before. A connection that passed is marked with one bit of its conntrack mark (`COUNTED`, the
- * other bits kept), so it is judged once. A refusal is a TCP reset, after the handshake.
+ * Every limit counts a connection once its TCP handshake has completed. The client's SYN and the
+ * node's SYN-ACK on the listener ports are left untracked (`notrack`), so conntrack first meets a
+ * connection at the client's ACK, which it takes up as new (`nf_conntrack_tcp_loose`, on by
+ * default; no sysctl is changed). A forged source address never sends that ACK, so spoofed SYNs
+ * count against nothing, and the kernel's SYN cookies absorb a SYN flood as before. A blind ACK is
+ * taken up too, but the node answers it with a reset, which closes its entry: it counts until then,
+ * not for the minute a half-open SYN did. A refusal is a TCP reset, after the handshake.
  *
- * - Per source (IPv4 address or IPv6 /64): `perAddress` at once and `newPerAddressPerMinute` new
- *   ones a minute with a burst of `perAddress`.
+ * - Per source (IPv4 address or IPv6 /64): `perAddress` at once. The rate of new connections is
+ *   the bridge's to limit, after TLS: here a blind ACK from a spoofed address would spend it.
  * - A source the per-source sets cannot take, because they hold `sources` already, is refused
  *   (reset): a rule whose set cannot take an element does not apply, so without the check after
- *   each insert the per-source limits would fail open.
+ *   each insert the per-source limit would fail open.
  * - Across all sources: the bridge's total plus a tenth, for connections still in their TLS
  *   handshake, which the bridge has not seen yet.
  *
@@ -78,9 +80,6 @@ function assertLoopback(admin: string): void {
  * starts, when nothing is open: if the table goes missing, the unit restarts the bridge (drained)
  * rather than load it beside open connections.
  */
-/** The conntrack mark bit of a connection the rules have counted; every other bit is left alone. */
-const COUNTED = '0x40000000';
-
 export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): string {
   const l = { ...DEFAULT_LIMITS, ...partial };
   const n = (v: number) => {
@@ -89,10 +88,7 @@ export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): 
   };
   if (ports.length === 0) throw new Error('no listener ports');
   const total = n(l.total) + Math.ceil(l.total / 10);
-  const rate = `limit rate over ${n(l.newPerAddressPerMinute)}/minute burst ${n(l.perAddress)} packets`;
-  // An element is refreshed on each new connection (`update`) and expires only after the bucket
-  // would have refilled, so expiry never hands a source a full burst early.
-  const rateTimeout = Math.ceil((60 * l.perAddress) / l.newPerAddressPerMinute) + 60;
+  const p = ports.map(n).join(', ');
   return `#!/usr/sbin/nft -f
 # Written per node by apps/tcp-bridge/scripts/config.ts beside config.capnp; not checked in.
 # docs/rfc/region-tcp-bridge.md §7.
@@ -101,28 +97,33 @@ table inet tcp_bridge
 delete table inet tcp_bridge
 
 table inet tcp_bridge {
-	set rate4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic, timeout; timeout ${rateTimeout}s; }
-	set rate6 { type ipv6_addr; size ${l.sources}; flags dynamic, timeout; timeout ${rateTimeout}s; }
-	set conn4 { type ipv4_addr; size ${l.sources}; flags dynamic; }
+	set conn4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic; }
 	set conn6 { type ipv6_addr; size ${l.sources}; flags dynamic; }
+
+	# Conntrack first meets a connection at the client's ACK, which a forged source never sends.
+	chain handshake_untracked_in {
+		type filter hook prerouting priority raw; policy accept;
+		tcp dport { ${p} } tcp flags & (fin | syn | rst | ack) == syn notrack
+	}
+
+	chain handshake_untracked_out {
+		type filter hook output priority raw; policy accept;
+		tcp sport { ${p} } tcp flags & (fin | syn | rst | ack) == syn | ack notrack
+	}
 
 	chain input {
 		type filter hook input priority filter - 10; policy accept;
-		tcp dport { ${ports.map(n).join(', ')} } ct direction original ct state established ct mark and ${COUNTED} == 0 jump handshake_completed
+		tcp dport { ${p} } ct state new jump handshake_completed
 	}
 
 	chain handshake_completed {
-		meta l4proto tcp update @rate4 { ip saddr ${rate} } reject with tcp reset
-		meta l4proto tcp update @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } reject with tcp reset
-		meta l4proto tcp ip saddr != @rate4 reject with tcp reset
-		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @rate6 reject with tcp reset
 		meta l4proto tcp add @conn4 { ip saddr ct count over ${l.perAddress} } reject with tcp reset
 		meta l4proto tcp add @conn6 { ip6 saddr and ffff:ffff:ffff:ffff:: ct count over ${l.perAddress} } reject with tcp reset
 		meta l4proto tcp ip saddr != @conn4 reject with tcp reset
 		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @conn6 reject with tcp reset
 		meta l4proto tcp ct count over ${total} reject with tcp reset
-		ct mark set ct mark or ${COUNTED}
 	}
+}
 }
 `;
 }
