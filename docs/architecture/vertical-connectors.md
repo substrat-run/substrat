@@ -457,7 +457,12 @@ export const connectors = defineConnectors({
   platform's form asks for it alone) and keeps the round's keys. Each half is read only from the same
   account's connection, never from the other write's input, never from another connection, and never from
   a row no account owns that a round adopts; a typed credential naming a key of the round's half is
-  refused (400), and one naming no account is refused (409). A round-made connection holds no signing secret until
+  refused (400), and one naming no account is refused (409). The account is the one the app names in its
+  connect request, and a secret typed for an account before that account's first round is adopted by that
+  round. Each write reads the half it keeps, merges and writes under the connection's refresh lease
+  (`vc:oauth:refresh`), so a round, a typed secret and a token refresh on one connection run one at a time:
+  one that finds the lease held is refused with a 503 to try again, and one that outlived its lease writes
+  nothing. A round-made connection holds no signing secret until
   one is typed, and its webhook is refused as any unverified call is. The secret is held per connection,
   as §6.5 holds it.
 

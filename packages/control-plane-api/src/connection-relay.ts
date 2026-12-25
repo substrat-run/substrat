@@ -2,6 +2,9 @@ import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOption
 import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
+  CONNECTOR_OAUTH_REFRESH_LEASE_KEY,
+  CONNECTOR_OAUTH_REFRESH_LEASE_MS,
+  connectorOAuthRefreshLease,
   codeForRefusalStatus,
   instant,
   typedAddressHost,
@@ -235,11 +238,8 @@ export async function connectionReachOfScope(
 export const PROVEN_CALLER_REFUSAL =
   "a scope's own connection is changed only by that scope: make this call from the app's worker, on the request it is serving";
 
-export async function relayConnectionUpsert(
-  host: ScopeHost,
-  actor: PlatformActorId,
-  body: unknown,
-  options: {
+/** What {@link relayConnectionUpsert} takes besides the request. */
+export type ConnectionUpsertOptions = {
     probeCandidate?: ConnectionCandidateProbe;
     prepareCandidate?: ConnectionCandidatePreparer;
     /**
@@ -266,6 +266,8 @@ export async function relayConnectionUpsert(
      * of the credential the write may set; the other half is kept from the connection it renews.
      */
     oauthRound?: true;
+    /** #5269: the clock the connection's write lease is judged by, in ms. Default `Date.now`. */
+    now?: () => number;
     /**
      * #2732: what an `owner: 'scope'` upsert is held to; a host without them refuses one. `proven`
      * is whether the call's caller was established as the scope it names. `scopeOwnable` says a
@@ -295,7 +297,29 @@ export async function relayConnectionUpsert(
      * which the caller may run for that scope (`reconcileEnvironmentOwnScope`).
      */
     onUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string; ownerScopeId: ScopeId | null }) => void;
-  } = {},
+  };
+
+export async function relayConnectionUpsert(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: ConnectionUpsertOptions = {},
+): Promise<ConnectionRelayResult> {
+  // #5269: a lease the write took, released whatever becomes of it (only while it is still this write's).
+  const releases: (() => Promise<unknown>)[] = [];
+  try {
+    return await upsertConnection(host, actor, body, options, releases);
+  } finally {
+    for (const release of releases) await release().catch(() => false);
+  }
+}
+
+async function upsertConnection(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: ConnectionUpsertOptions,
+  releases: (() => Promise<unknown>)[],
 ): Promise<ConnectionRelayResult> {
   const parsed = connectionRelayRequest.safeParse(body);
   if (!parsed.success) {
@@ -545,6 +569,7 @@ export async function relayConnectionUpsert(
   // alone: never from the input (a provider's answer cannot set the signing secret, nor a person the token),
   // and never from another connection. A first write holds only its own half.
   let joined: Record<string, string> = input.secret;
+  let beforeWrite: (() => Promise<void>) | undefined;
   if (split) {
     // A typed signing secret names the account it is for, so it lands on that account's connection and
     // never on a row no account owns, which a later round for any account could adopt.
@@ -554,6 +579,28 @@ export async function relayConnectionUpsert(
           "the token of that account's consent round",
         409,
       );
+    }
+    // One write at a time per connection, under the lease the token refresh takes (`refreshConnectorOAuth`):
+    // the half kept is read, merged and written with no other round, typed secret or refresh in between,
+    // so none of them can drop the other's half or write back a token already replaced.
+    if (live.length === 1) {
+      const now = options.now ?? (() => Date.now());
+      const of = { tenantId: input.tenantId };
+      const row = live[0]!.id;
+      const busy = () => new ConnectionRelayError(`the '${input.provider}' connection is being written by another call; try again in a moment`, 503);
+      const held = await host.admin.getConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, of);
+      const lease = connectorOAuthRefreshLease.safeParse(held);
+      if (lease.success && lease.data.until > now()) throw busy();
+      const holder = globalThis.crypto.randomUUID();
+      let mine: { until: number; holder: string } = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
+      if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, held, mine, of))) throw busy();
+      releases.push(() => host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, null, of));
+      // Taken again just before the write: a write that outlived its lease (a slow probe) writes nothing.
+      beforeWrite = async () => {
+        const next = { until: now() + CONNECTOR_OAUTH_REFRESH_LEASE_MS, holder };
+        if (!(await host.admin.swapConnectorState(row, CONNECTOR_OAUTH_REFRESH_LEASE_KEY, mine, next, of))) throw busy();
+        mine = next;
+      };
     }
     // Kept only from a connection of the same account: a row adopted with no account of its own may have
     // been another account's, so a round renewing one keeps nothing of it.
@@ -635,6 +682,7 @@ export async function relayConnectionUpsert(
     created = true;
   } else if (live.length === 1) {
     id = live[0]!.id;
+    await beforeWrite?.();
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
       tenantId: input.tenantId,
