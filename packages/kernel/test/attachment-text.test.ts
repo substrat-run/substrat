@@ -5,12 +5,14 @@ import {
   ATTACHMENT_SEARCH_OWNER_MAX,
   ATTACHMENT_SEARCH_TOO_MANY_OWNERS,
   ATTACHMENT_TEXT_BACKFILL_JOB,
+  ATTACHMENT_TEXT_BACKFILL_WALK,
   ATTACHMENT_TEXT_DDL,
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
   assertJobRegistrable,
   attachmentExtractorSetKey,
   attachmentTextBackfillJob,
+  attachmentTextCensus,
   attachmentTextJob,
   attachmentTextRecheckJob,
   enqueueAttachmentText,
@@ -18,11 +20,13 @@ import {
   startAttachmentTextBackfill,
   startAttachmentTextRecheck,
   readAttachmentText,
+  readAttachmentTextPage,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
   requeueUnsupportedAttachmentText,
   searchAttachments,
+  takeAttachmentTextPage,
   type AttachmentSearchGate,
   type AttachmentTextSource,
 } from '../src/attachment-text.js';
@@ -218,7 +222,7 @@ describe('the backfill: attachments that predate extraction, queued once, in bou
     expect(startAttachmentTextBackfill(s.sql, 'B1', 't')).toBe(true);
     expect(s.one('SELECT id, instance, payload, status FROM _substrat_job_runs')).toEqual({
       id: 'B1',
-      instance: 'scope',
+      instance: ATTACHMENT_TEXT_BACKFILL_WALK,
       payload: '{}',
       status: 'running',
     });
@@ -228,6 +232,45 @@ describe('the backfill: attachments that predate extraction, queued once, in bou
       expect(startAttachmentTextBackfill(s.sql, `B-${status}`, 't'), status).toBe(false);
     }
     expect(runs(s, ATTACHMENT_TEXT_BACKFILL_JOB)).toBe(1);
+  });
+
+  it('starts the walk once more in a scope whose first walk ran, to queue a row a move left pending with no run', () => {
+    const s = scope();
+    s.attach('A1');
+    s.db
+      .prepare(`INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, status, counters, attempts, started_at, updated_at)
+                VALUES ('B0', ?, ?, 'scope', '{}', 'done', '{}', 0, 't', 't')`)
+      .run(ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_BACKFILL_JOB);
+    expect(startAttachmentTextBackfill(s.sql, 'B1', 't')).toBe(true);
+    expect(startAttachmentTextBackfill(s.sql, 'B2', 't')).toBe(false);
+    expect(runs(s, ATTACHMENT_TEXT_BACKFILL_JOB)).toBe(2);
+  });
+
+  it('queues a pending row whose latest run is done or missing, and leaves one whose run is live or failed', () => {
+    const s = scope();
+    const run = (id: string, attachment: string, status: string) =>
+      s.db
+        .prepare(`INSERT INTO _substrat_job_runs (id, module_id, job, instance, payload, status, counters, attempts, started_at, updated_at)
+                  VALUES (?, ?, ?, ?, '{}', ?, '{}', 0, 't', 't')`)
+        .run(id, ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB, attachment, status);
+    // A1: pending over a done run (a move's second load kept the row and took the source's runs).
+    // A2: pending with no run at all. A3: pending with a live run. A4: pending whose latest run failed.
+    for (const id of ['A1', 'A2', 'A3', 'A4']) {
+      s.attach(id);
+      s.db.prepare(`INSERT INTO _substrat_search__attachment_text (attachment_id, status, updated_at) VALUES (?, 'pending', 't')`).run(id);
+    }
+    run('R-A1', 'A1', 'done');
+    run('R-A3', 'A3', 'running');
+    run('R-A4a', 'A4', 'done');
+    run('R-A4b', 'A4', 'failed');
+    let n = 0;
+    expect(queueAttachmentTextBackfill(s.sql, null, () => `N${(n += 1)}`, 't', 200)).toMatchObject({ scanned: 4, queued: 2, done: true });
+    const live = s.db
+      .prepare(`SELECT instance FROM _substrat_job_runs WHERE job = ? AND status = 'running' ORDER BY instance`)
+      .all(ATTACHMENT_TEXT_JOB)
+      .map((r) => (r as { instance: string }).instance);
+    expect(live).toEqual(['A1', 'A2', 'A3']);
+    expect(runs(s, ATTACHMENT_TEXT_JOB)).toBe(6);
   });
 
   it('queues only the attachments with no text row, a batch at a time, by id, and replays to nothing', () => {
@@ -278,6 +321,62 @@ describe('the backfill: attachments that predate extraction, queued once, in bou
     expect(await handler(pass('A199'))).toEqual({ cursor: 'A202', done: true });
     expect(seen).toEqual([null, 'A199']);
     expect(counters).toEqual({ scanned: 203, queued: 7 });
+  });
+});
+
+describe('a scope class move carries its text: pages read by attachment id, taken whole on the other side', () => {
+  it('reads every row in pages of about the asked bytes, and the other side takes them, indexed, replacing what it held', () => {
+    const from = scope();
+    const to = scope();
+    for (const id of ['A1', 'A2', 'A3']) {
+      from.attach(id);
+      to.attach(id);
+    }
+    recordAttachmentText(from.sql, 'A1', indexed('zebrafish one'), 't1');
+    enqueueAttachmentText(from.sql, 'A2', 'R2', 't2');
+    recordAttachmentText(from.sql, 'A3', { status: 'unsupported', detail: 'image/png' }, 't3');
+    // The other side holds an earlier attempt's text, and text for an attachment this load did not bring.
+    recordAttachmentText(to.sql, 'A2', indexed('stale words'), 't0');
+    to.db.prepare(`INSERT INTO _substrat_search__attachment_text (attachment_id, status, updated_at) VALUES ('GONE', 'pending', 't0')`).run();
+
+    const pages = [];
+    let after: string | null = null;
+    do {
+      const page = readAttachmentTextPage(from.sql, after, 1);
+      pages.push(page.rows.map((r) => r.attachmentId));
+      takeAttachmentTextPage(to.sql, page.rows, after === null);
+      after = page.next;
+    } while (after !== null);
+    // One row a page at a byte bound of one, and the last page says it is the last.
+    expect(pages).toEqual([['A1'], ['A2'], ['A3']]);
+    const rows = (x: ReturnType<typeof scope>) =>
+      x.db.prepare('SELECT attachment_id, status, extractor, body, body_bytes, detail, updated_at FROM _substrat_search__attachment_text ORDER BY attachment_id').all();
+    expect(rows(to)).toEqual(rows(from));
+    expect(attachmentTextCensus(to.sql)).toEqual(attachmentTextCensus(from.sql));
+    expect(attachmentTextCensus(to.sql)).toEqual({ byStatus: { indexed: 1, pending: 1, unsupported: 1 }, bodyBytes: 13 });
+    // The index followed the rows: the carried text is found, the replaced text is not.
+    expect(to.matches('zebrafish')).toBe(1);
+    expect(to.matches('stale')).toBe(0);
+    // A whole page in one read, at a bound larger than the text.
+    expect(readAttachmentTextPage(from.sql, null, 1 << 20)).toMatchObject({ next: null });
+    expect(readAttachmentTextPage(from.sql, null, 1 << 20).rows).toHaveLength(3);
+  });
+
+  it('takes no row for an attachment the load did not bring, and refuses a row with no status it knows', () => {
+    const to = scope();
+    to.attach('A1');
+    const row = { attachmentId: 'A9', status: 'indexed' as const, extractor: 'text', body: 'x', bodyBytes: 1, truncated: false, detail: null, updatedAt: 't' };
+    expect(takeAttachmentTextPage(to.sql, [row, { ...row, attachmentId: 'A1' }], true)).toBe(1);
+    expect(() => takeAttachmentTextPage(to.sql, [{ ...row, status: 'odd' as never }], false)).toThrow('status');
+  });
+
+  it("a move's load drops the text of attachments it did not bring, and queues nothing", () => {
+    const s = scope();
+    s.attach('A1');
+    s.db.prepare(`INSERT INTO _substrat_search__attachment_text (attachment_id, status, updated_at) VALUES ('GONE', 'pending', 't0')`).run();
+    expect(reconcileAttachmentText(s.sql, () => 'R', 't', { queue: false })).toEqual({ removed: 1, queued: 0 });
+    expect(s.count('SELECT count(*) AS n FROM _substrat_job_runs')).toBe(0);
+    expect(s.count('SELECT count(*) AS n FROM _substrat_search__attachment_text')).toBe(0);
   });
 });
 

@@ -48,6 +48,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ATTACHMENT_SWEEP_LICENCE_TABLE',
   'ATTACHMENT_TEXT_BACKFILL_BATCH',
   'ATTACHMENT_TEXT_BACKFILL_JOB',
+  // Track B: the backfill walk a scope runs now, which also queues a `pending` row nothing is coming for.
+  'ATTACHMENT_TEXT_BACKFILL_WALK',
   'ATTACHMENT_TEXT_DDL',
   'ATTACHMENT_TEXT_JOB',
   'ATTACHMENT_TEXT_MODULE',
@@ -693,6 +695,8 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentSha256',
   'attachmentSweepFenceKey',
   'attachmentTextBackfillJob',
+  // Track B: what a scope class move's check compares of the text on each side.
+  'attachmentTextCensus',
   'attachmentTextJob',
   'attachmentTextRecheckJob',
   'attributeCostDay',
@@ -1440,6 +1444,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reachDependents',
   'reachesWithin',
   'readAttachmentText',
+  // Track B: a scope class move carries its text, one page at a time.
+  'readAttachmentTextPage',
   'readAttachmentTextRecheckPage',
   'readAuditedOperations',
   'readBecomeLinkStates',
@@ -1839,6 +1845,8 @@ export const INDEX_VALUE_EXPORTS = [
   'tablesNamed',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'tablesWritten',
+  // Track B: the target of a scope class move takes the text it carries, one page at a time.
+  'takeAttachmentTextPage',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',
