@@ -709,7 +709,8 @@ function IntegrationDetail({
  * #4315 (source-item-presign.md §11 Q3, Q4): read only, or read and upload, for the folder this
  * connection binds for the app. It names the folder, and says plainly, on a storage that cannot refuse
  * an overwrite by itself, the moment in which one upload can replace another (§5.4). Going back to
- * read only ends the uploads in progress, so it asks first.
+ * read only ends the uploads in progress, so it asks first. On an account shared with the app (D-99),
+ * only the person who connected it may allow uploads: anyone else sees the choice and why.
  */
 function UploadMode({
   teamId,
@@ -742,7 +743,10 @@ function UploadMode({
       if (DEV_MOCK) setView({ ...view, mode, setAt: new Date().toISOString() });
       else {
         const next = await teamApi(teamId).setAppConnectionUploadMode({ scopeId, provider, connectionId, mode });
-        setView(known({ mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, folder: next.folder, setAt: next.setAt }));
+        setView(known({
+          mode: next.mode as UploadModeView['mode'], conditionalCreate: next.conditionalCreate, folder: next.folder,
+          holderOnly: next.holderOnly, mayAllowUploads: next.mayAllowUploads, setAt: next.setAt,
+        }));
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -751,6 +755,11 @@ function UploadMode({
   };
   const choose = (mode: UploadModeView['mode']) => {
     if (saving || mode === view.mode) return;
+    // Not theirs to widen: the pick is dropped, and the reason already stands under the choice.
+    if (mode === 'read-write' && !view.mayAllowUploads) {
+      setDeclined((n) => n + 1);
+      return;
+    }
     // Back to read only ends what is uploading now: ask before it does.
     if (mode === 'read') setConfirming(true);
     else void save(mode);
@@ -771,6 +780,13 @@ function UploadMode({
       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
         Uploads go to <MonoTag>{view.folder}</MonoTag>, and nowhere else.
       </div>
+      {view.holderOnly && (
+        <div style={{ fontSize: 12, color: view.mayAllowUploads ? 'var(--text-secondary)' : 'var(--status-warning-fg)' }}>
+          {view.mayAllowUploads
+            ? 'You connected this account and shared it with this app, so only you can let the app upload to it.'
+            : 'This account is shared with this app by the person who connected it, so only they can let the app upload to it. You can still switch it back to read only.'}
+        </div>
+      )}
       <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
         {view.conditionalCreate
           ? 'This storage refuses to overwrite a file that is already there, so an upload never replaces one.'

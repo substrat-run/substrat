@@ -4101,11 +4101,12 @@ async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provi
  * uploads, a folder not bound, or a control plane with uploads off, which answers 404 as before the
  * door existed. Best effort, as the other reads beside the activity are.
  */
-async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string) {
+async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string, principal: string) {
   if (!isVerticalConnectorProvider(connection.provider)) return null;
   try {
-    const { mode, conditionalCreate, folder, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId));
-    return { mode, conditionalCreate, folder, setAt };
+    // Asked for the person the page is shown to: on a shared connection only its holder may allow uploads (D-99).
+    const { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId), principal);
+    return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt };
   } catch {
     return null;
   }
@@ -4119,8 +4120,8 @@ async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection:
  */
 async function setAppConnectionUploadModeIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string, mode: 'read' | 'read-write') {
   const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
-  const { conditionalCreate, folder, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
-  return { mode, conditionalCreate, folder, setAt, changed };
+  const { conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
+  return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed };
 }
 
 /**
@@ -4233,7 +4234,7 @@ async function getAppIntegrationActivityIn(
   live = false,
   source: 'provider' | 'ledger' = 'ledger',
 ) {
-  const { connectionId, cp, connection, spec } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const { connectionId, cp, connection, spec, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
   const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders, uploads] = await Promise.all([
     // A connector with no activity view (Microsoft 365 records no ledger of its own) answers 501.
     // That is an empty ledger, not a failed drawer: the stored credential, the certificate and the
@@ -4259,7 +4260,7 @@ async function getAppIntegrationActivityIn(
     spec.certificate ? cp.connectionCertificate(connectionId) : Promise.resolve(null),
     // #2343: the send test's picker, as a list (a display field is cut short). Best-effort too.
     spec.sendsMail ? cp.connectionSenders(connectionId).catch((): string[] => []) : Promise.resolve([]),
-    appUploadMode(cp, connection, appScopeId),
+    appUploadMode(cp, connection, appScopeId, principal),
   ]);
   return {
     ...activity,

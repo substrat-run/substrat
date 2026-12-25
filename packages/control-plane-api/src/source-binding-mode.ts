@@ -14,9 +14,11 @@ import {
   type SourceBindingModeView,
   type StoredSourceBindingMode,
   type TenantId,
+  substratError,
 } from '@substrat-run/contracts';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { auditedChange } from './audited-change.js';
+import { isConnectionHolder, sharedWithScope } from './connection-shares.js';
 import { sourceUploadRefusal } from './source-upload-relay.js';
 import type { SourceUploadPrepared } from './vertical-connectors.js';
 
@@ -39,6 +41,11 @@ import type { SourceUploadPrepared } from './vertical-connectors.js';
  *   `read` is written every step but an abort is refused, and an abort skips the mode (§17), so the
  *   abort after it still reaches every upload recorded before. (A revoke aborts first, because its
  *   credential is about to go; a switch to `read` keeps the credential.)
+ * - **A connection shared with the scope (D-99) is widened by its holder alone.** Only the person who
+ *   connected it may set `read-write` for a scope it is shared with, as only they may share it
+ *   (`isConnectionHolder`, the check `connection-shares.ts` makes): the scope's integrations key is not
+ *   enough to make a colleague's account a writer to their storage. Anyone permitted may set `read`,
+ *   since that only narrows. The answer says which applies, for the person asking.
  * - **The folder is named** in the answer (`bucket/prefix` of the binding's root), so the page says
  *   which folder an app may upload into.
  *
@@ -66,7 +73,11 @@ export interface SourceBindingModeTarget {
   connectionId: string;
 }
 
-type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }>; root: FileSourceRoot };
+/** Said when someone other than a shared connection's holder asks for `read-write`. */
+export const SHARED_WRITE_HOLDER_ONLY =
+  'this account is shared with the app by the person who connected it, so only they can let the app upload to it';
+
+type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, { ok: true }>; root: FileSourceRoot; holderOnly: boolean };
 
 async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: SourceBindingModeTarget, options: SourceBindingModeOptions): Promise<Bound> {
   const connection = (await host.admin.listConnections(actor, { tenantId: target.tenantId })).find((c) => c.id === target.connectionId);
@@ -77,7 +88,7 @@ async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: 
   // The relay refuses a binding with no root it can build a key under; so does the door.
   const root = fileSourceRoot.safeParse(prepared.binding.options.fileSourceRoot);
   if (!root.success) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
-  return { connection, prepared, root: root.data };
+  return { connection, prepared, root: root.data, holderOnly: await sharedWithScope(host, connection, target.scopeId) };
 }
 
 async function storedChoice(host: ScopeHost, connection: Connection, scopeId: ScopeId): Promise<StoredSourceBindingMode | null> {
@@ -85,7 +96,7 @@ async function storedChoice(host: ScopeHost, connection: Connection, scopeId: Sc
   return parsed.success ? parsed.data : null;
 }
 
-function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored: StoredSourceBindingMode | null): SourceBindingModeView {
+function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored: StoredSourceBindingMode | null, askedBy: string | undefined): SourceBindingModeView {
   const current = stored && stored.boundAt === bound.prepared.binding.boundAt ? stored : null;
   return sourceBindingModeView.parse({
     connectionId: bound.connection.id,
@@ -93,19 +104,21 @@ function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored:
     mode,
     conditionalCreate: bound.prepared.upload.conditionalCreate,
     folder: bound.root.prefix === '' ? bound.root.bucket : `${bound.root.bucket}/${bound.root.prefix}`,
+    holderOnly: bound.holderOnly,
+    mayAllowUploads: !bound.holderOnly || (askedBy !== undefined && isConnectionHolder(bound.connection, askedBy)),
     setAt: current?.setAt ?? null,
   });
 }
 
-/** One bound folder's mode, for the connection's page. */
+/** One bound folder's mode, for the connection's page; `askedBy` is the person it is shown to. */
 export async function readSourceBindingMode(
   host: ScopeHost,
   actor: PlatformActorId,
-  target: SourceBindingModeTarget,
+  target: SourceBindingModeTarget & { askedBy?: string },
   options: SourceBindingModeOptions,
 ): Promise<SourceBindingModeView> {
   const bound = await boundForUploads(host, actor, target, options);
-  return viewOf(bound, target.scopeId, bound.prepared.mode, await storedChoice(host, bound.connection, target.scopeId));
+  return viewOf(bound, target.scopeId, bound.prepared.mode, await storedChoice(host, bound.connection, target.scopeId), target.askedBy);
 }
 
 /** Set one bound folder's mode. See the module header for the order and what is refused. */
@@ -117,8 +130,12 @@ export async function setSourceBindingMode(
 ): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
   const bound = await boundForUploads(host, actor, input, options);
   const { connection, prepared } = bound;
+  // D-99: widening a shared connection is its holder's alone; narrowing is anyone's the caller permits.
+  if (input.mode === 'read-write' && bound.holderOnly && !isConnectionHolder(connection, input.changedBy)) {
+    throw substratError('forbidden', SHARED_WRITE_HOLDER_ONLY);
+  }
   if (prepared.mode === input.mode) {
-    return { ...viewOf(bound, input.scopeId, prepared.mode, await storedChoice(host, connection, input.scopeId)), changed: false };
+    return { ...viewOf(bound, input.scopeId, prepared.mode, await storedChoice(host, connection, input.scopeId), input.changedBy), changed: false };
   }
   const value = storedSourceBindingMode.parse({ mode: input.mode, boundAt: prepared.binding.boundAt, setAt: new Date(options.now()).toISOString() });
   const operationId = ulid();
@@ -156,7 +173,7 @@ export async function setSourceBindingMode(
     }
   }
   return {
-    ...viewOf(bound, input.scopeId, input.mode, value),
+    ...viewOf(bound, input.scopeId, input.mode, value, input.changedBy),
     changed: true,
     ...('unrecorded' in done ? { auditWarning: done.unrecorded } : {}),
   };

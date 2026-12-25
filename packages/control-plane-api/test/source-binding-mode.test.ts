@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import {
+  CONNECTION_SHARES_KEY,
   connectionId,
   platformActorId,
   scopeId,
@@ -40,10 +41,12 @@ const BOUND_AT = '2026-12-01T00:00:00.000Z';
 const target = { tenantId: TENANT, scopeId: SCOPE, connectionId: 'conn-1' };
 
 const connection = (over: Partial<Connection> = {}): Connection =>
-  ({ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null, ...over }) as Connection;
+  ({ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null, createdBy: 'HOLDER', ...over }) as Connection;
 
-function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean; noRoot?: boolean; abortFails?: boolean } = {}) {
+function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupported'; conditionalCreate?: boolean; writeFails?: boolean; noRoot?: boolean; abortFails?: boolean; shared?: boolean } = {}) {
   const state = new Map<string, unknown>();
+  // D-99: the tenant's connection, put on this scope's share list by the person who connected it.
+  if (over.shared) state.set(CONNECTION_SHARES_KEY, { connectionId: 'conn-1', scopes: [{ scopeId: SCOPE, sharedBy: 'HOLDER', sharedAt: '2026-12-02T00:00:00.000Z' }] });
   const audit: ConnectionBindingAudit[] = [];
   const order: string[] = [];
   const host = {
@@ -93,6 +96,8 @@ describe('the tenant door to a bound folder’s mode', () => {
       mode: 'read',
       conditionalCreate: false,
       folder: 'archive/team/contracts',
+      holderOnly: false,
+      mayAllowUploads: true,
       setAt: null,
     });
   });
@@ -115,6 +120,20 @@ describe('the tenant door to a bound folder’s mode', () => {
     await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'P1' }, w.options);
     expect(w.order).toEqual(['write', 'abort']);
     expect(w.audit.at(-1)).toMatchObject({ phase: 'applied', mode: 'read' });
+  });
+
+  it('lets only the holder of a shared connection allow uploads, and anyone permitted switch back to read (D-99)', async () => {
+    const w = world({ shared: true });
+    expect(await readSourceBindingMode(w.host, actor, { ...target, askedBy: 'P2' }, w.options)).toMatchObject({ holderOnly: true, mayAllowUploads: false });
+    expect(await readSourceBindingMode(w.host, actor, { ...target, askedBy: 'HOLDER' }, w.options)).toMatchObject({ holderOnly: true, mayAllowUploads: true });
+    // A colleague holding the scope's key is refused before anything is written or recorded.
+    await expect(setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P2' }, w.options)).rejects.toMatchObject({ code: 'forbidden' });
+    expect(w.order).toEqual([]);
+    expect(w.audit).toEqual([]);
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'HOLDER' }, w.options);
+    // Narrowing only: the colleague may end it.
+    expect(await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'P2' }, w.options)).toMatchObject({ mode: 'read', changed: true });
+    expect(w.order).toEqual(['write', 'write', 'abort']);
   });
 
   it('still switches to read when the abort throws, leaving what is open to the alarm', async () => {

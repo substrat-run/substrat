@@ -1624,12 +1624,16 @@ platform can meet there too, not only a writer outside it. Switching back to rea
 every call must give. The dashboard's audit view reads such a row as "set a connected folder to read
 only" or "to read and upload", never as a bind; the console's admin log shows its `after` whole.
 
-**Open, for the owner (review of #5275):** who may turn on `read-write` for a tenant connection shared
-with the app under D-99. As built, anyone holding `dashboard:manage-integrations` in the app can,
-which makes the holder's account a writer to the holder's storage, while D-99 leaves offering that
-account to a scope to the holder alone (`connection-shares.ts`). It needs a decision before the switch
-goes on: hold `read-write` on a shared connection to the holder, or to a mode carried on the share, or
-record that the scope's key is enough.
+**A connection shared with the app is widened by its holder alone** (the owner's decision, 2026-12-25,
+on the review of #5275). For a tenant connection shared with the scope under D-99, only the person who
+connected it may set `read-write`, as only they may share it: the door asks `isConnectionHolder`, the
+check `shareConnectionScope` makes, beside `sharedWithScope`, so holding the scope's integrations key is
+not enough to make a colleague's account a writer to their storage. Anyone holding that key may still set
+`read`, since that only narrows. The read answers `holderOnly` and, for the person it is shown to,
+`mayAllowUploads`, so everyone else sees the choice and why. No key, column or stored field is added:
+the share list and the connection's `createdBy` are what D-99 already keeps. A tenant connection that is
+not on a share list (an `every-install` landing) and a scope's own connection keep the scope's key as
+the rule.
 
 **Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
 documentation (step 14), and platform signing (§11 Q2).

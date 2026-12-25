@@ -6890,7 +6890,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
     const modes = options.sourceBindingModes;
     if (!modes) return refuse(c, 'not_found', 'no such route');
-    return c.json(await readSourceBindingMode(c.var.host, c.get('actor'), modeTarget(c), modes(c.var.host)));
+    // The person the page is shown to, so the answer can say whether they may allow uploads (D-99).
+    const askedBy = z.string().min(1).max(200).optional().parse(c.req.query('askedBy') || undefined);
+    return c.json(await readSourceBindingMode(c.var.host, c.get('actor'), { ...modeTarget(c), ...(askedBy ? { askedBy } : {}) }, modes(c.var.host)));
   });
   app.put('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
     const modes = options.sourceBindingModes;

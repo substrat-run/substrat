@@ -689,8 +689,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and whether
    * its storage refuses an overwrite by itself. A control plane with uploads off answers 404.
    */
-  connectionBindingMode(connectionId: string, scopeId: ScopeId): Promise<SourceBindingModeView> {
-    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode`);
+  connectionBindingMode(connectionId: string, scopeId: ScopeId, askedBy: string): Promise<SourceBindingModeView> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode?${new URLSearchParams({ askedBy })}`,
+    );
   }
 
   /** Set one bound folder's mode, attributed to `changedBy`. A switch to read ends its open uploads first. */

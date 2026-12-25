@@ -64,6 +64,15 @@ async function moveShares(host: ScopeHost, connection: Connection, change: (s: C
   throw new ConnectionRelayError(`the share list of connection ${connection.id} kept moving; ask again`, 503);
 }
 
+/**
+ * D-99's rule: what another scope may do with a shared connection is its holder's decision alone, the
+ * person who connected it. Sharing it (below) and letting a scope it is shared with upload to it
+ * (`source-binding-mode.ts`) both ask this.
+ */
+export function isConnectionHolder(connection: Pick<Connection, 'createdBy'>, person: string): boolean {
+  return person === connection.createdBy;
+}
+
 /** Whether `connection` is the tenant's and shared with `scopeId`. A scope's own connection never is. */
 export async function sharedWithScope(host: ScopeHost, connection: Connection, scopeId: ScopeId | string): Promise<boolean> {
   if (connection.ownerScopeId !== null || connection.status === 'revoked') return false;
@@ -86,7 +95,7 @@ export async function shareConnectionScope(
   input: { tenantId: TenantId; connectionId: string; scopeId: ScopeId; sharedBy: string },
 ): Promise<ConnectionShares> {
   const connection = await tenantConnection(host, actor, input);
-  if (input.sharedBy !== connection.createdBy) {
+  if (!isConnectionHolder(connection, input.sharedBy)) {
     throw new ConnectionRelayError(`only the person who connected ${connection.id} may share it with another app`, 403);
   }
   if (connection.status === 'revoked') throw new ConnectionRelayError('unknown connection', 404);

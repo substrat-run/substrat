@@ -10310,6 +10310,12 @@
                             "folder": {
                               "type": "string"
                             },
+                            "holderOnly": {
+                              "type": "boolean"
+                            },
+                            "mayAllowUploads": {
+                              "type": "boolean"
+                            },
                             "setAt": {
                               "anyOf": [
                                 {
@@ -10325,6 +10331,8 @@
                             "mode",
                             "conditionalCreate",
                             "folder",
+                            "holderOnly",
+                            "mayAllowUploads",
                             "setAt"
                           ],
                           "additionalProperties": false
@@ -12825,6 +12833,12 @@
                             "folder": {
                               "type": "string"
                             },
+                            "holderOnly": {
+                              "type": "boolean"
+                            },
+                            "mayAllowUploads": {
+                              "type": "boolean"
+                            },
                             "setAt": {
                               "anyOf": [
                                 {
@@ -12840,6 +12854,8 @@
                             "mode",
                             "conditionalCreate",
                             "folder",
+                            "holderOnly",
+                            "mayAllowUploads",
                             "setAt"
                           ],
                           "additionalProperties": false
@@ -35350,6 +35366,12 @@
                     "folder": {
                       "type": "string"
                     },
+                    "holderOnly": {
+                      "type": "boolean"
+                    },
+                    "mayAllowUploads": {
+                      "type": "boolean"
+                    },
                     "setAt": {
                       "anyOf": [
                         {
@@ -35368,6 +35390,8 @@
                     "mode",
                     "conditionalCreate",
                     "folder",
+                    "holderOnly",
+                    "mayAllowUploads",
                     "setAt",
                     "changed"
                   ],
