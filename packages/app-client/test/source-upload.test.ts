@@ -462,6 +462,17 @@ describe('abortSourceUpload', () => {
     await abortSourceUpload(fake.steps, 's9');
     expect(fake.calls.abort).toBe(1);
     await abortSourceUpload({ abort: refuseExpired }, 's1');
+    // With a bound, it returns normally when the bound passes, whether or not the abort was heeded.
+    vi.useFakeTimers();
+    try {
+      let signalled = false;
+      const hung = abortSourceUpload({ abort: (_id, { signal }) => new Promise<void>(() => signal.addEventListener('abort', () => (signalled = true))) }, 's1', { timeoutMs: 1000 });
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(hung).resolves.toBeUndefined();
+      expect(signalled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(abortSourceUpload({ abort: refuseOther }, 's1')).rejects.toBeInstanceOf(SourceUploadStepError);
   });
 });
