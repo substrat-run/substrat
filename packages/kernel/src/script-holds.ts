@@ -6,22 +6,26 @@ import type { ScopeScriptCopy } from './scope-host.js';
  * deleted-app script guard (control-plane-api's `deleted-app-scripts.ts`) asks it, once and again
  * immediately before each delete, so it reads a fixed number of times whatever the number of tenants.
  *
- * Every statement is answered by an index ({@link SCRIPT_HOLDS_INDEX_DDL}) and is bounded by `limit`; a
- * statement that fills it is refused rather than answered short, since a short answer could judge a held
- * script free.
+ * The statements by script name are answered by an index ({@link SCRIPT_HOLDS_INDEX_DDL}); every one is
+ * bounded by `limit`, and a statement that fills it is refused rather than answered short, since a short
+ * answer could judge a held script free.
  */
 
 /**
  * The indexes the read is answered by, on both adapters' directories. Run after the directory's columns
- * are ensured: `scopes.serving_ref` and the `app_environments` columns are ALTERed onto older tables.
- * The earlier-majors index is partial and covering: only a listed app's environment has earlier majors.
+ * are ensured: `scopes.serving_ref` was ALTERed onto older tables.
+ *
+ * Deliberately none on `scopes.vertical` (#5265). The directory never runs `ANALYZE`: an index on
+ * `vertical` alone is taken over the tenant's own index by every lookup of one tenant's scopes of an app
+ * (`productionHomeIn` and the rest), which then reads every install of the app, and one on
+ * `(vertical, tenant_id)` turns a paged walk of one app in `scope_id` order into a read of all its installs
+ * on every page. So the read's statement for the deleted app's own scopes scans `scopes`, once a read, as
+ * every read of an app's scopes across tenants does today. The environments carry none either: their
+ * statement is one scan of a table of a few rows a tenant's app.
  */
 export const SCRIPT_HOLDS_INDEX_DDL: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS scopes_serving_ref ON scopes (serving_ref)',
-  'CREATE INDEX IF NOT EXISTS scopes_vertical ON scopes (vertical)',
   'CREATE INDEX IF NOT EXISTS scope_script_copies_script ON scope_script_copies (script_ref)',
-  'CREATE INDEX IF NOT EXISTS app_environments_serving_ref ON app_environments (serving_ref)',
-  'CREATE INDEX IF NOT EXISTS app_environments_earlier_majors ON app_environments (earlier_majors) WHERE earlier_majors IS NOT NULL',
 ];
 
 /** The most script names one read judges. */
@@ -57,8 +61,8 @@ interface ScopeHoldRow { scope_id: string; tenant_id: string; status: string; se
 const SCOPE_HOLD_COLUMNS = 'scope_id, tenant_id, status, serving_ref, vertical';
 
 /**
- * Read what the directory holds of `refs` and of the app `vertical`. Five statements, each by index and
- * bounded by `limit`. Throws when a statement fills its page, and on more than {@link SCRIPT_HOLDS_MAX_REFS}
+ * Read what the directory holds of `refs` and of the app `vertical`. Five statements, each bounded by
+ * `limit`: three by index, one scan of `scopes` for the app's own, and one scan of the environments. Throws when a statement fills its page, and on more than {@link SCRIPT_HOLDS_MAX_REFS}
  * names: the caller keeps every script it judges.
  */
 export function scriptHoldsIn(sql: ScriptHoldsSql, input: { refs: readonly string[]; vertical: string; limit: number }): ScriptHolds {
@@ -89,19 +93,27 @@ export function scriptHoldsIn(sql: ScriptHoldsSql, input: { refs: readonly strin
     `SELECT ${SCOPE_HOLD_COLUMNS} FROM scopes
      WHERE scope_id IN (SELECT scope_id FROM scope_script_copies WHERE script_ref IN (${marks}))`, ...refs));
 
+  // One statement over the environments, which hold a few rows a tenant's app and carry no index for it: an
+  // environment's own script is named `<stem>_e<id>`, never a slug's name alone, so this guards a record.
   const held = new Set(refs);
   const environmentRefs = new Set<string>();
-  for (const r of page<{ serving_ref: string }>('environments served from the scripts',
-    `SELECT serving_ref FROM app_environments WHERE serving_ref IN (${marks})`, ...refs)) environmentRefs.add(r.serving_ref);
-  for (const r of page<{ earlier_majors: string }>('environments with earlier majors',
-    'SELECT earlier_majors FROM app_environments WHERE earlier_majors IS NOT NULL')) {
+  for (const r of page<{ serving_ref: string | null; earlier_majors: string | null }>('environments serving from the scripts or recording earlier majors',
+    `SELECT serving_ref, earlier_majors FROM app_environments WHERE serving_ref IN (${marks}) OR earlier_majors IS NOT NULL`, ...refs)) {
+    if (r.serving_ref !== null && held.has(r.serving_ref)) environmentRefs.add(r.serving_ref);
+    if (r.earlier_majors === null) continue;
     let majors: unknown;
     try {
       majors = JSON.parse(r.earlier_majors);
     } catch {
-      throw new Error('an environment records earlier majors that do not parse');
+      majors = null;
     }
-    if (!Array.isArray(majors)) throw new Error('an environment records earlier majors that are not a list');
+    if (!Array.isArray(majors)) {
+      // A record that does not read is a hold only where it may name one of the scripts: refused there, and
+      // nowhere else, so one bad row does not keep every app's scripts.
+      const text = r.earlier_majors;
+      if (refs.some((ref) => text.includes(ref))) throw new Error('an environment records earlier majors naming the scripts that do not read as a list');
+      continue;
+    }
     for (const m of majors) {
       const ref = (m as { ref?: unknown } | null)?.ref;
       if (typeof ref === 'string' && held.has(ref)) environmentRefs.add(ref);

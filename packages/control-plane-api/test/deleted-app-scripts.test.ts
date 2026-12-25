@@ -169,6 +169,48 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     }
   });
 
+  // #5265: one case per holder the read by script name answers for, each in a tenant other than the app's,
+  // planted in the directory as another app's scope, copy or environment would leave it.
+  const directory = () => (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+  const otherTenant = (): string => {
+    const id = ulid();
+    directory().prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, ?, 'other', 'active', ?)")
+      .run(id, `other-${id.toLowerCase()}`, new Date().toISOString());
+    return id;
+  };
+  const scopeIn = (tenant: string, status: string, servingRef: string | null): string => {
+    const id = ulid();
+    directory().prepare("INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, status, serving_ref, created_at) VALUES (?, ?, ?, 'install', 'n', 'acme/other', ?, ?, ?)")
+      .run(id, tenant, `s-${id.toLowerCase()}`, status, servingRef, new Date().toISOString());
+    return id;
+  };
+  const doneCopy = (tenant: string, scope: string, ref: string) =>
+    directory().prepare("INSERT INTO scope_script_copies (tenant_id, scope_id, script_ref, move_id, state) VALUES (?, ?, ?, ?, 'done')").run(tenant, scope, ref, ulid());
+  it.each([
+    ['an active scope of another app served from it', 'holder-active', (ref: string) => { scopeIn(otherTenant(), 'active', ref); }, /\(active\) is served from it/],
+    ['an archived scope of another app served from it', 'holder-archived', (ref: string) => { scopeIn(otherTenant(), 'archived', ref); }, /\(archived\) is served from it/],
+    ['an environment in another tenant serving from it', 'holder-env', (ref: string) => {
+      directory().prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, serving_ref) VALUES (?, 'acme/other', 'staging', ?, 'x', ?)")
+        .run(otherTenant(), new Date().toISOString(), ref);
+    }, /registered app/],
+    ['a done copy of a live scope', 'holder-done-live', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'active', null), ref); }, /has a copy on it and is active/],
+    ['a done copy of a reaped scope', 'holder-done-reaped', (ref: string) => { const t = otherTenant(); doneCopy(t, scopeIn(t, 'reaped', ref), ref); }, null],
+  ] as const)('the delete judges %s (#5265)', async (_name, app, plant, kept) => {
+    const a = await push(app, '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    plant(ref);
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    if (kept === null) {
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [ref], kept: [] } });
+      expect(namespace.has(ref)).toBe(false);
+    } else {
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(kept) }] } });
+      expect(namespace.has(ref)).toBe(true);
+    }
+  });
+
   it('reads the directory by script name, whatever the number of tenants (#5265)', async () => {
     // More tenants than a walk of two reads per tenant fits in one request, written in one batch.
     const now = new Date().toISOString();
