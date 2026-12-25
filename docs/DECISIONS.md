@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-185 decisions · 100 plan · 85 kernel
+186 decisions · 100 plan · 86 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -196,3 +196,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-99](decisions/D-099-a-tenant-s-connection-may-be-used-by-the-scopes-its-holder-names-and-by-no-other.md) | 2026-12-24 | plan | A tenant's connection may be used by the scopes its holder names, and by no other | #4823 |
 | [D-100](decisions/D-100-the-platform-verifies-an-app-defined-connector-s-webhook-before-the-app-runs.md) | 2026-12-24 | plan | The platform verifies an app-defined connector's webhook before the app runs <br>*amends D-64* | #4806 |
 | [K-85](decisions/K-085-part-of-a-scope-may-need-a-second-key-which-every-read-asks-for-beneath-it.md) | 2026-12-24 | kernel | Part of a scope may need a second key, which every read asks for beneath it <br>*amends K-2* | #4855 |
+| [K-86](decisions/K-086-a-container-job-runs-at-most-its-declared-count-of-passes-at-once-in-one-scope-and-a-drive-seats-its-job-keys.md) | 2026-12-24 | kernel | A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys <br>*awaiting ratification* | #3823 |
