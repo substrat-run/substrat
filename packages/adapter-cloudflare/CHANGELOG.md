@@ -1,5 +1,33 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.291.0
+
+### Minor Changes
+
+- 4523e1f: A tenant's connection can be shared with named scopes of its app (#4823, D-99): `PUT /tenants/:tenantId/connections/:id/shares/:scopeId` (only by the person who connected it), `DELETE` to take a scope off, `GET …/shares` to read the list, and `shareConnectionScope`, `unshareConnectionScope` and `listConnectionShares` on the client. A scope on the list binds the connection through its own on-request landing with its own options, as it binds a connection of its own, and the bindings read with `connections: true` answers it under `shared`, label and status only. A scope off the list is answered as if the connection did not exist. Taking a scope off ends its use at once: its landing key and binding are taken back there, and what it landed stays. Each change is a `shareConnectionScope` audit row (`HostAdmin.recordConnectionShareChange`). Nothing is shared by default, and an every-install landing is unchanged.
+- e8a1f15: A schedule that was not due leaves no sweep-run row. A pass that ran nothing and failed nothing queued one `skipped` row per schedule per scope, and the directory stored each with its indexes. Only a run, a failure, a schedule switched off or held (now with its reason in the row), a bound connector with no sweeper and a freshness verdict that never landed are recorded now, plus one `skipped` schedule row about every ten minutes per scope so the dashboard still sees its sweeper (`schedulePulseDue`). The control plane drops a reason-less `skipped` schedule row from an older package, keeping that pulse. A scope's schedule-state row is written only when its time, status or call changed.
+- 4454e00: The first half of uploads straight to the customer's own storage (#4315), with nothing that calls them yet. An app declares `sourceWrites` and opens an upload session in an operation with `ctx.sourceItems.mintUpload`, then proves each later step with `ctx.sourceItems.continueUpload`; both hosts record it in two new spine tables, `_substrat_source_uploads` (one audit row per upload, kept 90 days, never a name or a key) and `_substrat_source_upload_proofs`. Contracts add the provider's upload limits and the `upload` connector declaration, the 16 MiB single-`PUT`-or-parts plan, the key the platform builds and the `rename` rule's name, the single-`PUT` and part link checks, the upload refusal reasons, and a connected folder's mode (`read` unless the tenant chooses `read-write`). `PERMISSIONS.md` shows an app's source uploads.
+- 01e4e7e: K-64 (#4187): a deployment's capability record names the platform host build its upload carried (`platformHost`), the directory answers it by script (`deploymentPlatformHostOf`, `createDeploymentHostReader`), and the router reads it to decide whether a store proof's confirmation came from platform code, for the apps `STORE_PROOF_ATTESTED` names (off by default).
+
+### Patch Changes
+
+- a5ad15a: K-63: a call to an app's people master reaches only the install the tenant bound as its master. The `PEOPLE_MASTER_BINDING` switch and the answer by name it fell back to are removed: the directory, the routing read model and the drain refuse an unbound master (`master-unbound`) on every host, and a directory's peer answers published before this are computed again once. A promote now binds the people master as the install step does, whatever `PEOPLE_BINDING_BACKFILL` says; that switch gates only the staff backfill's writes.
+- 035cd88: A release of a listed plugin that grows what the install review shows is ranked major, so a promote within its major is refused and the admin sees the widening at the move to a new major (D-84, #3615; owner question Q5 stays open and this is its recommendation). `pluginWidening` compares the manifest fields the review is computed from (`INSTALL_REVIEW_SOURCES`, which `InstallReviewFacts` is held to by its type) rather than a list of its own, so a standing grant added to a connector, a dropped `credential: 'injected'`, a public read, a registry export or an issuer scope each count. `classify` takes the version's stored manifest beside the three artifacts (`Artifacts.manifest`); a caller that holds none ranks as before, and an app is judged when either side's model says `plugin: true`. A base version that recorded a manifest but no artifacts (pushed before they were kept, or while private) has its manifest compared with the head's on its own instead of not being judged at all; a base with neither is refused as not judgeable when the head is a plugin. A plugin that drops a declared `outbound` list (an empty one included) is ranked major too, since an undeclared list leaves egress unenforced; and a head with no readable manifest over a plugin base that recorded no artifacts is refused rather than passed.
+- 8f77b0f: A scope's permission projection writes only what changed: an unchanged fan-out or reconcile writes no row, instead of rewriting every tenant tuple, role, identity link, entitlement and sealing key.
+- c20c8fc: A tenant's due-work object writes nothing when the pass hands over work it already holds unchanged: a row whose next time and attempts stay as they were is not re-put (unless its run is in flight, when the handoff still moves its generation), and an earliest the tenant due index already holds is confirmed with a read (`note(…, unchangedSince)`, answered `unchanged`) instead of rewritten. An index that lost the row, or holds a newer note, is written again as before.
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/kernel@0.291.0
+  - @substrat-run/model-view@0.18.0
+
 ## 0.290.0
 
 ### Minor Changes
