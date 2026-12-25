@@ -313,6 +313,9 @@ import {
   resolveVerticalInstanceFrom,
   LEGACY_SCOPE_ROWS_BACKFILL,
   loadDirectoryDump,
+  HELD_CONNECTION_REVOCATIONS_SQL,
+  reapplyConnectionRevocations,
+  type HeldConnectionRevocation,
   storesFencedRefusal,
   type ImpersonationRow,
   redactSubjectDirectoryText,
@@ -4520,6 +4523,9 @@ export class ControlPlaneDO extends DurableObject {
       }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
+      // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
+      // again once the dump has landed: a copy older than a revoke never brings it back.
+      const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4555,6 +4561,7 @@ export class ControlPlaneDO extends DurableObject {
           for (const row of rows) this.sql.exec(sql, ...(row as unknown[]));
         },
       });
+      reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.

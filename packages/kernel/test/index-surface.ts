@@ -224,6 +224,8 @@ export const INDEX_VALUE_EXPORTS = [
   'GRANT_CHILDREN_INDEX_DDL',
   // K-74: the scope's back-off for a refused handoff, run by the Durable Object's alarm.
   'HANDOFF_RETRY_MS',
+  // #4828 (1): the connection revocations a directory restore carries across the replace.
+  'HELD_CONNECTION_REVOCATIONS_SQL',
   // #2993: scope types on a host — the type a provision fixes and the modules it runs; both adapters read them.
   'HOME_SCOPE_TYPE',
   'IDEMPOTENCY_DDL',
@@ -1523,6 +1525,8 @@ export const INDEX_VALUE_EXPORTS = [
   // unreadable row alike.
   'readableScopes',
   'reapTenantThroughScopes',
+  // #4828 (1): a directory restore applies again the connection revocations it is about to replace; both adapters run it.
+  'reapplyConnectionRevocations',
   'reassertActionOf',
   'reassertEntry',
   'reassertOffRow',

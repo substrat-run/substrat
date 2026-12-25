@@ -35,6 +35,7 @@ export const mockTeam: Partial<DashboardClient> = {
     ...d, repository: { state: 'none', kind: 'none' }, versionsTotal: d.versions.length, gitRepo: d.versions.find((v) => v.origin?.gitRepo)?.origin?.gitRepo ?? null,
   })),
   getAppDeployments: async ({ scopeId }) => (scopeId === MOCK_INSTALLED_APP_SCOPE ? MOCK_INSTALLED_APP_DEPLOYMENTS : MOCK_APP_DEPLOYMENTS),
+  getAppMoveReview: async () => ({ review: null }),
   getAppReleaseNotice: async () => ({ running: null, update: null, newerMajor: null, retirement: null }),
   getDeploymentReleases: async ({ slug }) => (slug === helpdesk ? MOCK_APP_RELEASES : MOCK_RELEASES),
   getDeploymentTraffic: async () => MOCK_TRAFFIC,
