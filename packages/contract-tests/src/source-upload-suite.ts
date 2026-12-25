@@ -258,12 +258,12 @@ export function sourceUploadContractSuite(adapterName: string, makeFixture: () =
     });
 
     it.each([
-      ['parts', 4],
+      ['parts', 8],
       ['status', 20],
       ['complete', 5],
     ] as const)("reserves a session's ceiling on '%s' proofs when each is written (%i), before any settles, and never limits aborting", async (step, ceiling) => {
       const frank = await uploader();
-      const open = await started(frank); // three planned parts: four parts calls
+      const open = await started(frank); // three planned parts: eight parts calls
       // The ceiling is reached by mints alone: none redeemed, none settled.
       for (let i = 0; i < ceiling; i += 1) await expect(cont(frank, open.sessionId, step)).resolves.toMatchObject({ step });
       await refusedWith(cont(frank, open.sessionId, step), 'rate_limited');

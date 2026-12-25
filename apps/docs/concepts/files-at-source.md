@@ -145,8 +145,8 @@ A refusal is a problem document whose `reason` names one of these. None names th
 
 Upload starts have two more limits in a scope, held per person: 5 open uploads, and 100 GiB declared
 across them. Only a start is counted against the hour. One upload has a small ceiling of its own on later steps, answered `rate_limited`: the per-session
-ceiling is reserved when the proof is written, and complete has one. Part-link calls are held to about
-twice what the plan needs, resume reads to 20 and completions to 5. Aborting is never limited, so a
+ceiling is reserved when the proof is written, and complete has one. Part-link calls are held to
+twice the plan's parts, plus two, resume reads to 20 and completions to 5. Aborting is never limited, so a
 large upload is not cut off half way. The platform counts a start whether or not the upload
 finishes. Bytes are not counted per hour, as reads' are not: the open-bytes limit is the bound.
 
@@ -214,9 +214,11 @@ only clean-up after that. The platform never aborts an upload it did not start, 
 
 An upload link writes one object, at one key the platform chose, for one `PUT` or one part, until it
 expires: at most five minutes. It cannot read, list or delete, and cannot write another key. A single
-`PUT` link carries `If-None-Match: *`, so on a server that honours it, it cannot replace a file. The
-platform never overwrites silently: a name that is taken is refused, or renamed when the app asked for
-that. A link that has left the browser cannot be revoked before it expires. A person's own session is
+`PUT` link carries `If-None-Match: *`, so on a server that honours it, it cannot replace a file. A name
+that is taken is refused, or renamed when the app asked for that. On a server without conditional writes
+the platform checks the name with a last `HEAD` just before it completes the upload, which leaves one
+round trip in which another writer outside the app could create the same name and be overwritten. That
+needs a second writer at the same moment; the window is stated on the connection's page. A link that has left the browser cannot be revoked before it expires. A person's own session is
 the only thing that can start another.
 
 ## Before the switch goes on

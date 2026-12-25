@@ -56,11 +56,11 @@ export const SOURCE_UPLOAD_RETENTION_DAYS = 90;
 export const SOURCE_UPLOAD_PARTS_PER_CALL = 100;
 /**
  * What one session's later steps may ask, counted as proofs minted for it (§4.14), reserved in the
- * transaction that writes each proof so proofs minted in parallel cannot pass it. A `parts` call asks
- * for up to {@link SOURCE_UPLOAD_PARTS_PER_CALL} links and the relay holds it to the plan's parts, so
- * the ceiling is on calls: twice what the plan needs, and two more for a resume.
+ * transaction that writes each proof so proofs minted in parallel cannot pass it. A `parts` call may ask
+ * for a single part, so the ceiling is on calls: twice the plan's parts, and two more for a resume. A call
+ * asks for at most the plan's parts, which the relay holds.
  */
-export const sourceUploadPartsCallCeiling = (planParts: number): number => 2 * Math.ceil(planParts / SOURCE_UPLOAD_PARTS_PER_CALL) + 2;
+export const sourceUploadPartsCallCeiling = (planParts: number): number => 2 * planParts + 2;
 /** Resume reads (`status`) one session may be given proofs for (§4.14). */
 export const SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION = 20;
 /** Completions one session may be given proofs for (§4.14): a failed one leaves the session open. Aborting is never limited. */
