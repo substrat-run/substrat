@@ -183,6 +183,11 @@ object's headers before it finishes), and `s3:ListBucket` on the bucket with the
 condition. Without `s3:ListBucket` a server answers 403 for a file that is not there, and the platform
 cannot tell a free name from a refused key. Reads need only `s3:GetObject`.
 
+The platform HEADs the target key before every start, and S3 answers a HEAD of an absent key with 403,
+not 404, when the key may not list the bucket, which reads as a refused credential at every start. When
+the platform signs, the key's fields are declared on the `presign` scheme (`presign.signing`, each
+field with `injectAs: { as: 'sigv4' }`), not on `upload`, so the app's own code is never handed the key.
+
 ### What the customer's server must allow
 
 A browser upload is a cross-origin `PUT` from script, so it always needs CORS on the server, for the
