@@ -31,8 +31,11 @@ function load(limits: Partial<Limits> = {}): void {
   inNs('nft', '-f', join(dir, 'rules.nft'));
 }
 
-/** No rate limit, to test the counts alone. */
-const unlimitedRate = { newPerAddressPerMinute: 100_000 };
+/**
+ * A refill fast enough not to bind, to test the counts alone. The burst is `perAddress`, so a
+ * slower one (100,000 a minute) still dropped a SYN among 25 back-to-back attempts on CI.
+ */
+const unlimitedRate = { newPerAddressPerMinute: 6_000_000 };
 
 /** Opens `n` connections to `dst` from `srcs` in turn, holding each (or closing it at once), and counts what happened. */
 function probe(dst: string, srcs: string[], n: number, hold = true): { ok: number; reset: number; dropped: number } {
