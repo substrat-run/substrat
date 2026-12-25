@@ -7000,6 +7000,11 @@ export interface AuditLogFilter {
   tenantId?: TenantId;
   scopeId?: ScopeId;
   actor?: PlatformActorId;
+  /**
+   * K-68 step 3f: one app's rows, by the row's own `vertical` (a scope's lifecycle rows carry its app).
+   * With `action: 'provisionScope'` it answers what was installed of the app and when.
+   */
+  vertical?: string;
   /** One action or any of several. */
   action?: AdminAction | AdminAction[];
   /** Inclusive lower / exclusive upper bound on `at` (ISO 8601). */

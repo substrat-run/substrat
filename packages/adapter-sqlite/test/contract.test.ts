@@ -66,6 +66,7 @@ import {
   jobRunContractSuite,
   jobStartContractSuite,
   platformContractSuite,
+  adminLogAppSuite,
   processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
@@ -1810,6 +1811,19 @@ jobStartContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// K-68 3f: the admin log narrowed to one app, what was installed of it and when.
+adminLogAppSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-admin-log-app-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {
