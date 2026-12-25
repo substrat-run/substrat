@@ -137,6 +137,30 @@ export function outsideApiGateOf(sql: SqlExec): OutsideApiGate {
 }
 
 /**
+ * The first of `resources` that is a vertical's API listing `clientId` and that `consented` does not
+ * name, or undefined (#4395: the person is asked again when an app they consented to also asks for
+ * the API). `consented` is what the person's stored consents to this app name. A resource the list
+ * refuses is `apiResourceRefusal`'s, judged first, so it is not counted here.
+ */
+export function unconsentedApiResource(
+  gate: OutsideApiGate | undefined,
+  clientId: string,
+  resources: readonly string[],
+  consented: readonly string[],
+): string | undefined {
+  return listedApiResources(gate, clientId, resources).find((identifier) => !consented.includes(identifier));
+}
+
+/** The resources of `resources` that are a vertical's API whose tenant lists `clientId`. */
+export function listedApiResources(gate: OutsideApiGate | undefined, clientId: string, resources: readonly string[]): string[] {
+  if (!gate) return [];
+  return resources.filter((identifier) => {
+    const admission = gate(identifier);
+    return admission.gated && admission.listed.includes(clientId);
+  });
+}
+
+/**
  * The first of `resources` this grant may not have a token for, or undefined when it may have
  * them all. With no gate at all, every API-shaped resource is refused: an issuer that cannot read
  * the list must not mint what the list would have refused.

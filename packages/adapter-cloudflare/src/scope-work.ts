@@ -76,7 +76,7 @@ export const SCOPE_WORK_ORIGINS = {
     'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
-    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
+    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
     'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],

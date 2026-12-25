@@ -58,6 +58,7 @@ import {
   assertLayerRules,
   assertSchedulesAreSwept,
   checkPermissionSurface,
+  checkSourceSnapshot,
   readStoreDriversFile,
   checkWorkerImports,
   prepareWorkerBundle,
@@ -928,6 +929,8 @@ async function cmdPush(): Promise<void> {
       slug,
       storeDrivers,
     );
+    // The source a push would send (#4433): no pnpm lockfile, or an app its workspace does not list.
+    checkSourceSnapshot(dir);
     // The container passes (#3824), bundled exactly as the push bundles them: a pass over the cap, or
     // one that does not bundle, is refused here in the push's own words instead of at the upload.
     const passes = await containerPassesModule(dir);

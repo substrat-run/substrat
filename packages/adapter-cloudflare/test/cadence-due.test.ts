@@ -388,8 +388,28 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect(await runDurableObjectAlarm(fdDo(s))).toBe(true);
     expect(executor().delivered).toHaveLength(1);
     await opened(fdDo(s));
+    // The state every first-attempt test starts from: no wait open on the alarm (`notBefore`), which is what
+    // sends a pass to its own path (`leavesExecutorRetries`), and the alarm out of reach, so none runs under it.
+    await vi.waitFor(async () => {
+      const held = await runInDurableObject(fdDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+      expect(held?.notBefore).toBeUndefined();
+    });
+    await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
     return s;
   };
+  /**
+   * What a pass's choice rests on, read from inside the scope: the held alarm record (its `notBefore`,
+   * `retries`, `firstAttempts`), the armed alarm, the clock, whether the scope has a due host, and each
+   * delivery row. For an assertion's message, so a failure names the state behind it.
+   */
+  const passState = (s: ScopeId) =>
+    runInDurableObject(fdDo(s), async (_i, state) => ({
+      now: Date.now(),
+      alarm: await state.storage.getAlarm(),
+      held: (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null,
+      dueHost: typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for('substrat.scope-due-host')],
+      deliveries: state.storage.sql.exec(`SELECT event_id, consumer_module, attempts, next_attempt_at, error FROM _substrat_deliveries`).toArray(),
+    }));
   const fireFd = async (s: ScopeId) => {
     await opened(fdDo(s));
     await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
@@ -409,10 +429,29 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     expect(deliveredTimes(lost)).toBe(1);
   });
 
+  it('callers that overlap on one first attempt run its handler once, and none repeats it after (a wait open on the alarm sends the pass to it)', async () => {
+    const s = await handedOver();
+    const fresh = await lose(fdDo(s), 0);
+    // A wait open on the alarm: the pass drains the delivery itself (`leavesExecutorRetries`), young as it is.
+    await runInDurableObject(fdDo(s), async (_i, state) => {
+      const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, { ...held, notBefore: Date.now() + 3_600_000 } satisfies PurgeAlarmState);
+    });
+    // The operation's tail and the pass, in flight together: the journal row is written after the handler ran.
+    await Promise.all([fdHost.drainDue(tenant, s), fdHost.drainDue(tenant, s, { alarmRunsRetries: true })]);
+    expect(deliveredTimes(fresh)).toBe(1);
+    await fdHost.drainDue(tenant, s);
+    expect(deliveredTimes(fresh)).toBe(1);
+  });
+
   it('a first attempt younger than the grace is its tail’s: the alarm waits for it, and never repeats it', async () => {
     const s = await handedOver();
     const fresh = await lose(fdDo(s), 0);
-    expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    const before = await passState(s);
+    const passed = await fdHost.drainDue(tenant, s, { alarmRunsRetries: true });
+    // CI run 51672953987 failed here (`attempted` 1) in 75 ms, so not by the clock, and the state behind the
+    // pass's choice was not kept: a failure now says it.
+    expect(passed.attempted, passed.attempted === 0 ? '' : `the pass took the first attempt itself; state before it: ${JSON.stringify(before)}; after: ${JSON.stringify(await passState(s))}; fresh=${fresh}`).toBe(0);
     // Armed for the event plus the grace, not at once.
     const armed = await runInDurableObject(fdDo(s), (_i, state) => state.storage.getAlarm());
     expect(armed).toBeGreaterThan(Date.now() + FIRST_DUE_GRACE_MS - 10_000);

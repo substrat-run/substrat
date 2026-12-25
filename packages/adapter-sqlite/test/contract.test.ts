@@ -40,6 +40,7 @@ import {
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
   systemAttachmentRemoveContractSuite,
+  stubAttachmentsContractSuite,
   attachmentTextContractSuite,
   capabilityContractSuite,
   becomeMintContractSuite,
@@ -921,6 +922,8 @@ uploadLinkReplayContractSuite('adapter-sqlite', orphanSweepFixture);
 attachmentRefusalContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
+// #3140: a person's files ride the stub they act through.
+stubAttachmentsContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
