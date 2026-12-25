@@ -13,16 +13,20 @@
  * version the scope RUNS (#1653), never against the one its intent named.
  *
  * A throw leaves the intent `pending`: the drain retries it on its next pass and gives up at its
- * attempt ceiling, which files an ops-failure row (#570). The batched pass stays on behind its own
- * switch until the progress count has been watched through several promotes, so a scope whose
+ * attempt ceiling, which files an ops-failure row (#570). Except a refusal no retry can lift on this
+ * version (`CannotReconcileVersion`, #4137): the intent settles `failed` on that attempt, which files
+ * the terminal ops-failure pair and journals the reason in the scope, and the next version asks again.
+ * The batched pass stays on behind its own switch until the progress count has been watched through several promotes, so a scope whose
  * intent gave up is still reached.
  *
  * What no ask covers runs from the tenant's alarm instead (`runOwnedReconcile`, `RECONCILE_OWNER`):
  * an install with no receipt, one whose receipt left something open, and one the warm-up woke that
  * did not ask. Same rule, same reach, same receipt.
  */
-import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, seatedEntitlementsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { ROLE_NOT_ON_SCOPE_TYPE, isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, seatedEntitlementsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
 import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { problemReasonOf } from './attachment-sweep.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
 /**
@@ -86,12 +90,60 @@ export function reconcileWakeOnlyOf(raw: string | undefined, onWakeEnabled: bool
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * #4137: a reconcile the deployment refused for a reason no retry against the same version can lift:
+ * the app's provision hook seats a role the scope's type does not declare (`ROLE_NOT_ON_SCOPE_TYPE`).
+ * A scope's type is fixed at its first provision and the roles each type holds are the version's
+ * declaration, so asking again re-runs the same code to the same refusal. Thrown by `reconcileInstall`
+ * so each reach ends it in its own way: the drain settles the intent `failed`, the alarm stops.
+ * A transient refusal (a 5xx, an unreachable deployment, any other 4xx) is not one, and still retries.
+ */
+export class CannotReconcileVersion extends Error {
+  constructor(
+    readonly versionId: string,
+    readonly detail: string,
+  ) {
+    super(
+      `the app's provision hook at version ${versionId} seats a role this scope's type does not declare, so a retry cannot succeed ` +
+        `until a version of the app seats on each scope only the roles that scope's type declares (the platform's own seats ran): ${detail}`,
+    );
+    this.name = 'CannotReconcileVersion';
+  }
+}
+
+/** The refusal's own sentence, from the problem document the deployment answered with. */
+function problemDetailOf(e: ControlPlaneError): string {
+  try {
+    const detail = (JSON.parse(e.body ?? '') as { detail?: unknown } | null)?.detail;
+    if (typeof detail === 'string' && detail !== '') return detail;
+  } catch {
+    // not JSON: the message below
+  }
+  return e.message;
+}
+
+/** `e`, when it is a refusal no retry on `versionId` can lift, as `CannotReconcileVersion`; else null. */
+function cannotReconcile(e: unknown, versionId: string): CannotReconcileVersion | null {
+  if (!(e instanceof ControlPlaneError) || e.status !== 403) return null;
+  if (problemReasonOf(e.body) !== ROLE_NOT_ON_SCOPE_TYPE) return null;
+  return new CannotReconcileVersion(versionId, problemDetailOf(e));
+}
+
 export function provisionReconcileHandler(deps: ProvisionReconcileIntentDeps): PlatformRequestHandler {
   const done = (result: ProvisionReconcileResult) => ({
     status: 'done' as const,
     result: deps.deliveryPath === undefined ? result : { ...result, deliveryPath: deps.deliveryPath },
   });
-  return async (ctx) => done(deps.enabled ? await reconcileInstall(deps, ctx.tenantId, ctx.scopeId) : { outcome: 'switched-off' });
+  return async (ctx) => {
+    if (!deps.enabled) return done({ outcome: 'switched-off' });
+    try {
+      return done(await reconcileInstall(deps, ctx.tenantId, ctx.scopeId));
+    } catch (e) {
+      if (!(e instanceof CannotReconcileVersion)) throw e;
+      // Terminal: the drain files the ops-failure pair once and journals this sentence on the intent.
+      return { status: 'failed', error: e.message, failure: { origin: 'platform', code: 'forbidden', permission: null } };
+    }
+  };
 }
 
 /** What one install is owed, read from the directory now: a reconcile against `due`, or the settled answer. */
@@ -122,7 +174,12 @@ async function judgeInstall(
 async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<ProvisionReconcileResult> {
   const judged = await judgeInstall(deps, tenantId, scopeId);
   if ('settled' in judged) return judged.settled;
-  const outcome = await deps.reconcile(tenantId, scopeId, judged.due);
+  let outcome: Awaited<ReturnType<InstallReconcileDeps['reconcile']>>;
+  try {
+    outcome = await deps.reconcile(tenantId, scopeId, judged.due);
+  } catch (e) {
+    throw cannotReconcile(e, judged.due) ?? e;
+  }
   // A 501: nothing ran, so nothing is recorded, as the batched pass counts it. Settled, since asking
   // again changes nothing until another version is bound or served.
   if (outcome === 'unsupported') return { outcome: 'unsupported', versionId: judged.due };
@@ -139,7 +196,15 @@ async function reconcileInstall(deps: InstallReconcileDeps, tenantId: TenantId, 
  * promote makes it due again.
  */
 export async function runOwnedReconcile(deps: InstallReconcileDeps, tenantId: TenantId, scopeId: ScopeId): Promise<'done' | 'retry'> {
-  const result = await reconcileInstall(deps, tenantId, scopeId);
+  let result: ProvisionReconcileResult;
+  try {
+    result = await reconcileInstall(deps, tenantId, scopeId);
+  } catch (e) {
+    if (!(e instanceof CannotReconcileVersion)) throw e;
+    // #4137: no back-off can lift it; the next bind or promote makes the install due again.
+    console.warn(JSON.stringify({ event: 'provision-reconcile.cannot-pass', tenantId, scopeId, versionId: e.versionId, message: e.message }));
+    return 'done';
+  }
   if (result.outcome !== 'reconciled') return 'done';
   return 'due' in (await judgeInstall(deps, tenantId, scopeId)) ? 'retry' : 'done';
 }

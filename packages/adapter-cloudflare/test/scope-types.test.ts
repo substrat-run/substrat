@@ -18,7 +18,7 @@ import {
   SCOPE_TYPE_RECORD_ROLE,
   scopeTypesContractSuite,
 } from '@substrat-run/contract-tests';
-import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { ROLE_NOT_ON_SCOPE_TYPE, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 
 const ownerRoles = [
@@ -112,8 +112,10 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     const s = scopeId.parse(ulid());
     await provision(s, 'record');
     await expect(hostFor().canAssign(t, s, owner, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+    // #4137: the door an app's provision hook seats through, its refusal said as itself.
     await expect(hostFor().assignScopeRole(s, principalId.parse(ulid()), SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({
       code: 'forbidden',
+      extensions: { reason: ROLE_NOT_ON_SCOPE_TYPE },
     });
   });
 

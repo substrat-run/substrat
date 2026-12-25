@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
-import { ORPHAN_SWEEP_UNLICENSED, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
+import { ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
 
@@ -1660,6 +1660,29 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect((await post('/internal/provision', { owner: OWNER, ...child })).status).toBe(201);
     expect((await post('/internal/reconcile', {})).status).toBe(200);
     expect(hooked).toEqual([child, child]);
+  });
+
+  it("a hook seating a role its scope type lacks answers the refusal as itself, after the kernel's seat ran (#4137)", async () => {
+    const steps: string[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async () => void steps.push('seat'),
+      noteServedLocal: async () => (steps.push('noted'), { noted: true }),
+    });
+    const res = await appWith(host, {
+      resolveOwner: async () => OWNER as never,
+      onProvision: async () => {
+        steps.push('hook');
+        throw roleNotOnScopeType("role 'parent-only' does not exist on a 'record' scope: the app declares it on other scope types only");
+      },
+    }).request(
+      '/internal/reconcile',
+      { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE }) },
+      ENV,
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'forbidden', reason: ROLE_NOT_ON_SCOPE_TYPE });
+    // The kernel's seat is committed before the app's hook runs; the roster word still follows the hook (#1902).
+    expect(steps).toEqual(['seat', 'hook']);
   });
 
   /**

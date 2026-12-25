@@ -1348,6 +1348,7 @@ import {
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypeRuns,
   type ChildScopeCaller,
   type ScopeTypePlan,
@@ -7834,7 +7835,8 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private refuseRoleOutsideType(scopeId: ScopeId, roleKey: string): void {
     const refusal = scopeTypeRoleRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), roleKey);
-    if (refusal) throw substratError('forbidden', refusal);
+    // #4137: said as itself, so a platform reconciling the scope ends the attempt instead of retrying it.
+    if (refusal) throw roleNotOnScopeType(refusal);
   }
 
   /**

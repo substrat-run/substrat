@@ -16,10 +16,21 @@ import {
   type ProvisionReconcileResult,
   type Scope,
 } from '@substrat-run/contracts';
-import { seatedContractsOf, ulid, type ContractBindingTo, type ReconcileOutcome } from '@substrat-run/kernel';
+import { ROLE_NOT_ON_SCOPE_TYPE, seatedContractsOf, ulid, type ContractBindingTo, type ReconcileOutcome } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { drainScopePlatformRequests, type PlatformDrainContext } from '../src/platform-drain.js';
 import { provisionReconcileHandler, reconcileOnWakeEnabled, runOwnedReconcile } from '../src/provision-reconcile-intent.js';
 import type { InstallReconcileDeps } from '../src/provision-reconcile-intent.js';
+
+/**
+ * #4137: the deployment's 403 when the app's provision hook seats a role this scope's type does not
+ * declare, as `VerticalClient` raises it: the problem document rides along as the body.
+ */
+const ROLE_DETAIL = "role 'parent-only' does not exist on a 'record' scope: the app declares it on other scope types only";
+const roleOutsideType = () =>
+  new ControlPlaneError(403, `app refused reconcile (403): ${ROLE_DETAIL}`, undefined, {
+    body: JSON.stringify({ type: 'https://substrat.net/errors/forbidden', title: 'Forbidden', status: 403, code: 'forbidden', detail: ROLE_DETAIL, reason: ROLE_NOT_ON_SCOPE_TYPE }),
+  });
 
 const T = tenantId.parse(ulid());
 const S = scopeId.parse(ulid());
@@ -134,6 +145,30 @@ describe('the provision-reconcile intent handler (K-69)', () => {
     expect(calls).toEqual(['read', 'reconcile v4']);
   });
 
+  it('a role the scope type does not declare ends the ask on its first attempt, with the reason, and files the terminal row', async () => {
+    const { calls, handler } = world({}, async () => {
+      throw roleOutsideType();
+    });
+    const settled: { status: string; lastError: string | null }[] = [];
+    const filed: { stage: string; message: string }[] = [];
+    const report = await drainScopePlatformRequests(
+      {
+        listPlatformRequests: async () => [ask()],
+        settlePlatformRequest: async (_t, _s, _id, body) => void settled.push(body),
+      },
+      ctx,
+      { [PROVISION_RECONCILE_KIND]: handler() },
+      { recordFailure: (entry) => void filed.push(entry) },
+    );
+    expect(report).toMatchObject({ failed: 1, pending: 0, done: 0 });
+    expect(settled).toEqual([expect.objectContaining({ status: 'failed', lastError: expect.stringContaining(ROLE_DETAIL) })]);
+    expect(settled[0]!.lastError).toMatch(/v4.*retry cannot succeed/);
+    // No receipt: the version was not reconciled. One terminal row, not a give-up a hundred passes later.
+    expect(calls).toEqual(['read', 'reconcile v4']);
+    expect(filed.map((f) => f.stage)).toContain('terminal');
+    expect(filed.map((f) => f.stage)).not.toContain('attempt-ceiling');
+  });
+
   it.each(['broker-kick', 'drain'] as const)('journals the %s path on an up-to-date install', async (deliveryPath) => {
     const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [], entitlements: [] } });
     const intent = { ...ask(), payload: { wokeOn: 'v4', deliveryPath: 'invented-by-caller' } };
@@ -164,6 +199,19 @@ describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', 
     open.calls.length = 0;
     await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('done');
     expect(open.calls).toEqual(['read']);
+  });
+
+  it('is done, not backed off, when the reconcile can never pass on this version (#4137)', async () => {
+    const refused = world({}, async () => {
+      throw roleOutsideType();
+    });
+    await expect(runOwnedReconcile(refused.deps, T, S)).resolves.toBe('done');
+    expect(refused.calls).toEqual(['read', 'reconcile v4']);
+    // A transient refusal still throws, so the alarm backs off and tries again.
+    const transient = world({}, async () => {
+      throw new ControlPlaneError(503, 'the deployment answered 503');
+    });
+    await expect(runOwnedReconcile(transient.deps, T, S)).rejects.toThrow('503');
   });
 
   it('a contract binding the install has not delivered makes it due, and once delivered it is settled', async () => {
