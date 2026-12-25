@@ -1676,3 +1676,73 @@ describe("live reads: the reaper's alarm and a scope's dump (#938)", () => {
     await host.close();
   });
 });
+
+describe('live reads: a second key on part of the scope (K-85, #4855)', () => {
+  let host: CloudflareScopeHost;
+  const tk = tenantIdOf.parse(ulid());
+  const sk = scopeIdOf.parse(ulid());
+  /** Holds `live:read` at the scope, and nothing else: every note but the ones in the marked folder. */
+  const reader = principalId.parse(ulid());
+  const CAB = '01JLIVEK000000000000000001';
+  const OPEN = '01JLIVEK100000000000000001';
+  const MARKED = '01JLIVEK200000000000000001';
+  const IN_OPEN = '01JLIVEK300000000000000001';
+  const IN_MARKED = '01JLIVEK400000000000000001';
+  const sockets: { close(): void }[] = [];
+  const cabinet = { entityType: 'cabinet', entityId: CAB };
+
+  async function frames(within?: { entityType: string; entityId: string } | VouchedWithin | CheckedWithin): Promise<LiveFrame[]> {
+    const response = await host.liveReads.subscribe({ tenantId: tk, scopeId: sk, principal: reader, request: upgrade(), ...(within ? { within } : {}) });
+    expect(response.status).toBe(101);
+    const ws = response.webSocket!;
+    const seen: LiveFrame[] = [];
+    ws.accept();
+    ws.addEventListener('message', (event) => {
+      const data = String((event as MessageEvent).data);
+      if (data !== 'pong') seen.push(JSON.parse(data) as LiveFrame);
+    });
+    sockets.push({ close: () => ws.close(1000, 'test over') });
+    return seen;
+  }
+
+  const as = async (op: string, input: Record<string, unknown>) => (await host.getScope(writer, tk, sk)).invoke(op, input);
+
+  beforeAll(async () => {
+    host = new CloudflareScopeHost({
+      scope: env.LIVE_SCOPE,
+      controlPlane: env.CONTROL_PLANE,
+      secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    });
+    await warmControlPlane(env.CONTROL_PLANE);
+    // Its own tenant, so the case needs no other describe's setup to have run.
+    await host.admin.createTenant(staff, { id: tk, slug: `t-${tk.toLowerCase()}`, name: 'Live K-85' });
+    await host.admin.grantEntitlement(staff, tk, 'live');
+    await host.provisionScope(staff, { tenantId: tk, scopeId: sk, vertical: 'live-vertical' });
+    await host.admin.activateScope(staff, tk, sk);
+    const node = { tenantId: tk, scopeId: sk };
+    await host.admin.grant(staff, { principalId: writer, permission: WRITE, node, grantedBy: writer });
+    await host.admin.grant(staff, { principalId: reader, permission: READ, node, grantedBy: writer });
+    for (const folderId of [OPEN, MARKED]) await as('live/shelve', { folderId, cabinetId: CAB });
+    await as('live/file', { noteId: IN_OPEN, folderId: OPEN });
+    await as('live/file', { noteId: IN_MARKED, folderId: MARKED });
+    await as('live/mark', { folderId: MARKED });
+  });
+
+  afterAll(async () => {
+    for (const w of sockets) w.close();
+    await host.close();
+  });
+
+  it('sends no frame for a note beneath the mark, on a plain, a checked or a vouched feed', async () => {
+    const plain = await frames();
+    const checkedFeed = await frames(checkedWithin(cabinet, 'live:read'));
+    const vouchedFeed = await frames(vouchedWithin(cabinet, { because: 'test vouches' }));
+    await as('live/touch', { noteId: IN_MARKED });
+    await settle();
+    expect([plain.length, checkedFeed.length, vouchedFeed.length]).toEqual([0, 0, 0]);
+    // The same feeds hear the note beside it, so the silence above is the mark's.
+    await as('live/touch', { noteId: IN_OPEN });
+    await settle();
+    expect([plain.length, checkedFeed.length, vouchedFeed.length]).toEqual([1, 1, 1]);
+  });
+});

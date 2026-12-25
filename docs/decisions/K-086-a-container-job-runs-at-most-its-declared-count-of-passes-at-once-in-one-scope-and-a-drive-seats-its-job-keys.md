@@ -1,5 +1,5 @@
 ---
-id: K-85
+id: K-86
 date: 2026-12-24
 layer: kernel
 title: "A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys"
@@ -9,7 +9,7 @@ amends: []
 tracking: ["#3823"]
 ---
 
-# K-85 — A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys
+# K-86 — A container job runs at most its declared count of passes at once in one scope, and a drive seats its job keys
 
 > **Proposed on 2026-12-24.** The owner asked for a declared `maxConcurrent` with a platform default, and for job keys
 > re-seated on a promote, on the builder's recommendation. Counting per scope, and the numbers, are the builder's.

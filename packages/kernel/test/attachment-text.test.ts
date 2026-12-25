@@ -64,10 +64,15 @@ const ATTACHMENTS_DDL = `CREATE TABLE _substrat_attachments (
   id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, filename TEXT NOT NULL,
   content_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, visibility TEXT NOT NULL,
   created_by TEXT NOT NULL, created_at TEXT NOT NULL)`;
+// The search reads the scope's K-85 marks (none here), so the fixture carries the tuple table.
+const TUPLES_DDL = `CREATE TABLE _substrat_tuples (
+  subject TEXT NOT NULL, relation TEXT NOT NULL, object TEXT NOT NULL, expires_at TEXT, revoked_at TEXT,
+  PRIMARY KEY (subject, relation, object))`;
 
 function scope() {
   const db = new DatabaseSync(':memory:');
   db.exec(ATTACHMENTS_DDL);
+  db.exec(TUPLES_DDL);
   db.exec(JOB_RUN_DDL);
   db.exec(ATTACHMENT_TEXT_DDL);
   // The kernel's spine handle shape, over node SQLite — what `spineSql` is over better-sqlite3.

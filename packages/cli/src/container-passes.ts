@@ -18,7 +18,7 @@
  * }
  * ```
  *
- * `maxConcurrent` (#3823, K-85) is how many of the job's passes run at once in one scope; five when it
+ * `maxConcurrent` (#3823, K-86) is how many of the job's passes run at once in one scope; five when it
  * names none.
  *
  * The job is still the module's (`jobs` on its registration, started with `ctx.jobs.start`); this only

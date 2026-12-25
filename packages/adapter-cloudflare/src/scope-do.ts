@@ -47,6 +47,7 @@ import {
   type PlatformRequestFilter,
   type Coverage,
   type EntitlementView,
+  type Decision,
   type EntityRef,
   type EventAuthorization,
   type PermissionKey,
@@ -815,6 +816,20 @@ import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
+import {
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+  type Requirement,
+} from '@substrat-run/kernel';
 
 /**
  * `defineScopeDO` — one Durable Object per scope, the CF analogue of a single
@@ -8301,6 +8316,13 @@ function scopeClass(
       const rowChecks = new Map<string, Promise<boolean>>();
       const ancestors = new Map<string, Promise<Set<string>>>();
       /**
+       * K-85 (#4855): the marks above each row, read once per pass, and only in a scope that holds
+       * any. A `within` subscriber's frame is otherwise decided by its root alone, which says
+       * nothing about a mark below the root.
+       */
+      const marked = parents.hasRequirements();
+      const marksAbove = new Map<string, Promise<Requirement[] | undefined>>();
+      /**
        * How long the memos above may be trusted (#938, Codex #2077 r4, r5). They are decisions
        * about authorization (a grant, a parent edge), and a later socket or row awaits after
        * they are taken, so each carries the conditions it stays true under rather than the
@@ -8474,6 +8496,25 @@ function scopeClass(
                 if (!allowed) rowChecks.set(memo, (allowed = ask()));
               }
               if (!(await allowed)) return 'skip';
+            }
+          }
+          if (within && marked) {
+            // K-85: a row beneath a mark reaches this subscriber only if it passes that mark, by
+            // its own check, as every other read would. A walk too deep to answer refuses.
+            const ref = `${row.entity_type}:${row.entity_id}`;
+            let above = marksAbove.get(ref);
+            if (!above) marksAbove.set(ref, (above = requirementsAbove(parents, ref, now)));
+            const marks = await above;
+            if (!marks) return 'skip';
+            for (const m of marks) {
+              const memo = `${subscriber.principal}\n${m.permission}\n${m.entity}`;
+              // A remote authority's verdict is never reused (`Epoch`), so it is asked each time.
+              let passes = e.remote ? undefined : rowChecks.get(memo);
+              if (!passes) {
+                passes = context().check(m.permission, entityOfRef(m.entity)).then((d) => d.allowed, () => false);
+                if (!e.remote) rowChecks.set(memo, passes);
+              }
+              if (!(await passes)) return 'skip';
             }
           }
           if (within?.vouched !== undefined || within?.checked !== undefined) {
@@ -9388,7 +9429,7 @@ function scopeClass(
     private searchAttachmentsAs(ctx: OperationContext, term: string, limit: number): Promise<AttachmentRecord[]> {
       return searchAttachments(
         doSpineSql(this.sql),
-        { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity) },
+        { targets: this.attachmentTargets, check: (permission, entity) => ctx.check(permission, entity), fence: contextFence(ctx) },
         term,
         limit,
       );
@@ -16351,10 +16392,11 @@ function scopeClass(
       // Lifted so `grant` reuses the SAME check the operation itself passes —
       // a delegation check that could differ from the operation's would be a
       // second opinion about what the caller holds.
-      const decideUncounted = async (unparsed: PermissionKey, entity?: EntityRef) => {
-        // #1642: parsed before the system actor's early return, which never reaches
-        // the checker — a cast key would otherwise become that path's proof relation.
-        const permission = assertPermissionKey(unparsed);
+      /**
+       * The decision itself, recorded nowhere: what a check answers, and what the caller's fenced
+       * roots are judged by (K-85), so judging them adds no authorization to the invocation's events.
+       */
+      const decideRaw = async (permission: PermissionKey, entity?: EntityRef): Promise<Decision> => {
         if (withheld?.has(permission) || outsideCeiling(ceiling, permission)) {
           return { allowed: false as const, checked: permission, node: { tenantId, scopeId } };
         }
@@ -16372,8 +16414,42 @@ function scopeClass(
             ],
           };
         }
-        const decision = await checker.check(subject, permission, { tenantId, scopeId }, entity);
-        if (decision.allowed) {
+        return checker.check(subject, permission, { tenantId, scopeId }, entity);
+      };
+      /**
+       * K-85 (#4855): the marked entities this caller is fenced from, judged once per invocation by
+       * its own check, on its first check — the pure adapter's rule, word for word. `ctx.page` and
+       * `ctx.search` are synchronous and cannot ask, so before that first check every mark fences.
+       */
+      let fenced: readonly string[] | undefined;
+      /** The instant a fenced read judges parent edges live at: the invocation's own. */
+      const fenceAt: string = at;
+      const marksNow = (): Requirement[] => {
+        const any = anyRequirementQuery();
+        if (sql.exec(any.sql, ...any.params).toArray().length === 0) return [];
+        const all = allRequirementsQuery();
+        return sql.exec(all.sql, ...all.params).toArray() as unknown as Requirement[];
+      };
+      const fencedRoots = async (): Promise<readonly string[]> =>
+        (fenced ??= systemActor ? [] : await fencedRootsOf(marksNow(), decideRaw));
+      const fencedNow = (): readonly string[] => {
+        if (systemActor) return [];
+        const marks = marksNow();
+        if (marks.length === 0) return [];
+        return fenced ?? [...new Set(marks.map((m) => m.entity))];
+      };
+      /** After a write that can change who is fenced (a mark, a grant): judged again, now. */
+      const refence = async (): Promise<void> => {
+        fenced = undefined;
+        await fencedRoots();
+      };
+      const decideUncounted = async (unparsed: PermissionKey, entity?: EntityRef) => {
+        // #1642: parsed before the system actor's early return, which never reaches
+        // the checker — a cast key would otherwise become that path's proof relation.
+        const permission = assertPermissionKey(unparsed);
+        const decision = await decideRaw(permission, entity);
+        if (fenced === undefined && !systemActor) await fencedRoots();
+        if (decision.allowed && !systemActor) {
           const grant = grantRefFromProof(permission, decision.proof);
           const entry: EventAuthorization = grant ? { permission, grant } : { permission };
           if (!passed.some((p) => p.permission === entry.permission && p.grant === entry.grant)) {
@@ -16605,7 +16681,7 @@ function scopeClass(
           const permission = assertPermissionKey(unparsed);
           return grantedEntitiesForContext(
             checker, subject, permission, { tenantId, scopeId }, entityType, options, runCheck, withheld,
-            Boolean(systemActor), ceiling,
+            Boolean(systemActor), ceiling, fencedRoots,
           );
         },
         canAssign: runCanAssign,
@@ -16623,6 +16699,8 @@ function scopeClass(
             // #119: active rows unless the archive is asked for.
             searchStateWhere(statePlans, entityType, options?.view),
             options?.where,
+            // K-85: never a hit the caller is fenced from.
+            { roots: fencedNow(), now: fenceAt },
           );
           return (sql.exec(q.sql, ...q.params).toArray() as unknown as { id: string; rank: number }[]).map(
             (row) => ({ entityType, id: row.id, rank: row.rank }),
@@ -16646,6 +16724,8 @@ function scopeClass(
             filters: params.filters,
             // #119: the bin is the checked reader's, never this one's.
             view: uncheckedView('ctx.page', entityType, params.view),
+            // K-85: never a row the caller is fenced from, in the page or in its total.
+            fenced: fencedRowsPredicate(entityType, plan.idColumn, fencedNow(), fenceAt),
           });
           const rows = sql.exec(q.sql, ...q.params).toArray() as unknown as Record<
             string,
@@ -16691,6 +16771,7 @@ function scopeClass(
           }
           // #2071: an explicit grant, so it clears a tombstone `revoke` left.
           writeExplicitTupleIn(this.switchSql(), `principal:${principal}`, `granted:${permission}`, `${entity.entityType}:${entity.entityId}`, { kind: 'delegated' });
+          await refence();
         },
         /**
          * Deliberately NOT the #1856 grammar check `grant` and `link` make: a revoke writes
@@ -16710,6 +16791,27 @@ function scopeClass(
           // able to tell a key taken back from one never held.
           const r = delegatedRevokeSql(principal, permission, `${entity.entityType}:${entity.entityId}`, at);
           sql.exec(r.sql, ...r.params);
+          await refence();
+        },
+        // K-85 (#4855): a second key on part of the scope — the pure adapter's guardrails.
+        requireKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+          assertWrites('ctx.requireKey');
+          entityObjectRef(entity, 'ctx.requireKey');
+          const permission = assertPermissionKey(unparsed);
+          const reserved = reservedGrantRefusal([permission], this.reservedKeys);
+          if (reserved) throw substratError('forbidden', reserved);
+          assertHeldForMark(await runCheck(permission, entity), 'mark', permission, entity);
+          const q = requireKeySql(entity, permission);
+          sql.exec(q.sql, ...q.params);
+          await refence();
+        },
+        releaseKey: async (entity: EntityRef, unparsed: PermissionKey) => {
+          assertWrites('ctx.releaseKey');
+          const permission = assertPermissionKey(unparsed);
+          assertHeldForMark(await runCheck(permission, entity), 'release', permission, entity);
+          const q = releaseKeySql(entity, permission, at);
+          sql.exec(q.sql, ...q.params);
+          await refence();
         },
         // The invocation's changed rows (#4103 follow-up): a rolled-back sub-transaction's are recorded as
         // discarded, so a held entity's watch counts only what the operation kept.
@@ -16869,6 +16971,11 @@ function scopeClass(
           emit: (event) => writeEvent(event, 'kernel'),
           assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
+          // K-85 (#4855): a move off a marked part asks the marks' keys; a changed edge is judged again.
+          fence: () => ({ roots: fencedNow(), now: fenceAt }),
+          edgesChanged: () => {
+            fenced = undefined;
+          },
         }),
         // #119: archive and trash — the pure adapter's wiring, over the raw spine seam.
         ...createEntityStateVerbs({
@@ -16922,6 +17029,11 @@ function scopeClass(
       };
       kernelEmitters.set(ctxRef, (event) => writeEvent(event, 'kernel'));
       if (outside) markOutsideMembers(ctxRef, outside, () => this.permissionSourceIsRemote());
+      // K-85: the fence a kernel read handed this context asks (the attachment search).
+      registerContextFence(ctxRef, {
+        judged: async () => ({ roots: await fencedRoots(), now: fenceAt }),
+        current: () => ({ roots: fencedNow(), now: fenceAt }),
+      });
       return ctxRef;
     }
 

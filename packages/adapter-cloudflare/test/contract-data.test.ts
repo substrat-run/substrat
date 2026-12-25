@@ -64,6 +64,7 @@ import {
   UPL_WRITE,
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
+  entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
   stubAttachmentsContractSuite,
   containerPassContractSuite,
@@ -540,6 +541,8 @@ uploadLinkReplayContractSuite('adapter-cloudflare', orphanSweepFixture);
 
 // #113: an attachment refusal crosses the ScopeDO hop as data, so it reaches the caller typed.
 attachmentRefusalContractSuite('adapter-cloudflare', attachmentHostFixture);
+// K-85 (#4855): a second key on part of a scope. `fenceMod` is in `contractTestModules`.
+entityRequirementContractSuite('adapter-cloudflare', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-cloudflare', attachmentHostFixture);
 // #3140: a person's files ride the stub they act through.
