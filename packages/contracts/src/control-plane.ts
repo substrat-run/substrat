@@ -3379,6 +3379,20 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
+     * K-64 (#4187): the uploaded release runs on the platform's prebuilt host (`platformHostDecision`:
+     * the host is the release's entry and the script carries no code of its own beside it), and this is
+     * the sha256 of the host module's bytes, lowercase hex. Read off the bundle the uploader sent, never
+     * declared by the app. A fact, not a verdict: whether the build is trusted is judged by each reader
+     * against its own `PLATFORM_HOST_BUILDS`, at every use, so a build revoked later stops being
+     * believed without a new upload. The router reads it to decide whether a store proof's confirmation
+     * came from platform code (`STORE_PROOF_ATTESTED`). Absent on every other upload, and on a record
+     * written before uploads read it. A walk, which changes no code, carries it forward.
+     */
+    platformHost: z
+      .object({ digest: z.string().regex(/^[0-9a-f]{64}$/) })
+      .strict()
+      .optional(),
+    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload

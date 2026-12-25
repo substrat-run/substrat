@@ -860,6 +860,34 @@ export function createScopeLinkReader(
   };
 }
 
+/** K-64 (#4187): what the router reads of a deployment's capability record. */
+export interface DeploymentHostRecord {
+  /** The app the record's upload was for. */
+  readonly verticalSlug: string;
+  /** sha256 of the platform host module the upload recorded; null for a release on its own entry. */
+  readonly digest: string | null;
+}
+
+/** The one method `createDeploymentHostReader` needs from the control-plane DO. */
+interface DeploymentHostReaderDo {
+  deploymentPlatformHost(deploymentRef: string): Promise<DeploymentHostRecord | undefined>;
+}
+
+/**
+ * K-64 (#4187): the platform host build the last upload of a script recorded, read from the directory:
+ * what the router judges a store proof's confirmation by, for an app `STORE_PROOF_ATTESTED` names.
+ * Undefined for a script with no record. The stub is made per call, as `createScopeLinkReader`'s is.
+ */
+export function createDeploymentHostReader(
+  controlPlane: DurableObjectNamespace,
+): (deploymentRef: string) => Promise<DeploymentHostRecord | undefined> {
+  return async (deploymentRef) => {
+    const cp = controlPlane.get(controlPlane.idFromName('control-plane')) as unknown as DeploymentHostReaderDo;
+    const row = await cp.deploymentPlatformHost(deploymentRef);
+    return row && { verticalSlug: row.verticalSlug, digest: row.digest };
+  };
+}
+
 /**
  * The refusal a named environment earns when the target app has no environment it is paired with (D-83's
  * second position): an edge is bound per environment, and production's install is never answered in
