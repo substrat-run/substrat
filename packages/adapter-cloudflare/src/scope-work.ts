@@ -81,7 +81,7 @@ export const SCOPE_WORK_ORIGINS = {
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
   'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],
-  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump'],
+  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump', 'unreadableIndexesHere'],
   load: [
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',

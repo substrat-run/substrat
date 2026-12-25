@@ -590,6 +590,7 @@ export const INDEX_VALUE_EXPORTS = [
   'VERTICAL_OWNERS_BACKFILL',
   'VERTICAL_OWNERS_DDL',
   'VERTICAL_SCOPE_STORES_DDL',
+  'VIRTUAL_TABLE_SHADOW_SUFFIXES',
   // RFC wire-signing §7: the longest vertical or cursor a capability-record read takes.
   'WIRE_AUTH_FILTER_TEXT_MAX',
   // K-70: the wire down channel's own record, caught up from the admin log by both adapters.
@@ -1055,6 +1056,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportReadPlan',
   'exportReadQuery',
   'exportedSinceQuery',
+  'externalContentOf',
   'facetEvents',
   'fenceAttachmentSweep',
   'fencedOut',
@@ -1935,6 +1937,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unknownOutcomeOf',
   'unknownRoleError',
   'unknownScopeRefusal',
+  'unreadableIndexLogLine',
+  'unreadableIndexes',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',
