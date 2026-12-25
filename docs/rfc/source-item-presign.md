@@ -1577,3 +1577,63 @@ takes the whole `s3-sigv4` scheme:
    signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
+
+## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
+
+Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment and the new
+binding `SOURCE_EGRESS` bound in none, so nothing is signed or sent. Even with the switch on, the control
+plane serves no upload until that binding exists.
+
+- **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
+  (`sigv4.ts`), pure functions over Web Crypto. They are held to AWS's published test suite, as
+  `awslabs/aws-c-auth` carries it (`tests/aws-signing-test-suite/v4`), at every stage (canonical request,
+  string to sign, signature) for both the header and the query form: vanilla, unnormalised spaces,
+  UTF-8, unreserved characters, a session token, encoded query order, a form body and trimmed header
+  values. They are also held to the two S3 examples in AWS's SigV4 documentation (a ranged `GET`
+  signed in headers, and a presigned `GET`). A path is encoded once, segment by segment, as S3 wants it.
+  A session token is signed inside the query. The payload is `UNSIGNED-PAYLOAD` on a link. Keys with
+  spaces, non-ASCII letters, `+` and `%` are signed path-style and virtual-hosted, and every one is
+  judged by `judgeSourceUploadLink`.
+- **The five calls made by the platform** (step 2): `platformS3UploadCalls` in control-plane-api
+  (`source-upload-s3.ts`) has the same `call({ op })` the connector's hooks had, so `relaySourceUpload`
+  did not change. `start` is CreateMultipartUpload (a single `PUT` needs no call); `parts` presigns
+  each link; `status` is a `HEAD` or ListParts, paged up to the 10 000 parts an upload may have;
+  `complete` is CompleteMultipartUpload, then a `HEAD` for the resolved item; `abort` is
+  AbortMultipartUpload. Each request is signed in its headers and sent through the egress worker's new
+  `PlatformConnectionCalls` entrypoint (D-46), which sends only to the connection's typed host, or to
+  `<bucket>.<typed host>` in virtual-hosted style (D-98), and meters the call against the tenant. No
+  redirect is followed: a 3xx reads as a provider that did not answer. Each call has 10 seconds and
+  1 MiB of answer. The XML is parsed strictly (`s3-xml.ts`: no DOCTYPE, comment, CDATA or processing
+  instruction, a depth and an element cap). A CompleteMultipartUpload that answers 200 with an `<Error>`
+  body is read by its `Code`.
+- **A declaration instead of code** (step 3): a connector names its key's fields in `upload.signing`
+  (`accessKeyId`, `secretAccessKey`, an optional `sessionToken`, `region`). The key fields are secret and
+  declare `injectAs: { as: 'sigv4' }`, so `credentialForCode` keeps them from every hook, as it does any
+  injected field. A sigv4 field is sent nowhere (`sentTo` names no host), and no header injection or
+  resolution ever hands it out: `injectionSchemeOf` answers none for it.
+- **The method is bound.** The platform builds the canonical request, so a part or single-upload link
+  is signed for `PUT` and nothing else. The test server refuses the same link sent as `GET` or
+  `DELETE`, or with another length or type.
+
+**Decided while building:**
+- **No upload code at all.** `defineConnectors` refuses an `upload` that carries hooks, and a push
+  refuses an `upload` without `signing`. The refusal says that a provider that does not speak S3 gets
+  no uploads yet. The connector's `role: 'upload'` call is refused too. The relay's
+  `verticalConnectorUploader` answers "unsupported" unless the connector presigns, declares `signing`,
+  and the control plane has an egress hop for it.
+- **The region is a plain field**, not a secret, and empty signs for `us-east-1`.
+- **A failure is recorded by class only.** A server's error text can echo a key, so neither the
+  connection's uses nor a problem body carries it. A sweep test runs a whole upload through the relay
+  and finds the secret in no log line, problem, use, settle event, landed row, state, link or request
+  the hop saw, except as HMAC input.
+
+**Not built, and what holds meanwhile:** reads stay with the connector. The signer takes a `GET` as it
+takes a `PUT`, so moving them needs no change to it. Until reads move, a connector whose uploads the
+platform signs still needs a key its own code can read to presign reads: the presign role refuses a
+connector holding no secret that is not injected. So the tenant stores **two keys** for one bucket, one
+for reads and one for uploads. Binding `SOURCE_EGRESS` (the egress worker exports
+`PlatformConnectionCalls` from this PR on) is a deploy step for whoever turns the switch on.
+
+**For the owner to decide:** whether reads move to the platform's signer, which removes the second key
+and leaves the connector holding no key at all; and whether a provider that does not speak S3 ever gets
+uploads (for now, it is refused at push).

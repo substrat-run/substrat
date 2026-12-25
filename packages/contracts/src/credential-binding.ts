@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { matchesOutboundHost, outboundHost } from './outbound-host.js';
-import type { CredentialInjectionScheme } from './credential-injection.js';
+import type { ConnectorFieldInjection } from './credential-injection.js';
 
 /**
  * D-81: a connection's credential is bound to the host its connector declares, and is never sent
@@ -82,7 +82,7 @@ export interface BoundField {
   key: string;
   secret: boolean;
   sentTo?: CredentialBinding;
-  injectAs?: CredentialInjectionScheme;
+  injectAs?: ConnectorFieldInjection;
 }
 
 /**
@@ -102,6 +102,11 @@ export function credentialBindingProblems(provider: string, fields: readonly Bou
     }
     if (!f.sentTo) {
       problems.push(`connector ${provider} field ${f.key}: a secret field names no host it may be sent to (sentTo)`);
+      continue;
+    }
+    // #4315: a key the platform signs with travels nowhere; only its signature leaves.
+    if (f.injectAs?.as === 'sigv4') {
+      if (f.sentTo.hosts.length > 0) problems.push(`connector ${provider} field ${f.key}: the platform signs with this field (injectAs sigv4), so it is sent nowhere (sentTo: { hosts: [] })`);
       continue;
     }
     if (f.injectAs && f.sentTo.hosts.length === 0) {

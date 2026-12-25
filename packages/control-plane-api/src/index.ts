@@ -826,7 +826,7 @@ export {
   runVerticalConnectorWebhook,
   verticalConnectorUploader,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, SourceUploadEgressCaller, WebhookRunReport } from './vertical-connectors.js';
 // #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
 export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
 export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
@@ -844,6 +844,17 @@ export {
   type SourceUploadCleanUpDeps,
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
+// #4315 §17: the platform signs an upload and makes its provider calls itself.
+export {
+  SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES,
+  SOURCE_UPLOAD_S3_TIMEOUT_MS,
+  platformS3Host,
+  platformS3UploadCalls,
+  type PlatformS3Options,
+  type PlatformS3Send,
+  type PlatformS3Target,
+  type PlatformS3Use,
+} from './source-upload-s3.js';
 export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,

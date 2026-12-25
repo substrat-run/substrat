@@ -94,11 +94,23 @@ const injectableHeaderName = z
  * app code never chooses it. `bearer`: `Authorization: Bearer <value>`. `header`: the value alone,
  * in the named header. Either replaces a header of that name the request already carried.
  */
-export const credentialInjectionScheme = z.discriminatedUnion('as', [
-  z.object({ as: z.literal('bearer') }).strict(),
-  z.object({ as: z.literal('header'), name: injectableHeaderName }).strict(),
-]);
+const bearerScheme = z.object({ as: z.literal('bearer') }).strict();
+const headerScheme = z.object({ as: z.literal('header'), name: injectableHeaderName }).strict();
+export const credentialInjectionScheme = z.discriminatedUnion('as', [bearerScheme, headerScheme]);
 export type CredentialInjectionScheme = z.infer<typeof credentialInjectionScheme>;
+
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §17): a field the platform SIGNS with and sends on no request,
+ * SigV4's access key id, secret and session token. Like any `injectAs`, it keeps the value from the
+ * connector's code on every call (D-91); unlike a header scheme, the fence never injects it, since the
+ * key never travels: the platform signs each request with it and only the signature leaves. Such a
+ * field is sent nowhere (`sentTo: { hosts: [] }`), and the connector names it in `upload.signing`.
+ */
+export const platformSignedField = z.object({ as: z.literal('sigv4') }).strict();
+
+/** What a connector's field may declare as `injectAs`: a header scheme the fence injects, or a key the platform signs with. */
+export const connectorFieldInjection = z.discriminatedUnion('as', [bearerScheme, headerScheme, platformSignedField]);
+export type ConnectorFieldInjection = z.infer<typeof connectorFieldInjection>;
 
 /** The header a scheme writes, and its value. */
 export function injectedHeader(scheme: CredentialInjectionScheme, value: string): { name: string; value: string } {

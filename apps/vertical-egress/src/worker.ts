@@ -582,6 +582,42 @@ async function typedHost(request: Request, hostname: string, policy: OutboundPol
   return passThrough((r) => fetch(r), request, hostname, env);
 }
 
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §17): a call the PLATFORM makes for one connection to its
+ * customer's storage, when it signs an upload itself. The control plane signs the request (the key never
+ * leaves it; only the signature travels) and hands it here, so it leaves through the one exit (D-46) and
+ * is held to D-98's rule as a connection's own call is: the host is the connection's typed host, or
+ * `<bucket>.<typed host>` for a virtual-hosted bucket, and nothing else; `https`, port 443, a public name
+ * that is not the platform's, judged now (`typedHostRefusal`); no redirect followed; metered as
+ * `connection` for the app and tenant the caller names. The caller is the control plane's word: only its
+ * service binding reaches the entrypoint that calls this (`PlatformConnectionCalls`).
+ */
+export async function platformConnectionCall(request: Request, caller: unknown, env: Env): Promise<Response> {
+  const c = caller as Partial<Record<'tenantId' | 'vertical' | 'connectionId' | 'connectionHost' | 'host', unknown>> | null;
+  const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 255;
+  let hostname = '';
+  try {
+    hostname = new URL(request.url).hostname.toLowerCase();
+  } catch {
+    // Refused below, under no host.
+  }
+  if (!c || !named(c.tenantId) || !named(c.vertical) || !named(c.connectionId) || !named(c.connectionHost) || !named(c.host)) {
+    return outboundRefused(env, 'refused', hostname, null, 'a platform connection call names no connection it is made for (#4315).');
+  }
+  const attributed: Env = { ...env, OUTBOUND_POLICY: { slug: c.vertical, tenant: c.tenantId, hosts: [] } as OutboundPolicy };
+  const typed = c.connectionHost.toLowerCase();
+  const asked = c.host.toLowerCase();
+  // The typed host itself, or one bucket label in front of it: nothing a second label could reach.
+  const bucketHost = asked.endsWith(`.${typed}`) && !asked.slice(0, -typed.length - 1).includes('.');
+  if (hostname !== asked || (asked !== typed && !bucketHost)) {
+    return outboundRefused(attributed, 'refused', hostname, c.vertical, "a platform connection call reaches its connection's typed host and nothing else (D-98, #4315).");
+  }
+  const refusal = typedHostRefusal(new URL(request.url), parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS));
+  if (refusal !== null) return outboundRefused(attributed, 'refused', hostname, c.vertical, `${refusal} (D-98, #4315).`);
+  meter(attributed, hostname, 'connection');
+  return passThrough((r) => fetch(r), request, hostname, attributed);
+}
+
 type PublicReadPolicy = OutboundPolicy & { publicRead: { maxBytes: number } };
 
 /** Whether this dispatch may make a public read (D-86): the switch admits its app, and the version declares one. */

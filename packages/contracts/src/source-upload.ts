@@ -182,13 +182,35 @@ export const providerUploadLimits = z
   });
 export type ProviderUploadLimits = z.infer<typeof providerUploadLimits>;
 
+const signingField = z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier');
+
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §17): the platform signs an upload, so the key never
+ * reaches app code. The connector names which of its fields hold the access key id, the secret, an
+ * optional session token and the region; the three key fields declare `injectAs: { as: 'sigv4' }`, so no
+ * hook is ever handed them, and the region is a plain field (an empty one signs for `us-east-1`, which
+ * most S3-compatible servers expect). With it the connector supplies no upload code at all: the platform
+ * makes every provider call and signs every link. A push refuses an `upload` without it, so a provider
+ * that does not speak S3 gets no uploads until the platform speaks its protocol.
+ */
+export const sourceUploadSigning = z
+  .object({ accessKeyId: signingField, secretAccessKey: signingField, sessionToken: signingField.optional(), region: signingField })
+  .strict();
+export type SourceUploadSigning = z.infer<typeof sourceUploadSigning>;
+
+/** The region an empty region field signs for. */
+export const SOURCE_UPLOAD_DEFAULT_REGION = 'us-east-1';
+
 /**
  * What a connector declares beside `presign` when its code answers uploads (§5.1): its provider's
  * limits, and whether the provider honours `If-None-Match: *` on `PutObject` and
  * `CompleteMultipartUpload` (§5.4). A connector that declares `false` gets a second `HEAD` just before
- * completing, and the connection's page states the window that leaves (§11 Q3).
+ * completing, and the connection's page states the window that leaves (§11 Q3). `signing` names the
+ * fields the platform signs with ({@link sourceUploadSigning}); a push refuses an upload without it.
  */
-export const sourceUploadDeclaration = z.object({ limits: providerUploadLimits, conditionalCreate: z.boolean() }).strict();
+export const sourceUploadDeclaration = z
+  .object({ limits: providerUploadLimits, conditionalCreate: z.boolean(), signing: sourceUploadSigning.optional() })
+  .strict();
 export type SourceUploadDeclaration = z.infer<typeof sourceUploadDeclaration>;
 
 /** One `PUT`, or `partCount` parts of `partSize` with a shorter or equal last part (§5.2). */
