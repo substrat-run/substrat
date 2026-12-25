@@ -1,13 +1,15 @@
 ---
 status: proposed
 layer: plan
-description: A stateless TCP-to-WebSocket bridge on a region's workerd nodes, so an app hosted on Cloudflare can serve IMAP (and later SMTP submission). The bridge ends TLS, moves bytes over one signed WebSocket per connection and knows no mail protocol; the app's Durable Object speaks IMAP and checks app-specific passwords. Two independent nodes, no cluster.
+description: A stateless TCP-to-WebSocket bridge on a region's workerd nodes, so an app hosted on Cloudflare can serve IMAP (and later SMTP submission). The bridge ends TLS, moves bytes over one signed WebSocket per connection and knows no mail protocol; the app's Durable Object speaks IMAP and checks app-specific passwords. Two independent nodes, no cluster. Protocol code is written against one inbound-connection contract, so a name can move to Cloudflare Spectrum by DNS and configuration alone.
 ---
 
 # RFC: a TCP bridge on the region nodes, first for IMAP
 
 **Status:** proposed. **Tracks:** #5228, part of #4642. **Code:** [apps/tcp-bridge](../../apps/tcp-bridge/README.md)
-(the bridge, its tests, and a throwaway IMAP backend used only to drive it).
+(the bridge, the inbound-connection contract and its two hosts, their tests, and a throwaway
+IMAP backend used only to drive them). §14 is how the same protocol code also runs behind
+Cloudflare Spectrum.
 
 ## 1. Problem
 
@@ -311,3 +313,124 @@ across renewals brings it under the included amount. Outgoing messages are free.
 - TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
   WebAssembly TLS cost per connection turns out acceptable.
 - The real app's session and mailbox objects, and its app-specific passwords.
+
+## 14. One contract, two ways in: the bridge and Spectrum
+
+Cloudflare Spectrum can now hand a TCP connection straight to a Worker's `connect()` handler
+(`traffic_type: "worker"`, public beta since 19 November 2026). If the app's protocol code is
+written against the bridge's WebSocket, moving to Spectrum would mean rewriting it. So it is
+written against neither: there is one small **inbound-connection contract**,
+[`src/inbound.ts`](../../apps/tcp-bridge/src/inbound.ts), and a host for each way in. Moving a
+name from the bridge to Spectrum is then a change of DNS and configuration, not of protocol code
+or of the mail client's settings, within the limits §14.3 lists. Spectrum is not bought or
+enabled by this RFC; everything below about it is read from Cloudflare's documentation on
+25 December 2026, and is held on workerd, whose `connect()` has the same shape.
+
+### 14.1 The contract
+
+Protocol code implements a handler, and the host calls it for each event:
+`open` (greet here), `data` (bytes, split anywhere; the next call waits for this one), `end`
+(the client half-closed), `drain` (the host is going away: say goodbye in the protocol's words),
+and `notify` (something the app published to a topic this connection subscribed to). The
+connection it is handed carries:
+
+| field or call | what it is |
+|---|---|
+| `id` | 32 hex digits, the same in every log line of both hosts |
+| `serverName` | the name the connection is for, **from configuration**: neither host sees TLS's SNI (§14.3) |
+| `client` | address and port, and what vouches for them: the bridge's signature, or the socket's peer |
+| `tlsEnded` | whether TLS was ended before the bytes reach the handler; `startTls` is offered only where a host can upgrade in place |
+| `write` / `end` / `close(reason)` | bytes out, with back-pressure: `write` resolves when the host's window has room; half-close; full close, the reason logged and never sent |
+| `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
+| `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
+| `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
+
+The contract is push-shaped because only that shape survives a sleep: a handler that pulled with
+`read()` would be holding a promise across the hibernation that ends it. Its one rule is
+**anything not saved may be gone at the next event once nothing is held.** A host that never
+sleeps keeps the handler in memory always, so the contract allows a sleep and never requires one.
+The trial IMAP handler keeps its phase, user, IDLE tag, failure count and message count in
+`save()`, and only a partial line or a literal in flight in fields, under `hold()`.
+
+### 14.2 The two hosts, and how they are held
+
+- **The bridge's host**, [`host-websocket.ts`](../../apps/tcp-bridge/src/host-websocket.ts): in
+  the session Durable Object, over the signed WebSocket of §4–§6. `save()` writes the WebSocket's
+  attachment, which hibernation keeps; `hold()` is a pending interval timer, which keeps the
+  object from hibernating (and, from compatibility date 2026-10-01, in memory for at most
+  15 minutes, billed). The handler holds only while a command is incomplete, which is
+  milliseconds. A topic is a registration with the mailbox object, which calls the session back
+  by RPC.
+- **The `connect()` host**, [`host-socket.ts`](../../apps/tcp-bridge/src/host-socket.ts): in the
+  Worker invocation Spectrum (or workerd) starts per connection. The invocation lasts as long as
+  the connection, so nothing sleeps and `save()` is kept in memory. Back-pressure is the socket
+  stream's own: the next read waits for the handler, and each write waits for the socket. A
+  topic is a WebSocket the invocation opens to the mailbox object, which the mailbox accepts with
+  hibernation and sends new-mail counts on.
+
+One contract suite ([`test/contract.test.ts`](../../apps/tcp-bridge/test/contract.test.ts)) and
+the IMAP suite with a real client library ([`test/imap.test.ts`](../../apps/tcp-bridge/test/imap.test.ts))
+run unchanged over both, against the same trial handler: (a) through the bridge into a Durable
+Object, (b) through workerd's own TLS socket into the backend's `connect()`, which is how
+Spectrum calls it. In (a) the session behaves as if it **hibernated after every event that left
+nothing held**: the handler object is dropped and rebuilt from saved state, and a test asserts
+that it was. Taking the IMAP handler's `hold()` out fails two tests on (a) and none on (b),
+which is the bug the simulation exists for. A further pair runs both at once: a client idling
+through one host is woken by mail delivered through the other.
+
+### 14.3 Where the two ways in differ
+
+| | the bridge (on the region nodes) | Spectrum to a Worker | what the contract does |
+|---|---|---|---|
+| **who ends TLS** | workerd on the node, with the node's certificate (§3) | Pro and Business: nobody. "Spectrum does not terminate TLS for these applications", and `startTls()` on an inbound Spectrum socket "is not supported". Enterprise: `tls: flexible` ends it at the edge, and needs an advanced or custom certificate (Universal SSL is not supported) | `tlsEnded` is configuration on both. A stream with `tlsEnded: false` and no `startTls` is ciphertext on port 993, and the IMAP handler refuses it. **Not hidden:** on Pro or Business, IMAP on 993 cannot be served by a Worker through Spectrum (§14.5) |
+| **server name** | from the listener's port (§5); workerd shows no SNI | not exposed: the socket gives `remoteAddress` and `localAddress` only. An application is one hostname and one port, and several names may CNAME to one application only when they share its origin | `serverName` from configuration on both. Protocol code should find the tenant from the login (`user@domain`), never the server name, so the two behave alike |
+| **client address** | in the signed claim, so the app can trust it | `remoteAddress`, "undefined when client address metadata is unavailable"; Proxy Protocol cannot be used with a Worker origin | `client.address` may be empty, and `vouchedBy` says which. Per-address limits: the bridge enforces them on the node; on Spectrum the app has only what `remoteAddress` gives |
+| **proof of origin** | Ed25519 signature on the upgrade (§4) | nothing to verify: a `connect()` handler is reached only through Spectrum or a service binding (an HTTP `CONNECT` does not invoke it) | the hosts do it; the handler never sees either |
+| **ports and plans** | any port the node's firewall opens (an owner's decision) | Free: none. Pro and Business: one TCP application per zone, one port each (so 993 *or* 465, not both). Enterprise: a paid add-on. No price is published for the Worker origin; Workers usage is billed separately. At most 10 Spectrum hostnames on Cloudflare-managed IPv4 per account; addresses are "not static" unless Enterprise | nothing to hide: configuration. **A limit:** a second protocol on the same zone needs Enterprise |
+| **connection lifetime** | the node's limits (§7): idle 31 minutes; a release restart drains (§9) | no Spectrum idle timeout or maximum is documented, and no wall-time limit is listed for a `connect()` invocation. A Cloudflare runtime update gives connections up to 20 minutes and then ends them; what a Worker deploy does to an open Spectrum connection is not stated | the handler is told `drain` where a host knows it is going away: on the bridge always, on `connect()` only through an operator's `requestDrain()`. On Spectrum the connection may just end, and the client reconnects, as it does after a node dies (§12) |
+| **sleep, and the cost of idling** | the session hibernates under the idle WebSocket: no duration billed, about $0.40 a month for 1,000 idle connections (§12) | a raw socket cannot hibernate: hibernation is documented for WebSockets only, and an open socket or an unfinished request keeps a Durable Object in memory. **A Durable Object holding the socket** would bill 128 MB for every second a client idles: about 324,000 GB-s per connection-month, so **about $4,000 a month for 1,000 idle connections**. **A Worker invocation holding the socket** bills CPU only ("no charge or limit for duration" on Workers Standard), and an idle connection uses none; the mailbox's side of the subscription WebSocket hibernates | the protocol state is the same on both; where it sleeps is the host's choice. So the `connect()` host keeps the connection **in the Worker invocation**, never handed to a Durable Object, though Spectrum allows handing it on by RPC. Whether a `connect()` invocation is also billed as a request, and what the Spectrum application itself costs, the documentation does not say |
+
+### 14.4 Running both at once, and moving one name at a time
+
+Both ways in are one app worker: it exports `fetch` (the bridge's signed upgrade, into a session
+object) and `connect` (a Spectrum socket, served in the invocation), and both run the same
+handler against the same mailbox objects. The mailbox publishes new mail to both kinds of
+subscriber, so a client idling on one path is woken by mail delivered on the other (tested,
+§14.2). Nothing is kept per connection that the other path would need: the state that matters is
+the mailbox's.
+
+The mail client's settings are a name and port 993, so a name moves by DNS alone:
+
+1. **Before:** the name has A/AAAA records for both nodes (§2), and a certificate on each node
+   (§3.1). Lower the records' TTL ahead of the move (to 300 s, say).
+2. **Prepare Spectrum** for that name, without traffic: an application on port 993 whose origin
+   is the app worker (`origin_worker_id` is the Worker's tag, not its name), `tls: flexible`,
+   and an advanced or custom certificate for the name. Its `serverName` is configuration in the
+   worker, as on the node. Check it by connecting to the application's own address.
+3. **Move:** replace the name's A/AAAA records with the CNAME the application gives. New
+   connections land on Spectrum as resolvers expire the old answer; open connections on the
+   nodes carry on until the client closes them or the next release drains them.
+4. **Watch** both sides' logs: the same connection ids, login outcomes and close reasons, with
+   `via` saying which path. When the nodes' `/health` shows no connections for the name for a
+   day, they serve nothing for it.
+5. **The way back** is the same step reversed: put the A/AAAA records back. The bridge keeps
+   running throughout, with its certificate renewed, for every name not yet moved and as the
+   fallback for those that were. The Spectrum application can stay until the move is final.
+
+Names move one at a time because each is its own record. On Pro and Business, all the names in a
+zone share the zone's one TCP application, which is enough, since they share the one origin.
+
+### 14.5 What the contract cannot hide
+
+- **TLS on Pro and Business.** The Worker receives encrypted bytes it can neither decrypt nor
+  upgrade, so IMAP on 993 through Spectrum needs Enterprise with `tls: flexible`. Without it,
+  the only way is TLS ended in WebAssembly inside the Worker, with the certificate's key held on
+  Cloudflare: a third host that presents `tlsEnded: true` to the same handler. Its cost per
+  connection is the open question of §13.
+- **No warning before a connection ends** on Spectrum, so no `* BYE`; the client sees a dropped
+  connection and reconnects.
+- **No client address** when Spectrum has none, and so no per-address limit in the app.
+- **No server name** to tell names apart on one application.
+- **The cost model**, which depends on where the connection idles (§14.3), and the parts of it
+  the documentation leaves out: the price of the Spectrum application, and whether each
+  `connect()` invocation is a billed request.

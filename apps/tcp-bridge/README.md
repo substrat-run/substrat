@@ -17,10 +17,13 @@ the client is, and knows no mail protocol. It holds no state, so it runs as a pl
 | `src/bridge.ts` | The worker: `connect()` for the TLS listeners, `fetch()` for the loopback admin socket (`GET /health`, `POST /drain`) |
 | `src/wire.ts` | What the bridge and the app share: the Ed25519-signed upgrade and the frames |
 | `src/config.ts` | The `CONFIG` binding's shape: listeners by port, allowed target hosts, limits |
+| `src/inbound.ts` | The inbound-connection contract protocol code is written against, whichever way the connection came (RFC §14) |
+| `src/host-websocket.ts` | The contract in a Durable Object, over this bridge's WebSocket; the object may hibernate between events |
+| `src/host-socket.ts` | The contract in a Worker's `connect()`, as Cloudflare Spectrum or workerd calls it |
 | `scripts/config.ts` | Writes a node's `config.capnp` beside the files it embeds. The tests use the same function |
 | `deploy/tcp-bridge.service` | The systemd unit: own user, memory cap, drained stop |
-| `trial-backend/` | **Throwaway.** Just enough IMAP over the bridge's WebSocket to drive it with a real IMAP library. Deployed only with `--env test`, for a trial, and deleted afterwards |
-| `test/` | Two real workerd processes and real sockets: a real IMAP client through TLS and the bridge, and the bridge's own refusals, limits, half-close, stall and drain |
+| `trial-backend/` | **Throwaway.** Just enough IMAP (`src/imap.ts`, written against the contract) served both ways: behind the bridge and in `connect()`. Deployed only with `--env test`, for a trial, and deleted afterwards |
+| `test/` | Two real workerd processes and real sockets: the contract suite and a real IMAP client over both hosts, and the bridge's own refusals, limits, half-close, stall and drain |
 
 ```sh
 pnpm --filter @substrat-run/tcp-bridge test        # builds dist/, then runs vitest

@@ -1,6 +1,8 @@
 /**
- * A real IMAP library, over TLS, through the bridge, to the trial backend: two real workerd
- * processes and real sockets, nothing mocked.
+ * A real IMAP library, over TLS, to the same IMAP handler served both ways the inbound contract
+ * allows (src/inbound.ts, docs/rfc/region-tcp-bridge.md §14): through the region bridge to a
+ * Durable Object that behaves as if it slept at every `release()`, and straight into a Worker's
+ * `connect()` as Spectrum would call it. Real workerd processes and real sockets, nothing mocked.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
@@ -9,31 +11,36 @@ import { boot, until, type World } from './harness.js';
 
 let w: World;
 beforeAll(async () => {
-  w = await boot();
+  w = await boot({}, { sleepOnRelease: true });
 });
 afterAll(() => w?.stop());
 
-function client(password = w.password): ImapFlow {
-  return new ImapFlow({
-    host: '127.0.0.1',
-    port: w.bridgePort,
-    secure: true,
-    tls: { ca: w.ca, servername: 'localhost' },
-    auth: { user: w.user, pass: password },
-    logger: false,
-    disableAutoIdle: true,
-    disableCompression: true,
-  });
-}
+const paths = [
+  { path: 'bridge → WebSocket → Durable Object (sleeping at every release)', via: 'bridge', port: () => w.bridgePort },
+  { path: 'connect() on workerd, as Spectrum calls it', via: 'connect', port: () => w.directPort },
+] as const;
 
 function message(subject: string, body: string | Buffer): Buffer {
   return Buffer.concat([
-    Buffer.from(`From: a@example.test\r\nTo: ${'trial@example.test'}\r\nSubject: ${subject}\r\n\r\n`),
+    Buffer.from(`From: a@example.test\r\nTo: trial@example.test\r\nSubject: ${subject}\r\n\r\n`),
     Buffer.isBuffer(body) ? body : Buffer.from(body),
   ]);
 }
 
-describe('IMAP through the bridge', () => {
+describe.each(paths)('IMAP over $path', ({ via, port }) => {
+  function client(password = w.password): ImapFlow {
+    return new ImapFlow({
+      host: '127.0.0.1',
+      port: port(),
+      secure: true,
+      tls: { ca: w.ca, servername: 'localhost' },
+      auth: { user: w.user, pass: password },
+      logger: false,
+      disableAutoIdle: true,
+      disableCompression: true,
+    });
+  }
+
   it('signs in, lists, selects, appends, fetches and logs out', async () => {
     const c = client();
     await c.connect();
@@ -47,11 +54,10 @@ describe('IMAP through the bridge', () => {
     const got = await c.fetchOne('*', { source: true, uid: true, size: true });
     expect(got && got.source?.equals(raw)).toBe(true);
     await c.logout();
-    const close = await until(() => w.logs().find((l) => l.event === 'close' && l.reason === 'app'));
-    expect(close.bytesIn).toBeGreaterThan(raw.length);
+    expect(w.logs().some((l) => l.event === 'login' && l.outcome === 'ok' && l.via === via)).toBe(true);
   });
 
-  it('refuses a wrong app password and closes after three', async () => {
+  it('refuses a wrong app password', async () => {
     const c = client('not-the-password');
     await expect(c.connect()).rejects.toThrow();
   });
@@ -61,8 +67,9 @@ describe('IMAP through the bridge', () => {
     await idler.connect();
     await idler.mailboxOpen('INBOX');
     const seen = new Promise<number>((r) => idler.on('exists', (e: { count: number }) => r(e.count)));
+    const idles = w.logs().filter((l) => l.event === 'idle' && l.via === via).length;
     const idling = idler.idle();
-    await until(() => w.logs().filter((l) => l.event === 'open').length >= 2);
+    await until(() => w.logs().filter((l) => l.event === 'idle' && l.via === via).length > idles);
     const sender = client();
     await sender.connect();
     const before = (await sender.mailboxOpen('INBOX')).exists;
@@ -73,7 +80,7 @@ describe('IMAP through the bridge', () => {
     await idling.catch(() => {});
   });
 
-  // About 1–2 s: 8 MiB each way through TLS, the bridge, the credit window and SQLite.
+  // About 1–2 s: 8 MiB each way through TLS, the host's back-pressure and SQLite.
   it('carries a large message both ways intact', { timeout: 20_000 }, async () => {
     const c = client();
     await c.connect();

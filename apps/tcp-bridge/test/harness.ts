@@ -18,6 +18,8 @@ const WORKERD = join(dirname(require.resolve('workerd/package.json')), 'bin', 'w
 
 export interface World {
   bridgePort: number;
+  /** workerd's own TLS socket in front of the backend's `connect()`: host (b), no bridge. */
+  directPort: number;
   adminPort: number;
   backendPort: number;
   target: string;
@@ -65,7 +67,12 @@ function run(capnp: string, out: string[]): ChildProcess {
   return p;
 }
 
-export async function boot(limits: Partial<Limits> = {}): Promise<World> {
+export interface BootOptions {
+  /** The bridged Session behaves as if it hibernated at every `release()`. */
+  sleepOnRelease?: boolean;
+}
+
+export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {}): Promise<World> {
   const dir = mkdtempSync(join(tmpdir(), 'tcp-bridge-'));
   execFileSync('openssl', [
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
@@ -80,7 +87,7 @@ export async function boot(limits: Partial<Limits> = {}): Promise<World> {
   const user = 'trial@example.test';
   const password = randomBytes(18).toString('base64url');
 
-  const [bridgePort, adminPort, backendPort] = await Promise.all([freePort(), freePort(), freePort()]);
+  const [bridgePort, adminPort, backendPort, directPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
   const target = `http://127.0.0.1:${backendPort}/__tcp/imap`;
   const lines: string[] = [];
 
@@ -93,7 +100,12 @@ export async function boot(limits: Partial<Limits> = {}): Promise<World> {
         TARGET_URL: target,
         TEST_USER: user,
         TEST_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
+        SERVER_NAME: 'imap-test',
+        CONNECT_TLS_ENDED: 'true',
+        ALLOW_DRAIN: 'true',
+        SLEEP_ON_RELEASE: opts.sleepOnRelease ? 'true' : 'false',
       },
+      direct: { address: `127.0.0.1:${directPort}`, certPath: join(dir, 'tls-cert.pem'), keyPath: join(dir, 'tls-key.pem') },
     }),
     lines,
   );
@@ -116,10 +128,11 @@ export async function boot(limits: Partial<Limits> = {}): Promise<World> {
     }),
     lines,
   );
-  await Promise.all([waitForPort(backendPort), waitForPort(bridgePort), waitForPort(adminPort)]);
+  await Promise.all([waitForPort(backendPort), waitForPort(bridgePort), waitForPort(adminPort), waitForPort(directPort)]);
 
   return {
     bridgePort,
+    directPort,
     adminPort,
     backendPort,
     target,

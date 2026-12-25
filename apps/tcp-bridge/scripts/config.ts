@@ -74,6 +74,8 @@ export interface BackendFiles {
   http: string;
   storageDir: string;
   bindings: Record<string, string>;
+  /** A TLS socket served by the backend's own `connect()`: the Spectrum-shaped path, on workerd. */
+  direct?: { address: string; certPath: string; keyPath: string };
 }
 
 /** The trial backend under plain workerd, for tests. On Cloudflare it is deployed with wrangler. */
@@ -82,13 +84,23 @@ export function writeBackend(dir: string, f: BackendFiles): string {
   mkdirSync(f.storageDir, { recursive: true });
   copyFileSync(join(dist, 'trial-backend.js'), join(dir, 'trial-backend.js'));
   const text = Object.entries(f.bindings).map(([k, v]) => `    (name = ${quote(k)}, text = ${quote(v)}),`);
+  let direct = '';
+  if (f.direct) {
+    copyFileSync(f.direct.certPath, join(dir, 'cert.pem'));
+    copyFileSync(f.direct.keyPath, join(dir, 'key.pem'));
+    direct =
+      `,\n    (name = "direct", address = ${quote(f.direct.address)}, service = "backend",\n` +
+      `      tcp = (tlsOptions = (keypair = (privateKey = embed "key.pem", certificateChain = embed "cert.pem"))))`;
+  }
   const capnp = `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "backend", worker = .backend),
     (name = "do-storage", disk = (path = ${quote(f.storageDir)}, writable = true)),
   ],
-  sockets = [ (name = "http", address = ${quote(f.http)}, http = (), service = "backend") ],
+  sockets = [
+    (name = "http", address = ${quote(f.http)}, http = (), service = "backend")${direct}
+  ],
 );
 const backend :Workerd.Worker = (
   modules = [ (name = "trial-backend.js", esModule = embed "trial-backend.js") ],

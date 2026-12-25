@@ -1,0 +1,210 @@
+/**
+ * The inbound contract (`inbound.ts`) over the region bridge's WebSocket, inside a Durable Object
+ * that accepts it with the Hibernation API. The object may sleep whenever the handler has called
+ * `release()`; state saved with `save()` rides in the WebSocket's attachment and comes back when an
+ * event wakes it. docs/rfc/region-tcp-bridge.md §5, §6 and §14.
+ *
+ * The owning Durable Object forwards to this: `fetch` → `accept`, `webSocketMessage` → `message`,
+ * `webSocketClose` → `closed`, its notification RPC → `notify`, `alarm` → `alarm`.
+ */
+import type { HandlerFactory, Inbound, InboundHandler, InboundInfo } from './inbound.js';
+import { MAX_STATE } from './inbound.js';
+import { MAX_FRAME, PING, PONG, WINDOW, parseControl } from './wire.js';
+
+export interface Topics {
+  /** Arrange for what is published to `topic` to reach this object's `notify`. */
+  add(topic: string, connection: string): Promise<void>;
+  remove(topic: string, connection: string): Promise<void>;
+}
+
+export interface WebSocketHostOptions<S> {
+  ctx: DurableObjectState;
+  factory: HandlerFactory<S>;
+  topics: Topics;
+  /** Tests: behave as if the object slept after every event that left nothing held, so a handler that kept state in memory fails. */
+  sleepOnRelease?: boolean;
+}
+
+interface Attachment<S> {
+  info: InboundInfo;
+  state: S;
+  topics: string[];
+}
+
+/** What lives only while the object is awake. Gone after a sleep, rebuilt by `memory()`. */
+interface Awake<S> {
+  handler: InboundHandler<S>;
+  sent: number;
+  credited: number;
+  waiters: (() => void)[];
+  chain: Promise<void>;
+  held: number;
+  keepAwake?: ReturnType<typeof setInterval>;
+}
+
+export class WebSocketHost<S> {
+  private awake = new Map<WebSocket, Awake<S>>();
+
+  constructor(private readonly o: WebSocketHostOptions<S>) {
+    o.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+  }
+
+  /** Accepts the bridge's WebSocket for a connection whose upgrade was already verified. */
+  async accept(info: InboundInfo): Promise<Response> {
+    // The connection id names this object, so a replayed upgrade lands here and is refused.
+    if (await this.o.ctx.storage.get('used')) return new Response('replayed', { status: 409 });
+    await this.o.ctx.storage.put('used', true);
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.o.ctx.acceptWebSocket(server);
+    const handler = this.o.factory();
+    const att: Attachment<S> = { info, state: handler.initial(info), topics: [] };
+    server.serializeAttachment(att);
+    this.awake.set(server, this.fresh(handler));
+    this.run(server, (h, c) => h.open(c));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async message(ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
+    const m = this.memory(ws);
+    if (typeof msg === 'string') {
+      const c = parseControl(msg);
+      if (!c) return ws.close(1002, 'protocol');
+      if (c.t === 'credit') {
+        m.credited += c.n;
+        const w = m.waiters;
+        m.waiters = [];
+        w.forEach((f) => f());
+      } else if (c.t === 'eof') {
+        await this.run(ws, (h, cn) => h.end(cn));
+      } else if (c.t === 'drain') {
+        await this.run(ws, (h, cn) => h.drain(cn));
+      }
+      return;
+    }
+    // Credit at once: the bytes are in memory now, and the window bounds how many can be.
+    ws.send(JSON.stringify({ t: 'credit', n: msg.byteLength }));
+    const bytes = new Uint8Array(msg);
+    await this.run(ws, (h, c) => h.data(c, bytes));
+  }
+
+  async closed(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment<S>;
+    await Promise.all(att.topics.map((t) => this.o.topics.remove(t, att.info.id)));
+    const m = this.awake.get(ws);
+    if (m?.keepAwake) clearInterval(m.keepAwake);
+    this.awake.delete(ws);
+    log({ event: 'inbound-close', via: att.info.via, connection: att.info.id, reason: 'peer' });
+    // Keep the replay marker past the signature's freshness window, then forget the connection.
+    await this.o.ctx.storage.setAlarm(Date.now() + 2 * 60_000);
+  }
+
+  async notify(topic: string, payload: unknown): Promise<void> {
+    const ws = this.o.ctx.getWebSockets()[0];
+    if (!ws) throw new Error('gone');
+    await this.run(ws, (h, c) => h.notify(c, topic, payload));
+  }
+
+  async alarm(): Promise<void> {
+    if (this.o.ctx.getWebSockets().length === 0) await this.o.ctx.storage.deleteAll();
+  }
+
+  private fresh(handler: InboundHandler<S>): Awake<S> {
+    return { handler, sent: 0, credited: 0, waiters: [], chain: Promise.resolve(), held: 0 };
+  }
+
+  /** The awake part for `ws`, rebuilt with a new handler if the object slept since the last event. */
+  private memory(ws: WebSocket): Awake<S> {
+    let m = this.awake.get(ws);
+    if (!m) {
+      m = this.fresh(this.o.factory());
+      this.awake.set(ws, m);
+      log({ event: 'inbound-wake', via: 'bridge', connection: this.info(ws).id });
+    }
+    return m;
+  }
+
+  /** Runs one handler event, after the previous one, with a view of the connection. */
+  private run(ws: WebSocket, f: (h: InboundHandler<S>, c: Inbound<S>) => Promise<void>): Promise<void> {
+    const m = this.memory(ws);
+    m.chain = m.chain
+      .then(() => f(m.handler, this.view(ws, m)))
+      .catch((e) => {
+        log({ event: 'inbound-error', connection: this.info(ws).id, error: String(e).slice(0, 200) });
+        ws.close(1011, 'error');
+      })
+      .finally(() => {
+        // A simulated sleep: after any event that left nothing held, as a real hibernation may.
+        if (this.o.sleepOnRelease && m.held === 0 && this.awake.get(ws) === m) this.awake.delete(ws);
+      });
+    return m.chain;
+  }
+
+  private info(ws: WebSocket): InboundInfo {
+    return (ws.deserializeAttachment() as Attachment<S>).info;
+  }
+
+  private view(ws: WebSocket, m: Awake<S>): Inbound<S> {
+    const host = this;
+    const att = () => ws.deserializeAttachment() as Attachment<S>;
+    const info = att().info;
+    const write = async (data: Uint8Array | string) => {
+      const b = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+      for (let i = 0; i < b.byteLength; i += MAX_FRAME) {
+        const part = b.subarray(i, Math.min(i + MAX_FRAME, b.byteLength));
+        while (m.sent - m.credited + part.byteLength > WINDOW) await new Promise<void>((r) => m.waiters.push(r));
+        ws.send(part);
+        m.sent += part.byteLength;
+      }
+    };
+    return {
+      ...info,
+      get state() {
+        return att().state;
+      },
+      save(state: S) {
+        const a = att();
+        a.state = state;
+        if (JSON.stringify(a).length > MAX_STATE + 1024) throw new Error('state too large');
+        ws.serializeAttachment(a);
+      },
+      write,
+      async end() {
+        ws.send(JSON.stringify({ t: 'eof' }));
+      },
+      close(reason: string) {
+        log({ event: 'inbound-close', via: info.via, connection: info.id, reason });
+        ws.close(1000, reason.slice(0, 120));
+      },
+      hold() {
+        // A pending interval keeps a Durable Object from hibernating.
+        if (m.held++ === 0) m.keepAwake = setInterval(() => {}, 30_000);
+      },
+      release() {
+        if (m.held === 0) return;
+        if (--m.held === 0) {
+          if (m.keepAwake) clearInterval(m.keepAwake);
+          m.keepAwake = undefined;
+        }
+      },
+      async subscribe(topic: string) {
+        const a = att();
+        if (!a.topics.includes(topic)) {
+          a.topics.push(topic);
+          ws.serializeAttachment(a);
+        }
+        await host.o.topics.add(topic, info.id);
+      },
+      async unsubscribe(topic: string) {
+        const a = att();
+        a.topics = a.topics.filter((t) => t !== topic);
+        ws.serializeAttachment(a);
+        await host.o.topics.remove(topic, info.id);
+      },
+    };
+  }
+}
+
+function log(fields: Record<string, unknown>): void {
+  console.log(JSON.stringify({ at: new Date().toISOString(), ...fields }));
+}
