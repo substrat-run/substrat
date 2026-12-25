@@ -45,7 +45,7 @@ function ledger(opts: { failReads?: boolean } = {}) {
         id: String(seq).padStart(26, '0'),
         at: clock.toISOString(),
         fingerprint: opsFailureFingerprint(r),
-        version: null, status: null, origin: null, reference: null, vertical: null,
+        version: null, status: null, origin: null, reference: r.reference ?? null, vertical: null,
         stage: r.stage ?? null, code: r.code ?? null, tenantId: r.tenantId ?? null, scopeId: r.scopeId ?? null,
         operation: r.operation, actor: r.actor, message: r.message,
       } as unknown as OpsFailureEntry & { fingerprint: string });
@@ -83,7 +83,7 @@ async function pass(
   now: Date,
   backOff: boolean,
   log: (line: unknown) => void = () => {},
-  status: Scope['status'] = 'active',
+  over: Partial<Scope> = {},
 ) {
   led.setClock(now);
   const unrecorded = backOff ? await unrecordedPassOf({ admin: led.admin, actor: ACTOR, now, log }) : undefined;
@@ -95,7 +95,7 @@ async function pass(
         tenantId: T,
         scopeId: s,
         drain: dep.drainOf(s),
-        record: async () => { recordReads += 1; return active(s, { status }); },
+        record: async () => { recordReads += 1; return active(s, over); },
         ...(unrecorded ? { unrecorded } : {}),
       });
       outcomes.ok += 1;
@@ -129,11 +129,12 @@ describe('the unrecorded back-off (#4319)', () => {
     // Staff's row: no tenant (#2540), and the refusal's own code.
     expect(led.rows[0]).toMatchObject({ operation: 'sweep.platform-request', stage: 'unrecorded', code: 'not_found', tenantId: null, scopeId: s });
     expect(lines).toEqual([expect.objectContaining({ substrat: 'platform-request-unrecorded', scopeId: s })]);
-    // A later pass, in a fresh isolate, that is not the scope's slot: no call, no read of the record, no row, no line.
+    // A later pass, in a fresh isolate, that is not the scope's slot: no call, no row, no line. Its
+    // directory record is read (the drain read it for every scope it asked before #4319 too).
     const later = (unrecordedAskSlot(s!) + 1) % UNRECORDED_ASK_SLOTS || 1;
     const second = await pass([s!], dep, led, at(later), true, (l) => lines.push(l));
     expect(dep.calls.total).toBe(1);
-    expect(second.recordReads).toBe(0);
+    expect(second.recordReads).toBe(1);
     expect(second.outcomes.standing).toBe(1);
     expect(led.rows).toHaveLength(1);
     expect(lines).toHaveLength(1);
@@ -162,6 +163,44 @@ describe('the unrecorded back-off (#4319)', () => {
     const after = await pass([s!], dep, led, at((slot + 1) % UNRECORDED_ASK_SLOTS, 1), true);
     expect(dep.calls.total).toBe(calls + 1);
     expect(after.outcomes.ok).toBe(1);
+    expect(led.rows).toHaveLength(2);
+  });
+
+  it.each([
+    ['a provision or reconcile wrote its receipt', { provisionedVersionId: 'v2' }],
+    ['a bind moved it to another script', { servingRef: 'other-script' }],
+    ['a lifecycle delivery changed it', { status: 'suspended' as const }],
+  ])('asks a held-back scope on the very next pass once %s, and clears it when it drains', async (_name, moved) => {
+    const [s] = scopeIds(1);
+    const led = ledger();
+    const refusing = new Set<string>([s!]);
+    const dep = deployment(refusing);
+    const filedUnder = { provisionedVersionId: 'v1', servingRef: 'script' } as Partial<Scope>;
+    await pass([s!], dep, led, at(0), true, () => {}, filedUnder);
+    expect(led.rows[0]!.reference).toEqual(expect.stringMatching(/^directory:/));
+    const notSlot = (k: number) => (unrecordedAskSlot(s!) === k ? k + 1 : k);
+    // Unmoved: held back, no call.
+    await pass([s!], dep, led, at(notSlot(1)), true, () => {}, filedUnder);
+    expect(dep.calls.total).toBe(1);
+    // Moved, and the store now records its tenant: asked on this pass, which is not its slot.
+    refusing.clear();
+    const r = await pass([s!], dep, led, at(notSlot(3)), true, () => {}, { ...filedUnder, ...moved });
+    expect(dep.calls.total).toBe(2);
+    expect(r.outcomes.ok).toBe(1);
+    expect(led.rows.map((x) => x.stage)).toEqual(['unrecorded', 'unrecorded-cleared']);
+  });
+
+  it('files a scope again under its moved stamp when it is still refused, and holds it back on that one', async () => {
+    const [s] = scopeIds(1);
+    const led = ledger();
+    const dep = deployment(new Set([s!]));
+    const notSlot = (k: number) => (unrecordedAskSlot(s!) === k ? k + 1 : k);
+    await pass([s!], dep, led, at(0), true, () => {}, { provisionedVersionId: 'v1' });
+    await pass([s!], dep, led, at(notSlot(2)), true, () => {}, { provisionedVersionId: 'v2' });
+    expect(dep.calls.refused).toBe(2);
+    expect(led.rows.map((x) => x.stage)).toEqual(['unrecorded', 'unrecorded']);
+    await pass([s!], dep, led, at(notSlot(4)), true, () => {}, { provisionedVersionId: 'v2' });
+    expect(dep.calls.refused).toBe(2);
     expect(led.rows).toHaveLength(2);
   });
 
@@ -199,7 +238,7 @@ describe('the unrecorded back-off (#4319)', () => {
     const [s] = scopeIds(1);
     const led = ledger();
     const dep = deployment(new Set([s!]));
-    const r = await pass([s!], dep, led, at(0), true, () => {}, 'archived');
+    const r = await pass([s!], dep, led, at(0), true, () => {}, { status: 'archived' });
     expect(r.outcomes.failed).toBe(1);
     expect(led.rows).toEqual([]);
   });
@@ -279,7 +318,8 @@ describe('the unrecorded back-off (#4319)', () => {
     expect(after).toEqual({
       deploymentCalls: 192_000 - 3_360 + 35 + reasked,
       refusals: 35 + reasked,
-      recordReads: 35 + reasked,
+      // Every pass reads each refused scope's record: held back, to compare its stamp; asked, to judge the refusal.
+      recordReads: 3_360,
       ledgerReads: UNRECORDED_ASK_SLOTS,
       ledgerWrites: 35,
       lines: 35,

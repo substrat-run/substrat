@@ -1,4 +1,4 @@
-import type { PlatformActorId, ScopeId, TenantId } from '@substrat-run/contracts';
+import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { NOT_HELD_REFILE_MS } from './event-drain-not-held.js';
 
@@ -17,12 +17,17 @@ import { NOT_HELD_REFILE_MS } from './event-drain-not-held.js';
  *
  * - the first refusal files ONE row (`sweep.platform-request` / `unrecorded`, no tenant) and writes ONE
  *   line, and the scope is a standing condition of the pass rather than a failed drain;
+ * - the row carries the scope's directory stamp (`directoryStampOf`) as the directory held it at the
+ *   refusal: its provision receipt, the version and script it is bound to, its lifecycle;
  * - every pass reads the operation's rows once, for the last `UNRECORDED_REFILE_MS`, and the newest
- *   row of each scope decides: a scope whose newest is `unrecorded` is asked only in its own slot of
- *   the day (`unrecordedAskSlot`), one pass in 96, and the others neither call its deployment nor read
- *   its record;
- * - a held-back scope that drains in its slot (a push reconciled it) files `unrecorded-cleared`, which
- *   ends the hold from the next pass on; refused again later, it is filed again;
+ *   row of each scope decides: a scope whose newest is `unrecorded` is held back, which costs the read
+ *   of its directory record the drain makes anyway, and no call to its deployment;
+ * - a held-back scope whose stamp moved since (a provision or reconcile wrote its receipt, a bind or
+ *   promote moved it, a lifecycle delivery changed its status) is asked on that very pass; so is every
+ *   held-back scope in its own slot of the day (`unrecordedAskSlot`, one pass in 96), which catches
+ *   what moves no stamp (a restore in place);
+ * - a held-back scope that drains when asked files `unrecorded-cleared`, which ends the hold; refused
+ *   again with a moved stamp, it is filed again with the new one, and held back on it;
  * - a row older than the window no longer holds the scope back, so a refusal that lasts is filed and
  *   said again weekly.
  *
@@ -57,12 +62,33 @@ export function passSlotOf(at: Date): number {
   return Math.floor((at.getUTCHours() * 60 + at.getUTCMinutes()) / 15) % UNRECORDED_ASK_SLOTS;
 }
 
+/**
+ * What the directory says about a scope that a path recording its tenant moves: the provision receipt
+ * (a provision or reconcile), the version and script it is bound to (a bind or promote), its lifecycle
+ * (a lifecycle delivery). Ids and a status only: the row it is kept on is staff's.
+ */
+export function directoryStampOf(scope: Scope): string {
+  return [
+    scope.status,
+    scope.provisionedVersionId ?? '',
+    scope.verticalVersionId ?? '',
+    scope.servingRef ?? '',
+    scope.schemaVersion ?? '',
+  ].join('|');
+}
+
+/** Where a row keeps the stamp: its `reference`, matched exactly and staff's on a row with no tenant. */
+const STAMP_PREFIX = 'directory:';
+
 /** What `drainedOrNotHeld` asks of the pass. */
 export interface UnrecordedBackOff {
-  /** True when the pass is to leave this scope alone: filed, and not its slot. Remembered as standing. */
-  backsOff(scopeId: ScopeId): boolean;
+  /**
+   * True when the pass is to leave this scope alone: filed, not its slot, and its directory stamp as
+   * filed. Remembered as standing. Reads the record only for a filed scope.
+   */
+  backsOff(scopeId: ScopeId, record: () => Promise<Scope | undefined>): Promise<boolean>;
   /** The deployment refused this scope as unknown for its tenant, and it is no expiring fork. */
-  refuse(tenantId: TenantId, scopeId: ScopeId): void;
+  refuse(tenantId: TenantId, scopeId: ScopeId, record: Scope): void;
   /** The scope drained: a held-back one asked in its slot is cleared. */
   drained(scopeId: ScopeId): void;
 }
@@ -86,7 +112,8 @@ export async function unrecordedPassOf(input: {
   const log = input.log ?? ((line: unknown) => console.warn(JSON.stringify(line)));
   const slot = passSlotOf(input.now);
   const since = new Date(input.now.getTime() - UNRECORDED_REFILE_MS).toISOString();
-  let filed: Set<string> | null = new Set();
+  /** The held-back scopes, each with the stamp its row was filed under (null: a row without one). */
+  let filed: Map<string, string | null> | null = new Map();
   try {
     // Newest first, so the first row of a scope seen is its newest, across pages too.
     const decided = new Set<string>();
@@ -103,7 +130,9 @@ export async function unrecordedPassOf(input: {
         if (!r.scopeId || decided.has(r.scopeId)) continue;
         if (r.stage !== UNRECORDED_STAGE && r.stage !== UNRECORDED_CLEARED_STAGE) continue;
         decided.add(r.scopeId);
-        if (r.stage === UNRECORDED_STAGE) filed.add(r.scopeId);
+        if (r.stage === UNRECORDED_STAGE) {
+          filed.set(r.scopeId, r.reference?.startsWith(STAMP_PREFIX) ? r.reference.slice(STAMP_PREFIX.length) : null);
+        }
       }
       if (rows.length < UNRECORDED_PAGE) break;
       cursor = rows[rows.length - 1]!.id;
@@ -117,10 +146,10 @@ export async function unrecordedPassOf(input: {
       error: err instanceof Error ? err.message : String(err),
     });
   }
-  const refused = new Map<string, TenantId>();
+  const refused = new Map<string, { tenantId: TenantId; stamp: string }>();
   const backedOff = new Set<string>();
   const cleared = new Set<string>();
-  const record = async (scopeId: string, stage: string, message: string, line: Record<string, unknown>) => {
+  const record = async (scopeId: string, stage: string, message: string, line: Record<string, unknown>, stamp?: string) => {
     try {
       await input.admin.recordOpsFailure({
         actor: input.actor,
@@ -130,6 +159,7 @@ export async function unrecordedPassOf(input: {
         tenantId: null,
         scopeId: scopeId as ScopeId,
         code: stage === UNRECORDED_STAGE ? UNRECORDED_CODE : null,
+        ...(stamp !== undefined ? { reference: `${STAMP_PREFIX}${stamp}` } : {}),
         message,
       });
       log({ level: 'warn', scopeId, ...line });
@@ -140,13 +170,17 @@ export async function unrecordedPassOf(input: {
     }
   };
   return {
-    backsOff(scopeId) {
+    async backsOff(scopeId, read) {
       if (!filed?.has(scopeId) || unrecordedAskSlot(scopeId) === slot) return false;
+      const stamp = filed.get(scopeId);
+      const now = await read();
+      // Moved since it was filed, or gone from the directory: asked now, as any scope is.
+      if (!now || (stamp !== null && directoryStampOf(now) !== stamp)) return false;
       backedOff.add(scopeId);
       return true;
     },
-    refuse(tenantId, scopeId) {
-      refused.set(scopeId, tenantId);
+    refuse(tenantId, scopeId, now) {
+      refused.set(scopeId, { tenantId, stamp: directoryStampOf(now) });
     },
     drained(scopeId) {
       if (filed?.has(scopeId)) cleared.add(scopeId);
@@ -154,15 +188,17 @@ export async function unrecordedPassOf(input: {
     standing: (scopeId) => refused.has(scopeId) || backedOff.has(scopeId),
     async file() {
       if (filed === null) return;
-      for (const [scopeId, tenantId] of refused) {
-        if (filed.has(scopeId)) continue;
+      for (const [scopeId, { tenantId, stamp }] of refused) {
+        // Filed under this stamp already: one row and one line, not one per ask.
+        if (filed.has(scopeId) && filed.get(scopeId) === stamp) continue;
         const done = await record(
           scopeId,
           UNRECORDED_STAGE,
-          'the deployment refuses this active scope as unknown for its tenant (its storage records no tenant, or another), so its platform requests cannot be read; asked once a day until it records one',
-          { substrat: 'platform-request-unrecorded', tenantId, message: 'refused as unknown for its tenant; filed, and asked once a day from now' },
+          'the deployment refuses this active scope as unknown for its tenant (its storage records no tenant, or another), so its platform requests cannot be read; asked once a day, or when its directory record moves, until it records one',
+          { substrat: 'platform-request-unrecorded', tenantId, message: 'refused as unknown for its tenant; filed, and asked once a day or when its directory record moves' },
+          stamp,
         );
-        if (done) filed.add(scopeId);
+        if (done) filed.set(scopeId, stamp);
       }
       for (const scopeId of cleared) {
         const done = await record(

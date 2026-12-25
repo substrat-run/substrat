@@ -53,8 +53,8 @@ export async function drainedOrNotHeld<R>(input: {
   /** #4319: the pass's memory of the scopes refused this way, which it asks once a day. */
   unrecorded?: UnrecordedBackOff;
 }): Promise<R> {
-  if (input.unrecorded?.backsOff(input.scopeId)) {
-    throw new ScopeNotHeld(`held back: refused as unknown for its tenant and filed, so asked once a day (#4319)`);
+  if (await input.unrecorded?.backsOff(input.scopeId, input.record)) {
+    throw new ScopeNotHeld(`held back: refused as unknown for its tenant and filed; asked once a day, or when its directory record moves (#4319)`);
   }
   let drained: R;
   try {
@@ -65,7 +65,7 @@ export async function drainedOrNotHeld<R>(input: {
     const said = err instanceof Error ? err.message : String(err);
     if (now?.status === 'active' && now.kind === 'archive' && now.forkedFrom && now.expiresAt) throw new ScopeNotHeld(said);
     if (now?.status !== 'active' || !input.unrecorded) throw err;
-    input.unrecorded.refuse(input.tenantId, input.scopeId);
+    input.unrecorded.refuse(input.tenantId, input.scopeId, now);
     throw new ScopeNotHeld(said);
   }
   input.unrecorded?.drained(input.scopeId);
