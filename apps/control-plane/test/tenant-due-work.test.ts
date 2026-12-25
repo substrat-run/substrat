@@ -447,8 +447,14 @@ describe('K-69 tenant due work', () => {
       const row = await state.storage.get<{ attempts: number; nextAt: number }>(key);
       // Not done: kept on its back-off.
       expect(row?.attempts).toBe(1);
+      // The next pass hands the same row over again (#5246: an unchanged handoff writes nothing): the
+      // back-off stands, and so does an alarm for it.
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      await owner.ensure(t, (handoffs.get(t) ?? []).filter((i) => i.kind === 'studio'));
+      expect(await state.storage.get(key)).toEqual(row);
+      expect(await state.storage.getAlarm()).not.toBeNull();
       await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
-      await new TenantDueWorkDO(state, { ...env, ...bindings } as never).alarm();
+      await owner.alarm();
       expect(await state.storage.get(key)).toBeUndefined();
       await state.storage.deleteAlarm();
     });
