@@ -169,11 +169,11 @@ export interface PromoteResult {
   /**
    * K-63: present when this version takes its people from a master and the promote bound an install
    * to it, or found one it may not bind. `bound`: the tenant's one live install of the master, bound
-   * (or a held binding recorded) as the install step would have. Where the control plane's
-   * `PEOPLE_BINDING_BACKFILL` is not on, the step writes nothing: it answers `dryRun: true` and
-   * `wouldBind` in place of `bound`. `choiceNeeded`: installs whose tenant
-   * must choose the master on the app's peers panel (several installs, none, or the bound one gone),
-   * whose calls to it an enforcing platform refuses until then. Narrowed as `storeBackfill` is.
+   * (or a held binding recorded) as the install step would have. A control plane from before the
+   * refusal lost its switch answered `dryRun: true` and `wouldBind` in place of `bound` where its
+   * `PEOPLE_BINDING_BACKFILL` was not on. `choiceNeeded`: installs whose tenant must choose the master
+   * on the app's peers panel (several installs, none, or the bound one gone), whose calls to it the
+   * platform refuses until then. Narrowed as `storeBackfill` is.
    */
   peopleBindings?: {
     bound?: { tenantId: string; scopeId: string; master: string; targetScopeId: string }[];

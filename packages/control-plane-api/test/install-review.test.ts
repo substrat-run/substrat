@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { INSTALL_REVIEW_SOURCES, platformActorId, tenantId } from '@substrat-run/contracts';
 import { heldVersion } from './held-manifest.js';
 import {
   DEV_ACTOR_HEADER,
@@ -207,5 +207,54 @@ describe('the install review (#3613)', () => {
     expect((await admit({ review: { digest: review.digest } })).status).toBe(200);
     const rows = (await host.admin.auditLog(staff, { action: 'admitVersion' })).filter((r) => (r.after as { admission?: string }).admission === 'admitted');
     expect(rows.map((r) => (r.after as { review?: unknown }).review)).toContainEqual({ digest: review.digest });
+  });
+});
+
+/**
+ * #3615: the ranking of a listed plugin's release reads the manifest fields the review is computed
+ * from (`INSTALL_REVIEW_SOURCES`). Held here from the review's side: the map names exactly the review's
+ * facts, and each field it names moves the fact it is listed under, so a fact the review gains, or a
+ * field it stops reading, cannot be left out of the ranking unnoticed. (The type of
+ * `InstallReviewFacts` refuses the first at compile time; this refuses a map that lies.)
+ */
+describe('the install review reads the manifest fields the ranking compares (#3615)', () => {
+  const sample: Record<string, unknown> = {
+    registry: { permissions: [], roles: [{ key: 'member', permissions: ['note:read'], source: 'vertical' }] },
+    ownerGrants: ['note:read'],
+    calls: ['todo'],
+    people: { master: 'todo' },
+    dependencies: [{ app: 'todo' }],
+    outbound: ['api.example.com'],
+    publicRead: { maxBytes: 1024 },
+    connectors: [{ provider: 'acme.calendar', label: 'Calendar', description: 'a calendar', fields: [{ key: 'url', label: 'URL', secret: false }], grants: [], events: [], sweeps: false, binds: false, dispatches: false }],
+    'model.contracts': { '@acme/x@1': { operations: {} } },
+    'model.offers': { '@acme/o@1': { operations: {} } },
+    'model.uses': { '@acme/lists@1': { operations: { list: { input: { type: 'object' }, output: { type: 'object' } } } } },
+    'model.plugin': true,
+  };
+  const manifestWith = (f0: readonly string[]): string => {
+    const m: Record<string, any> = {};
+    // A plugin must use a contract, or its model does not parse.
+    for (const f of f0.includes('model.plugin') ? [...f0, 'model.uses'] : f0) {
+      const [a, b] = f.split('.');
+      if (b) (m[a!] ??= {})[b] = sample[f];
+      else m[a!] = sample[f];
+    }
+    return JSON.stringify(m);
+  };
+  const facts = (manifestJson: string) => installReviewFactsOf({ vertical: 'notes', versionId: 'v', version: '1.0.0', manifestJson, migrations: null });
+
+  it('names exactly the facts the review shows besides its labels, migrations and unreadable list', () => {
+    const labels = ['versionId', 'version', 'major', 'migrations', 'unreadable'];
+    expect(Object.keys(INSTALL_REVIEW_SOURCES).sort()).toEqual(Object.keys(facts('{}')).filter((k) => !labels.includes(k)).sort());
+  });
+
+  it.each(Object.entries(INSTALL_REVIEW_SOURCES))('%s moves with each field listed for it', (fact, fields) => {
+    const none = facts('{}') as unknown as Record<string, unknown>;
+    for (const field of fields) {
+      expect(sample, `a sample for ${field}`).toHaveProperty([field]);
+      const shown = facts(manifestWith([field])) as unknown as Record<string, unknown>;
+      expect(JSON.stringify(shown[fact]), `${field} shows in ${fact}`).not.toBe(JSON.stringify(none[fact]));
+    }
   });
 });

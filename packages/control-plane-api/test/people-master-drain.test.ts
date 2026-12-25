@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,9 +19,9 @@ import type { VerticalClient } from '../src/vertical-client.js';
 
 /**
  * K-63: a call a module queues to its people master (`ctx.requestPlatform` of a peer call) never reaches
- * the router, which is where `PEOPLE_MASTER_BINDING=enforce` refuses an unbound master. The drain places
- * it, so the drain refuses it by the same rule: until the tenant binds the master as one, the call is not
- * placed; once it does, it is; and with the switch off, nothing changes.
+ * the router, which is where an unbound master is refused. The drain places it, so the drain refuses it by
+ * the same rule, on whatever host runs it (this one is SQLite): until the tenant binds the master as one,
+ * the call is not placed; once it does, it is. No switch turns this on or off.
  */
 describe('a queued call to the people master (K-63)', () => {
   const staff = platformActorId.parse(ulid());
@@ -51,13 +51,11 @@ describe('a queued call to the people master (K-63)', () => {
     requestedAt: new Date().toISOString() as PlatformRequest['requestedAt'],
     settledAt: null,
   });
-  const drain = (enforce: boolean) =>
-    peerInvokeHandler({
-      host,
-      actor: staff,
-      resolveVerticalForScope: async () => client,
-      ...(enforce ? { peopleMasterBinding: 'enforce' as const } : {}),
-    })({ tenantId: t, scopeId: notes, vertical: 'notes', versionId }, intent());
+  const drain = (version: string = versionId) =>
+    peerInvokeHandler({ host, actor: staff, resolveVerticalForScope: async () => client })(
+      { tenantId: t, scopeId: notes, vertical: 'notes', versionId: version },
+      intent(),
+    );
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-people-master-drain-'));
@@ -83,18 +81,41 @@ describe('a queued call to the people master (K-63)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('is refused while the tenant has not bound the master as one, and placed once it has, under the switch alone', async () => {
-    // Off: placed as it always was, the master reached by name.
-    expect(await drain(false)).toMatchObject({ status: 'done' });
-    // Enforced: no binding, and a binding that does not record the master, are both refused, and nothing is placed.
-    const before = delivered.length;
-    expect(await drain(true)).toMatchObject({ status: 'failed', error: expect.stringMatching(/people master/) });
+  it('is refused while the tenant has not bound the master as one, and placed once it has', async () => {
+    // No binding, and a binding that does not record the master, are both refused, and nothing is placed.
+    expect(await drain()).toMatchObject({ status: 'failed', error: expect.stringMatching(/people master/) });
     await host.admin.setPeerBinding(staff, t, notes, 'todo', todo);
-    expect(await drain(true)).toMatchObject({ status: 'failed', error: expect.stringMatching(/people master/) });
-    expect(delivered).toHaveLength(before);
+    expect(await drain()).toMatchObject({ status: 'failed', error: expect.stringMatching(/people master/) });
+    expect(delivered).toHaveLength(0);
     // The tenant binds it as the master: placed.
     await host.admin.setPeerBinding(staff, t, notes, 'todo', todo, undefined, { people: true });
-    expect(await drain(true)).toMatchObject({ status: 'done' });
+    expect(await drain()).toMatchObject({ status: 'done' });
+    expect(delivered).toEqual([todo]);
+  });
+
+  it('leaves the call pending, neither refused nor placed, when whether the target is its master cannot be read', async () => {
+    await host.admin.setPeerBinding(staff, t, notes, 'todo', todo, undefined, { people: true });
+    const read = vi.spyOn(host.admin, 'versionManifest').mockRejectedValueOnce(new Error('directory unreachable'));
+    const placed = delivered.length;
+    try {
+      expect(await drain()).toMatchObject({ status: 'pending', error: expect.stringMatching(/people master: .*directory unreachable/) });
+      expect(delivered).toHaveLength(placed);
+      // The next attempt reads again and places it.
+      expect(await drain()).toMatchObject({ status: 'done' });
+      expect(delivered).toHaveLength(placed + 1);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('places a call from a version that takes its people from no one, bound or not', async () => {
+    const plain = ulid();
+    await host.admin.publishVersion(staff, {
+      id: plain, verticalSlug: 'notes', version: `1.0.${plain.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p',
+      migrationDigest: 'g', deploymentRef: `notes-${plain.toLowerCase()}`, manifestJson: JSON.stringify({ calls: ['todo'] }),
+    });
+    await host.admin.setPeerBinding(staff, t, notes, 'todo', todo);
+    expect(await drain(plain)).toMatchObject({ status: 'done' });
     expect(delivered.at(-1)).toBe(todo);
   });
 });

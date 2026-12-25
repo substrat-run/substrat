@@ -115,7 +115,7 @@ These are recorded rather than fixed:
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->182 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->183 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -189,7 +189,7 @@ How the platform works **today** — present tense. A document here may not open
 | [oidc-only-demos.md](architecture/oidc-only-demos.md) | `built` | Remove the credential store from the apps. |
 | [orchestration.md](architecture/orchestration.md) | `built` | Portal-driven app deploy. Superseded in part by D-37/K-33. |
 | [orphan-attachment-sweep.md](architecture/orphan-attachment-sweep.md) | `built` | How the platform collects attachment bytes no row names, and the runbook for turning it on. |
-| [people-master-binding.md](architecture/people-master-binding.md) | `building` | How an install of an app that takes its people from another is bound to one install of it, and the runbook for refusing unbound calls in production. |
+| [people-master-binding.md](architecture/people-master-binding.md) | `building` | How an install of an app that takes its people from another is bound to one install of it, why an unbound call is refused, and how to read whether an environment has a binding left to settle. |
 | [permission-registry-enforcement.md](architecture/permission-registry-enforcement.md) | `built` | The permission registry, derived from TypeScript. Logged as D-47. |
 | [platform-intents.md](architecture/platform-intents.md) | `built` | How a sandbox-clean app requests a privileged platform action. |
 | [platform-neutral-surface.md](architecture/platform-neutral-surface.md) | `built` | What Substrat exposes, minus Cloudflare. |
