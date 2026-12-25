@@ -20,6 +20,8 @@ const client = vi.hoisted(() => ({
   getAppReleaseComparison: vi.fn(),
   listAppMigrations: vi.fn(),
   getAppReleaseNotice: vi.fn(),
+  getAppMoveReview: vi.fn(),
+  moveInstalledAppMajor: vi.fn(),
 }));
 vi.mock('../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/api')>()),
@@ -103,6 +105,54 @@ describe('Deployments tab — the Update action', () => {
     await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) }, false);
     expect(buttons(container).filter((b) => b.textContent === 'Move to major 2')).toHaveLength(0);
     expect(container.textContent).toContain('This app stays where it is until you move it');
+  });
+
+  it('(e2) the move to the newer major shows its install review first, and moves only on Move (D-84, #3614)', async () => {
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V300, version: '1.0.0', major: 1 },
+      update: null,
+      newerMajor: { versionId: V400, version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+      retirement: null,
+    });
+    client.getAppMoveReview.mockResolvedValue({
+      review: {
+        versionId: V400, version: '2.0.0', major: 2, digest: 'd', roles: [{ key: 'member', permissions: ['note:read', 'note:write'] }], ownerGrants: ['note:read'],
+        permissionDefs: [{ key: 'note:read', description: 'Read notes', system: false }, { key: 'note:sweep', description: 'Sweep notes', system: true }],
+        registry: [{ name: 'entityGrants', rows: ['note:share'] }], outbound: ['files.example.com'], connectors: ['Calendar (acme.calendar)'],
+        publicReadMaxBytes: null, apps: ['todo (calls)'], dependencies: ['dep-on-todo'], contracts: [{ name: 'exports', rows: ['note.created'] }],
+        migrations: 2, unreadable: ['offers'],
+      },
+    });
+    client.moveInstalledAppMajor.mockResolvedValue({ major: 2, version: '2.0.0', snapshot: null, alreadyOnMajor: false });
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });
+    await act(async () => buttons(container).find((b) => b.textContent === 'Move to major 2')!.click());
+    await settle();
+    expect(client.getAppMoveReview).toHaveBeenCalledWith({ scopeId: 'S1' });
+    const shown = document.body.textContent ?? '';
+    for (const fact of ['What 2.0.0 asks of this team', 'note:read, note:write', 'files.example.com', 'acme.calendar', 'todo', 'note:share', 'dep-on-todo', 'note.created', 'offers', 'Read notes', 'held by the system']) expect(shown).toContain(fact);
+    expect(client.moveInstalledAppMajor).not.toHaveBeenCalled();
+    await act(async () => buttons(document.body).find((b) => b.textContent === 'Move')!.click());
+    await settle();
+    // The move binds what was reviewed: the version and digest on the screen travel with it.
+    expect(client.moveInstalledAppMajor).toHaveBeenCalledWith({ scopeId: 'S1', major: 2, review: { versionId: V400, digest: 'd' } });
+  });
+
+  it('(e3) a review that cannot be read allows no move (D-84, #3614)', async () => {
+    client.getAppReleaseNotice.mockResolvedValue({
+      running: { versionId: V300, version: '1.0.0', major: 1 },
+      update: null,
+      newerMajor: { versionId: V400, version: '2.0.0', major: 2, endsAt: '2027-03-01T00:00:00.000Z' },
+      retirement: null,
+    });
+    client.getAppMoveReview.mockResolvedValue({ review: null });
+    client.moveInstalledAppMajor.mockClear();
+    await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.filter((v) => v.id !== V400) });
+    await act(async () => buttons(container).find((b) => b.textContent === 'Move to major 2')!.click());
+    await settle();
+    const move = buttons(document.body).find((b) => b.textContent === 'Move')!;
+    await act(async () => move.click());
+    await settle();
+    expect(client.moveInstalledAppMajor).not.toHaveBeenCalled();
   });
 
   it('(f) within its major (K-65): the update that landed is told, badged and dated, with nothing to approve', async () => {

@@ -236,6 +236,7 @@ import {
   offerDelegations,
   personUsesOf,
   pushedIssuerScopeProblems,
+  INSTALL_REVIEW_REASONS,
 } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
@@ -2481,6 +2482,12 @@ const adoptVerticalServingBody = adoptServingBody.strict();
 const adoptMajorBody = z.object({
   major: z.number().int().nonnegative(),
   acknowledge: bindAcknowledgement.optional(),
+  /**
+   * D-84 (#3614): the install review the tenant read of the version the move goes to. Given, the move
+   * binds that version only, and is refused when the version, or what its review shows, has changed
+   * since. Left out, the move is judged as it was (a staff or CLI caller names none).
+   */
+  review: z.object({ versionId: z.string().min(1), digest: z.string().min(1) }).strict().optional(),
 }).strict();
 
 // A snapshot request (preview-and-snapshots.md §3/§9). `expiresAt` opts into the GC
@@ -7803,7 +7810,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const judgeMajorMove = async (
     c: ReqCtx,
     scope: Scope,
-    opts: { major: number; acknowledge?: BindAcknowledgement },
+    opts: { major: number; acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } },
   ): Promise<{ already: true; slug: string; current: NonNullable<MajorsServed['current']>; newest: number } | MajorMove> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
@@ -7828,6 +7835,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const on = scriptMajorOf(scope.servingRef, served);
     if (on?.kind === 'current') return { already: true, slug, current, newest };
+    // D-84 (#3614): a move that carries the review it was shown binds that version, and no other. A
+    // release published since (another version, or the same one with other rows) is refused, and
+    // reading the review again is what shows what the move would take.
+    if (opts.review) {
+      const stale = () =>
+        new MajorMoveRefused(
+          `a newer version of '${slug}' was published since the review was read: review it again before moving scope ${scopeId} ` +
+            `to major ${newest}. Nothing was moved.`,
+          INSTALL_REVIEW_REASONS.stale,
+        );
+      if (opts.review.versionId !== current.versionId) throw stale();
+      const now = await installReviewOf({ admin: c.var.admin, actor }, slug, { withholdSql: false, versionId: current.versionId });
+      if (now?.review.digest !== opts.review.digest) throw stale();
+    }
     if (!on) {
       throw new ControlPlaneError(
         409,
@@ -7954,7 +7975,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     c: ReqCtx,
     tenantId: TenantId,
     scopeId: ScopeId,
-    opts: { major: number; acknowledge?: BindAcknowledgement },
+    opts: { major: number; acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } },
   ): Promise<{
     vertical: string;
     major: number;
@@ -13837,9 +13858,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/adopt-major', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const { major, acknowledge } = await readJsonBody(c, adoptMajorBody);
+    const { major, acknowledge, review } = await readJsonBody(c, adoptMajorBody);
     try {
-      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge })) });
+      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge, review })) });
     } catch (e) {
       if (e instanceof MajorMoveRefused) return relayRefusal(c, e, { reason: e.reason });
       if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));

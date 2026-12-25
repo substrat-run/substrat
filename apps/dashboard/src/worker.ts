@@ -3291,18 +3291,109 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
 }
 
 /**
+ * D-84 (#3614, plugin-listing.md §6): the plane's install review of the newer major this app may move
+ * to, and the notice it was read for. Only a review of exactly the version the notice offers; any
+ * other, an unreadable one or none is null, which is "nothing to show or to move on", never a review
+ * of another version.
+ */
+async function moveReviewRead(ctx: TeamContext, appScopeId: string) {
+  const { c, node } = ctx;
+  const { appRow } = await teamAppTarget(ctx, appScopeId);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const notice = await cp.releaseNotice(scopeId.parse(appRow.app_scope_id));
+  if (!notice?.newerMajor || !notice.vertical) return null;
+  // installReview answers null for the expected codeless 404/409; a transport error or a 5xx is an outage, not "no review".
+  const review = await cp.installReview(notice.vertical);
+  return review && review.version.versionId === notice.newerMajor.versionId ? review : null;
+}
+
+/** A registry row or declaration as one line of its own words, whole: what is bound is what is shown. */
+const lineOf = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/** A contract's members by name, so a member added under an existing contract shows. */
+const contractLine = (name: string, members: unknown): string => {
+  const m = (members ?? {}) as Record<string, unknown>;
+  const parts = ['operations', 'events', 'entities']
+    .map((kind) => [kind, Object.keys((m[kind] ?? {}) as object).sort()] as const)
+    .filter(([, names]) => names.length > 0)
+    .map(([kind, names]) => `${kind} ${names.join(', ')}`);
+  return parts.length ? `${name}: ${parts.join('; ')}` : name;
+};
+
+/** A connector declaration as one line a person can read: who it is, what it asks for, what it may do. */
+const connectorLine = (c: unknown): string => {
+  const k = (c ?? {}) as { provider?: string; label?: string; fields?: { label?: string; key?: string; secret?: boolean }[]; grants?: unknown[]; events?: unknown[]; sweeps?: boolean; binds?: boolean; dispatches?: boolean };
+  if (typeof k.provider !== 'string') return lineOf(c);
+  const asks = (k.fields ?? []).map((f) => `${f.label ?? f.key}${f.secret ? ' (secret)' : ''}`).join(', ');
+  const does = [
+    k.grants?.length ? `${k.grants.length} standing grant${k.grants.length === 1 ? '' : 's'}` : '',
+    k.events?.length ? `${k.events.length} event${k.events.length === 1 ? '' : 's'}` : '',
+    k.sweeps ? 'sweeps' : '', k.binds ? 'binds' : '', k.dispatches ? 'dispatches' : '',
+  ].filter(Boolean).join(', ');
+  return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
+};
+
+/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  if (!review) return { review: null };
+  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
+    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+  };
+  const registry = Object.entries(otherRegistry)
+    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+    .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
+  const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
+    name,
+    rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
+  }));
+  return {
+    review: {
+      versionId: review.version.versionId,
+      version: review.version.version,
+      major: review.version.major,
+      digest: review.review.digest,
+      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
+      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
+      registry,
+      ownerGrants: [...(review.ownerGrants ?? [])],
+      outbound: [...(review.outbound ?? [])],
+      connectors: (review.connectors ?? []).map(connectorLine),
+      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
+      dependencies: (review.dependencies ?? []).map(lineOf),
+      contracts,
+      // null is "not available", never "none" (InstallReviewFacts).
+      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+      unreadable: [...review.unreadable],
+    },
+  };
+}
+
+/**
  * K-65 (#3539 part 3): move one app from an earlier major of its vertical onto the newest one, the
  * team's own choice, after the same app-management check as Update. The plane copies the data,
  * keeps a snapshot on the earlier major and flips the route last; any refusal leaves the app where
  * it was. Recorded in the team's own activity once it has moved, as an Update is.
  */
-async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement }) {
+async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement; review: { versionId: string; digest: string } }) {
   const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/authorize-scope-change', {});
   const target = scopeId.parse(appRow.app_scope_id);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const notice = await cp.releaseNotice(target);
+  // D-84 (#3614): a move binds the version whose review the team was shown. The route needs that
+  // review; it is read again here, and a move whose review is not the one the plane holds now (a
+  // release published since, or no review to read) is refused, and the control plane judges the same
+  // on its own rows. The dialog reads the review again and shows what changed.
+  const reviewNow = await moveReviewRead(ctx, appScopeId);
+  if (!reviewNow) {
+    throw new HTTPException(409, { message: 'the install review of the newer major cannot be read, so the move is not made: nothing was moved' });
+  }
+  if (reviewNow.review.versionId !== body.review.versionId || reviewNow.review.digest !== body.review.digest) {
+    throw new HTTPException(409, { message: 'a newer version was published since the review was read: review it again before moving. Nothing was moved' });
+  }
   // #1756: asked before anything moves, so a refused move is answered with the apps it would break.
   if (!body.acknowledge?.exportBreak && notice?.newerMajor) {
     const breaks = await cp.bindingImpact(target, notice.newerMajor.versionId);
@@ -3310,7 +3401,7 @@ async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, bod
   }
   let moved: Awaited<ReturnType<typeof cp.adoptMajor>>;
   try {
-    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
+    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge, review: body.review });
   } catch (e) {
     // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
     if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
@@ -7520,6 +7611,7 @@ const routeHandlers = {
   'dashboard/get-app-schedules': async (ctx, { scopeId: app }) => appSchedulesIn(ctx, app),
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
+  'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
