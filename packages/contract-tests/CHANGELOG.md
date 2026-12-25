@@ -1,5 +1,26 @@
 # @substrat-run/contract-tests
 
+## 0.293.0
+
+### Minor Changes
+
+- cafab59: A job can declare `then: '<job>'`: a run that ends done starts the next job's run for the same instance, with its result as the payload, in the transaction that wrote the end.
+- 3ecd905: A retention for store scripts, switched off (D-101): with `STORE_SCRIPT_RETENTION=delete` the control plane's scheduled pass deletes a (driver, app) store script once its app has nothing left (`storeScriptDeleteRefusal`): never while production or an earlier major serves the app, any scope of it is not reaped, a named environment exists, a backup of a scope the directory names can still be restored, or its backups cannot be read, and only once nothing has held it for 30 days. The window is a directory record (`store_script_quiet`, `HostAdmin.noteStoreScriptQuiet` / `clearStoreScriptQuiet` / `storeScriptQuiet`) that every push and serve clears under the driver's shared hold, and every provision, import, fork, restore, preview delete and reap of a scope of the app clears under the app's shared hold (`withStoreAppHold`, `storeAppHoldKey`; `clearStoreScriptQuiet` takes `{ vertical }` too), so a scope that comes and goes between two passes restarts the window; the delete runs under the driver's and the app's exclusive holds and is audited as `deleteStoreScript` (`HostAdmin.recordStoreScriptDeleted`). `report` only reads and logs what holds each script.
+- b3bb51f: A host takes `beforeConnectionsEnd`, work done as a connection just before it ends: run before a revoke, before a team turns `deleting` and before a scope is archived, outside any transaction, bounded in time, and never able to stop the change. The control plane uses it, with uploads switched on, to abort the open uploads it started in a customer's storage (`endSourceUploads`), and an unbind does the same for its scope first. A team's delete and an archive run it only when the directory will admit them, and an archive runs it for each child archived with it too. An upload it could not abort is settled `source_disconnected` and left to the customer's lifecycle rule, and the expiry clean-up stops retrying an upload whose binding or scope stays gone after three alarms (`left` in its report). A switch of a folder to read now aborts its open uploads too, after `read` is written, keeping one the storage refused for the alarm to retry. Only the person who connected a team connection may let an app upload to it, whether it is shared with the app or bound there by an every-install landing; an app's own connection keeps the app's integrations key as the rule.
+
+### Patch Changes
+
+- b431a22: Reaping a team revokes its connections in the reap's own unit, through the ordinary revoke, and deletes their sealing keys and the team's unspent connect links; the reap's audit row names the connections it revoked. A team with many connections is revoked over several reaps, a bounded number each. The connector sweep (through a new optional, unaudited `HostAdmin.tenantStatusOf`) and opening a connection now skip a team that is not active, and a suspended team keeps its connections for its return. A directory restore over a reaped team brings none of its credentials back.
+- Updated dependencies [cafab59]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/contracts@0.284.0
+
 ## 0.292.0
 
 ### Minor Changes

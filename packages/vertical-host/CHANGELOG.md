@@ -1,5 +1,24 @@
 # @substrat-run/vertical-host
 
+## 0.293.0
+
+### Minor Changes
+
+- 79a0e80: A peer call can name the contract it uses and one of its members instead of the app (`door.peerAs(c, { contract }, member, input)`): the directory resolves it through the install's binding for that contract and maps the member to the operation the bound install offers it through. The local broker, `devDelegate` and `substrat serve --peer` resolve it the same way. An entry may keep refresh tokens when its model uses a contract, with no app in `substrat.dependencies`.
+- 24578bc: The platform signs uploads to a connection's storage (#4315): a SigV4 signer in contracts, held to AWS's test vectors; the five storage calls an upload makes, made by the platform to the connection's typed host through `sendToTypedHost`, the one path the header check takes too; and `presign.signing`, which names the key's fields (`injectAs: { as: 'sigv4' }`) in place of upload code. A connector's `upload` hooks are refused. Behind `SOURCE_ITEM_UPLOAD`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [cafab59]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/contracts@0.284.0
+
 ## 0.292.0
 
 ### Minor Changes
