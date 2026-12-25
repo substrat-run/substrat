@@ -231,6 +231,8 @@ export const MOCK_CONNECTION_PROBE: ConnectionProbeView = {
 export const MOCK_CONNECTION_ACTIVITY: ConnectionActivityView = {
   source: 'ledger',
   live: false,
+  // #4315: a folder on a server without conditional writes, so the preview shows the overwrite window.
+  uploads: { mode: 'read', conditionalCreate: false, setAt: null },
   connection: {
     id: '01MOCKCONNECTION0000000000',
     label: 'Scrive (production)',

@@ -10,6 +10,7 @@ import {
   type AppRow,
   type CertificateView,
   type ConnectionActivityView,
+  type UploadModeView,
   type ConnectionFact,
   type ConnectionIntentView,
   type UnreadableIntentView,
@@ -599,6 +600,18 @@ function IntegrationDetail({
           </div>
         )}
 
+        {/* #4315: whether this app may upload into the connected folder. Offered only where the
+            storage takes uploads and the platform has them on; read only is the default. */}
+        {activity?.uploads && (
+          <UploadMode
+            teamId={teamId}
+            scopeId={scopeId}
+            provider={provider.provider}
+            connectionId={connection.id}
+            current={activity.uploads}
+          />
+        )}
+
         {/* What a leaked token could invoke — the live tuples, not the catalog's claim. */}
         {activity && activity.grants.length > 0 && (
           <div>
@@ -689,6 +702,72 @@ function IntegrationDetail({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * #4315 (source-item-presign.md §11 Q3, Q4): read only, or read and upload, for the folder this
+ * connection binds for the app. A storage that cannot refuse an overwrite by itself is said so, with
+ * the moment it leaves, before anyone chooses uploads.
+ */
+function UploadMode({
+  teamId,
+  scopeId,
+  provider,
+  connectionId,
+  current,
+}: {
+  teamId: string;
+  scopeId: string;
+  provider: string;
+  connectionId: string;
+  current: UploadModeView;
+}) {
+  const [view, setView] = useState<UploadModeView>(current);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => setView(current), [current]);
+
+  const choose = async (mode: UploadModeView['mode']) => {
+    if (saving || mode === view.mode) return;
+    setSaving(true);
+    setErr(null);
+    try {
+      if (DEV_MOCK) setView({ ...view, mode, setAt: new Date().toISOString() });
+      else {
+        const next = await teamApi(teamId).setAppConnectionUploadMode({ scopeId, provider, connectionId, mode });
+        setView({ mode: next.mode, conditionalCreate: next.conditionalCreate, setAt: next.setAt });
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+    setSaving(false);
+  };
+
+  return (
+    <div style={{ ...card, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <RadioGroup<UploadModeView['mode']>
+        label="What this app may do in the connected folder"
+        value={view.mode}
+        onChange={choose}
+        options={[
+          { value: 'read', label: 'Read files only' },
+          { value: 'read-write', label: 'Read files and upload new ones' },
+        ]}
+      />
+      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+        Uploads never replace a file that is already there.{' '}
+        {view.conditionalCreate
+          ? 'This storage refuses to overwrite a file by itself.'
+          : 'This storage cannot refuse to overwrite a file by itself, so the platform checks that the name is free just before an upload finishes. If someone outside this app saves a file with the same name in the moment between that check and the upload finishing, their file is overwritten.'}
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+        Going back to read only stops any upload still in progress.
+        {view.setAt && ` Chosen ${relativeTime(view.setAt)}.`}
+        {saving && ' Saving…'}
+      </div>
+      {err && <div style={{ fontSize: 12, color: 'var(--status-danger-fg)' }}>Couldn’t change it — {err}</div>}
+    </div>
   );
 }
 

@@ -276,6 +276,8 @@ import {
 } from '@substrat-run/contracts';
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
+import { sourceBindingModeChange } from '@substrat-run/contracts';
+import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { assertReapLeavesNoneManaged, DIRECTORY_LAKE_DATASET_NAMES, ENVIRONMENT_CONTRACT_BINDINGS_WAIT, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
@@ -1647,6 +1649,12 @@ export interface ControlPlaneApiOptions {
    * connection an install lands through binds exactly as the pass would. Absent, that door 501s.
    */
   connectionLandings?: ConnectionLandingOptionsInput;
+  /**
+   * #4315 (source-item-presign.md §11 Q3, Q4): the tenant's door to a bound folder's mode, read or
+   * read-write (`source-binding-mode.ts`). Passed only where uploads are switched on; absent, its
+   * routes answer 404, as they did before the door existed.
+   */
+  sourceBindingModes?: (host: ScopeHost) => SourceBindingModeOptions;
   /**
    * #3410: this deployment's connect-state key, read only to verify a consent round's signed state
    * at `POST …/connections/consented`. The control plane minted that state, and checks its own
@@ -3318,6 +3326,9 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
   // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
+  // #4315: one bound folder's mode, read or read-write, on the same pin.
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+\/mode$/, pin: 'path' },
   // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
@@ -6856,6 +6867,36 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch (err) {
       return choiceRefusal(c, err);
     }
+  });
+
+  /**
+   * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and the
+   * tenant's change of it (`source-binding-mode.ts`). Tenant-callable, as taking the app off the
+   * connection is: the dashboard checks the person's right first and names them in `changedBy`. Not
+   * served where uploads are off.
+   */
+  const modeTarget = (c: Context<{ Variables: Vars }>) => ({
+    tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+    scopeId: scopeIdSchema.parse(c.req.param('scopeId')),
+    connectionId: z.string().min(1).parse(c.req.param('id')),
+  });
+  app.get('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
+    const modes = options.sourceBindingModes;
+    if (!modes) return refuse(c, 'not_found', 'no such route');
+    return c.json(await readSourceBindingMode(c.var.host, c.get('actor'), modeTarget(c), modes(c.var.host)));
+  });
+  app.put('/tenants/:tenantId/connections/:id/bindings/:scopeId/mode', async (c) => {
+    const modes = options.sourceBindingModes;
+    if (!modes) return refuse(c, 'not_found', 'no such route');
+    const body = sourceBindingModeChange.parse(await c.req.json());
+    return c.json(
+      await setSourceBindingMode(
+        c.var.host,
+        c.get('actor'),
+        { ...modeTarget(c), mode: body.mode, ...(body.changedBy ? { changedBy: body.changedBy } : {}) },
+        modes(c.var.host),
+      ),
+    );
   });
 
   /**

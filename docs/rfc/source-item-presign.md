@@ -1577,3 +1577,38 @@ takes the whole `s3-sigv4` scheme:
    signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
+
+## What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+
+- **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
+  /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
+  an app off a connection. The control plane serves them only where `SOURCE_ITEM_UPLOAD=on`; elsewhere
+  they answer 404, as before the door existed, and the dashboard shows no choice.
+- **One stored value, the one §16 made:** `vc:mode:<scopeId>`, with the binding's `boundAt`. No new
+  key, column or table. The binding, its mode and the `upload` declaration are read through the same
+  `verticalConnectorUploader` the relay reads them through, so the door and an upload cannot disagree.
+- **Refused for a provider that cannot upload**: a connector with no `upload`, no typed host, or a
+  provider that is no vertical connector answers `source_presign_unsupported`; a folder the connection
+  does not bind, or a connection that is not live, `source_disconnected`. The read refuses the same,
+  so the page offers no choice the change would refuse.
+- **Audited** as a binding change: `recordConnectionBindingChange` with a new optional `mode` field,
+  intent then outcome, naming the person whose check passed (`requestedBy`). A change to the mode the
+  folder already has writes and records nothing.
+- **The dashboard**: the connection's page shows, for a folder whose storage takes uploads, *Read
+  files only* or *Read files and upload new ones*, through the shared `RadioGroup`. On a server
+  without conditional writes it states the window §5.4 leaves, in plain words. The change is gated by
+  `dashboard:manage-integrations`, the key that already gates taking an app off a connection; no
+  permission key is added.
+
+**The seam for §12 step 13.** A switch to `read` calls `SourceBindingModeOptions.abortOpenUploads(connection,
+scopeId)` before it writes `read`, and only then. The abort PR implements it (abort every recorded open
+upload of that binding and settle each `aborted`, best effort, never throwing for a refused abort) and
+passes it where the control plane builds the door's options (`sourceBindingModes` in
+`apps/control-plane/src/worker.ts`). Until then nothing is passed: a folder switched to `read` keeps its
+open uploads until their expiry, when the connection's alarm aborts them (§17), and no step but an abort
+is served for them meanwhile, since every other step checks the mode first.
+
+**Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
+documentation (step 14), and platform signing (§11 Q2).

@@ -845,6 +845,12 @@ export {
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
 export {
+  readSourceBindingMode,
+  setSourceBindingMode,
+  type SourceBindingModeOptions,
+  type SourceBindingModeTarget,
+} from './source-binding-mode.js';
+export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,
   sourceHeaderCheckFact,

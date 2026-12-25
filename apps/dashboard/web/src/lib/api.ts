@@ -688,6 +688,19 @@ export interface ConnectionActivityView {
    * appears here and nowhere else.
    */
   sweepRuns: SweepRunView[];
+  /**
+   * #4315: the bound folder's mode, read only or read and upload, where its storage takes uploads and
+   * the platform has uploads on. Null or absent otherwise, and the page offers no choice.
+   * `conditionalCreate: false` is a server that cannot refuse an overwrite by itself.
+   */
+  uploads?: UploadModeView | null;
+}
+
+/** #4315: one bound folder's mode, as the connection's page shows and changes it. */
+export interface UploadModeView {
+  mode: 'read' | 'read-write';
+  conditionalCreate: boolean;
+  setAt: string | null;
 }
 
 /** One declared schedule's health on an app (#1232) — the worker's derived verdict, rendered verbatim. */

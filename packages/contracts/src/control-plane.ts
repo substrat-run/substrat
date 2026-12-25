@@ -51,6 +51,7 @@ import { errorCode } from './errors.js';
 import { impersonationStamp } from './impersonation.js';
 import { platformRequestFailureOrigin } from './platform-request.js';
 import { currencyCode, moneyAmount } from './money.js';
+import { sourceBindingMode } from './source-upload.js';
 
 // The control plane — the shared layer across N per-vertical deployments (D-30,
 // control-plane.md). This file carries the audit contract that every effecting
@@ -1106,6 +1107,11 @@ export const connectionBindingAudit = z.object({
   horizonYears: z.number().int().min(0).optional(),
   /** microsoft365 (#2101): the channel folder's drive path the binding names. */
   folder: z.string().min(1).max(400).optional(),
+  /**
+   * #4315 (§11 Q4): set when the tenant changed the folder's mode, `read` or `read-write`: the mode
+   * it was set to. `operation` and `permission` are the binding's, which the change leaves as they were.
+   */
+  mode: sourceBindingMode.optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /**
    * #2732: the tenant principal whose in-scope, permission-checked act asked for this binding or

@@ -154,6 +154,20 @@ export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknow
   return parsed.data.mode;
 }
 
+/**
+ * What the tenant's door answers for one bound folder (§11 Q3, Q4): its mode, and whether the
+ * provider refuses an overwrite by itself. `conditionalCreate: false` is the server whose window the
+ * connection's page states (§5.4). `setAt` is when the mode was chosen, null while it is the default.
+ */
+export const sourceBindingModeView = z
+  .object({ connectionId: z.string().min(1), scopeId, mode: sourceBindingMode, conditionalCreate: z.boolean(), setAt: instant.nullable() })
+  .strict();
+export type SourceBindingModeView = z.infer<typeof sourceBindingModeView>;
+
+/** The tenant's change of one bound folder's mode, attributed to the person whose check passed. */
+export const sourceBindingModeChange = z.object({ mode: sourceBindingMode, changedBy: z.string().min(1).max(200).optional() }).strict();
+export type SourceBindingModeChange = z.infer<typeof sourceBindingModeChange>;
+
 // ─── The provider's limits and the plan (§5.2) ───────────────────────────────────────────────────
 
 const bytes = z.number().int().positive();
