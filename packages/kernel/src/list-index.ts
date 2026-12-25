@@ -330,6 +330,12 @@ export interface ListQueryParams {
    * nobody asked to see it in. Refused for an entity that declares no such view.
    */
   readonly view?: EntityStateName;
+  /**
+   * K-85 (#4855): the rows this caller is fenced from, as `fencedRowsPredicate` composes them over
+   * this plan's id column. Kernel-written, never a caller's. In the count as well as the page, so
+   * a total never counts a row the page would not show.
+   */
+  readonly fenced?: { readonly sql: string; readonly params: readonly unknown[] };
 }
 
 /** A composed read: the page query, and the count over the same `WHERE`. */
@@ -556,6 +562,10 @@ export function listQuery(plan: ListIndexPlan, params: ListQueryParams): Compose
     }
     where.push(`${column} = ?`);
     args.push(value);
+  }
+  if (params.fenced) {
+    where.push(params.fenced.sql);
+    args.push(...params.fenced.params);
   }
   // The count runs over the filters ALONE — the cursor narrows a page, not the set.
   const countWhere = where.length ? ` WHERE ${where.join(' AND ')}` : '';

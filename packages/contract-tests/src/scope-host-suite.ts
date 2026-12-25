@@ -8144,6 +8144,28 @@ export function scopeHostContractSuite(
       await expectRefusal(host.admin.deleteVertical(staff, 'no-such-vertical'), 'not_found');
     });
 
+    it('gives each script name to one slug for good, deleted apps included', async () => {
+      // `acme-co/shop` and `acme/co-shop` both deploy as `acme-co-shop`; the second is refused in
+      // words that name neither the slug holding the name nor its owner.
+      await host.admin.registerVertical(staff, { slug: 'acme-co/shop', name: 'Shop', source: 'cli', ownerTenant: t1 });
+      const taken = host.admin.registerVertical(staff, { slug: 'acme/co-shop', name: 'Shop', source: 'cli', ownerTenant: t2 });
+      await expectRefusal(taken, 'conflict');
+      const said = await taken.catch((e: unknown) => String(e));
+      expect(said).toContain("app slug 'acme/co-shop' is not available");
+      expect(said).not.toContain('acme-co/shop');
+      expect(said).not.toContain(t1);
+      // One's stable script is the other's jurisdictional script.
+      await expectRefusal(host.admin.registerVertical(staff, { slug: 'acme-co/shop-eu', name: 'Shop', source: 'cli', ownerTenant: t1 }), 'conflict');
+
+      // A deleted app's scripts can outlive its row, so the name stays its slug's.
+      await host.admin.deleteVertical(staff, 'acme-co/shop');
+      await expectRefusal(host.admin.registerVertical(staff, { slug: 'acme/co-shop', name: 'Shop', source: 'cli', ownerTenant: t2 }), 'conflict');
+      expect((await host.admin.listVerticals(staff)).some((v) => v.slug === 'acme/co-shop')).toBe(false);
+      // The slug itself may come back.
+      await host.admin.registerVertical(staff, { slug: 'acme-co/shop', name: 'Shop', source: 'cli', ownerTenant: t1 });
+      await host.admin.deleteVertical(staff, 'acme-co/shop');
+    });
+
     it('refuses the serving-state read and write for a vertical that does not exist', async () => {
       await expectRefusal(host.admin.verticalServing(staff, 'no-such-vertical'), 'not_found');
       await expectRefusal(

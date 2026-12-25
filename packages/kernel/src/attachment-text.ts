@@ -67,8 +67,10 @@
  * stays where the bytes are. A restore or a preview carry that brings an attachment row
  * back re-queues its extraction (`reconcileAttachmentText`), which re-reads the bytes if
  * they are still there — the same scope — and records a legible failure where they are
- * not, as in a fork into a new scope. The lake streams the outbox only, so the text never
- * reaches it either.
+ * not, as in a fork into a new scope. A scope class move (Track B) is the exception: the
+ * same scope beside the same bytes, so its load queues nothing and the move carries the text
+ * rows after it (`readAttachmentTextPage`, `takeAttachmentTextPage`), as its own state rather
+ * than a dump's. The lake streams the outbox only, so the text never reaches it either.
  *
  * Erasure: `shredSubject` does not reach attachments — they carry no subject and their
  * bytes are not sealed per subject — so there is no shred path for the text to outlive.
@@ -76,6 +78,7 @@
  * delete), and a trigger on `_substrat_attachments` removes the text row with it, which
  * takes its index entries out through the index's own triggers.
  */
+import { currentFenceOf, fencedRefsPredicate, type ContextFenceSource } from './entity-requirement.js';
 import {
   attachmentRecord,
   substratError,
@@ -110,6 +113,13 @@ export const ATTACHMENT_TEXT_JOB = 'attachment-text';
 
 /** The backfill's job name: queues extraction for attachments that predate it. */
 export const ATTACHMENT_TEXT_BACKFILL_JOB = 'attachment-text-backfill';
+
+/**
+ * The backfill walk a scope runs now, as its run's instance and its marker. The first walk was
+ * `scope` and queued attachments with no text row; this one also queues a `pending` row with no
+ * live run whose latest run did not fail (Track B: a move that re-queued and then loaded again).
+ */
+export const ATTACHMENT_TEXT_BACKFILL_WALK = 'pending-without-run';
 
 /**
  * The recheck's job name: queues extraction again for attachments recorded `unsupported`
@@ -357,12 +367,20 @@ export function reconcileAttachmentText(
   sql: ScopedSql,
   mintId: () => string,
   at: string,
+  /**
+   * `false` for a scope class move's load (Track B), whose text is carried with it
+   * (`takeAttachmentTextPage`) rather than extracted again: only the rows of attachments the
+   * load did not bring back go. Queueing there would add a run per attachment to the copy,
+   * which its check refuses, and leave `pending` rows the carry then replaces.
+   */
+  { queue = true }: { queue?: boolean } = {},
 ): { removed: number; queued: number } {
   const removed = sql.query(
     `DELETE FROM _substrat_search__attachment_text
       WHERE attachment_id NOT IN (SELECT id FROM _substrat_attachments)
      RETURNING attachment_id`,
   ).length;
+  if (!queue) return { removed, queued: 0 };
   const queued = sql.query<{ attachment_id: string }>(
     `INSERT INTO _substrat_search__attachment_text (attachment_id, status, updated_at)
      SELECT id, 'pending', ? FROM _substrat_attachments
@@ -375,6 +393,140 @@ export function reconcileAttachmentText(
   return { removed, queued: queued.length };
 }
 
+// -- a scope class move carries its text (Track B) ----------------------------------------
+
+/**
+ * One text row as a scope class move carries it: every column but the `rid` the index points
+ * at, which the target allocates for itself.
+ */
+export interface AttachmentTextCarryRow {
+  readonly attachmentId: string;
+  readonly status: AttachmentTextStatus;
+  readonly extractor: string | null;
+  readonly body: string | null;
+  readonly bodyBytes: number | null;
+  readonly truncated: boolean;
+  readonly detail: string | null;
+  readonly updatedAt: string;
+}
+
+/** One page of a scope's text rows, by attachment id. `next`: where the next page starts after, or null at the end. */
+export interface AttachmentTextCarryPage {
+  readonly rows: readonly AttachmentTextCarryRow[];
+  readonly next: string | null;
+}
+
+/** What a move's check compares of the text on each side: the rows per status, and the bytes indexed. */
+export interface AttachmentTextCensus {
+  readonly byStatus: Readonly<Record<string, number>>;
+  readonly bodyBytes: number;
+}
+
+const TEXT_STATUSES: ReadonlySet<string> = new Set<AttachmentTextStatus>(['pending', 'indexed', 'empty', 'unsupported', 'failed']);
+
+/**
+ * One page of the scope's text rows after `after`, by attachment id, until about `maxBytes` of
+ * text are read (a single larger row rides alone). Reads only.
+ *
+ * A scope class move is the same scope changing where it lives, beside the same bytes, so its
+ * text goes with it instead of being extracted again (`reconcileAttachmentText` with
+ * `queue: false`). No dump carries it, and that still holds: this is the move's own state, as
+ * the scope's unfinished work is, read after the copy's final batch. A text write moves the
+ * write revision like any other, so one landing after this read is seen by the move's check or
+ * refuses its fenced seal, and the move copies again.
+ */
+export function readAttachmentTextPage(sql: ScopedSql, after: string | null, maxBytes: number): AttachmentTextCarryPage {
+  const rows: AttachmentTextCarryRow[] = [];
+  let bytes = 0;
+  let cursor = after ?? '';
+  for (;;) {
+    const read = sql.query<{
+      attachment_id: string;
+      status: AttachmentTextStatus;
+      extractor: string | null;
+      body: string | null;
+      body_bytes: number | null;
+      truncated: number;
+      detail: string | null;
+      updated_at: string;
+    }>(
+      `SELECT attachment_id, status, extractor, body, body_bytes, truncated, detail, updated_at
+         FROM _substrat_search__attachment_text
+        WHERE attachment_id > ?
+        ORDER BY attachment_id
+        LIMIT ?`,
+      [cursor, ATTACHMENT_TEXT_BACKFILL_BATCH],
+    );
+    for (const r of read) {
+      rows.push({
+        attachmentId: r.attachment_id,
+        status: r.status,
+        extractor: r.extractor,
+        body: r.body,
+        bodyBytes: r.body_bytes === null ? null : Number(r.body_bytes),
+        truncated: Number(r.truncated) === 1,
+        detail: r.detail,
+        updatedAt: r.updated_at,
+      });
+      cursor = r.attachment_id;
+      // A row's own columns count a little beside its body, so a page of bodiless rows ends too.
+      bytes += 64 + (r.body === null ? 0 : utf8Length(r.body)) + (r.detail === null ? 0 : utf8Length(r.detail));
+      if (bytes >= maxBytes) {
+        const more = sql.query(`SELECT 1 FROM _substrat_search__attachment_text WHERE attachment_id > ? LIMIT 1`, [cursor]);
+        return { rows, next: more.length > 0 ? cursor : null };
+      }
+    }
+    if (read.length < ATTACHMENT_TEXT_BACKFILL_BATCH) return { rows, next: null };
+  }
+}
+
+/**
+ * Take one page of a moved scope's text rows, inside the caller's transaction. `first`: the
+ * carry starts here, so every text row this store held goes first (an earlier attempt's, or
+ * the rows of attachments a load rewound away). A row is written only while its attachment is
+ * here, as an extraction outcome is (`recordAttachmentText`). The index follows through its
+ * triggers. Returns how many rows were written.
+ */
+export function takeAttachmentTextPage(sql: ScopedSql, rows: readonly AttachmentTextCarryRow[], first: boolean): number {
+  for (const r of rows) {
+    if (typeof r.attachmentId !== 'string' || !TEXT_STATUSES.has(r.status) || typeof r.updatedAt !== 'string') {
+      throw substratError('validation_failed', 'a carried attachment text row names an attachment, a status and when it was written');
+    }
+  }
+  if (first) sql.exec(`DELETE FROM _substrat_search__attachment_text`);
+  let taken = 0;
+  for (const r of rows) {
+    const { changes } = sql.exec(
+      `INSERT INTO _substrat_search__attachment_text
+         (attachment_id, status, extractor, body, body_bytes, truncated, detail, updated_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM _substrat_attachments WHERE id = ?)
+       ON CONFLICT (attachment_id) DO UPDATE SET
+         status = excluded.status, extractor = excluded.extractor, body = excluded.body,
+         body_bytes = excluded.body_bytes, truncated = excluded.truncated,
+         detail = excluded.detail, updated_at = excluded.updated_at`,
+      [r.attachmentId, r.status, r.extractor, r.body, r.bodyBytes, r.truncated ? 1 : 0, r.detail, r.updatedAt, r.attachmentId],
+    );
+    if (changes > 0) taken += 1;
+  }
+  return taken;
+}
+
+/** The scope's text rows per status and the bytes indexed, for a move's check. Reads only. */
+export function attachmentTextCensus(sql: Pick<ScopedSql, 'query'>): AttachmentTextCensus {
+  const rows = sql.query<{ status: string; n: number; bytes: number | null }>(
+    `SELECT status, COUNT(*) AS n, SUM(COALESCE(body_bytes, 0)) AS bytes
+       FROM _substrat_search__attachment_text GROUP BY status ORDER BY status`,
+  );
+  const byStatus: Record<string, number> = {};
+  let bodyBytes = 0;
+  for (const r of rows) {
+    byStatus[r.status] = Number(r.n);
+    bodyBytes += Number(r.bytes ?? 0);
+  }
+  return { byStatus, bodyBytes };
+}
+
 /**
  * Start the scope's backfill (#1575) — once in its life, and only once it holds attachments.
  *
@@ -384,12 +536,19 @@ export function reconcileAttachmentText(
  * the job driver, off every request: this function only writes the run, and the driver's
  * passes walk the attachments `ATTACHMENT_TEXT_BACKFILL_BATCH` at a time.
  *
- * **The run row is the marker.** Runs are retained, so a scope whose backfill ever started
- * never starts another — done, failed or still running. Every upload since extraction
- * existed writes its own text row, and a restore or a fork reconciles its own
+ * **The run row is the marker.** Runs are retained, so a scope whose backfill walk ever
+ * started never starts that walk again — done, failed or still running. Every upload since
+ * extraction existed writes its own text row, and a restore or a fork reconciles its own
  * (`reconcileAttachmentText`), so one walk is all a scope ever needs. A scope with no
  * attachments yet is not marked: an empty scope has nothing to walk, and the first upload
  * after it is marked costs one walk over rows that all have text.
+ *
+ * **The marker is per walk** (`ATTACHMENT_TEXT_BACKFILL_WALK`, the run's instance). The walk
+ * also queues a `pending` row nothing is coming for, which a scope class move left before
+ * its text moved with it (Track B): a target that re-queued extraction on its load and was
+ * then loaded again kept the rows and lost the runs. A scope whose first walk (instance
+ * `scope`) already ran takes this one once more, so such a target repairs itself on the
+ * job driver's next pass. A host that knows only the first walk reads either as its marker.
  *
  * Read before it writes, so the drive that calls it on every pass writes nothing once the
  * scope is marked: two index probes. Returns whether it started the run.
@@ -397,11 +556,11 @@ export function reconcileAttachmentText(
 export function startAttachmentTextBackfill(sql: ScopedSql, runId: string, at: string): boolean {
   const [row] = sql.query<{ has: number; marked: number }>(
     `SELECT EXISTS (SELECT 1 FROM _substrat_attachments) AS has,
-            EXISTS (SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ?) AS marked`,
-    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_BACKFILL_JOB],
+            EXISTS (SELECT 1 FROM _substrat_job_runs WHERE module_id = ? AND job = ? AND instance = ?) AS marked`,
+    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_BACKFILL_JOB, ATTACHMENT_TEXT_BACKFILL_WALK],
   );
   if (!row || Number(row.has) !== 1 || Number(row.marked) === 1) return false;
-  startKernelRun(sql, ATTACHMENT_TEXT_BACKFILL_JOB, 'scope', {}, runId, at);
+  startKernelRun(sql, ATTACHMENT_TEXT_BACKFILL_JOB, ATTACHMENT_TEXT_BACKFILL_WALK, {}, runId, at);
   return true;
 }
 
@@ -416,7 +575,8 @@ export interface AttachmentTextBackfillBatch {
 
 /**
  * One backfill batch, inside the caller's transaction: the next `batch` attachments after
- * `after`, by id, and an extraction queued for each that has no text row. Bounded by what it
+ * `after`, by id, and an extraction queued for each that has no text row, or a `pending` one
+ * with no live run whose latest run did not fail. Bounded by what it
  * LOOKS AT, not by what it queues, so a pass over attachments that all have text costs the
  * same as one that queues every row. Idempotent: a batch replayed after a crash finds the
  * rows it queued and queues nothing twice.
@@ -428,18 +588,26 @@ export function queueAttachmentTextBackfill(
   at: string,
   batch: number = ATTACHMENT_TEXT_BACKFILL_BATCH,
 ): AttachmentTextBackfillBatch {
-  const rows = sql.query<{ id: string; missing: number }>(
-    `SELECT a.id, t.attachment_id IS NULL AS missing
+  // `orphaned`: a `pending` row whose latest run is done, or that has none, so nothing is coming
+  // for it. One whose latest run failed is left: it reads as `failed` already (`readAttachmentText`),
+  // and retrying it is a re-queue's to decide. One with a live run is that run's.
+  const rows = sql.query<{ id: string; missing: number; orphaned: number }>(
+    `SELECT a.id, t.attachment_id IS NULL AS missing,
+            (t.status = 'pending' AND COALESCE((
+              SELECT r.status FROM _substrat_job_runs r
+               WHERE r.module_id = ? AND r.job = ? AND r.instance = a.id
+               ORDER BY r.id DESC LIMIT 1
+            ), 'none') NOT IN ('running', 'failed')) AS orphaned
        FROM _substrat_attachments a
        LEFT JOIN _substrat_search__attachment_text t ON t.attachment_id = a.id
       WHERE a.id > ?
       ORDER BY a.id
       LIMIT ?`,
-    [after ?? '', batch],
+    [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB, after ?? '', batch],
   );
   let queued = 0;
-  for (const { id, missing } of rows) {
-    if (Number(missing) !== 1) continue;
+  for (const { id, missing, orphaned } of rows) {
+    if (Number(missing) !== 1 && Number(orphaned) !== 1) continue;
     enqueueAttachmentText(sql, id, mintId(), at);
     queued += 1;
   }
@@ -703,6 +871,12 @@ export interface AttachmentSearchGate {
   readonly targets: ReadonlyMap<string, { readonly read: PermissionKey }>;
   /** `ctx.check`, as the surface's principal — with no entity, at the scope. */
   check(permission: PermissionKey, entity?: EntityRef): Promise<Decision>;
+  /**
+   * K-85 (#4855): the caller's fence (`contextFence(ctx)`). A type it reads at the scope is then
+   * every owner but the ones on or beneath a mark it does not pass. Absent, every live mark in the
+   * scope fences — closed, never open.
+   */
+  readonly fence?: ContextFenceSource;
 }
 
 /** The term-independent half of a search: what the caller may read among owners with text. */
@@ -816,11 +990,19 @@ export async function searchAttachments(
   const match = searchMatchExpression(term, 'prefix');
   const { wideTypes, owners } = await readableOwners(sql, gate);
   if (wideTypes.length === 0 && owners.length === 0) return [];
+  // An absent fence judges no edge expired (`''` sorts before every instant): wider, so closed.
+  const fence = gate.fence ? await gate.fence.judged() : currentFenceOf({}, sql);
+  const fenced = fencedRefsPredicate(`(a.entity_type || ':' || a.entity_id)`, fence.roots, fence.now);
+  const statement = fenced
+    ? ATTACHMENT_SEARCH_SQL.replace('\n  ORDER BY a.id DESC', `\n    AND ${fenced.sql}\n  ORDER BY a.id DESC`)
+    : ATTACHMENT_SEARCH_SQL;
+  if (fenced && statement === ATTACHMENT_SEARCH_SQL) throw new Error('attachment search: the fence did not compose');
   return sql
-    .query<AttachmentRowShape>(ATTACHMENT_SEARCH_SQL, [
+    .query<AttachmentRowShape>(statement, [
       match,
       JSON.stringify(wideTypes),
       JSON.stringify(owners),
+      ...(fenced?.params ?? []),
       searchLimit(limit),
     ])
     .map(attachmentRecordOfRow);

@@ -37,6 +37,7 @@ import { purgeRequestMod } from './schedule-purge-request-module.js';
 import { purgeTwoMod } from './schedule-purge-two-module.js';
 import { derivedMod } from './derived-module.js';
 import { checkTallyMod, undeclaredTallyMod } from './check-tally-module.js';
+import { fenceMod } from './fence-module.js';
 import { readTogetherMod } from './read-together-module.js';
 import { delegationCeilingMod } from './delegation-ceiling-module.js';
 import { stampsMod } from './stamps-module.js';
@@ -3363,6 +3364,8 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2387: the check-tally suite's modules. Inert for every other suite — nothing else reads
   // `tally_rows` or invokes a `tally/*` operation.
   checkTallyMod,
+  // K-85 (#4855): a second key on part of a scope.
+  fenceMod,
   readTogetherMod,
   undeclaredTallyMod,
   // #3161: the delegated-call ceiling suite's module. Inert for every other suite — nothing else
@@ -3527,6 +3530,11 @@ const liveReshelveOp: OperationHandler<{ folderId: string; from: string; to: str
   );
 };
 
+/** Mark a folder as needing `live:write` as well (K-85, #4855): a reader holding `live:read` alone is fenced. */
+const liveMarkOp: OperationHandler<{ folderId: string }, void> = async (ctx, input) => {
+  await ctx.requireKey({ entityType: 'folder', entityId: input.folderId }, permissionKey.parse('live:write'));
+};
+
 export const liveMod: ModuleRegistration = {
   manifest: liveModManifest,
   migrations: [],
@@ -3539,6 +3547,7 @@ export const liveMod: ModuleRegistration = {
     'live/touch-each': liveTouchEachOp as OperationHandler<never, unknown>,
     'live/shelve': liveShelveOp as OperationHandler<never, unknown>,
     'live/reshelve': liveReshelveOp as OperationHandler<never, unknown>,
+    'live/mark': liveMarkOp as OperationHandler<never, unknown>,
   }),
 };
 

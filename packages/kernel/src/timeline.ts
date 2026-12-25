@@ -28,6 +28,7 @@ import {
   type EventFacetInput,
   type EventFacetResult,
 } from '@substrat-run/contracts';
+import { currentFenceOf, fencedRefsPredicate } from './entity-requirement.js';
 import { rowDecoder, UNDECODED_ACTOR, type RowDecoder } from './row-decode.js';
 import type { ScopedSql, SqlValue } from './scope-host.js';
 import { REFUSAL_JOURNAL_PREFIX } from './delivery-refusal.js';
@@ -383,6 +384,8 @@ function scopeWalkQuery(
   columns: string,
   page: ScopeWalkPage | undefined,
   limit: number,
+  /** K-85 (#4855): the events about entities the reader is fenced from, left out before the limit. */
+  fence?: { sql: string; params: string[] },
 ): { sql: string; params: (string | number)[] } {
   const desc = page?.order === 'desc';
   const where: string[] = [];
@@ -390,6 +393,10 @@ function scopeWalkQuery(
   if (page?.entityType !== undefined) {
     where.push('entity_type = ?');
     params.push(page.entityType);
+  }
+  if (fence) {
+    where.push(fence.sql);
+    params.push(...fence.params);
   }
   if (page?.cursor !== undefined) {
     where.push(desc ? 'id < ?' : 'id > ?');
@@ -403,6 +410,16 @@ function scopeWalkQuery(
       ` ORDER BY id ${desc ? 'DESC' : 'ASC'} LIMIT ?`,
     params,
   };
+}
+
+/**
+ * K-85 (#4855): a scope-wide walk leaves out every event about an entity on or beneath a mark the
+ * reader does not pass, so a caller holding a key at the scope reads the scope's story less the
+ * part a second key keeps. A scope with no mark composes nothing.
+ */
+function scopeWalkFence(ctx: TimelineReader): { sql: string; params: string[] } | undefined {
+  const fence = currentFenceOf(ctx, ctx.sql);
+  return fencedRefsPredicate(`(entity_type || ':' || entity_id)`, fence.roots, fence.now);
 }
 
 /**
@@ -500,7 +517,7 @@ export function readScopeTimeline(
 ): Page<ScopeTimelineEntry> {
   const limit = listLimitOf(page?.limit);
   const walk = walkAgainstFloor(ctx, page);
-  const { sql, params } = scopeWalkQuery(TIMELINE_COLUMNS, walk.page, limit);
+  const { sql, params } = scopeWalkQuery(TIMELINE_COLUMNS, walk.page, limit, scopeWalkFence(ctx));
   const rows = ctx.sql.query<TimelineRow & ScopeRow>(sql, params);
   const entries = rows.map((row) => {
     const d = rowDecoder(`outbox row ${JSON.stringify(row.id)}`, 'ScopeTimelineEntry');
@@ -532,7 +549,7 @@ export function readScopeHistory(
 ): Page<ScopeHistoryEntry> {
   const limit = listLimitOf(page?.limit);
   const walk = walkAgainstFloor(ctx, page);
-  const { sql, params } = scopeWalkQuery(HISTORY_COLUMNS, walk.page, limit);
+  const { sql, params } = scopeWalkQuery(HISTORY_COLUMNS, walk.page, limit, scopeWalkFence(ctx));
   const rows = ctx.sql.query<HistoryRow & ScopeRow>(sql, params);
   const entries = rows.map((row) => {
     const { entry } = decodeHistoryRow(row);

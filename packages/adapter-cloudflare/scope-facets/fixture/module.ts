@@ -65,7 +65,7 @@ export const facetsModule: ModuleRegistration = {
     ],
     events: { emits: [{ type: 'facets.note-touched', schemaVersion: 1 }], consumes: [] },
     migrations: { journalDir: './migrations', compatibleFrom: '1.0.0' },
-    attachmentTargets: [],
+    attachmentTargets: [{ entityType: 'note', readPermission: READ, writePermission: WRITE }],
     liveTargets: [{ entityType: 'note', readPermission: READ }],
     entitlementKey: 'facets',
   }),

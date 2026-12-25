@@ -13,7 +13,7 @@ import {
   type InvocationEventsInput,
   type LifecycleFlowInput,
   type OperationSeriesInput,
-  type QueryScopeInput,
+  type BoundQueryScopeInput,
   type ReadScopeTableInput,
   type ScopeId,
   type TenantId,
@@ -36,7 +36,7 @@ export interface IntrospectionReads {
   migrationBookmarksLocal(scopeId: ScopeId): Promise<unknown>;
   introspectScopeTables(scopeId: ScopeId): Promise<unknown>;
   introspectScopeTable(scopeId: ScopeId, input: ReadScopeTableInput): Promise<unknown>;
-  introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<unknown>;
+  introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<unknown>;
   undrainedEventsLocal(scopeId: ScopeId, limit: number): Promise<unknown>;
   redrainCountLocal(scopeId: ScopeId, drainedBefore: string): Promise<unknown>;
 }
@@ -163,6 +163,19 @@ export function introspectionReadsContractSuite(
         expect(await refusal(read(s))).toEqual(refusedAs(s));
         expect(await fixture.storeHoldsNothing(t, s)).toBe(true);
       });
+    });
+
+    // #4737: a staff read's values ride as bound parameters, so a value is never read as SQL, and the
+    // statement is still held to the console's read-only rules.
+    it('binds a read-only statement\'s parameters as values, and still refuses a write', async () => {
+      const s = await newScope();
+      const value = "x' OR '1'='1";
+      expect(await fixture.introspectScopeQuery(s, { sql: 'SELECT ? AS v, ? AS n, ? AS z', params: [value, 3, null] })).toEqual({
+        columns: ['v', 'n', 'z'],
+        rows: [[value, 3, null]],
+        truncated: false,
+      });
+      expect(await refusal(fixture.introspectScopeQuery(s, { sql: 'CREATE TABLE wrote (x)', params: [] }))).toMatchObject({ code: 'validation_failed' });
     });
 
     it('a scope listed as active and reaped before it is read is refused, while the held one beside it reads', async () => {
