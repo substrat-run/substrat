@@ -3630,6 +3630,8 @@ function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) =
       const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
         ...upsert,
         accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
+        // #5269: the round's half of a connection that also takes a webhook; the signing secret is kept.
+        oauthRound: true,
       });
       return { account: result.probe?.accountRef ?? null };
     },
