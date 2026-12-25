@@ -318,6 +318,8 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // #4737: which declared read of which app; never the query staff typed.
+  appStaffRead: ['read', 'app', 'outcome', 'status'],
   // How long the question was and how many turns; its words are in no row to begin with.
   assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,

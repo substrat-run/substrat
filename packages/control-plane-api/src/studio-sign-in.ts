@@ -92,14 +92,15 @@ export async function scopeIssuerOf(
   tenantId: TenantId,
   scopeId: ScopeId,
   /** Admit only an auth-server of the tenant ITSELF, never its manager's (an app's machine client, #3134). */
-  opts: { ownTenantOnly?: boolean } = {},
+  opts: { ownTenantOnly?: boolean; admitSuspended?: boolean } = {},
 ): Promise<ScopeIssuer> {
   const { admin, actor } = deps;
   if (!admin.scopeSignIn) throw new ControlPlaneError(501, 'this platform records no sign-in per scope, so it cannot find the issuer a scope signs in at');
   const tenant = await admin.getTenant(actor, tenantId);
   if (!tenant || tenant.status !== 'active') throw new ControlPlaneError(404, `no active tenant ${tenantId}`);
   const named = await admin.getScopeRecord(actor, tenantId, scopeId);
-  if (!named || named.status !== 'active') throw new ControlPlaneError(404, `no active scope ${scopeId} in tenant ${tenantId}`);
+  // A suspended scope keeps its sign-in record, so its machine client can be paused after the suspend (#3134).
+  if (!named || !(named.status === 'active' || (opts.admitSuspended && named.status === 'suspended'))) throw new ControlPlaneError(404, `no active scope ${scopeId} in tenant ${tenantId}`);
   const recorded = await recordedIssuerOf(admin, actor, named);
   const hostname = recorded ? new URL(recorded).hostname : null;
   const target = hostname ? await admin.resolveHostname(hostname) : undefined;

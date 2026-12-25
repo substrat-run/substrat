@@ -2,6 +2,7 @@ import {
   connectionId as connectionIdSchema,
   connectionProbe,
   connectorBindResult,
+  connectorCallFailureOf,
   connectorCallResponse,
   CONNECTOR_SCRIPT_PREFIX,
   connectorScriptCallBody,
@@ -23,6 +24,7 @@ import {
   type ConnectionActivitySource,
   type ConnectionProbe,
   type ConnectionUseOutcomeWire,
+  type ConnectorCallLandings,
   type ConnectorCallOpened,
   type ConnectorCallResponse,
   type ConnectorCallState,
@@ -32,6 +34,7 @@ import {
 } from '@substrat-run/contracts';
 import {
   globalFetch,
+  isConnectorRefusal,
   type ConnectionContext,
   type ConnectionUseOutcome,
   type ConnectorHandler,
@@ -129,6 +132,25 @@ export interface ConnectorScriptEnv {
    * scope's door is handed as before. Unset in every environment.
    */
   CONNECTOR_LANDING_IN_ANSWER?: string;
+  /**
+   * D-73's Bolagsverket pilot (TEST only; set in no environment): providers whose lookup (`dispatch`) goes to
+   * their own script, comma-separated (`bolagsverket`). Only where the registration declares a script serving
+   * `dispatch` and `REMOTE_CONNECTORS` names the provider too, so the probes' placement never moves a lookup.
+   * The script is handed no door: it answers what it lands, and this process lands it through the binding's
+   * operation, as the connection, then raises a failure the answer carries. A script that cannot serve it
+   * (not deployed, deployed before the lookup) fails the delivery visibly, never falls back to this process.
+   * Unset, every lookup runs here, as before.
+   */
+  CONNECTOR_DISPATCH_HOP?: string;
+  /**
+   * D-73's Bolagsverket pilot (TEST only; set in no environment): providers whose lookup runs BOTH in this
+   * process and on its script, in a random order, each timed, with one `connector-hop-timing` line per
+   * delivery (durations, outcome, landing count; never the event, the credential or the answer). One side
+   * lands: the script under `CONNECTOR_DISPATCH_HOP`, this process otherwise. Both sides call the provider,
+   * so a delivery makes two lookups and both are recorded as uses. A script that is missing or older is a
+   * named outcome in the line, never replaced by this process's sample.
+   */
+  CONNECTOR_HOP_TIMING?: string;
   CONNECTOR_CALLS?: ConnectorScriptCallsBinding;
 }
 
@@ -237,10 +259,11 @@ export interface InProcessCall {
 /**
  * The roles a call may be placed on a connector's own script for: the connection-level ones the router
  * sends a script (docs/rfc/connector-scripts.md: the probes in phase 1; a whole connection's sweep in
- * phase 2, Planima's, whose answer this process lands). A scoped role needs a door into a scope, which
- * no hop carries yet, so it is served in this process wherever its connector's other roles are placed.
+ * phase 2, Planima's, whose answer this process lands), a send and a reconcile (§5), and a lookup
+ * (`dispatch`, D-73's Bolagsverket pilot), which is handed no door and answers what it lands. Any other
+ * scoped role needs a door into a scope, which no hop carries, so it is served in this process.
  */
-export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send' | 'reconcile';
+export type ConnectorScriptRole = 'probe' | 'probe-candidate' | 'sweep-connection' | 'send' | 'reconcile' | 'dispatch';
 
 /**
  * Where a connector may run beside this process (D-73): its own script in the dispatch namespace,
@@ -627,6 +650,11 @@ export function placedDispatch(
     own?: true;
     config?: true;
     carried?: true;
+    /**
+     * D-73's Bolagsverket pilot: this environment's switches, read for a spec whose script serves `dispatch`
+     * (`CONNECTOR_DISPATCH_HOP`, `CONNECTOR_HOP_TIMING`). Absent, every lookup runs in this process.
+     */
+    env?: ConnectorScriptEnv;
   },
 ): ConnectorHandler {
   return async (ctx, event) => {
@@ -698,6 +726,28 @@ export function placedDispatch(
         await opening.release();
       }
     };
+    // D-73's Bolagsverket pilot: a lookup whose spec's script serves `dispatch`, placed there or timed both ways.
+    // Only a call handed nothing but a scope door: no state, nothing opened, no delivery doors.
+    if (deps.env && !deps.carried && !opens && !doors && hasScriptFor(spec, 'dispatch')) {
+      const placed = runsAsScript(deps.env, spec, 'dispatch') && listed(deps.env.CONNECTOR_DISPATCH_HOP, spec.provider);
+      const timed = listed(deps.env.CONNECTOR_HOP_TIMING, spec.provider);
+      if (placed || timed) {
+        if (!deps.scope) throw new Error(`${spec.provider}'s lookup is handed no scope to land in`);
+        const landIn = deps.scope;
+        await hopDispatch(deps.env, spec, {
+          request: request([]),
+          secret,
+          tenantId: ctx.tenantId,
+          operation: stored?.operation ?? null,
+          io,
+          land: async (operation, input) => (await landIn(conn.id, ctx.scopeId, of)).invoke(operation, input),
+          recordUse: (use) => ctx.admin.recordConnectionUse(conn.id, use, of),
+          placed,
+          timed,
+        });
+        return;
+      }
+    }
     const state = connectionStateOf(ctx.admin, conn.id, of);
     // Carried: the rows the connector names ride in the call and its writes are applied here, fenced on the
     // instance's lease. Otherwise a delivery is handed its state live and writes through it.
@@ -708,6 +758,185 @@ export function placedDispatch(
     if (!response.ok) throw new ConnectorCallFailed(response);
     if (response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes to a call handed its state live, which writes through it`);
   };
+}
+
+/** One side of a timed lookup that ran and answered: its clock, the provider's share of it, and what it would land. */
+interface DispatchSample {
+  readonly totalMs: number;
+  readonly providerMs: number;
+  readonly response: ConnectorCallResponse;
+  readonly land: ConnectorCallLandings;
+}
+
+/**
+ * The script's side of a lookup. `answered` is a contract answer; every other outcome names why the script
+ * could not answer, so a missing or older script reads as such in the timing line and in the placed error:
+ * `unbound` (this control plane has no route to the router), `unreachable` (the route threw), `missing` (503:
+ * not deployed, or still propagating), `outdated` (404 or 405: deployed before the lookup), `refused` (another
+ * status: the router or the script refused the call itself), `malformed` (not a contract answer, or one that
+ * writes state, which a lookup never does).
+ */
+type ScriptDispatchSample =
+  | ({ readonly outcome: 'answered'; readonly httpStatus: 200 } & DispatchSample)
+  | { readonly outcome: 'unbound' | 'unreachable' | 'missing' | 'outdated' | 'refused' | 'malformed'; readonly httpStatus: number | null; readonly totalMs: number };
+
+/** The provider's share of a sample: the durations of the requests its uses record. */
+const providerMsOf = (uses: readonly ConnectionUseOutcomeWire[]): number => uses.reduce((sum, u) => sum + (u.durationMs ?? 0), 0);
+
+/** What the timing line says of a sample: durations and outcome, never its error text, its result or what it lands. */
+function sampleFacts(sample: DispatchSample | { threw: true; totalMs: number }) {
+  if ('threw' in sample) return { outcome: 'threw', totalMs: sample.totalMs };
+  const r = sample.response;
+  return {
+    outcome: r.ok ? 'ok' : 'failed',
+    totalMs: sample.totalMs,
+    providerMs: sample.providerMs,
+    ...(r.ok ? {} : { refused: r.refused, ...(r.status !== undefined ? { status: r.status } : {}), ...(r.origin !== undefined ? { origin: r.origin } : {}) }),
+    providerCalls: r.uses.length,
+    landings: sample.land.length,
+  };
+}
+
+/**
+ * D-73's Bolagsverket pilot: one lookup placed on the provider's script (`placed`), timed both ways (`timed`), or
+ * both. The landing side's landings are landed here, in order, through the binding's operation and nothing else,
+ * as the connection, and then its failure is raised, which is what the in-process lookup leaves: its rows and its
+ * error. A landing the scope refuses is raised as the in-process call would have answered it. The script's uses
+ * are recorded against the connection (they are real provider requests); this process's are recorded as it makes
+ * them, as before.
+ */
+async function hopDispatch(
+  env: ConnectorScriptEnv,
+  spec: ConnectorScriptSpec,
+  call: {
+    request: ConnectorScriptCallRequest;
+    secret: Readonly<Record<string, string>>;
+    tenantId: string;
+    /** The stored binding's operation: the one operation a lookup may land through. */
+    operation: string | null;
+    io: InProcessCall;
+    land(operation: string, input: unknown): Promise<unknown>;
+    recordUse(use: ConnectionUseOutcomeWire): Promise<void>;
+    placed: boolean;
+    timed: boolean;
+  },
+): Promise<void> {
+  const bindingsOf = spec.bindings;
+  if (!bindingsOf) throw new Error(`${spec.provider}'s lookup cannot go to its script: its registration reads no credential binding to carry (D-81)`);
+
+  const inProcess = async (): Promise<DispatchSample | { threw: true; totalMs: number; error: unknown }> => {
+    const land: { operation: string; input: unknown }[] = [];
+    const started = Date.now();
+    try {
+      // The same call, handed a door that keeps each landing instead of making it, so neither side lands inside its clock.
+      const response = await spec.serve(call.request, {
+        ...call.io,
+        scope: async () => ({
+          invoke: async (operation: string, input?: unknown) => {
+            land.push({ operation, input });
+            return undefined;
+          },
+        }),
+      });
+      return { totalMs: Date.now() - started, providerMs: providerMsOf(response.uses), response, land };
+    } catch (error) {
+      return { threw: true, totalMs: Date.now() - started, error };
+    }
+  };
+
+  const viaScript = async (): Promise<ScriptDispatchSample> => {
+    const calls = env.CONNECTOR_CALLS;
+    // Called as a method on the binding, never lifted off it: an RPC stub's method is a proxy.
+    if (!calls?.callScript) return { outcome: 'unbound', httpStatus: null, totalMs: 0 };
+    const started = Date.now();
+    let answer: ConnectorCallTransportResult;
+    try {
+      answer = await calls.callScript(
+        { script: connectorScriptName(spec.provider), tenantId: call.tenantId, hosts: spec.hosts() },
+        // The router sends a dispatch to a script only with what was opened for it: nothing, for a lookup.
+        // D-81, B16: the credential's binding goes with it, for the script to enforce.
+        { ...call.request, opened: { cells: [], attachments: [] }, credentialBinding: bindingsOf(call.secret) },
+      );
+    } catch {
+      return { outcome: 'unreachable', httpStatus: null, totalMs: Date.now() - started };
+    }
+    const totalMs = Date.now() - started;
+    if (answer.status !== 200) {
+      const outcome = answer.status === 503 ? 'missing' : answer.status === 404 || answer.status === 405 ? 'outdated' : 'refused';
+      return { outcome, httpStatus: answer.status, totalMs };
+    }
+    const parsed = connectorCallResponse.safeParse(answer.body);
+    if (!parsed.success) return { outcome: 'malformed', httpStatus: 200, totalMs };
+    const response = parsed.data;
+    if (response.ok && (response.state.length > 0 || (response.swaps?.length ?? 0) > 0 || (response.holds?.length ?? 0) > 0)) {
+      return { outcome: 'malformed', httpStatus: 200, totalMs };
+    }
+    return { outcome: 'answered', httpStatus: 200, totalMs, providerMs: providerMsOf(response.uses), response, land: response.land ?? [] };
+  };
+
+  let local: Awaited<ReturnType<typeof inProcess>> | undefined;
+  let script: ScriptDispatchSample;
+  if (call.timed) {
+    const scriptFirst = Math.random() < 0.5;
+    if (scriptFirst) {
+      script = await viaScript();
+      local = await inProcess();
+    } else {
+      local = await inProcess();
+      script = await viaScript();
+    }
+    const both = script.outcome === 'answered' && !('threw' in local) ? { script, local } : null;
+    console.log(
+      JSON.stringify({
+        connector: 'connector-hop-timing',
+        provider: spec.provider,
+        role: 'dispatch',
+        answeredBy: call.placed ? 'script' : 'in-process',
+        order: scriptFirst ? 'script-first' : 'in-process-first',
+        inProcess: sampleFacts(local),
+        script: script.outcome === 'answered' ? { ...sampleFacts(script), httpStatus: 200 } : { outcome: script.outcome, httpStatus: script.httpStatus, totalMs: script.totalMs },
+        // What the hop costs: the wall clock beyond the provider's own share, script minus in-process.
+        hopMs: both ? both.script.totalMs - both.script.providerMs - (both.local.totalMs - both.local.providerMs) : null,
+        // The same verdict both ways: success or failure, a refusal, and as many landings through the same operations.
+        agree: both
+          ? both.script.response.ok === both.local.response.ok &&
+            (both.script.response.ok || both.local.response.ok || both.script.response.refused === (both.local.response as { refused: boolean }).refused) &&
+            JSON.stringify(both.script.land.map((l) => l.operation)) === JSON.stringify(both.local.land.map((l) => l.operation))
+          : null,
+      }),
+    );
+  } else {
+    script = await viaScript();
+  }
+  // The script's provider requests are real ones: recorded against the connection whichever side lands.
+  if (script.outcome === 'answered') for (const use of script.response.uses) await call.recordUse(use);
+
+  let landing: DispatchSample;
+  if (call.placed) {
+    if (script.outcome !== 'answered') {
+      throw new Error(
+        `the ${spec.provider} connector script could not serve the lookup (${script.outcome}${script.httpStatus !== null ? `, HTTP ${script.httpStatus}` : ''}); nothing was landed, and it is not served in this process instead`,
+      );
+    }
+    landing = script;
+  } else {
+    if (!local) throw new Error('unreachable: an in-process lookup that was not run');
+    if ('threw' in local) throw local.error;
+    landing = local;
+  }
+  for (const { operation, input } of landing.land) {
+    if (call.operation === null || operation !== call.operation) {
+      throw new Error(`the ${spec.provider} lookup answered a landing through '${operation}', which is not its binding's operation; nothing more lands`);
+    }
+    try {
+      await call.land(operation, input);
+    } catch (e) {
+      // As the in-process call answers a landing its scope refused: the platform's refusal, with its status and code.
+      throw new ConnectorCallFailed({ ok: false, refused: isConnectorRefusal(e), error: (message(e) || 'the landing failed').slice(0, ERROR_MAX), uses: [], ...connectorCallFailureOf(e) });
+    }
+  }
+  if (!landing.response.ok) throw new ConnectorCallFailed(landing.response);
+  if (landing.response.state.length > 0) throw new Error(`the ${spec.provider} connector answered state writes to a lookup, which writes none`);
 }
 
 /** A carried call's rows, read as the ledger they are. */

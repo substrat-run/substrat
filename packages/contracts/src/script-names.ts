@@ -139,6 +139,40 @@ export function platformScriptCollision(slug: string): string | null {
   return null;
 }
 
+/**
+ * A slug's script family, as a test on another stem: the names its scripts are matched by in the
+ * logs (`service-family.ts` in control-plane-api), `<stem>`, `<stem>-<ulid>`, `<stem>-eu|us` and
+ * `<stem>-<ulid>-eu|us`. The `_m<N>` and `_e<id>` scripts carry a `_`, which no stem does, so they
+ * belong to one stem alone and add nothing here.
+ */
+function inScriptFamily(stem: string, other: string): boolean {
+  if (other === stem) return true;
+  if (!other.startsWith(`${stem}-`)) return false;
+  return /^(-[0-9a-hjkmnp-tv-z]{26})?(-(eu|us))?$/.test(other.slice(stem.length));
+}
+
+/**
+ * Whether two different slugs could deploy under, or be read back from, the same script name.
+ * `verticalScriptStem` is not injective (`a-b/c` and `a/b-c` are both `a-b-c`), and every name a
+ * slug's scripts take hangs off its stem, so two slugs are kept apart when neither stem is in the
+ * other's family. Registration refuses a slug that overlaps any slug the registry holds or has held,
+ * judged in the transaction that inserts it, so each script name belongs to one slug for good.
+ */
+export function scriptFamiliesOverlap(a: string, b: string): boolean {
+  if (a === b) return false;
+  const sa = verticalScriptStem(a);
+  const sb = verticalScriptStem(b);
+  return inScriptFamily(sa, sb) || inScriptFamily(sb, sa);
+}
+
+/**
+ * The refusal for {@link scriptFamiliesOverlap}. It names only the slug asked for: whose app holds
+ * the name, and whether it still exists, is another team's business.
+ */
+export function scriptNameTakenRefusal(slug: string): string {
+  return `app slug '${slug}' is not available: a script name it would deploy under is taken; choose another name`;
+}
+
 /** The refusal a registration or a deploy gives for {@link platformScriptCollision}. */
 export function platformScriptRefusal(slug: string, collision: string): string {
   return `app slug '${slug}' would deploy under '${collision}', a script name the platform's own workers use`;

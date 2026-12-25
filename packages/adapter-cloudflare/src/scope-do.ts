@@ -94,6 +94,8 @@ import {
   storeOperationKeyOf,
   SCOPE_DUE_HOST_KEY,
   FRESHNESS_HEARTBEAT_MINUTES,
+  scopeQueryParams,
+  type ScopeQueryParams,
 } from '@substrat-run/contracts';
 import {
   ulid,
@@ -305,6 +307,11 @@ import {
   attachmentRecordOfRow,
   enqueueAttachmentText,
   reconcileAttachmentText,
+  readAttachmentTextPage,
+  takeAttachmentTextPage,
+  attachmentTextCensus,
+  type AttachmentTextCarryPage,
+  type AttachmentTextCarryRow,
   queueAttachmentTextBackfill,
   startAttachmentTextBackfill,
   type AttachmentTextBackfillBatch,
@@ -1805,10 +1812,17 @@ type ImportDumpOptions = {
    * store marked a copy reads as capped to nothing. Absent (every other load) ⇒ the store keeps its own.
    */
   movedPeerCap?: { value: string | null };
+  /**
+   * Track B: a scope class move only (`copyAndSeal`). The scope's attachment text goes with the move
+   * (`takeAttachmentTextPage`, after the load), so the load queues no extraction for the attachments
+   * it brings back: it only drops the text of attachments it did not. Absent (a restore, a fork, a
+   * carry) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
+   */
+  carriesAttachmentText?: boolean;
 };
 
 /** What a load in pieces takes (`loadStagedStep`): a move's own, and the size of a piece. */
-type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap'> & {
+type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap' | 'carriesAttachmentText'> & {
   /** At most this many rows a step (`STAGED_LOAD_PIECE_ROWS`). */
   pieceRows?: number;
 };
@@ -3986,8 +4000,8 @@ function scopeClass(
       return this.ifHeld(() => this.introspectTableReply(table, limit, offset));
     }
 
-    introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null> {
-      return this.ifHeld(() => this.introspectQueryReply(sql));
+    introspectQueryIfHeld(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null> {
+      return this.ifHeld(() => this.introspectQueryReply(sql, params));
     }
 
     undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null> {
@@ -12843,18 +12857,20 @@ function scopeClass(
     }
 
     /** `introspectQuery`, its refusal answered as DATA so its code survives the hop (#113). */
-    introspectQueryReply(sql: string): Promise<DoReply<ScopeQueryResult>> {
-      return replyOf(() => this.readOnlyQuery(sql));
+    introspectQueryReply(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult>> {
+      return replyOf(() => this.readOnlyQuery(sql, params));
     }
 
-    private async readOnlyQuery(sql: string): Promise<ScopeQueryResult> {
+    private async readOnlyQuery(sql: string, params?: ScopeQueryParams): Promise<ScopeQueryResult> {
       const stmt = assertReadOnlyQuery(sql);
       assertNoRuntimeStorage(stmt);
+      // #4737: bound values, parsed on this side of the hop too; still inside the rolled-back transaction.
+      const bound = scopeQueryParams.parse(params ?? []);
       let result: ScopeQueryResult | undefined;
       const rollback = new Error('read-only console rollback');
       try {
         await this.revision.transaction(async () => {
-          const cursor = this.sql.exec(stmt);
+          const cursor = this.sql.exec(stmt, ...bound);
           const columns = cursor.columnNames;
           const rows: unknown[][] = [];
           let truncated = false;
@@ -14048,7 +14064,7 @@ function scopeClass(
       objects: DumpObjectsPlan,
       destScopeId: ScopeId | undefined,
       { before, lifecycleBefore, receiptBefore, typeBefore, parentBefore, capBefore, flagsBefore }: LoadOpened,
-      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected }: ImportDumpOptions,
+      { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText }: ImportDumpOptions,
       repair: LoadRoleRepair | undefined,
       directory: LoadProjection | undefined,
       stageId: string | undefined,
@@ -14106,7 +14122,8 @@ function scopeClass(
       );
       // #1575: attachment text is not in a dump, so the load left it as it was. Drop the
       // text of attachments the dump did not bring back, and queue extraction for those
-      // it brought back without text — the bytes decide what that run finds.
+      // it brought back without text — the bytes decide what that run finds. Track B: a scope
+      // class move carries its text after the load instead, so it queues nothing here.
       const now = new Date().toISOString();
       // #1686: nothing the source queued runs in a copy; a return leaves it all queued. BEFORE
       // the extraction queue below, which is this scope's own work, not the source's.
@@ -14115,7 +14132,7 @@ function scopeClass(
       // #1713: a return keeps the newer of this store's lifecycle and the dump's, so a backup
       // from before a suspension does not lift it; a copy keeps only its own.
       settleLifecycleAfterLoad(this.switchSql(), lifecycleBefore, markCopy === true || isCopyLoad(destScopeId, sourceScopeId));
-      reconcileAttachmentText(doSpineSql(this.sql), ulid, now);
+      reconcileAttachmentText(doSpineSql(this.sql), ulid, now, { queue: carriesAttachmentText !== true });
       // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
       // loaded store's next pass is a dry run.
@@ -14552,7 +14569,7 @@ function scopeClass(
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -14688,6 +14705,8 @@ function scopeClass(
               ...(state.exact !== undefined ? { exact: state.exact } : {}),
               ...(state.markCopy !== undefined ? { markCopy: state.markCopy } : {}),
               ...(state.provisionedFor !== undefined ? { provisionedFor: state.provisionedFor as TenantId } : {}),
+              // Read off the step that closes, as the move asks every step the same: no stored state changes.
+              ...(carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
             },
             undefined,
             undefined,
@@ -15030,8 +15049,45 @@ function scopeClass(
           parentScope: this.scopeParent(),
           peerCap: this.metaValue(ENVIRONMENT_PEER_CAP_META_KEY),
           markedCopy: this.markedCopy(),
+          attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
         };
       });
+    }
+
+    /**
+     * Track B: one page of this scope's attachment text, for a move to carry (`readAttachmentTextPage`).
+     * Reads only. A sealed store serves nothing, so its text (none: the tombstone's load dropped it) is
+     * refused as its pages are, and the move reads the tombstone on its next attempt.
+     */
+    exportAttachmentTextPage(after: string | null, opts: { maxBytes?: number } = {}): Promise<DoReply<AttachmentTextCarryPage>> {
+      return replyOf(() => {
+        if (this.carriedAwayCopy) throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
+        const maxBytes = opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES;
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw substratError('validation_failed', 'a text page holds at least one byte');
+        return readAttachmentTextPage(doSpineSql(this.sql), after, maxBytes);
+      });
+    }
+
+    /**
+     * Track B: take one page of a moved scope's attachment text (`takeAttachmentTextPage`), on the move's
+     * target after its load and before the source is sealed. `first` replaces every text row held here.
+     * Fenced on the load the move committed (`expect`, refused as `changed` if anything loaded or wrote
+     * here since) and on its transition token. Answers this store's load marker after the write, which
+     * the move holds the target to from then on.
+     */
+    takeAttachmentTextPage(
+      rows: readonly AttachmentTextCarryRow[],
+      { first, expect, transitionFence }: { first: boolean; expect: LoadMarker; transitionFence?: number },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>> {
+      return replyOf(() =>
+        this.revision.transactionSync(() => {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+          const now = this.loadMarker();
+          if (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision) return { refused: 'changed' as const };
+          const taken = takeAttachmentTextPage(doSpineSql(this.sql), rows, first);
+          return { taken, marker: this.loadMarker() };
+        }),
+      );
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */

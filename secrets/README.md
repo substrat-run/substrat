@@ -127,6 +127,7 @@ The env file holds one canonical key; the tool sets it under each worker's own n
 | `CF_SAAS_ZONE_ID` | `CF_SAAS_ZONE_ID` | — | — |
 | `SECRET_BOX_KEY` | — | `SECRET_BOX_KEY` | — |
 | `GITHUB_APP_ID` / `_SLUG` / `_PRIVATE_KEY` | — | same names | — |
+| `GITHUB_APP_CLIENT_ID` / `_CLIENT_SECRET` | — | same names | — |
 | `R2_LAKE_SQL_TOKEN` | `R2_SQL_TOKEN` | — | — |
 | `STORE_PLATFORM_KEY` | `STORE_PLATFORM_KEY` | — | — |
 | `STORE_CALLER_KEY` | — | — | `STORE_CALLER_KEY` |
