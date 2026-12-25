@@ -681,6 +681,21 @@ async function upsertConnection(
       createdBy: input.createdBy,
       ...(owner ? { ownerScopeId: owner } : {}),
       ...(typedHost !== undefined ? { typedHost } : {}),
+    }).catch(async (err: unknown) => {
+      // A first write has no connection to lease. The directory keeps one live connection per account and
+      // owner, so of two first writes for one account the second is refused there, and the first one's
+      // credential stands whole. Answered as busy, like a held lease: tried again, it renews that connection
+      // under its lease and keeps the half the first one wrote. Accounts of their own never meet here.
+      // A lookup that fails itself tells nothing, and the create's own failure is the one answered.
+      const now = await host.admin
+        .listConnections(actor, { tenantId: input.tenantId, vertical, provider: input.provider, ownerScopeId: owner })
+        .catch(() => {
+          throw err;
+        });
+      if (now.some((c) => c.externalAccountRef === (accountRef ?? null))) {
+        throw new ConnectionRelayError(`the '${input.provider}' connection was connected by another call at the same moment; try again`, 503);
+      }
+      throw err;
     });
     created = true;
   } else if (live.length === 1) {
