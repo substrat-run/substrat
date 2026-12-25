@@ -372,6 +372,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -435,6 +436,8 @@ type InstallProjectingStub = {
 };
 /** How many times a restarting object is asked. */
 const INSTALL_REPROJECT_ATTEMPTS = 10;
+/** #5265: the most tenants a script-holds read drains before it reads; more is refused, to be tried again. */
+const SCRIPT_HOLDS_DRAIN_MAX = 10;
 /** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
 const FLEET_SCOPES_PAGE_MAX = 200;
 const FLEET_SCOPES_FANOUT = 8;
@@ -4188,6 +4191,8 @@ export class ControlPlaneDO extends DurableObject {
     this.sql.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',
     );
+    // #5265: the deleted-app script guard reads by script name (`scriptHolds`); each names a column added above.
+    for (const statement of SCRIPT_HOLDS_INDEX_DDL) this.sql.exec(statement);
   }
 
   // -- disaster recovery (#40) -----------------------------------------------
@@ -9084,6 +9089,33 @@ export class ControlPlaneDO extends DurableObject {
     const bounded = { ...filter, limit: assertRowLimit('limit', filter.limit ?? 100) };
     if (filter.tenantId && this.copiesCutOver(filter.tenantId)) return this.copyRead(filter.tenantId, { kind: 'copies', filter: bounded });
     return listScopeCopiesIn(this.sql, bounded);
+  }
+
+  /**
+   * #5265: what the directory holds of some script names, across every tenant, read by name from this
+   * copy (kernel `scriptHoldsIn`). A cut-over tenant's scope, copy-ledger and environment writes land in
+   * its object first and reach this copy after (`scopeWrite`, which marks the tenant behind until they
+   * do), so the read runs in one exclusive step: every tenant behind is drained first, and the read is
+   * refused, never answered from a copy that may lack a write, while one still is. That exclusivity is
+   * what makes "none behind" still true when the read runs: every first write runs in a scope step.
+   *
+   * The read relies on this copy being kept, as store-script retention does (`fromInstallIndex`): the step
+   * that stops writing it moves this reader first.
+   */
+  scriptHolds(input: { refs: readonly string[]; vertical: string; limit: number }): ScriptHolds | Promise<ScriptHolds> {
+    const read = () => scriptHoldsIn((statement, ...params) => this.sql.exec(statement, ...params).toArray() as Record<string, unknown>[], input);
+    const cutover = this.directoryCutover;
+    if (!cutover) return read();
+    return this.exclusive(async () => {
+      const behind = cutover.behindTenants(SCRIPT_HOLDS_DRAIN_MAX + 1);
+      if (behind.length > SCRIPT_HOLDS_DRAIN_MAX) {
+        await cutover.armDrain();
+        throw substratError('unavailable', `more than ${SCRIPT_HOLDS_DRAIN_MAX} tenants' directory objects hold writes not yet applied here; try again`);
+      }
+      for (const tenantId of behind) await cutover.catchUpScopes(tenantId);
+      if (cutover.behindTenants(1).length > 0) throw substratError('unavailable', "a tenant's directory object holds writes not yet applied here; try again");
+      return read();
+    });
   }
 
   /**

@@ -150,10 +150,10 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     const a = await push('raced', '0.1.0');
     const ref = stableDeploymentRefFor(a.verticalSlug);
     expect(namespace.has(ref)).toBe(false);
-    // The same slug pushed again and promoted while the guard walks the tenants, after its first read
+    // The same slug pushed again and promoted while the guard reads the directory, after its first read
     // of the registry: that first promote creates the script, and nothing about it is in that read.
-    const list = host.admin.listScopeScriptCopies.bind(host.admin);
-    const spy = vi.spyOn(host.admin, 'listScopeScriptCopies').mockImplementationOnce(async (...args) => {
+    const list = host.admin.scriptHolds.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'scriptHolds').mockImplementationOnce(async (...args) => {
       const again = await push('raced', '0.1.0');
       const promoted = await promote(again.verticalSlug, again.id);
       expect(promoted.status, await promoted.clone().text()).toBe(200);
@@ -167,6 +167,44 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('reads the directory by script name, whatever the number of tenants (#5265)', async () => {
+    // More tenants than a walk of two reads per tenant fits in one request, written in one batch.
+    const now = new Date().toISOString();
+    const db = (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+    const insert = db.prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, ?, ?, 'active', ?)");
+    for (let i = 0; i < 250; i++) insert.run(ulid(), `many-${i}`, `many-${i}`, now);
+    const a = await push('many', '0.1.0');
+    expect((await promote(a.verticalSlug, a.id)).status).toBe(200);
+    const perTenant = [vi.spyOn(host.admin, 'listScopes'), vi.spyOn(host.admin, 'listScopeScriptCopies'), vi.spyOn(host.admin, 'listTenants')];
+    try {
+      const gone = await del(a.verticalSlug);
+      expect(gone.status, await gone.clone().text()).toBe(200);
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [stableDeploymentRefFor(a.verticalSlug)], kept: [] } });
+      for (const spy of perTenant) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of perTenant) spy.mockRestore();
+    }
+  });
+
+  it('keeps a script an environment in any tenant records, and keeps every script on a read that fills its page', async () => {
+    const a = await push('env-held', '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    namespace.set(ref, 'v1');
+    const db = (host as unknown as { directory: { prepare(sql: string): { run(...a: unknown[]): unknown } } }).directory;
+    const other = ulid();
+    db.prepare("INSERT INTO tenants (tenant_id, slug, name, status, created_at) VALUES (?, 'env-other', 'env-other', 'active', ?)").run(other, new Date().toISOString());
+    db.prepare("INSERT INTO app_environments (tenant_id, vertical, name, created_at, created_by, earlier_majors) VALUES (?, 'acme/else', 'staging', ?, 'x', ?)")
+      .run(other, new Date().toISOString(), JSON.stringify([{ major: 1, ref }]));
+    expect((await host.admin.scriptHolds(staff, { refs: [ref], vertical: a.verticalSlug, limit: 10 })).environmentRefs).toEqual([ref]);
+    // A statement answering as many rows as the page holds is refused, never read as the whole answer.
+    await expect(host.admin.scriptHolds(staff, { refs: [ref], vertical: a.verticalSlug, limit: 1 })).rejects.toThrow(/1 or more environments/);
+
+    const gone = await del(a.verticalSlug);
+    expect(gone.status, await gone.clone().text()).toBe(200);
+    expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(/registered app/) }] } });
+    expect(namespace.has(ref)).toBe(true);
   });
 
   it('refuses a promote onto a script the platform has no record of, in words a builder can act on', async () => {

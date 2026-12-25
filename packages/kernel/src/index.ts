@@ -257,6 +257,14 @@ export {
   scopeScriptCopyOf,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
+export {
+  SCRIPT_HOLDS_INDEX_DDL,
+  SCRIPT_HOLDS_MAX_REFS,
+  scriptHoldsIn,
+  type ScriptHoldScope,
+  type ScriptHolds,
+  type ScriptHoldsSql,
+} from './script-holds.js';
 export { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, deadlineFetch, type DeadlineOptions } from './deadline-fetch.js';
 export {
   VERIFIED_STREAM_CHUNK_MAX_BYTES,
