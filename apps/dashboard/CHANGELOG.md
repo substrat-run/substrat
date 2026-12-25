@@ -1,5 +1,17 @@
 # @substrat-run/dashboard
 
+## 0.57.23
+
+### Patch Changes
+
+- Updated dependencies [bc61446]
+- Updated dependencies [2bf8145]
+  - @substrat-run/adapter-cloudflare@0.296.0
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/control-plane-api@0.296.0
+  - @substrat-run/kernel@0.296.0
+  - @substrat-run/vertical-host@0.296.0
+
 ## 0.57.22
 
 ### Patch Changes

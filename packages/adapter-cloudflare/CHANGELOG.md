@@ -1,5 +1,14 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.296.0
+
+### Patch Changes
+
+- bc61446: The directory backfill fills only a table newly added to the mirror (or switched off and on again), instead of every table for every owner; each owner keeps the table fills its object holds, counted only while stamped with its own fill's start.
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/kernel@0.296.0
+
 ## 0.295.1
 
 ## 0.295.0

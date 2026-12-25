@@ -1,5 +1,19 @@
 # @substrat-run/control-plane
 
+## 0.22.36
+
+### Patch Changes
+
+- bc61446: The directory backfill fills only a table newly added to the mirror (or switched off and on again), instead of every table for every owner; each owner keeps the table fills its object holds, counted only while stamped with its own fill's start.
+- 2bf8145: An app-defined connector may declare both `oauth` and `webhook` (#5269): its signing secret is the one required field besides the access token. The consent round keeps the signing secret when it renews a connection, a typed secret keeps the round's token, and neither write takes the other half from its own input. Behind the existing switches, which are off.
+- Updated dependencies [bc61446]
+- Updated dependencies [2bf8145]
+  - @substrat-run/adapter-cloudflare@0.296.0
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/control-plane-api@0.296.0
+  - @substrat-run/kernel@0.296.0
+  - @substrat-run/vertical-host@0.296.0
+
 ## 0.22.35
 
 ### Patch Changes
