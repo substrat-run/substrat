@@ -369,7 +369,7 @@ import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallReque
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -7732,7 +7732,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const restoreCarryingSwitches = async (
     admin: HostAdmin, actor: PlatformActorId,
-    dest: Pick<VerticalClient, 'restoreScope'>,
+    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker'>,
     tenantId: TenantId,
     scopeId: ScopeId,
     tables: Parameters<VerticalClient['restoreScope']>[2],
@@ -7740,7 +7740,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      *  and `exact` when the platform exported them itself rather than a caller supplying them.
      *  #1722: `loadStamp`, the stamp a carry leaves on the copy it lands, and `expect`, the marker
      *  the carry read from `dest`, so a store that moved since is never overwritten. */
-    source: { scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence },
+    source: {
+      scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence;
+      /** #5260: the store the dump was read from, when it is the same scope on another script. Its
+       *  attachment text goes with the load rather than being extracted again, where it can be read. */
+      textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
+    },
   ): ReturnType<VerticalClient['restoreScope']> => {
     // #2005: every carry, reuse, adopt and governed restore lands here. When the directory says
     // the destination is not primary, the vertical marks it a copy in its own storage — a carry
@@ -7748,7 +7753,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the marker for primacy. Idempotent there; an install is never marked.
     const rec = await admin.getScopeRecord(actor, tenantId, scopeId);
     const markCopy = rec ? copyLineageOf(rec) : undefined;
-    return retryTransient(async () =>
+    // #5260: read after the copy's final batch, before the load. Null where it cannot be carried.
+    const textFirst = source.textFrom && source.scopeId === scopeId
+      ? await beginTextCarry(source.textFrom, scopeId, retryTransient)
+      : null;
+    const restored = await retryTransient(async () =>
       dest.restoreScope(tenantId, scopeId, tables, {
         ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
         sourceScopeId: source.scopeId,
@@ -7757,8 +7766,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         expect: source.expect,
         ...(source.fence ? { fence: source.fence } : {}),
         ...(markCopy ? { markCopy } : {}),
+        ...(textFirst ? { carriesAttachmentText: true } : {}),
       }),
     );
+    if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
+    return restored;
   };
 
   const adoptScopeOntoServing = async (
@@ -8418,7 +8430,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
         scopeId, exact: true, loadStamp: restoredStamp,
-        ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch) } : {}),
+        ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
       });
       const flip = {
         acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
@@ -8952,6 +8964,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
         // The store refuses this load once the move's lease can have run out (#1722).
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
+        textFrom: source,
       });
       return {
         moveId,

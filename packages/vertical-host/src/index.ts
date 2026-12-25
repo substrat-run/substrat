@@ -33,6 +33,8 @@ import {
   type RoleState,
   type KeptCopy,
   type LoadMarker,
+  type AttachmentTextCarryPage,
+  type AttachmentTextCarryRow,
   type CopyRestoreFence,
   type InvokeOptions,
   type EmittedReport,
@@ -486,6 +488,8 @@ export interface VerticalScopeHost {
       loadStamp?: string;
       expect?: LoadMarker;
       markCopy?: ScopeLineage;
+      /** #5260: the platform carries the attachment text after the load (`takeAttachmentTextLocal`). */
+      carriesAttachmentText?: boolean;
       tenantId?: TenantId;
       /** #1722: the copy move's lease (`CopyRestoreFence`); a load after `notAfter` is refused
        *  in the load's own transaction. A host built before it ignores it. */
@@ -608,6 +612,15 @@ export interface VerticalScopeHost {
     stageId: string,
     opts?: Parameters<VerticalScopeHost['restoreScopeLocal']>[2],
   ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }>;
+  /** #5260: one page of the scope's attachment text, for a carry onto another script. Optional:
+   *  the route answers 501 without it, and the load queues extraction as it always did. */
+  exportAttachmentTextPageLocal?(scopeId: ScopeId, after: string | null, opts?: { maxBytes?: number }): Promise<AttachmentTextCarryPage>;
+  /** #5260: take one page of a carried scope's attachment text; `last` queues what no row stood for. */
+  takeAttachmentTextLocal?(
+    scopeId: ScopeId,
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
+  ): Promise<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>;
   /** #2450: drop the stage, if it is still `stageId`'s. */
   discardStagedScopeLocal?(scopeId: ScopeId, stageId: string): Promise<{ discarded: boolean }>;
   /** #1722: the export and the store's load stamp, read together. Optional: a host built before
@@ -1348,6 +1361,32 @@ const restoreFields = z.object({
     notAfter: z.string().datetime(),
     erasureEpoch: z.number().int().nonnegative(),
   }).strict().optional(),
+  /** #5260: the platform carries this scope's attachment text after the load (`/internal/attachment-text`),
+   *  so the load queues no extraction for the attachments it brings back. Absent from a platform that
+   *  predates it, and from a load that carries nothing. */
+  carriesAttachmentText: z.boolean().optional(),
+});
+
+/** #5260: one carried attachment text row, as `/internal/attachment-text` serves and takes it. */
+const attachmentTextRow = z.object({
+  attachmentId: z.string().min(1),
+  status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+  extractor: z.string().nullable(),
+  body: z.string().nullable(),
+  bodyBytes: z.number().int().nonnegative().nullable(),
+  truncated: z.boolean(),
+  detail: z.string().nullable(),
+  updatedAt: z.string().min(1),
+  sha256: z.string().nullable().optional(),
+});
+
+/** #5260: a page of carried attachment text to take, with the fence the previous take answered. */
+const attachmentTextTakeBody = z.object({
+  scopeId: scopeIdOf,
+  rows: z.array(attachmentTextRow),
+  first: z.boolean(),
+  last: z.boolean(),
+  expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).optional(),
 });
 
 const dumpTable = z.object({
@@ -2190,6 +2229,7 @@ export function mountPlatformSurface<Env extends object>(
       markCopy: body.markCopy,
       tenantId: body.tenantId,
       fence: body.fence,
+      ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       // #2531: the repair rides the load, judged on the seats it writes, in its transaction.
       roles: deps.roles,
     });
@@ -2324,10 +2364,34 @@ export function mountPlatformSurface<Env extends object>(
       markCopy: body.markCopy,
       tenantId: body.tenantId,
       fence: body.fence,
+      ...(body.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       roles: deps.roles,
     });
     await repairRolesUnlessProjected(host, body.tenantId, body.scopeId, result);
     return c.json({ tables: result.tables, ...switchedOffAnswer(result.switchedOff), ...moduleObjectsAnswer(result.moduleObjects) });
+  });
+
+  // #5260: the attachment text no dump carries, for a carry onto another script. The read serves a
+  // page of the source's text rows, each naming the digest of the bytes it came from; the take, on
+  // the destination after its load, keeps a row only for an attachment of the same digest and, on the
+  // last page, queues extraction for every attachment left without one. A host built before them
+  // answers 501, and the platform lets the load queue extraction as it always did.
+  app.get('/internal/attachment-text', async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.exportAttachmentTextPageLocal) return refuseStatus(c, 501, 'this deployment does not export attachment text (#5260) — redeploy it');
+    const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
+    const after = c.req.query('after');
+    const maxBytes = c.req.query('maxBytes');
+    return c.json(
+      await host.exportAttachmentTextPageLocal(scopeId, after ? after : null, maxBytes ? { maxBytes: z.coerce.number().int().positive().parse(maxBytes) } : {}),
+    );
+  });
+
+  app.post('/internal/attachment-text', async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.takeAttachmentTextLocal) return refuseStatus(c, 501, 'this deployment does not take attachment text (#5260) — redeploy it');
+    const body = attachmentTextTakeBody.parse(await c.req.json());
+    return c.json(await host.takeAttachmentTextLocal(body.scopeId, body.rows, { first: body.first, last: body.last, ...(body.expect ? { expect: body.expect } : {}) }));
   });
 
   app.post('/internal/stage/discard', async (c) => {

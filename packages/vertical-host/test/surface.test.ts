@@ -72,6 +72,9 @@ function fakeHost(overrides: Partial<VerticalScopeHost> = {}): VerticalScopeHost
     pruneDrainedEventsLocal: async (_s: unknown, before?: unknown, limit?: unknown) =>
       note('pruneDrainedEventsLocal', before === '2026-09-16T00:00:00.000Z' && limit === 500 ? 3 : -1),
     loadMarkerLocal: async () => note('loadMarkerLocal', { loadStamp: 'st', revision: null }),
+    // #5260
+    exportAttachmentTextPageLocal: async () => note('exportAttachmentTextPageLocal', { rows: [], next: null }),
+    takeAttachmentTextLocal: async () => note('takeAttachmentTextLocal', { taken: 0, marker: { loadStamp: 's', revision: '1' } }),
     keptCopyLocal: async () => note('keptCopyLocal', { carriedTo: 'v2-script', keptAt: '2026-10-03T00:00:00.000Z', revision: '4' }),
     releaseKeptCopyLocal: async (_s: unknown, revision?: unknown) =>
       note('releaseKeptCopyLocal', revision === '9' ? ({ released: true } as const) : ({ refused: 'changed' } as const)),
@@ -731,6 +734,38 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const older = fakeHost({ loadMarkerLocal: undefined });
     expect((await appWith(older).request('/internal/load-marker?scopeId=' + SCOPE, { headers: authed() }, ENV)).status).toBe(501);
     expect(older.calls).toHaveLength(0);
+  });
+
+  it('hands a restore that says it carries attachment text to the host as such, whole and staged (#5260)', async () => {
+    const seen: unknown[] = [];
+    const host = fakeHost({
+      restoreScopeLocal: async (_s: unknown, _t: unknown, opts?: unknown) => (seen.push(opts), { tables: 0 }),
+      restoreStagedScopeLocal: async (_s: unknown, _t: unknown, opts?: unknown) => (seen.push(opts), { tables: 0 }),
+    });
+    const post = (path: string, extra: Record<string, unknown>) =>
+      appWith(host).request(path, { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...extra }) }, ENV);
+    expect((await post('/internal/restore', { tables: [], carriesAttachmentText: true })).status).toBe(200);
+    expect((await post('/internal/restore-staged', { stageId: 'stage-1', carriesAttachmentText: true })).status).toBe(200);
+    expect((await post('/internal/restore-staged', { stageId: 'stage-1' })).status).toBe(200);
+    expect(seen.map((o) => (o as { carriesAttachmentText?: boolean }).carriesAttachmentText)).toEqual([true, true, undefined]);
+  });
+
+  it('serves a scope’s attachment text and takes it, behind the gate, and 501s on a host that does neither (#5260)', async () => {
+    const page = { rows: [], next: null };
+    const host = fakeHost();
+    const read = await appWith(host).request(`/internal/attachment-text?scopeId=${SCOPE}&after=a1`, { headers: authed() }, ENV);
+    expect(await read.json()).toEqual(page);
+    const take = (h: ReturnType<typeof fakeHost>, body: unknown, headers: Record<string, string> = authed({ 'content-type': 'application/json' })) =>
+      appWith(h).request('/internal/attachment-text', { method: 'POST', headers, body: JSON.stringify(body) }, ENV);
+    const body = { scopeId: SCOPE, rows: [], first: true, last: true, expect: { loadStamp: 's', revision: '1' } };
+    expect(await (await take(host, body)).json()).toEqual({ taken: 0, marker: { loadStamp: 's', revision: '1' } });
+    expect(host.calls).toEqual(['exportAttachmentTextPageLocal', 'takeAttachmentTextLocal']);
+    expect((await take(host, { ...body, first: undefined })).status).toBe(400);
+    expect((await take(host, body, { 'content-type': 'application/json' })).status).toBe(403);
+    expect((await appWith(host).request('/internal/attachment-text?scopeId=' + SCOPE, {}, ENV)).status).toBe(403);
+    const older = fakeHost({ exportAttachmentTextPageLocal: undefined, takeAttachmentTextLocal: undefined });
+    expect((await appWith(older).request('/internal/attachment-text?scopeId=' + SCOPE, { headers: authed() }, ENV)).status).toBe(501);
+    expect((await take(older, body)).status).toBe(501);
   });
 
   // #2446: what a promote judges the incoming version's roles against. Behind the same gate as every

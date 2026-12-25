@@ -1819,8 +1819,9 @@ type ImportDumpOptions = {
   /**
    * Track B: a scope class move only (`copyAndSeal`). The scope's attachment text goes with the move
    * (`takeAttachmentTextPage`, after the load), so the load queues no extraction for the attachments
-   * it brings back: it only drops the text of attachments it did not. Absent (a restore, a fork, a
-   * carry) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
+   * it brings back: it only drops the text of attachments it did not. #5260: so does a carry onto
+   * another script, whose text pages end with a take that queues what no row stood for. Absent (a
+   * restore, a fork) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
    */
   carriesAttachmentText?: boolean;
 };
@@ -13827,6 +13828,7 @@ function scopeClass(
         keepPermissionFlags,
         onObjects,
         movedPeerCap,
+        carriesAttachmentText,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13888,7 +13890,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
             repair,
             directory,
             stageId,
@@ -15079,15 +15081,35 @@ function scopeClass(
      */
     takeAttachmentTextPage(
       rows: readonly AttachmentTextCarryRow[],
-      { first, expect, transitionFence }: { first: boolean; expect: LoadMarker; transitionFence?: number },
-    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>> {
+      {
+        first,
+        expect,
+        transitionFence,
+        verified,
+        last,
+      }: {
+        first: boolean;
+        /** Absent from a carry onto another script whose destination cannot read a marker (#1722). */
+        expect?: LoadMarker;
+        transitionFence?: number;
+        /** #5260: a carry onto another script. A row is taken only for an attachment of the same digest. */
+        verified?: boolean;
+        /** #5260: the carry's end. Extraction is queued for every attachment still without a text row. */
+        last?: boolean;
+      },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
       return replyOf(() =>
         this.revision.transactionSync(() => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const now = this.loadMarker();
-          if (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision) return { refused: 'changed' as const };
-          const taken = takeAttachmentTextPage(doSpineSql(this.sql), rows, first);
-          return { taken, marker: this.loadMarker() };
+          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
+            return { refused: 'changed' as const };
+          }
+          const spine = doSpineSql(this.sql);
+          const taken = takeAttachmentTextPage(spine, rows, first, { verified: verified === true });
+          // What no carried row stood for is extracted here, as a load that carried nothing would.
+          const queued = last === true ? reconcileAttachmentText(spine, ulid, new Date().toISOString()).queued : undefined;
+          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
         }),
       );
     }
