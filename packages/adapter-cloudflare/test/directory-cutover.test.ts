@@ -3075,7 +3075,9 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
 
     // One hold for every tenant the payer pays for, each where its row is; a repeat writes and audits nothing.
     for (let i = 0; i < 2; i++) {
-      expect(await directory.setServingHold(other, HELD, entry(other, 'setServingHold') as never)).toEqual({ payer: t, tenants: [t, other].sort() });
+      // A held team's scopes hold their background work too (#4280): only a change moves a lifecycle revision.
+      expect(await directory.setServingHold(other, HELD, entry(other, 'setServingHold') as never))
+        .toEqual({ payer: t, tenants: [t, other].sort(), changed: i === 0 ? [t, other].sort() : [] });
     }
     await same({ serving_held_until: HELD });
     expect(await rowIn(directory, other)).toMatchObject({ serving_held_until: HELD });
@@ -3096,7 +3098,8 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
 
     // Read from the object, not the copy.
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL, background_paused_until = NULL WHERE tenant_id = ?`, t));
-    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t)]).toEqual(['Renamed', HELD, HELD]);
+    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t), await directory.backgroundHoldOf(t)])
+      .toEqual(['Renamed', HELD, HELD, HELD]);
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'Renamed', serving_held_until = ?, background_paused_until = ? WHERE tenant_id = ?`, HELD, HELD, t));
 
     await directory.settleDirectoryMirror();

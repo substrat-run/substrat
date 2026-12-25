@@ -219,6 +219,11 @@ export interface Env {
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
   /**
+   * K-64 (#4187): the apps whose store calls only platform code may confirm (`off`, `canary:<app>` or
+   * `fleet`, read as K-58's rollouts are). Unset in every environment, which is B5's ask unchanged.
+   */
+  STORE_PROOF_ATTESTED?: string;
+  /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
    * Anything else is off, and the router sends exactly what it sent before signing existed.

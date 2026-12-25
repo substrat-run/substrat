@@ -25,6 +25,7 @@ export { BIND_INVITE, BIND_MEMBER, BIND_SHAPE, bindMod } from './bind-module.js'
 export { capabilityAttachmentContractSuite } from './capability-attachment-suite.js';
 export { attachmentRefusalContractSuite } from './attachment-refusal-suite.js';
 export { systemAttachmentRemoveContractSuite } from './system-attachment-remove-suite.js';
+export { stubAttachmentsContractSuite } from './stub-attachments-suite.js';
 export {
   retentionMod,
   retentionModManifest,
@@ -163,6 +164,8 @@ export { scopeStoreContractSuite } from './scope-store-suite.js';
 export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';
 export { sourceReadContractSuite, type SourceReadFixture } from './source-read-suite.js';
 export { SR_PROVIDER, SR_READ, sourceReadMod } from './source-read-module.js';
+export { sourceUploadContractSuite, type SourceUploadFixture } from './source-upload-suite.js';
+export { SU_PROVIDER, SU_UPLOAD, sourceUploadMod } from './source-upload-module.js';
 export {
   SP_CALL,
   SP_OTHER,

@@ -64,7 +64,7 @@ import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
 import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
-import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
+import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wirePlatformHostOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
 export const WIRE_WALK_LIMIT_DEFAULT = 25;
@@ -423,6 +423,7 @@ export async function runWireWalk(
       ...(streamMarker ? { streamMarker } : {}),
       ...(mcpLineCaller ? { mcpLineCaller } : {}),
       upCalls: wireUpCallsOf(modules),
+      ...(await wirePlatformHostOf({ entry: manifest.entry, modules })),
     };
   };
 
@@ -499,6 +500,7 @@ export async function runWireWalk(
             ...(stored.record.mcpLineCaller ? { mcpLineCaller: stored.record.mcpLineCaller } : {}),
             ...(stored.record.upCalls ? { upCalls: stored.record.upCalls } : {}),
             ...(stored.record.perDeployment ? { perDeployment: stored.record.perDeployment } : {}),
+            ...(stored.record.platformHost ? { platformHost: stored.record.platformHost } : {}),
           }
         : null;
       if (!entry) {

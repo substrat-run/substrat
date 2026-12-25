@@ -1614,10 +1614,28 @@ describe('control-plane API', () => {
       body: JSON.stringify({ entries }),
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ applied: 2 });
+    expect(await res.json()).toEqual({ applied: 2, enforces: [] });
     // The delivery went to the VERTICAL's deployment, addressed by tenant + scope
     // (tenant rides along for CP-less verticals that shard storage per tenant).
     expect(configured).toEqual([{ tenantId: t1, scopeId: sC, entries }]);
+  });
+
+  it('passes back what the instance enforces, and an empty delivery only asks (#4395)', async () => {
+    const sQ = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sQ, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sQ);
+    const configured: unknown[] = [];
+    const fakeVertical = {
+      configureInstance: async (input: unknown) => {
+        configured.push(input);
+        return { enforces: ['outside-api'] };
+      },
+    } as unknown as VerticalClient;
+    const delegated = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), verticals: { 'demo-vert': fakeVertical } });
+    const res = await delegated.request(`/tenants/${t1}/scopes/${sQ}/configure`, { method: 'POST', headers: auth, body: JSON.stringify({ entries: [] }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ applied: 0, enforces: ['outside-api'] });
+    expect(configured).toEqual([{ tenantId: t1, scopeId: sQ, entries: [] }]);
   });
 
   it('answers 501 when the scope has no reachable vertical deployment', async () => {

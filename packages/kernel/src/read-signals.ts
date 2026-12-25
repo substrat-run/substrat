@@ -34,8 +34,15 @@ export interface ReadSignalLimits {
   readonly socketsPerPerson: number;
   /** A turn, counted in rows read. A read that costs more is not run on a commit. */
   readonly turnRows: number;
-  /** Rows a person's own asks may cost in a minute: new watches and a `have` that needs a run. */
+  /** Rows a person's own asks may SHOW in a minute: new watches and a `have` that needs a run (#4580). */
   readonly personRowsPerMinute: number;
+  /**
+   * Rows a person's own asks may make the scope LOOK AT in a minute (#4580), counted by the host, never
+   * from an answer's size. The bound on what a person costs the scope: a page that counts its `total`
+   * looks at the whole list and shows a page, a smaller page or an answer that is no list shows less,
+   * and an error shows one. Set above the §8 load of one person on a large list, about 400 000 a round.
+   */
+  readonly personRowsReadPerMinute: number;
 }
 
 export const READ_SIGNAL_LIMITS: ReadSignalLimits = {
@@ -48,6 +55,7 @@ export const READ_SIGNAL_LIMITS: ReadSignalLimits = {
   socketsPerPerson: 8,
   turnRows: 2_000,
   personRowsPerMinute: 500_000,
+  personRowsReadPerMinute: 4_000_000,
 };
 
 /**

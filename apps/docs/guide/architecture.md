@@ -117,7 +117,10 @@ bundles:
 
 - a **manifest** — self-describing metadata: permissions (with human-readable
   descriptions), events emitted and consumed, migrations, attachment targets, entity
-  relations, an entitlement key, and optional UI contributions;
+  relations, an entitlement key, and optional UI contributions. A module that reads the files a
+  connection keeps at the customer's own storage, or uploads to it, also declares which permission
+  key does each, on which of the app's entities (`sourceReads`, `sourceWrites`). Both are behind a
+  platform switch that is off;
 - **migrations** — plain SQL, journaled per module, applied lazily per scope inside the
   scope's serialization domain;
 - **operations** — named handlers (`'workorder/create'`) invoked through scope stubs;
@@ -140,6 +143,12 @@ bundles:
   end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
   platform supplies. See
   [Heavy work in a container](/concepts/platform#container-passes).
+- **source reads** — for files a connector leaves at the customer's own storage, which key reads a
+  provider's items and on which entity type (`sourceReads`). An operation checks that key as the
+  person and mints a single-use proof for one item (`ctx.sourceItems.mintRead`). The platform redeems
+  it for a short-lived browser link or a `process` call on the app's server, and the bytes never pass
+  through the platform. Behind a platform switch that is off. See
+  [Files at the customer's storage](/concepts/files-at-source);
 
 An authored operation that declares a permission must still call `ctx.check`. When such a
 handler completes without asking, the host writes a warning to the app's logs (finding

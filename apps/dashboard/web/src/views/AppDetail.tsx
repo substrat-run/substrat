@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -399,6 +399,7 @@ function EnvironmentTab({
     return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value, secret) => onSetting(env.name, key, value, secret)} />;
   }
   if (main === 'settings' && sub === 'integrations') return <EnvironmentConnections key={env.name} teamId={teamId} app={app} env={env} />;
+  if (main === 'settings' && sub === 'members') return <AppMembers key={env.scopeId} teamId={teamId} app={app} scopeId={env.scopeId} />;
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
 }
 
@@ -1880,7 +1881,9 @@ function FieldCoverage({ teamId, app }: { teamId: string; app: AppRow }) {
  * (inline CSS + SVG, no script, nothing external), so it goes into a sandboxed iframe via
  * `srcdoc` — no network, no script execution, styled by its own light/dark palette.
  */
-function Model({ teamId, app }: { teamId: string; app: AppRow }) {
+function Model({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: under a named environment, the version THAT scope runs.
+  const scope = scopeId ?? app.app_scope_id;
   const [view, setView] = useState<AppModelView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -1892,13 +1895,13 @@ function Model({ teamId, app }: { teamId: string; app: AppRow }) {
     setView(null);
     setErr(null);
     api
-      .appModel(teamId, app.app_scope_id)
+      .appModel(teamId, scope)
       .then((v) => live && setView(v))
       .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [teamId, app.app_scope_id]);
+  }, [teamId, scope]);
 
   const running = view?.running;
   const html = useMemo(() => {
@@ -3860,7 +3863,8 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
           </div>
         )}
         {section === 'logs' && <TenantLogs key={environment.scopeId} teamId={teamId} scopeId={environment.scopeId} hours={24} nonce={0} />}
-        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
+        {section === 'schema' && <Model key={environment.scopeId} teamId={teamId} app={app} scopeId={environment.scopeId} />}
+        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && section !== 'schema' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
       </div>
     );
   }
@@ -4046,8 +4050,9 @@ export function AppTracing({ teamId, app }: { teamId: string; app: AppRow }) {
  * refusal is shown as it was given. Removal is destructive and typed to confirm; the owner of
  * record is moved by handing the owner seat over, not here.
  */
-export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
-  const scope = app.app_scope_id;
+export function AppMembers({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: a named environment's members are read from its own scope; the route takes any scope of the team.
+  const scope = scopeId ?? app.app_scope_id;
   const mono = { fontFamily: 'var(--font-mono)', fontSize: 12.5 } as const;
   const [view, setView] = useState<AppMembersView | null | undefined>(undefined);
   const [unsupported, setUnsupported] = useState<string | null>(null);
@@ -4309,6 +4314,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         <div><Button variant="secondary">Save</Button></div>
       </div>
       {app.vertical_slug !== 'auth-server' && <IdentityCard teamId={teamId} app={app} authServers={authServers} />}
+      {app.vertical_slug !== 'auth-server' && <OutsideAppsCard teamId={teamId} app={app} />}
       <div style={{ ...card, border: '1px solid var(--status-danger-fg)', padding: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--status-danger-fg)' }}>Danger zone</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -4528,6 +4534,93 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
         <div style={{ flex: 1 }} />
         <Button onClick={save} disabled={saving || revertingToBuiltin || identity === 'builtin' || externalIncomplete}>
           {saving ? 'Saving…' : 'Save identity'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The Outside apps card (Settings tab, #4395): which apps built outside Substrat may call this app's
+ * API as a signed-in person. Saved with the same right as the Identity card. One client id per line:
+ * the app's CIMD address, or the id an administrator registered at the auth-server. Each person is
+ * still asked before an app gets the API.
+ */
+export function OutsideAppsCard({ teamId, app }: { teamId: string; app: AppRow }) {
+  const [view, setView] = useState<OutsideClientsView | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setView({ clientIds: [], updatedAt: null });
+      return;
+    }
+    let live = true;
+    setView(null);
+    setErr(null);
+    teamApi(teamId)
+      .getAppOutsideClients({ scopeId: app.app_scope_id })
+      .then((v) => live && setView(v))
+      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id]);
+
+  useEffect(() => {
+    if (view) setText(view.clientIds.join('\n'));
+  }, [view]);
+
+  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the outside apps — {err}</div>;
+  if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading outside apps…</div>;
+
+  const clientIds = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const removed = view.clientIds.filter((id) => !clientIds.includes(id));
+
+  const save = async () => {
+    setSaving(true);
+    setNote(null);
+    try {
+      const r = await teamApi(teamId).setAppOutsideClients({ scopeId: app.app_scope_id, clientIds });
+      setView({ clientIds: r.clientIds, updatedAt: r.updatedAt });
+      setNote(r.delivered ? 'Saved and applied at the auth server.' : r.note ?? 'Saved.');
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Outside apps</div>
+      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+        Apps built outside Substrat that may call this app’s API for a person who signs in. Each person is asked before an app gets access, and the app can do only what that person can. One client id per line: the app’s client metadata address (<span style={{ fontFamily: 'var(--font-mono)' }}>https://…/oauth-client.json</span>), or the id of a client registered at the auth server.
+      </div>
+      <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+        Client ids
+        <textarea
+          aria-label="Outside app client ids"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={Math.max(3, clientIds.length + 1)}
+          spellCheck={false}
+          placeholder="https://portal.example/oauth-client.json"
+          style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, padding: 8, borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-primary)', resize: 'vertical' }}
+        />
+      </label>
+      <div style={{ fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 }}>
+        Removing an app stops it getting new access. A token it already holds keeps working until it expires.
+        {removed.length > 0 && <> {removed.length === 1 ? 'One app' : `${removed.length} apps`} will be removed when you save.</>}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        {note && <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</span>}
+        <div style={{ flex: 1 }} />
+        <Button onClick={save} disabled={saving}>
+          {saving ? 'Saving…' : 'Save outside apps'}
         </Button>
       </div>
     </div>

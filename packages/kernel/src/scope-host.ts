@@ -4,6 +4,7 @@ import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.j
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
 import type { SourceReadMintInput } from './source-read.js';
+import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
@@ -62,6 +63,7 @@ import type {
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
+  ConnectionShareAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
   StudioRecordBackfillAudit,
@@ -251,6 +253,8 @@ import type {
   VerticalTraceSampling,
   StoreProof,
   SourceReadProof,
+  SourceUploadContinueStep,
+  SourceUploadProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
   OutsideConnectorStart,
@@ -854,9 +858,18 @@ export interface OperationContext {
    * - **One minute, one redemption**, and the row is the audit row: who was issued a link to which
    *   entity's item, kept 90 days, never the item id or the link.
    * - At most 120 a minute per person in a scope (`rate_limited`).
+   *
+   * Uploads (§5): `mintUpload` checks the key a module's `sourceWrites` declares, opens an upload
+   * session (its one audit row: never a key, a name or a link) and proves its start; every later call
+   * is `continueUpload(sessionId, step)`, a fresh proof checked again, only for the session's minter
+   * (an abort also for any holder of the write key). The directory and name are held to the item
+   * grammar, the size to the declaration and 50 GiB, the type to K-54's rule; one person holds at most
+   * 5 open uploads, of at most 100 GiB declared, in a scope. The same callers are refused as for reads.
    */
   sourceItems: {
     mintRead(input: SourceReadMintInput): Promise<SourceReadProof>;
+    mintUpload(input: SourceUploadMintInput): Promise<SourceUploadProof>;
+    continueUpload(sessionId: string, step: SourceUploadContinueStep): Promise<SourceUploadProof>;
   };
   /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
@@ -1312,6 +1325,18 @@ export interface ScopeStub {
    * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
    */
   runStatus?(runId: string): Promise<ProcessRunStatus | null>;
+  /**
+   * The files surface for the subject this stub already acts as (#3140): the person is the stub's,
+   * never a bare argument, so code holding only a stub cannot name another. The same surface
+   * `ScopeHost.attachments(principal, …)` mints, under the same gate; bytes go straight to the blob
+   * store and never ride `invoke`.
+   *
+   * Optional because a stub is an interface a vertical may implement or wrap: a wrapper that drops
+   * it reads as "no files". Present only on a stub minted for a person acting as themselves; absent
+   * on a delegated, impersonated, system, connection, capability or peer stub, whose ceilings and
+   * narrowing a files surface minted another way would not carry.
+   */
+  attachments?(): Promise<ScopeAttachments>;
 }
 
 /**
@@ -4126,6 +4151,14 @@ export interface HostAdmin {
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * What a tenant's background work waits for (D-88, #4280): the later of its background pause and its
+   * serving hold, both on its own row and read together (K-69), or null for neither. The readers that
+   * skip background work ask this (`backgroundPauseReader`); `backgroundPauseOf` stays the pause alone,
+   * which the allowance route shows. Optional: a host without it is read through `backgroundPauseOf`.
+   * Unknown tenant: null.
+   */
+  backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -6127,6 +6160,12 @@ export interface HostAdmin {
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
+  /**
+   * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it, written once
+   * the list moved, naming the connection, the scope and the person who asked. Throws when the row
+   * cannot be written.
+   */
+  recordConnectionShareChange(actor: PlatformActorId, entry: ConnectionShareAudit): Promise<void>;
 
   recordPeerBindingChange(actor: PlatformActorId, entry: PeerBindingAudit): Promise<void>;
 
@@ -7108,11 +7147,16 @@ export interface ScopeHost {
    * every read is `check(target.readPermission, entity)` — proof path included — before a
    * single byte is served, and every mutation checks the target's write key the same way.
    *
-   * Deliberately NOT on `ScopeStub`: bytes must never ride the structured-clone invoke
-   * pipe through the scope's strict serialization. Metadata facts go inside the scope
-   * (serialized, transactional, spine event included); bytes go to the per-tenant blob
-   * store the platform minted. Throws when no blob store is configured/provisioned for
-   * the scope's vertical rather than pretending — the K-31 fail-closed posture.
+   * Bytes never ride the structured-clone invoke pipe through the scope's strict
+   * serialization. Metadata facts go inside the scope (serialized, transactional, spine
+   * event included); bytes go to the per-tenant blob store the platform minted. Throws when
+   * no blob store is configured/provisioned for the scope's vertical rather than pretending
+   * — the K-31 fail-closed posture.
+   *
+   * @deprecated Take the files from the stub the door minted: `(await host.getScope(principal,
+   * tenantId, scopeId)).attachments?.()` (#3140). A bare `principal` argument lets any code
+   * holding the host read and remove files as anyone; the stub path cannot be spoofed that way.
+   * Kept, unchanged, until the next major, which drops it from the public host surface.
    */
   attachments(
     principal: PrincipalId,

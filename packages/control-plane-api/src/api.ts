@@ -233,6 +233,7 @@ import {
   personUsesOf,
   pushedIssuerScopeProblems,
 } from '@substrat-run/contracts';
+import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
   ScopeDumpChange,
@@ -359,6 +360,7 @@ import { PersonInstallRefused, personInstallFor, personUpdateFor } from './perso
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
+import { enforcesOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
@@ -423,6 +425,7 @@ import {
   type DirectoryLakeReadsSetting,
   type FleetConnectionsLakeRead,
 } from './directory-lake-reads.js';
+import type { FleetConnectionsComparer } from './fleet-connections-compare.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { modelUsageReads } from './model-usage-history.js';
 import { rollupReads } from './rollup-history.js';
@@ -441,6 +444,7 @@ import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
 import { chooseScopeConnection, readScopeConnectionChoice } from './connection-choice.js';
 import { removeConnectionBinding } from './connection-binding-relay.js';
+import { readConnectionShares, shareConnectionScope, unshareConnectionScope } from './connection-shares.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
@@ -1570,6 +1574,19 @@ export interface ControlPlaneApiOptions {
    */
   fleetListsFrom?: 'copy' | 'registry';
   /**
+   * K-68 step 3f, part B3: where the fleet's connection list (`GET /connections/health` naming no tenant)
+   * reads (`DIRECTORY_CONNECTION_LIST`). Absent or `copy` (the default): the directory's copy. `compare`:
+   * the copy answers, and after the answer `fleetConnectionsCompare` compares it with the lake's list,
+   * bounded per isolate, as counts on a log line. `lake`: the lake answers, dated, falling back to the copy
+   * where it cannot be read. A read naming a tenant reads that tenant's rows in every mode.
+   */
+  connectionListFrom?: 'copy' | 'compare' | 'lake';
+  /**
+   * The per-isolate comparer `connectionListFrom: 'compare'` hands its comparisons to
+   * (`fleetConnectionsComparer()`, held by the worker as `wireCountsCache` is). Absent ⇒ nothing is compared.
+   */
+  fleetConnectionsCompare?: FleetConnectionsComparer;
+  /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
    * the markup in force. Absent (the default), that route answers 501. Needs `lakeQuery`.
@@ -2292,8 +2309,10 @@ export function environmentSettingKind(manifestJson: string | null, key: string,
 const configureInstanceBody = z.object({
   installer: principalIdSchema.optional(),
   predecessor: principalIdSchema.optional(),
-  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
-});
+  // Empty asks the instance what it enforces and delivers nothing (#4395): the dashboard asks a team
+  // auth-server before it hands it an app's API resource. Never with an installer's proof.
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })),
+}).refine((b) => b.entries.length > 0 || b.installer === undefined, { message: 'an installer setup carries settings', path: ['entries'] });
 
 const bindHostnameBody = z.object({
   hostname: hostnameSchema,
@@ -3287,6 +3306,10 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+$/, pin: 'path' },
   // Taking one app off a connection: the narrower half of the disconnect above, on the same pin.
   { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/bindings\/[^/]+$/, pin: 'path' },
+  // #4823 (D-99): which scopes may bind one of the tenant's connections, and changing that list.
+  { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/connections\/[^/]+\/shares\/[^/]+$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/activity$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections\/[^/]+\/credential$/, pin: 'path' },
   // #2100: the PUBLIC certificate a connection signs in with — same pin as the credential view.
@@ -6065,11 +6088,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // one thing this page must not show. Filter-then-page is deliberate: paging first would hand back a short or
   // empty page while a cursor still existed.
   //
-  // K-68 step 3f, part B3: with `fleetListsFrom: 'registry'` and the lake bound, a read naming no tenant
+  // K-68 step 3f, part B3: with `connectionListFrom: 'lake'` and the lake bound, a read naming no tenant
   // reads the latest version of each connection the tenant objects sent to the lake instead
-  // (`directory-connections-lake.ts` in the Cloudflare adapter), with the same filters, counts and pages.
+  // (`directory-connections-lake.ts` in the Cloudflare adapter), with the same filters, counts and pages:
+  // a fixed number of lake queries, never a walk over the tenants' objects. Each row's tenant is the one
+  // its sending object is bound to, checked against the row (`readFleetConnectionsLake`).
   // The lake has no label, error text or account reference, so those are null, and the page says when its
   // rows were true (`asOf`, `consistency: 'eventual'`). A lake that cannot be read answers from the copy, logged.
+  // With `compare`, the copy answers, and the lake is read and compared after the answer
+  // (`fleet-connections-compare.ts`), bounded per isolate; the request never waits for it.
   app.get('/connections/health', async (c) => {
     const q = connectionHealthQuery.parse({
       status: c.req.query('status'),
@@ -6082,7 +6109,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     const now = new Date();
     let lake: FleetConnectionsLakeRead | null = null;
-    if (options.fleetListsFrom === 'registry' && !q.tenantId && options.lakeQuery) {
+    if (options.connectionListFrom === 'lake' && !q.tenantId && options.lakeQuery) {
       try {
         lake = await readFleetConnectionsLake(options.lakeQuery);
       } catch (err) {
@@ -6123,6 +6150,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(q.provider ? { provider: q.provider } : {}),
       })).map((r) => toConnectionHealthEntry(r, now))
     ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    if (options.connectionListFrom === 'compare' && !q.tenantId && options.fleetConnectionsCompare) {
+      const engine = options.lakeQuery;
+      afterResponse(c, options.fleetConnectionsCompare.offer(all, engine ? () => readFleetConnectionsLake(engine) : undefined, q.provider ? { provider: q.provider } : {}));
+    }
     const summary: ConnectionHealthPage['summary'] = {
       total: all.length,
       healthy: 0,
@@ -6780,6 +6811,51 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             connectionId: c.req.param('id'),
             ...(removedBy ? { removedBy } : {}),
           },
+          { landings },
+        ),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+
+  /**
+   * #4823 (D-99): the scopes one of the tenant's connections is shared with, and the two changes to that
+   * list (`connection-shares.ts`). Tenant-callable, as taking a scope off a binding is: the dashboard checks
+   * the person's right first and names them. A share is refused unless `sharedBy` is the person who made
+   * the connection; a removal ends the scope's use at once and may be asked by anyone the caller permits.
+   */
+  const shareInput = (c: Context<{ Variables: Vars }>) => ({
+    tenantId: tenantIdSchema.parse(c.req.param('tenantId')),
+    connectionId: z.string().min(1).parse(c.req.param('id')),
+  });
+  app.get('/tenants/:tenantId/connections/:id/shares', async (c) => {
+    try {
+      return c.json(await readConnectionShares(c.var.host, c.get('actor'), shareInput(c)));
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.put('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const body = z.object({ sharedBy: z.string().min(1).max(200) }).strict().parse(await c.req.json());
+    try {
+      return c.json(
+        await shareConnectionScope(c.var.host, c.get('actor'), { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), sharedBy: body.sharedBy }),
+      );
+    } catch (err) {
+      return choiceRefusal(c, err);
+    }
+  });
+  app.delete('/tenants/:tenantId/connections/:id/shares/:scopeId', async (c) => {
+    const landings = options.connectionLandings;
+    if (!landings) return refuseStatus(c, 501, 'this control plane binds no connection landings');
+    const unsharedBy = z.string().min(1).max(200).optional().parse(c.req.query('unsharedBy') || undefined);
+    try {
+      return c.json(
+        await unshareConnectionScope(
+          c.var.host,
+          c.get('actor'),
+          { ...shareInput(c), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), ...(unsharedBy ? { unsharedBy } : {}) },
           { landings },
         ),
       );
@@ -10885,17 +10961,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!vertical) {
       return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
     }
+    // What the instance says it enforces (#4395), passed back so the dashboard can decide what is safe
+    // to deliver next. A regional deliverer that answers nothing passes on nothing.
+    let enforces: string[] = [];
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs }));
+        async (deadlineMs) => {
+          const answer = await vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs });
+          enforces = enforcesOf(answer?.enforces);
+        });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
       }
       throw e;
     }
-    return c.json({ applied: input.entries.length });
+    return c.json({ applied: input.entries.length, enforces });
   });
 
   // An app's MACHINE client at the team auth-server it signs in at (#3134, `app-machine-client.ts`):
@@ -15697,8 +15779,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
+    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
+  };
+
+  /**
+   * K-64 (#4187): the capability record never claims more than the script runs. The router believes a
+   * script's store-proof confirmation, for an app `STORE_PROOF_ATTESTED` names, only while the record
+   * names a trusted platform host build, and the record of an upload is written after it, with a failed
+   * write swallowed. A serving script is re-uploaded in place by every promote, re-serve and backout,
+   * so before an upload that drops the host the script's record names, or carries another build, the
+   * record is written again without it, and a read or a write that fails refuses the upload with nothing
+   * sent. A new host is named only by the record written after the upload succeeds, so a lost write
+   * there leaves the record claiming less, which the router refuses.
+   */
+  const withdrawPlatformHostBefore = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    next: WireAuthRecord['platformHost'],
+  ): Promise<void> => {
+    if (!admin.listWireAuth || !admin.recordWireAuth) return;
+    const refuse = (what: string) =>
+      new ControlPlaneError(
+        503,
+        `'${ref}' was not uploaded: its capability record ${what}, and it may name a platform host build this upload does not carry, ` +
+          'which the router would go on believing for code the app wrote (K-64). Nothing was sent; retry the upload',
+      );
+    let stored: DeploymentWireAuth | undefined;
+    try {
+      [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 });
+    } catch {
+      throw refuse('could not be read');
+    }
+    const held = stored?.record.platformHost;
+    if (!stored || !held || held.digest === next?.digest) return;
+    const { platformHost: _dropped, ...record } = stored.record;
+    try {
+      await admin.recordWireAuth(actor, { ...stored, record, recordedAt: new Date().toISOString() });
+    } catch {
+      throw refuse('could not be written without the platform host it names');
+    }
   };
 
   /**
@@ -18176,7 +18299,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // asked. It is what the CLI's async default and the waited-for path's retirement are counted on.
       const deployClient = deployClientOf(c.req.header(DEPLOY_CLIENT_HEADER));
       const logDeployBuild = (build: 'accepted' | 'waited' | 'refused', vertical: string, tenantId: string | null) =>
-        console.log(JSON.stringify({ substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
+        console.log(JSON.stringify({ message: `deploy-build ${build} by ${deployClient.client}${deployClient.version === null ? '' : ` ${deployClient.version}`}`, substrat: 'deploy-build', build, asked, client: deployClient.client, clientVersion: deployClient.version, vertical, tenantId }));
       const declaredBytes = Number(c.req.header('content-length') ?? Number.NaN);
       const sentLast = c.req.header(SOURCE_SNAPSHOT_HEADER) === SOURCE_SNAPSHOT_LAST;
       const acceptStreams = acceptable && sourceBuilds.acceptStream !== undefined;

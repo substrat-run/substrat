@@ -210,6 +210,9 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   type PromotionAcknowledgement,
   type BindHostnameInput,
   type HostnameBinding,
@@ -280,6 +283,7 @@ import {
   memberChangeAudit,
   peerBindingAudit,
   connectionBindingAudit,
+  connectionShareAudit,
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
@@ -340,6 +344,13 @@ import {
   settleSourceRead,
   sourceReadRefused,
   type SourceReadPolicy,
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  type SourceWritePolicy,
   mintStoreProof,
   redeemStoreProof,
   confirmStoreProof,
@@ -1349,6 +1360,7 @@ import {
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypeRuns,
   type ChildScopeCaller,
   type ScopeTypePlan,
@@ -2159,6 +2171,9 @@ const KERNEL_DDL = `
   -- #4315: presigned source reads, a single-use proof that an operation checked a person's read of
   -- one item at its source, and the audit row of the link it led to. Shared with the other adapter.
   ${SOURCE_READ_DDL}
+  -- #4315: presigned uploads, one session row per upload (its audit row) and a single-use proof per
+  -- call. Shared with the other adapter.
+  ${SOURCE_UPLOAD_DDL}
   -- #1686: where a copied scope's data came from, and the event id its own events start above.
   -- Shared with the other adapter from @substrat-run/kernel; the column comments are there.
   ${COPY_ORIGIN_DDL}
@@ -3141,6 +3156,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly uploadLinkPolicies = new Map<string, UploadLinkPolicy>();
   /** provider → the key and entity type a module's `sourceReads` declares for its items (#4315). */
   private readonly sourceReadPolicies = new Map<string, SourceReadPolicy>();
+  /** provider → the key, entity type, size and types a module's `sourceWrites` declares for its uploads (#4315). */
+  private readonly sourceWritePolicies = new Map<string, SourceWritePolicy>();
   /** operation name → who binds it: the owning module, its entitlementKey and its declared
    *  schedules — the §4.3 gate's input, resolved per invoke by `requiredEntitlementFor` (#1654). */
   private readonly operationEntitlement = new Map<string, OperationEntitlement>();
@@ -4645,6 +4662,21 @@ export class SqliteScopeHost implements ScopeHost {
         throw new Error(`conflicting sourceReads for provider '${read.provider}'`);
       }
       this.sourceReadPolicies.set(read.provider, policy);
+    }
+    // #4315: which key uploads to a file-source provider's storage, on which entity, how large and
+    // which types. Declared alike twice is idempotent; differently is refused, as reads are.
+    for (const write of manifest.sourceWrites ?? []) {
+      const policy: SourceWritePolicy = {
+        permission: write.permission as PermissionKey,
+        entityType: write.entityType,
+        maxBytes: write.maxBytes,
+        contentTypes: write.contentTypes ?? null,
+      };
+      const known = this.sourceWritePolicies.get(write.provider);
+      if (known && JSON.stringify(known) !== JSON.stringify(policy)) {
+        throw new Error(`conflicting sourceWrites for provider '${write.provider}'`);
+      }
+      this.sourceWritePolicies.set(write.provider, policy);
     }
     // WITHDRAWAL (K-17): suppress another module's default binding. Order
     // independent — a manifest may withdraw an operation whose module has not
@@ -7838,7 +7870,8 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private refuseRoleOutsideType(scopeId: ScopeId, roleKey: string): void {
     const refusal = scopeTypeRoleRefusal(this.scopeTypePlan, this.scopeTypeOf(scopeId), roleKey);
-    if (refusal) throw substratError('forbidden', refusal);
+    // #4137: said as itself, so a platform reconciling the scope ends the attempt instead of retrying it.
+    if (refusal) throw roleNotOnScopeType(refusal);
   }
 
   /**
@@ -7979,6 +8012,37 @@ export class SqliteScopeHost implements ScopeHost {
     if (!held) return false;
     const rt = this.runtime(held.tenantId, scopeId);
     return rt.actor.enqueue(() => settleSourceRead({ sql: spineSql(rt.db), now: this.clock() }, input));
+  }
+
+  /**
+   * #4315: redeem a source upload proof in `scopeId` for the platform (`redeemSourceUpload`): spent on
+   * the scope's queue, then its minter's key checked again. A scope this host does not hold, or one of
+   * another tenant, is refused the same way as an unknown proof.
+   */
+  async sourceUploadRedeemLocal(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed> {
+    const held = this.heldScopeRow(scopeId);
+    if (!held || held.tenantId !== input.tenantId) throw sourceUploadRefused();
+    const rt = this.runtime(held.tenantId, scopeId);
+    return redeemSourceUpload(
+      {
+        sql: spineSql(rt.db),
+        now: this.clock(),
+        queue: (work) => rt.actor.enqueue(work),
+        writeOf: (provider) => this.sourceWritePolicies.get(provider),
+        checkAs: async (principal, permission, entity) =>
+          (await this.checker.check({ kind: 'principal', id: principal as PrincipalId }, permission, { tenantId: held.tenantId, scopeId }, entity)).allowed,
+      },
+      input.proof,
+      input,
+    );
+  }
+
+  /** #4315: move an upload session on once (`settleSourceUpload`). False when its state does not admit the move. */
+  async sourceUploadSettleLocal(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean> {
+    const held = this.heldScopeRow(scopeId);
+    if (!held) return false;
+    const rt = this.runtime(held.tenantId, scopeId);
+    return rt.actor.enqueue(() => settleSourceUpload({ sql: spineSql(rt.db), now: this.clock() }, input.sessionId, input.event));
   }
 
   /** A scope this host holds (not reaped, with storage), without creating its storage, or undefined. */
@@ -8717,6 +8781,29 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // #3140: a person's files ride the stub they act through. A person acting as themselves only:
+      // an impersonated, delegated or purge stub is another door, and a files surface minted for it
+      // would not carry its bound or its ceiling. Built here rather than through `this.attachments`,
+      // which would mint a second stub through `getScope` and refuse a child scope's direct door.
+      ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
+        ? {
+            attachments: async () => {
+              // The gate `host.attachments` meets through `getScope`, asked again now: a stub is held
+              // for a while, and a scope or tenant suspended since it was minted serves no files. Not
+              // `getScope` itself, which refuses a child scope's direct door.
+              const live = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as
+                | { status: string }
+                | undefined;
+              if (!live) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+              await this.personDoor(authority.id as PrincipalId, tenantId, scopeId, live.status, undefined, undefined);
+              const scopeRow = this.directory
+                .prepare('SELECT vertical FROM scopes WHERE scope_id = ?')
+                .get(scopeId) as { vertical: string | null } | undefined;
+              const store = this.attachmentStore(tenantId, scopeRow?.vertical ?? null);
+              return this.buildAttachments(rt, asPrincipal(authority.id), store);
+            },
+          }
+        : {}),
       // D-90: a person following a process they may read. Not an impersonation session's or a
       // delegated stub's: neither starts a process (`process_start_not_own`).
       ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
@@ -9281,7 +9368,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checked = await this.judgeAnswers(rt, signals, reads, ran, checkedAt);
           for (const check of checked) if (check.kind === 'refusal' && check.token !== null) tokens.set(check.id, check.token);
           if (person !== null) {
-            signals.session.charge(person, [...ran.rows.values()].reduce((sum, n) => sum + n, 0));
+            signals.session.charge(person, checked.reduce((sum, c) => sum + c.shown, 0), checked.reduce((sum, c) => sum + c.rows, 0));
             if (session === undefined && delegation === undefined) signals.session.rememberGiven(person, reads, checked);
           }
         }
@@ -15637,6 +15724,14 @@ export class SqliteScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
         (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
+      backgroundHoldOf: async (_actor: PlatformActorId, tenantId: TenantId) => {
+        // #4280: what the tenant's background work waits for, the later of its pause and its serving
+        // hold, in one read of its own row. Both are ISO instants, so the later sorts last.
+        const row = this.directory.prepare('SELECT background_paused_until AS paused, serving_held_until AS held FROM tenants WHERE tenant_id = ?')
+          .get(tenantId) as { paused: string | null; held: string | null } | undefined;
+        const [paused, held] = [row?.paused ?? null, row?.held ?? null];
+        return paused === null ? held : held === null || paused >= held ? paused : held;
+      },
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -17557,6 +17652,10 @@ export class SqliteScopeHost implements ScopeHost {
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
         this.recordAdmin(actor, 'bindConnectionScope', { tenantId, scopeId }, null, after);
+      },
+      recordConnectionShareChange: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
+        this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
@@ -19562,9 +19661,9 @@ export class SqliteScopeHost implements ScopeHost {
               sql: spineSql(rt.db),
               subject,
               consumer: Boolean(overrideActor),
-              // The MCP surface's mark is not carried to the context yet: such a call is refused by
-              // its operation's `mcp: false` and the open route's browser-session rule (§4.2).
-              throughAgent: false,
+              // §4.2: a call an app or an agent makes for the person (the MCP surface's person
+              // exchange, a peer's call, any delegation) mints no link, which would reach that caller.
+              throughAgent: delegation !== undefined,
               now: this.clock(),
               check: runCheck,
               assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
@@ -19572,6 +19671,38 @@ export class SqliteScopeHost implements ScopeHost {
               readOf: (provider) => this.sourceReadPolicies.get(provider),
             },
             input,
+          ),
+        // #4315: an upload's start, and each later call of it, proven for the platform to redeem.
+        mintUpload: (input) =>
+          mintSourceUpload(
+            {
+              sql: spineSql(rt.db),
+              subject,
+              consumer: Boolean(overrideActor),
+              throughAgent: false,
+              now: this.clock(),
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            },
+            input,
+          ),
+        continueUpload: (sessionId, step) =>
+          continueSourceUpload(
+            {
+              sql: spineSql(rt.db),
+              subject,
+              consumer: Boolean(overrideActor),
+              throughAgent: false,
+              now: this.clock(),
+              check: runCheck,
+              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              minted,
+              writeOf: (provider) => this.sourceWritePolicies.get(provider),
+            },
+            sessionId,
+            step,
           ),
       },
       // #1672: mint / revoke / list, written once in the kernel. The raw spine seam (this

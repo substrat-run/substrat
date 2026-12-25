@@ -239,6 +239,7 @@ import {
   connectorAttachmentMetaRefusal,
   connectorAttachmentSizeRefusal,
   LOAD_STAMP_HEADER,
+  RUNNING_VERSION_HEADER,
   WRITE_REVISION_HEADER,
   entityGrantShape,
   ATTACHMENT_FIELD_MAX,
@@ -316,6 +317,13 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  SOURCE_UPLOAD_REDEEM_PATH,
+  SOURCE_UPLOAD_SETTLE_PATH,
+  sourceUploadRedeemBody,
+  sourceUploadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
 } from '@substrat-run/contracts';
 
@@ -564,6 +572,14 @@ export interface VerticalScopeHost {
   sourceReadRedeemLocal?(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed>;
   /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
   sourceReadSettleLocal?(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean>;
+  /**
+   * #4315: spend an upload step's proof once, the minter's key checked again; throws `forbidden` with
+   * `source_upload_refused`, or `not_found` with `source_upload_expired`, otherwise. Optional: a host
+   * without it answers the route 501, and the platform refuses the upload.
+   */
+  sourceUploadRedeemLocal?(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed>;
+  /** #4315: move an upload session on (`started`, `activity`, `ended`), each once; false when there was nothing to move. */
+  sourceUploadSettleLocal?(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean>;
   exportScopeLocal(scopeId: ScopeId): Promise<ScopeDumpTable[]>;
   /** #2450: one page of the stamped export, for a scope too large to cross in one call. Optional,
    *  like `exportScopeStampedLocal`: the route answers 501 without it, and the platform then
@@ -2639,6 +2655,24 @@ export function mountPlatformSurface<Env extends object>(
     const { scopeId, ...settle } = sourceReadSettleBody.parse(await c.req.json());
     return c.json({ settled: await host.sourceReadSettleLocal(scopeId, settle) });
   });
+  // #4315: the same for an upload: each step's proof redeemed in the scope that minted it, and the
+  // session (its one audit row) moved on with what the platform did.
+  app.post(SOURCE_UPLOAD_REDEEM_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceUploadRedeemLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot redeem a source upload (#4315): its scope host predates sourceUploadRedeemLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const body = sourceUploadRedeemBody.parse(await c.req.json());
+    return c.json(await host.sourceUploadRedeemLocal(body.scopeId, body));
+  });
+  app.post(SOURCE_UPLOAD_SETTLE_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceUploadSettleLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot settle a source upload (#4315): its scope host predates sourceUploadSettleLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const { scopeId, ...settle } = sourceUploadSettleBody.parse(await c.req.json());
+    return c.json({ settled: await host.sourceUploadSettleLocal(scopeId, settle) });
+  });
 
   // #2446: the roles this scope stores for the tenant and the role keys seated there — what this
   // deployment's reconcile judges a role set against. A promote reads it to judge the incoming
@@ -4027,6 +4061,13 @@ export function mountPlatformSurface<Env extends object>(
     });
   });
 
+  // #4137: every answer of the reconcile, a refusal included, names the version this deployment runs,
+  // so the platform ends an ask on a refusal only when the code that refused is the code it is due.
+  app.use('/internal/reconcile', async (c, next) => {
+    await next();
+    const running = (c.env as { SUBSTRAT_VERSION_ID?: unknown } | undefined)?.SUBSTRAT_VERSION_ID;
+    if (typeof running === 'string' && running !== '') c.res.headers.set(RUNNING_VERSION_HEADER, running);
+  });
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
     const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;
@@ -4647,8 +4688,9 @@ export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
 export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
 export type { ConnectLinkListRequest } from './connect-link.js';
-export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, ConnectionRequestError } from './connections.js';
-export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest } from './connections.js';
+export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, processSourceItem, uploadSourceItem, ConnectionRequestError } from './connections.js';
+export type { UploadSourceItemRequest } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest, ProcessSourceItemRequest } from './connections.js';
 export * from './source-open.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.

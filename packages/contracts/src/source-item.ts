@@ -20,7 +20,8 @@ import { isKernelNamespace } from './object-ref.js';
  * - {@link sourceReadResponseHeaders}: the type and disposition a link binds, so a third party's
  *   stored page is never served as a page (§4.9).
  *
- * What is NOT here: uploads (§5) are a later build, and are shaped to sit beside these names.
+ * Uploads (§5) sit beside these names in `source-upload.ts`, judged by the same link core
+ * ({@link judgeSigV4Link}).
  */
 
 /** How long a link lives unless asked for less (§4.7). */
@@ -294,6 +295,45 @@ export function sourceReadRespondFor(itemId: string, inline: boolean, isActive: 
 export const sourcePresignSampleAnswer = z.object({ itemId: z.string().min(1).max(2048).nullable() }).strict();
 export type SourcePresignSampleAnswer = z.infer<typeof sourcePresignSampleAnswer>;
 
+// ─── Work on the app's server: `process` (§4.11) ──────────────────────────────────────────────────
+
+/** A task a connector's `process` role understands, such as `extract-text` or `thumbnail`: a name, never a path or a URL. */
+export const sourceProcessTask = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, { message: 'a task is a lowercase name of letters, digits and dashes' });
+export type SourceProcessTask = z.infer<typeof sourceProcessTask>;
+
+/** How many rows one `process` call may land through the binding's operation. */
+export const SOURCE_PROCESS_MAX_LANDINGS = 16;
+
+/**
+ * The tasks a connector's `process` role answers (§4.11), declared so the platform asks it no other.
+ * Present only when the code supplies the hook.
+ */
+export const sourceProcessDeclaration = z
+  .object({
+    tasks: z
+      .array(sourceProcessTask)
+      .min(1)
+      .max(16)
+      .refine((ts) => new Set(ts).size === ts.length, { message: 'process tasks must be unique' }),
+  })
+  .strict();
+export type SourceProcessDeclaration = z.infer<typeof sourceProcessDeclaration>;
+
+/** What the platform asks the connector's `process` role for: one item of the scope's binding, and one declared task. */
+export const sourceProcessRequest = z.object({ itemId: z.string().min(1).max(2048), task: sourceProcessTask }).strict();
+export type SourceProcessRequest = z.infer<typeof sourceProcessRequest>;
+
+/**
+ * What the connector's `process` role answers: the item it read, and the inputs the platform lands
+ * through the binding's operation, as the connection, once it has judged `resolved` inside the root.
+ * The connector lands nothing itself, so an item outside the folder lands nothing at all.
+ */
+export const sourceProcessAnswer = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), resolved: resolvedItem, land: z.array(z.unknown()).max(SOURCE_PROCESS_MAX_LANDINGS) }).strict(),
+  z.object({ ok: z.literal(false), refused: sourcePresignRefusal }).strict(),
+]);
+export type SourceProcessAnswer = z.infer<typeof sourceProcessAnswer>;
+
 /**
  * The host a read link names (§4.6): the typed host for a path-style link, `<bucket>.<typed host>` for a
  * virtual-hosted one. The link judge holds every link to it, and the header check is recorded against
@@ -414,7 +454,9 @@ const SIGV4_OPTIONAL = ['X-Amz-Security-Token'] as const;
  */
 const READ_X_ID = 'GetObject';
 
-type Judged = { ok: true; expiresAt: string } | { ok: false; why: string };
+/** A judged link: admitted with its end, or refused with which check, never anything of the link. */
+export type SourceLinkJudgement = { ok: true; expiresAt: string } | { ok: false; why: string };
+type Judged = SourceLinkJudgement;
 const no = (why: string): Judged => ({ ok: false, why });
 
 /** One decoding of a URI component, or null when it is malformed. */
@@ -455,6 +497,36 @@ function amzDate(value: string): number | null {
  * `why` names the check, never the link, the host or the key, since it may reach a log.
  */
 export function judgeSourceReadLink(url: string, expect: SourceReadLinkExpectation): Judged {
+  return judgeSigV4Link(url, expect, {
+    kind: 'a read link',
+    extras: { 'response-content-type': expect.respond.contentType, 'response-content-disposition': expect.respond.contentDisposition },
+    xId: READ_X_ID,
+    signedHeaders: 'host',
+  });
+}
+
+/** Where a presigned link must point and how long it may live: the part every kind of link shares. */
+export type SigV4LinkTarget = Omit<SourceReadLinkExpectation, 'respond'>;
+
+/**
+ * What one kind of link carries beyond the SigV4 parameters (§4.6): each extra query parameter with the
+ * one value the platform chose, the only `x-id` the SDK may add, and the exact `X-Amz-SignedHeaders`.
+ */
+export interface SigV4LinkRules {
+  /** Named in a refusal, never anything of the link. */
+  kind: string;
+  extras: Readonly<Record<string, string>>;
+  xId: string;
+  /** SigV4's own spelling: lower case, sorted, `;`-joined. */
+  signedHeaders: string;
+}
+
+/**
+ * The one SigV4 link check every kind of link is judged by (§4.6): read links
+ * ({@link judgeSourceReadLink}), single `PUT`s and parts (`judgeSourceUploadLink`). See
+ * {@link judgeSourceReadLink} for the rules; only `rules` differ between kinds.
+ */
+export function judgeSigV4Link(url: string, expect: SigV4LinkTarget, rules: SigV4LinkRules): Judged {
   const m = /^https:\/\/([^/?#]*)(\/[^?#]*)?(?:\?([^#]*))?$/.exec(url);
   if (!m) return no('not an https link without a fragment');
   const authority = m[1]!;
@@ -487,14 +559,15 @@ export function judgeSourceReadLink(url: string, expect: SourceReadLinkExpectati
     if (params.has(name)) return no('a query parameter named twice');
     params.set(name, value);
   }
-  const allowed = new Set<string>([...SIGV4_REQUIRED, ...SIGV4_OPTIONAL, 'response-content-type', 'response-content-disposition', 'x-id']);
-  for (const name of params.keys()) if (!allowed.has(name)) return no('a query parameter a read link does not carry');
+  const allowed = new Set<string>([...SIGV4_REQUIRED, ...SIGV4_OPTIONAL, ...Object.keys(rules.extras), 'x-id']);
+  for (const name of params.keys()) if (!allowed.has(name)) return no(`a query parameter ${rules.kind} does not carry`);
   for (const name of SIGV4_REQUIRED) if (!params.has(name)) return no('a SigV4 parameter missing');
-  if (params.has('x-id') && params.get('x-id') !== READ_X_ID) return no('an x-id other than a read\'s');
-  if (params.get('response-content-type') !== expect.respond.contentType) return no('a content type other than the chosen one');
-  if (params.get('response-content-disposition') !== expect.respond.contentDisposition) return no('a disposition other than the chosen one');
+  if (params.has('x-id') && params.get('x-id') !== rules.xId) return no(`an x-id other than ${rules.kind}'s`);
+  for (const [name, value] of Object.entries(rules.extras)) {
+    if (params.get(name) !== value) return no(`a ${name} other than the platform's`);
+  }
   if (params.get('X-Amz-Algorithm') !== 'AWS4-HMAC-SHA256') return no('an algorithm other than SigV4\'s');
-  if (params.get('X-Amz-SignedHeaders') !== 'host') return no('signed headers other than host');
+  if (params.get('X-Amz-SignedHeaders') !== rules.signedHeaders) return no(`signed headers other than ${rules.kind}'s`);
   if (!/^[0-9a-f]{64}$/.test(params.get('X-Amz-Signature')!)) return no('a malformed signature');
 
   const date = amzDate(params.get('X-Amz-Date')!);
@@ -575,6 +648,8 @@ export interface SourceReadProof {
   readonly connectionId: string;
   readonly itemId: string;
   readonly entity: z.infer<typeof entityRef>;
+  /** Who the proof is for: a person's browser (`presignSourceItem`), or the app's server (`processSourceItem`). */
+  readonly audience: SourceReadAudience;
   readonly expiresAt: string;
 }
 
@@ -596,6 +671,39 @@ export type SourceItemPresignRequest = z.infer<typeof sourceItemPresignRequest>;
 /** What the platform answers an issued link. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
 export const sourceItemPresignResult = z.object({ url: z.string().min(1).max(8192), expiresAt: z.string().min(1) }).strict();
 export type SourceItemPresignResult = z.infer<typeof sourceItemPresignResult>;
+
+/** The relay path an app's host code asks for a `process` call on (§4.11), through the proven-caller exit. */
+export const SOURCE_ITEM_PROCESS_PATH = '/internal/connections/process';
+
+/** What `processSourceItem` sends the platform: the proof (minted with `audience: 'process'`), the item and the task. */
+export const sourceItemProcessRequest = z
+  .object({
+    tenantId,
+    scopeId,
+    proof: sourceReadProofSecret,
+    connectionId: z.string().min(1).max(64),
+    itemId: z.string().min(1).max(2048),
+    task: sourceProcessTask,
+  })
+  .strict();
+export type SourceItemProcessRequest = z.infer<typeof sourceItemProcessRequest>;
+
+/** What the platform answers a `process` call: how many rows it landed. A refusal is a problem document whose `reason` is a {@link SourceReadReason}. */
+export const sourceItemProcessResult = z.object({ landed: z.number().int().nonnegative() }).strict();
+export type SourceItemProcessResult = z.infer<typeof sourceItemProcessResult>;
+
+/** Read links one install (tenant, app) may be issued in an hour (§4.14). */
+export const SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR = 6000;
+/** `process` calls one install (tenant, app) may make in an hour (§4.14). */
+export const SOURCE_PROCESS_CALLS_PER_INSTALL_PER_HOUR = 3000;
+/**
+ * One person's share of an install's hour (§4.14), across every scope of the install: a tenth of
+ * the install's line, so reaching it takes many people. The scope's own hourly count holds a person
+ * in one scope; this one, counted by the platform at redemption, holds a person who reads in many.
+ */
+export const SOURCE_READ_LINKS_PER_INSTALL_PERSON_PER_HOUR = 600;
+/** One person's share of an install's hour of `process` calls, across its scopes (§4.14). */
+export const SOURCE_PROCESS_CALLS_PER_INSTALL_PERSON_PER_HOUR = 300;
 
 /** The deployment route the platform redeems a read proof on, in the scope that minted it. */
 export const SOURCE_READ_REDEEM_PATH = '/internal/source-read/redeem';

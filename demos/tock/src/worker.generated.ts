@@ -21,12 +21,20 @@ import {
 } from '@substrat-run/contracts';
 import {
   CloudflareScopeHost,
-  defineScopeDO,
+  defineScopeSupervisorDO,
   defineScopeSweeperDO,
   SCOPE_SWEEPER_NAME,
+  scopeFacetCodeFrom,
+  defineRoutesDoor,
+  defineRoutesLiveDoor,
+  localRoutesFacet,
+  registerRoutesDoor,
+  routesFacetHooksFrom,
+  routesScopeTarget,
+  routesWorldTarget,
   type ScopeSweeperDo,
 } from '@substrat-run/adapter-cloudflare';
-import type { ScopeStub } from '@substrat-run/kernel';
+import { declaredApp, type ScopeStub } from '@substrat-run/kernel';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import {
   invocationLog,
@@ -34,20 +42,11392 @@ import {
   mountOperations,
   mountPlatformSurface,
   problemResponse,
+  readOperationSurface,
+  readWorldDeclaration,
   readRoutedNode,
   refuse,
   refuseStatus,
   RouterAssertionError,
 } from '@substrat-run/vertical-host';
 import { IdentityDO, workerDoor } from '@substrat-run/vertical-host/worker-door';
-import { MODULES, ROLES, permissions } from './provision.js';
-import { tockOperations } from '../spec/model.js';
-import { API_DOCUMENT } from './api.js';
-import { WORLD } from './world.js';
-import { mountRoutes } from './entry-routes.js';
+import { pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch, routesWorldBuild, type RoutesHooksHandle } from '@substrat-run/vertical-host/routes-door';
+import type { RoutesFacetEnv, RoutesFacetRoutes } from '@substrat-run/vertical-host/routes-facet';
 
-/** The scope class: the kernel, the published modules and this app, on one database per scope. */
-export const ScopeDO = defineScopeDO(MODULES, {}, { permissions });
+/**
+ * The app as its declarations state it (25d A, scope-facets.md §9), made from ./provision by the
+ * kernel it pins (`appDeclarationsOf`). Every scope and the routes run in their facets, so this script
+ * registers each module with its host and runs none of their code: a handler, a consumer or a hook
+ * reached here refuses, naming the facet.
+ */
+const DECLARED_APP = declaredApp({
+  "format": 1,
+  "modules": [
+    {
+      "format": 1,
+      "manifest": {
+        "id": "@substrat-run/demo-tock",
+        "version": "0.1.0",
+        "kernelContract": "^0.0.1",
+        "permissions": [
+          {
+            "key": "report:read",
+            "description": "Read counts, schemas, runs and findings"
+          },
+          {
+            "key": "row:read",
+            "description": "Read the mapped rows of a run, and download the file it came from"
+          },
+          {
+            "key": "run:manage",
+            "description": "Upload a file and take a run through profiling, mapping and counting"
+          },
+          {
+            "key": "schema:manage",
+            "description": "Declare a source and write new versions of its shape"
+          }
+        ],
+        "events": {
+          "emits": [
+            {
+              "type": "tock.final-measurement-recorded",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.mapping-saved",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.output-schema-saved",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.provisional-measurement-recorded",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.run-counted",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.run-mapped",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.run-profiled",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.run-received",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.schema-saved",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.source-declared",
+              "schemaVersion": 1
+            },
+            {
+              "type": "tock.variants-declared",
+              "schemaVersion": 1
+            }
+          ],
+          "consumes": []
+        },
+        "migrations": {
+          "journalDir": "./migrations",
+          "compatibleFrom": "0.1.0"
+        },
+        "attachmentTargets": [
+          {
+            "entityType": "source",
+            "readPermission": "row:read",
+            "writePermission": "run:manage"
+          }
+        ],
+        "liveTargets": [],
+        "entityRelations": [
+          {
+            "entityType": "mapping",
+            "parentType": "source"
+          },
+          {
+            "entityType": "observation",
+            "parentType": "run"
+          },
+          {
+            "entityType": "output_schema",
+            "parentType": "source"
+          },
+          {
+            "entityType": "row",
+            "parentType": "run"
+          },
+          {
+            "entityType": "rule_state",
+            "parentType": "run"
+          },
+          {
+            "entityType": "run",
+            "parentType": "source"
+          },
+          {
+            "entityType": "schema",
+            "parentType": "source"
+          },
+          {
+            "entityType": "source_file",
+            "parentType": "run"
+          },
+          {
+            "entityType": "variant",
+            "parentType": "source"
+          }
+        ],
+        "entitlementKey": "tock",
+        "searchables": [],
+        "lists": [
+          {
+            "entityType": "final_measurement",
+            "sortable": [
+              "day",
+              "recorded_at"
+            ],
+            "filterable": [
+              "day",
+              "rule_hash"
+            ],
+            "table": "tock_final_measurements",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "mapping",
+            "sortable": [
+              "variant_key",
+              "output_key",
+              "version"
+            ],
+            "filterable": [
+              "source_key"
+            ],
+            "table": "tock_mappings",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "observation",
+            "sortable": [
+              "field"
+            ],
+            "filterable": [
+              "declared",
+              "run_id",
+              "variant_key"
+            ],
+            "table": "tock_observations",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "output_schema",
+            "sortable": [
+              "key",
+              "version"
+            ],
+            "filterable": [
+              "key",
+              "source_key"
+            ],
+            "table": "tock_output_schemas",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "provisional_measurement",
+            "sortable": [
+              "recorded_at",
+              "day"
+            ],
+            "filterable": [
+              "day",
+              "rule_hash"
+            ],
+            "table": "tock_provisional_measurements",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "row",
+            "sortable": [
+              "occurred_at"
+            ],
+            "filterable": [
+              "run_id"
+            ],
+            "table": "tock_rows",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "run",
+            "sortable": [
+              "received_at",
+              "period_from"
+            ],
+            "filterable": [
+              "source_key",
+              "status"
+            ],
+            "table": "tock_runs",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "schema",
+            "sortable": [
+              "version"
+            ],
+            "filterable": [
+              "source_key",
+              "variant_key"
+            ],
+            "table": "tock_schemas",
+            "idColumn": "id"
+          },
+          {
+            "entityType": "source",
+            "sortable": [
+              "created_at",
+              "key"
+            ],
+            "table": "tock_sources",
+            "idColumn": "key"
+          }
+        ],
+        "erasure": {
+          "tables": [
+            "tock_field_history",
+            "tock_final_measurement_counts",
+            "tock_final_measurements",
+            "tock_labels",
+            "tock_mappings",
+            "tock_observations",
+            "tock_output_schemas",
+            "tock_provisional_measurement_counts",
+            "tock_provisional_measurements",
+            "tock_rollups",
+            "tock_rows",
+            "tock_rule_states",
+            "tock_runs",
+            "tock_salts",
+            "tock_schemas",
+            "tock_source_files",
+            "tock_sources",
+            "tock_variants"
+          ],
+          "entities": [
+            {
+              "entityType": "row",
+              "table": "tock_rows",
+              "mode": "unreached",
+              "fields": [
+                {
+                  "name": "subject_key",
+                  "blank": ""
+                }
+              ]
+            }
+          ]
+        },
+        "ui": {}
+      },
+      "migrations": [
+        {
+          "version": "0001",
+          "sql": "\n      CREATE TABLE tock_field_history (\n        source_key TEXT NOT NULL,\n        field TEXT NOT NULL,\n        day TEXT NOT NULL,\n        first_seen TEXT NOT NULL,\n        last_seen TEXT NOT NULL,\n        n INTEGER NOT NULL,\n        PRIMARY KEY (source_key, field, day)\n      );\n\n      CREATE TABLE tock_labels (\n        run_id TEXT NOT NULL,\n        dim TEXT NOT NULL,\n        value TEXT NOT NULL,\n        label TEXT NOT NULL,\n        captured_at TEXT NOT NULL,\n        PRIMARY KEY (run_id, dim, value)\n      );\n\n      CREATE TABLE tock_observations (\n        id TEXT PRIMARY KEY NOT NULL,\n        run_id TEXT NOT NULL REFERENCES tock_runs(id),\n        field TEXT NOT NULL,\n        present_count INTEGER NOT NULL,\n        null_count INTEGER NOT NULL,\n        inferred_type TEXT NOT NULL,\n        distinct_estimate INTEGER NOT NULL,\n        declared INTEGER NOT NULL,\n        UNIQUE (run_id, field)\n      );\n\n      CREATE TABLE tock_rollups (\n        source_key TEXT NOT NULL,\n        grain TEXT NOT NULL,\n        dim_set TEXT NOT NULL,\n        period_start TEXT NOT NULL,\n        dim1 TEXT NOT NULL,\n        dim2 TEXT NOT NULL,\n        run_id TEXT NOT NULL,\n        events INTEGER NOT NULL,\n        measure TEXT,\n        unit TEXT,\n        PRIMARY KEY (source_key, grain, dim_set, period_start, dim1, dim2, run_id)\n      );\n\n      CREATE TABLE tock_rows (\n        id TEXT PRIMARY KEY NOT NULL,\n        run_id TEXT NOT NULL REFERENCES tock_runs(id),\n        occurred_at TEXT NOT NULL,\n        subject_key TEXT NOT NULL,\n        dims_json TEXT NOT NULL,\n        metrics_json TEXT NOT NULL\n      );\n\n      CREATE TABLE tock_rule_states (\n        id TEXT PRIMARY KEY NOT NULL,\n        run_id TEXT NOT NULL REFERENCES tock_runs(id),\n        rule_kind TEXT NOT NULL CHECK (rule_kind IN ('bot_list','threshold','dedup_window','salt')),\n        identifier TEXT NOT NULL,\n        content_hash TEXT NOT NULL,\n        captured_at TEXT NOT NULL,\n        UNIQUE (run_id, rule_kind)\n      );\n\n      CREATE TABLE tock_runs (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        schema_version INTEGER,\n        filename TEXT NOT NULL,\n        byte_size INTEGER NOT NULL,\n        content_hash TEXT NOT NULL,\n        status TEXT NOT NULL CHECK (status IN ('received','profiled','mapped','counted','failed')),\n        period_from TEXT NOT NULL,\n        period_to TEXT NOT NULL,\n        row_count INTEGER,\n        rejected_count INTEGER,\n        received_at TEXT NOT NULL,\n        received_by TEXT NOT NULL,\n        counted_at TEXT\n      );\n\n      CREATE TABLE tock_salts (\n        day TEXT PRIMARY KEY NOT NULL,\n        salt_id TEXT NOT NULL,\n        secret TEXT,\n        created_at TEXT NOT NULL,\n        destroyed_at TEXT\n      );\n\n      CREATE TABLE tock_schemas (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        version INTEGER NOT NULL,\n        fields_json TEXT NOT NULL,\n        created_by TEXT NOT NULL,\n        created_at TEXT NOT NULL,\n        UNIQUE (source_key, version)\n      );\n\n      CREATE TABLE tock_source_files (\n        run_id TEXT PRIMARY KEY NOT NULL REFERENCES tock_runs(id),\n        content_hash TEXT NOT NULL,\n        byte_size INTEGER NOT NULL,\n        storage_key TEXT NOT NULL,\n        stored_at TEXT NOT NULL,\n        purge_after TEXT NOT NULL\n      );\n\n      CREATE TABLE tock_sources (\n        key TEXT PRIMARY KEY NOT NULL,\n        title TEXT NOT NULL,\n        expected_cadence TEXT NOT NULL,\n        created_at TEXT NOT NULL\n      );\n    "
+        },
+        {
+          "version": "0002",
+          "sql": "\n      ALTER TABLE tock_runs ADD COLUMN format TEXT CHECK (format IN ('csv','jsonl'));\n\n      ALTER TABLE tock_runs ADD COLUMN delimiter TEXT;\n\n      ALTER TABLE tock_runs ADD COLUMN time_field TEXT;\n\n      ALTER TABLE tock_runs ADD COLUMN subject_field TEXT;\n    "
+        },
+        {
+          "version": "0003",
+          "sql": "\n      -- HAND-WRITTEN. The planner refuses to generate this and is right to: SQLite cannot add a\n      -- UNIQUE constraint to a table that exists, so both tables are rebuilt the long way round.\n      --\n      -- Every backfilled value is '' and every one of them is TRUE, which is what makes a default\n      -- honest here where it would not have been for the read plan in 0002. An existing schema\n      -- described every record of its source, and the empty variant IS the envelope every record\n      -- carries. An existing row matched no variant because none had been declared, and the empty\n      -- variant is exactly how \"matched none\" is spelled. Neither backfill invents a choice.\n\n      CREATE TABLE tock_observations_new (\n        id TEXT PRIMARY KEY NOT NULL,\n        run_id TEXT NOT NULL REFERENCES tock_runs(id),\n        variant_key TEXT NOT NULL,\n        field TEXT NOT NULL,\n        present_count INTEGER NOT NULL,\n        null_count INTEGER NOT NULL,\n        inferred_type TEXT NOT NULL,\n        distinct_estimate INTEGER NOT NULL,\n        declared INTEGER NOT NULL,\n        UNIQUE (run_id, variant_key, field)\n      );\n\n      INSERT INTO tock_observations_new\n        (id, run_id, variant_key, field, present_count, null_count, inferred_type, distinct_estimate, declared)\n        SELECT id, run_id, '', field, present_count, null_count, inferred_type, distinct_estimate, declared\n          FROM tock_observations;\n\n      DROP TABLE tock_observations;\n\n      ALTER TABLE tock_observations_new RENAME TO tock_observations;\n\n      CREATE TABLE tock_schemas_new (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        variant_key TEXT NOT NULL,\n        version INTEGER NOT NULL,\n        fields_json TEXT NOT NULL,\n        created_by TEXT NOT NULL,\n        created_at TEXT NOT NULL,\n        UNIQUE (source_key, variant_key, version)\n      );\n\n      INSERT INTO tock_schemas_new\n        (id, source_key, variant_key, version, fields_json, created_by, created_at)\n        SELECT id, source_key, '', version, fields_json, created_by, created_at FROM tock_schemas;\n\n      DROP TABLE tock_schemas;\n\n      ALTER TABLE tock_schemas_new RENAME TO tock_schemas;\n\n      ALTER TABLE tock_rows ADD COLUMN variant_key TEXT NOT NULL DEFAULT '';\n\n    "
+        },
+        {
+          "version": "0004",
+          "sql": "\n      ALTER TABLE tock_sources ADD COLUMN discriminators TEXT;\n\n      CREATE TABLE tock_variants (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        key TEXT NOT NULL,\n        selector TEXT NOT NULL,\n        created_at TEXT NOT NULL,\n        UNIQUE (source_key, key)\n      );\n    "
+        },
+        {
+          "version": "0005",
+          "sql": "\n      -- HAND-WRITTEN, for the reason 0003 was: SQLite cannot change a primary key in place, so\n      -- the table is rebuilt the long way round.\n      --\n      -- The backfill is '' and it is TRUE: these rows were counted before output shapes existed,\n      -- against the envelope directly, and '' is exactly how \"no output shape\" is spelled. As in\n      -- 0003 and unlike 0002, a default here records what happened rather than inventing a choice.\n      --\n      -- output_key goes SECOND in the key, straight after the source. The report still asks for\n      -- one source, one output, one grain, one grouping and a date RANGE, so the range has to stay\n      -- a key prefix — putting the new column after period_start would have turned every report\n      -- back into a scan of the whole grouping.\n\n      CREATE TABLE tock_rollups_new (\n        source_key TEXT NOT NULL,\n        output_key TEXT NOT NULL,\n        grain TEXT NOT NULL,\n        dim_set TEXT NOT NULL,\n        period_start TEXT NOT NULL,\n        dim1 TEXT NOT NULL,\n        dim2 TEXT NOT NULL,\n        run_id TEXT NOT NULL,\n        events INTEGER NOT NULL,\n        measure TEXT,\n        unit TEXT,\n        PRIMARY KEY (source_key, output_key, grain, dim_set, period_start, dim1, dim2, run_id)\n      );\n\n      INSERT INTO tock_rollups_new\n        (source_key, output_key, grain, dim_set, period_start, dim1, dim2, run_id, events, measure, unit)\n        SELECT source_key, '', grain, dim_set, period_start, dim1, dim2, run_id, events, measure, unit\n          FROM tock_rollups;\n\n      DROP TABLE tock_rollups;\n\n      ALTER TABLE tock_rollups_new RENAME TO tock_rollups;\n\n    "
+        },
+        {
+          "version": "0006",
+          "sql": "\n      CREATE TABLE tock_mappings (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        variant_key TEXT NOT NULL,\n        output_key TEXT NOT NULL,\n        version INTEGER NOT NULL,\n        rules_json TEXT NOT NULL,\n        created_by TEXT NOT NULL,\n        created_at TEXT NOT NULL,\n        UNIQUE (source_key, variant_key, output_key, version)\n      );\n\n      CREATE TABLE tock_output_schemas (\n        id TEXT PRIMARY KEY NOT NULL,\n        source_key TEXT NOT NULL,\n        key TEXT NOT NULL,\n        version INTEGER NOT NULL,\n        fields_json TEXT NOT NULL,\n        created_by TEXT NOT NULL,\n        created_at TEXT NOT NULL,\n        UNIQUE (source_key, key, version)\n      );\n    "
+        },
+        {
+          "version": "0007",
+          "sql": "\n      -- HAND-WRITTEN. Widening an enum in the model does not widen the CHECK constraint the\n      -- table already carries, and SQLite cannot alter one in place — so the table is rebuilt.\n      --\n      -- Worth knowing WHY this needed writing by hand: the planner does not diff CHECK constraints,\n      -- so the model said five rule kinds while the table enforced four and nothing was red. It\n      -- surfaced as a failing insert at count time, which is a long way from the declaration that\n      -- caused it. Any future enum widening on a shipped table has the same shape.\n\n      CREATE TABLE tock_rule_states_new (\n        id TEXT PRIMARY KEY NOT NULL,\n        run_id TEXT NOT NULL REFERENCES tock_runs(id),\n        rule_kind TEXT NOT NULL CHECK (rule_kind IN ('bot_list','threshold','dedup_window','salt','mapping')),\n        identifier TEXT NOT NULL,\n        content_hash TEXT NOT NULL,\n        captured_at TEXT NOT NULL,\n        UNIQUE (run_id, rule_kind)\n      );\n\n      INSERT INTO tock_rule_states_new (id, run_id, rule_kind, identifier, content_hash, captured_at)\n        SELECT id, run_id, rule_kind, identifier, content_hash, captured_at FROM tock_rule_states;\n\n      DROP TABLE tock_rule_states;\n\n      ALTER TABLE tock_rule_states_new RENAME TO tock_rule_states;\n\n    "
+        },
+        {
+          "version": "0008",
+          "sql": "\n      ALTER TABLE tock_runs ADD COLUMN counted_through TEXT;\n\n      ALTER TABLE tock_runs ADD COLUMN count_state_json TEXT;\n    "
+        },
+        {
+          "version": "0009",
+          "sql": "\n      CREATE TABLE tock_final_measurements (\n        id TEXT PRIMARY KEY NOT NULL,\n        day TEXT NOT NULL,\n        rule_hash TEXT NOT NULL,\n        input_hash TEXT NOT NULL,\n        objects_json TEXT NOT NULL,\n        rules_json TEXT NOT NULL,\n        downloads INTEGER NOT NULL,\n        impressions INTEGER NOT NULL,\n        findings_json TEXT NOT NULL,\n        recorded_at TEXT NOT NULL,\n        recorded_by TEXT NOT NULL,\n        UNIQUE (day, rule_hash)\n      );\n\n      CREATE TABLE tock_provisional_measurements (\n        id TEXT PRIMARY KEY NOT NULL,\n        day TEXT NOT NULL,\n        rule_hash TEXT NOT NULL,\n        input_hash TEXT NOT NULL,\n        objects_json TEXT NOT NULL,\n        rules_json TEXT NOT NULL,\n        downloads INTEGER NOT NULL,\n        impressions INTEGER NOT NULL,\n        findings_json TEXT NOT NULL,\n        recorded_at TEXT NOT NULL,\n        recorded_by TEXT NOT NULL,\n        UNIQUE (day, rule_hash, input_hash)\n      );\n    "
+        },
+        {
+          "version": "0010",
+          "sql": "\n      CREATE TABLE tock_final_measurement_counts (\n        rule_hash TEXT NOT NULL,\n        day TEXT NOT NULL,\n        metric TEXT NOT NULL CHECK (metric IN ('download','impression')),\n        show_id TEXT NOT NULL,\n        episode_id TEXT NOT NULL,\n        campaign_id TEXT NOT NULL,\n        flight_id TEXT NOT NULL,\n        creative_id TEXT NOT NULL,\n        measurement_id TEXT NOT NULL,\n        count INTEGER NOT NULL,\n        PRIMARY KEY (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id)\n      );\n    "
+        },
+        {
+          "version": "0011",
+          "sql": "\n      CREATE TABLE tock_provisional_measurement_counts (\n        rule_hash TEXT NOT NULL,\n        day TEXT NOT NULL,\n        metric TEXT NOT NULL CHECK (metric IN ('download','impression')),\n        show_id TEXT NOT NULL,\n        episode_id TEXT NOT NULL,\n        campaign_id TEXT NOT NULL,\n        flight_id TEXT NOT NULL,\n        creative_id TEXT NOT NULL,\n        measurement_id TEXT NOT NULL,\n        count INTEGER NOT NULL,\n        PRIMARY KEY (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id)\n      );\n    "
+        }
+      ],
+      "operations": {
+        "names": [
+          "tock/pacing-read",
+          "tock/declare-source",
+          "tock/declare-variants",
+          "tock/save-output-schema",
+          "tock/list-output-schemas",
+          "tock/save-mapping",
+          "tock/list-mappings",
+          "tock/list-variants",
+          "tock/save-schema",
+          "tock/list-schemas",
+          "tock/receive-run",
+          "tock/profile-run",
+          "tock/map-run",
+          "tock/count-run",
+          "tock/list-runs",
+          "tock/run-rules",
+          "tock/list-observations",
+          "tock/deviations",
+          "tock/field-history",
+          "tock/field-coverage",
+          "tock/read-source-file",
+          "tock/report",
+          "tock/record-final-measurement",
+          "tock/record-provisional-measurement",
+          "tock/measurement-report",
+          "tock/list-sources",
+          "tock/get-run",
+          "tock/list-rows",
+          "tock/list-final-measurements",
+          "tock/list-provisional-measurements"
+        ],
+        "withInput": [
+          "tock/declare-source",
+          "tock/declare-variants",
+          "tock/list-variants",
+          "tock/list-sources",
+          "tock/save-schema",
+          "tock/save-output-schema",
+          "tock/list-output-schemas",
+          "tock/save-mapping",
+          "tock/list-mappings",
+          "tock/list-schemas",
+          "tock/receive-run",
+          "tock/profile-run",
+          "tock/map-run",
+          "tock/count-run",
+          "tock/get-run",
+          "tock/list-runs",
+          "tock/run-rules",
+          "tock/list-observations",
+          "tock/deviations",
+          "tock/field-history",
+          "tock/field-coverage",
+          "tock/list-rows",
+          "tock/read-source-file",
+          "tock/report",
+          "tock/record-final-measurement",
+          "tock/record-provisional-measurement",
+          "tock/list-final-measurements",
+          "tock/list-provisional-measurements",
+          "tock/measurement-report",
+          "tock/pacing-read"
+        ],
+        "surface": {
+          "operations": [
+            "tock/declare-source",
+            "tock/declare-variants",
+            "tock/list-variants",
+            "tock/list-sources",
+            "tock/save-schema",
+            "tock/save-output-schema",
+            "tock/list-output-schemas",
+            "tock/save-mapping",
+            "tock/list-mappings",
+            "tock/list-schemas",
+            "tock/receive-run",
+            "tock/profile-run",
+            "tock/map-run",
+            "tock/count-run",
+            "tock/get-run",
+            "tock/list-runs",
+            "tock/run-rules",
+            "tock/list-observations",
+            "tock/deviations",
+            "tock/field-history",
+            "tock/field-coverage",
+            "tock/list-rows",
+            "tock/read-source-file",
+            "tock/report",
+            "tock/record-final-measurement",
+            "tock/record-provisional-measurement",
+            "tock/list-final-measurements",
+            "tock/list-provisional-measurements",
+            "tock/measurement-report",
+            "tock/pacing-read"
+          ],
+          "targets": {
+            "tock/profile-run": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "run:manage"
+            },
+            "tock/map-run": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "run:manage"
+            },
+            "tock/count-run": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "run:manage"
+            },
+            "tock/get-run": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "report:read"
+            },
+            "tock/run-rules": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "report:read"
+            },
+            "tock/list-observations": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "report:read"
+            },
+            "tock/list-rows": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "row:read"
+            },
+            "tock/read-source-file": {
+              "entity": "run",
+              "idFrom": "runId",
+              "key": "row:read"
+            }
+          }
+        },
+        "concurrency": {},
+        "idempotencyOptOuts": [],
+        "impersonationRefused": [],
+        "queries": [
+          "tock/deviations",
+          "tock/field-coverage",
+          "tock/field-history",
+          "tock/get-run",
+          "tock/list-final-measurements",
+          "tock/list-mappings",
+          "tock/list-observations",
+          "tock/list-output-schemas",
+          "tock/list-provisional-measurements",
+          "tock/list-rows",
+          "tock/list-runs",
+          "tock/list-schemas",
+          "tock/list-sources",
+          "tock/list-variants",
+          "tock/measurement-report",
+          "tock/pacing-read",
+          "tock/read-source-file",
+          "tock/report",
+          "tock/run-rules"
+        ],
+        "checks": {
+          "tock/declare-source": {
+            "permission": "schema:manage"
+          },
+          "tock/declare-variants": {
+            "permission": "schema:manage"
+          },
+          "tock/list-variants": {
+            "permission": "report:read"
+          },
+          "tock/list-sources": {
+            "permission": "report:read"
+          },
+          "tock/save-schema": {
+            "permission": "schema:manage"
+          },
+          "tock/save-output-schema": {
+            "permission": "schema:manage"
+          },
+          "tock/list-output-schemas": {
+            "permission": "report:read"
+          },
+          "tock/save-mapping": {
+            "permission": "schema:manage"
+          },
+          "tock/list-mappings": {
+            "permission": "report:read"
+          },
+          "tock/list-schemas": {
+            "permission": "report:read"
+          },
+          "tock/receive-run": {
+            "permission": "run:manage"
+          },
+          "tock/profile-run": {
+            "permission": {
+              "key": "run:manage",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/map-run": {
+            "permission": {
+              "key": "run:manage",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/count-run": {
+            "permission": {
+              "key": "run:manage",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/get-run": {
+            "permission": {
+              "key": "report:read",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/list-runs": {
+            "permission": "report:read"
+          },
+          "tock/run-rules": {
+            "permission": {
+              "key": "report:read",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/list-observations": {
+            "permission": {
+              "key": "report:read",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/deviations": {
+            "permission": "report:read"
+          },
+          "tock/field-history": {
+            "permission": "report:read"
+          },
+          "tock/field-coverage": {
+            "permission": "report:read"
+          },
+          "tock/list-rows": {
+            "permission": {
+              "key": "row:read",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/read-source-file": {
+            "permission": {
+              "key": "row:read",
+              "entity": "run",
+              "idFrom": "runId"
+            }
+          },
+          "tock/report": {
+            "permission": "report:read"
+          },
+          "tock/record-final-measurement": {
+            "permission": "run:manage"
+          },
+          "tock/record-provisional-measurement": {
+            "permission": "run:manage"
+          },
+          "tock/list-final-measurements": {
+            "permission": "report:read"
+          },
+          "tock/list-provisional-measurements": {
+            "permission": "report:read"
+          },
+          "tock/measurement-report": {
+            "permission": "report:read"
+          },
+          "tock/pacing-read": {
+            "permission": "report:read"
+          }
+        },
+        "checkHeld": [
+          "tock/declare-source",
+          "tock/declare-variants",
+          "tock/list-variants",
+          "tock/save-schema",
+          "tock/save-output-schema",
+          "tock/list-output-schemas",
+          "tock/save-mapping",
+          "tock/list-mappings",
+          "tock/list-schemas",
+          "tock/receive-run",
+          "tock/profile-run",
+          "tock/map-run",
+          "tock/count-run",
+          "tock/list-runs",
+          "tock/run-rules",
+          "tock/list-observations",
+          "tock/deviations",
+          "tock/field-history",
+          "tock/field-coverage",
+          "tock/read-source-file",
+          "tock/report",
+          "tock/record-final-measurement",
+          "tock/record-provisional-measurement",
+          "tock/measurement-report",
+          "tock/pacing-read"
+        ],
+        "waits": {}
+      },
+      "consumers": [],
+      "imports": {},
+      "withheld": [],
+      "predicates": [],
+      "erasesSubjects": false,
+      "jobs": null,
+      "payloads": {
+        "sent": [
+          {
+            "type": "tock.final-measurement-recorded",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "day": {
+                  "type": "string"
+                },
+                "rule_hash": {
+                  "type": "string"
+                },
+                "input_hash": {
+                  "type": "string"
+                },
+                "objects_json": {
+                  "type": "string"
+                },
+                "rules_json": {
+                  "type": "string"
+                },
+                "downloads": {
+                  "type": "number"
+                },
+                "impressions": {
+                  "type": "number"
+                },
+                "findings_json": {
+                  "type": "string"
+                },
+                "recorded_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "day",
+                "rule_hash",
+                "input_hash",
+                "objects_json",
+                "rules_json",
+                "downloads",
+                "impressions",
+                "findings_json",
+                "recorded_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.mapping-saved",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "source_key": {
+                  "type": "string"
+                },
+                "variant_key": {
+                  "type": "string"
+                },
+                "output_key": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "source_key",
+                "variant_key",
+                "output_key",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.output-schema-saved",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "source_key": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "source_key",
+                "key",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.provisional-measurement-recorded",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "day": {
+                  "type": "string"
+                },
+                "rule_hash": {
+                  "type": "string"
+                },
+                "input_hash": {
+                  "type": "string"
+                },
+                "objects_json": {
+                  "type": "string"
+                },
+                "rules_json": {
+                  "type": "string"
+                },
+                "downloads": {
+                  "type": "number"
+                },
+                "impressions": {
+                  "type": "number"
+                },
+                "findings_json": {
+                  "type": "string"
+                },
+                "recorded_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "day",
+                "rule_hash",
+                "input_hash",
+                "objects_json",
+                "rules_json",
+                "downloads",
+                "impressions",
+                "findings_json",
+                "recorded_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.run-counted",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source_key": {
+                  "type": "string"
+                },
+                "schema_version": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "period_from": {
+                  "type": "string"
+                },
+                "period_to": {
+                  "type": "string"
+                },
+                "row_count": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "rejected_count": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "counted_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "received",
+                    "profiled",
+                    "mapped",
+                    "counted",
+                    "failed"
+                  ]
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "source_key",
+                "schema_version",
+                "period_from",
+                "period_to",
+                "row_count",
+                "rejected_count",
+                "counted_at",
+                "status",
+                "complete"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.run-mapped",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source_key": {
+                  "type": "string"
+                },
+                "schema_version": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "source_key",
+                "schema_version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.run-profiled",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source_key": {
+                  "type": "string"
+                },
+                "row_count": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "received",
+                    "profiled",
+                    "mapped",
+                    "counted",
+                    "failed"
+                  ]
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "source_key",
+                "row_count",
+                "status",
+                "complete"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.run-received",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source_key": {
+                  "type": "string"
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "byte_size": {
+                  "type": "number"
+                },
+                "content_hash": {
+                  "type": "string"
+                },
+                "period_from": {
+                  "type": "string"
+                },
+                "period_to": {
+                  "type": "string"
+                },
+                "format": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "csv",
+                        "jsonl"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "time_field": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "subject_field": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "source_key",
+                "filename",
+                "byte_size",
+                "content_hash",
+                "period_from",
+                "period_to",
+                "format",
+                "time_field",
+                "subject_field"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.schema-saved",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source_key": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "id",
+                "source_key",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.source-declared",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "expected_cadence": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "title",
+                "expected_cadence"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "type": "tock.variants-declared",
+            "schemaVersion": 1,
+            "payload": {
+              "type": "object",
+              "properties": {
+                "sourceKey": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceKey"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "received": []
+      }
+    }
+  ],
+  "roles": [
+    {
+      "key": "viewer",
+      "permissions": [
+        "report:read"
+      ],
+      "source": "vertical"
+    },
+    {
+      "key": "analyst",
+      "permissions": [
+        "report:read",
+        "row:read",
+        "run:manage"
+      ],
+      "source": "vertical"
+    },
+    {
+      "key": "modeller",
+      "permissions": [
+        "report:read",
+        "row:read",
+        "run:manage",
+        "schema:manage"
+      ],
+      "source": "vertical"
+    },
+    {
+      "key": "admin",
+      "permissions": [
+        "report:read",
+        "row:read",
+        "run:manage",
+        "schema:manage"
+      ],
+      "source": "vertical"
+    }
+  ],
+  "entityGrants": [],
+  "keys": [
+    "report:read",
+    "row:read",
+    "run:manage",
+    "schema:manage"
+  ]
+});
+const MODULES = DECLARED_APP.modules;
+const permissions = DECLARED_APP.permissions;
+const ROLES = [...permissions.roles];
+
+/**
+ * The declared operations as data (25d A): their routes, what their schemas say about each route, the MCP
+ * tools and the API document, made by the vertical-host it pins (`operationSurfaceOf`). The script mounts
+ * them from this and imports none of the app's spec; the scope's host parses each input in the facet.
+ */
+const OPERATIONS = readOperationSurface({
+  "kind": "substrat.operation-surface",
+  "version": 1,
+  "base": "/api",
+  "operations": {
+    "tock/count-run": {
+      "http": {
+        "method": "POST",
+        "path": "/runs/{runId}/count"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {
+          "rules": null
+        },
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "schema_version",
+            "filename",
+            "byte_size",
+            "content_hash",
+            "format",
+            "delimiter",
+            "time_field",
+            "subject_field",
+            "status",
+            "period_from",
+            "period_to",
+            "row_count",
+            "rejected_count",
+            "received_at",
+            "received_by",
+            "counted_through",
+            "count_state_json",
+            "counted_at",
+            "complete"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/declare-source": {
+      "http": {
+        "method": "POST",
+        "path": "/sources"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "key",
+            "title",
+            "expected_cadence",
+            "discriminators",
+            "created_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/declare-variants": {
+      "http": {
+        "method": "POST",
+        "path": "/sources/{sourceKey}/variants"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {
+          "discriminators": null,
+          "variants": null
+        },
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "sourceKey",
+            "discriminators",
+            "variants"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/deviations": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/deviations"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "schemaVersion": "number"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "sourceKey",
+            "schemaVersion",
+            "findings"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/field-coverage": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/fields/coverage"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "field",
+            "firstSeen",
+            "lastSeen",
+            "rowsWith",
+            "rowsBefore",
+            "earliest",
+            "runsBefore"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/field-history": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/fields"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "limit": "number"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "entries",
+            "limit",
+            "capped"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/get-run": {
+      "http": {
+        "method": "GET",
+        "path": "/runs/{runId}"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "schema_version",
+            "filename",
+            "byte_size",
+            "content_hash",
+            "format",
+            "delimiter",
+            "time_field",
+            "subject_field",
+            "status",
+            "period_from",
+            "period_to",
+            "row_count",
+            "rejected_count",
+            "received_at",
+            "received_by",
+            "counted_through",
+            "count_state_json",
+            "counted_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/list-final-measurements": {
+      "http": {
+        "method": "GET",
+        "path": "/measurements/final"
+      },
+      "paged": {
+        "over": {
+          "entity": "final_measurement",
+          "sortable": [
+            "day",
+            "recorded_at"
+          ],
+          "filterable": [
+            "day",
+            "rule_hash"
+          ]
+        },
+        "total": true
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "day",
+            "rule_hash",
+            "input_hash",
+            "objects_json",
+            "rules_json",
+            "downloads",
+            "impressions",
+            "findings_json",
+            "recorded_at",
+            "recorded_by"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-mappings": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/mappings"
+      },
+      "paged": {
+        "over": {
+          "entity": "mapping",
+          "sortable": [
+            "variant_key",
+            "output_key",
+            "version"
+          ],
+          "filterable": [
+            "source_key"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "variant_key",
+            "output_key",
+            "version",
+            "rules_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-observations": {
+      "http": {
+        "method": "GET",
+        "path": "/runs/{runId}/observations"
+      },
+      "paged": {
+        "over": {
+          "entity": "observation",
+          "sortable": [
+            "field"
+          ],
+          "filterable": [
+            "run_id",
+            "declared",
+            "variant_key"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "declared": "boolean"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "run_id",
+            "variant_key",
+            "field",
+            "present_count",
+            "null_count",
+            "inferred_type",
+            "distinct_estimate",
+            "declared"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-output-schemas": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/outputs"
+      },
+      "paged": {
+        "over": {
+          "entity": "output_schema",
+          "sortable": [
+            "key",
+            "version"
+          ],
+          "filterable": [
+            "source_key",
+            "key"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "key",
+            "version",
+            "fields_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-provisional-measurements": {
+      "http": {
+        "method": "GET",
+        "path": "/measurements/provisional"
+      },
+      "paged": {
+        "over": {
+          "entity": "provisional_measurement",
+          "sortable": [
+            "recorded_at",
+            "day"
+          ],
+          "filterable": [
+            "day",
+            "rule_hash"
+          ]
+        },
+        "total": true
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "day",
+            "rule_hash",
+            "input_hash",
+            "objects_json",
+            "rules_json",
+            "downloads",
+            "impressions",
+            "findings_json",
+            "recorded_at",
+            "recorded_by"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-rows": {
+      "http": {
+        "method": "GET",
+        "path": "/runs/{runId}/rows"
+      },
+      "paged": {
+        "over": {
+          "entity": "row",
+          "sortable": [
+            "occurred_at"
+          ],
+          "filterable": [
+            "run_id"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "run_id",
+            "variant_key",
+            "occurred_at",
+            "subject_key",
+            "dims_json",
+            "metrics_json"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-runs": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/runs"
+      },
+      "paged": {
+        "over": {
+          "entity": "run",
+          "sortable": [
+            "received_at",
+            "period_from"
+          ],
+          "filterable": [
+            "source_key",
+            "status"
+          ]
+        },
+        "total": true
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "schema_version",
+            "filename",
+            "byte_size",
+            "content_hash",
+            "format",
+            "delimiter",
+            "time_field",
+            "subject_field",
+            "status",
+            "period_from",
+            "period_to",
+            "row_count",
+            "rejected_count",
+            "received_at",
+            "received_by",
+            "counted_through",
+            "count_state_json",
+            "counted_at"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-schemas": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/schemas"
+      },
+      "paged": {
+        "over": {
+          "entity": "schema",
+          "sortable": [
+            "version"
+          ],
+          "filterable": [
+            "source_key",
+            "variant_key"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "variant_key",
+            "version",
+            "fields_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-sources": {
+      "http": {
+        "method": "GET",
+        "path": "/sources"
+      },
+      "paged": {
+        "over": {
+          "entity": "source",
+          "sortable": [
+            "created_at",
+            "key"
+          ]
+        }
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": false,
+        "outputWalk": {
+          "fields": [
+            "key",
+            "title",
+            "expected_cadence",
+            "discriminators",
+            "created_at"
+          ],
+          "list": true,
+          "paged": true
+        }
+      }
+    },
+    "tock/list-variants": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/variants"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "discriminators",
+            "variants"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/map-run": {
+      "http": {
+        "method": "POST",
+        "path": "/runs/{runId}/map"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "schemaVersion": "number"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "schema_version",
+            "filename",
+            "byte_size",
+            "content_hash",
+            "format",
+            "delimiter",
+            "time_field",
+            "subject_field",
+            "status",
+            "period_from",
+            "period_to",
+            "row_count",
+            "rejected_count",
+            "received_at",
+            "received_by",
+            "counted_through",
+            "count_state_json",
+            "counted_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/measurement-report": {
+      "http": {
+        "method": "GET",
+        "path": "/measurements/final/report"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "ruleHash",
+            "from",
+            "to",
+            "by",
+            "finalDays",
+            "undimensionedDays",
+            "rows",
+            "totals"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/pacing-read": {
+      "http": {
+        "method": "GET",
+        "path": "/measurements/pacing"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "ruleHash",
+            "from",
+            "to",
+            "by",
+            "final",
+            "provisional"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/read-source-file": {
+      "http": {
+        "method": "GET",
+        "path": "/runs/{runId}/file"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "run_id",
+            "content_hash",
+            "byte_size",
+            "storage_key",
+            "stored_at",
+            "purge_after"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/receive-run": {
+      "http": {
+        "method": "POST",
+        "path": "/sources/{sourceKey}/runs"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "byteSize": "number"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "schema_version",
+            "filename",
+            "byte_size",
+            "content_hash",
+            "format",
+            "delimiter",
+            "time_field",
+            "subject_field",
+            "status",
+            "period_from",
+            "period_to",
+            "row_count",
+            "rejected_count",
+            "received_at",
+            "received_by",
+            "counted_through",
+            "count_state_json",
+            "counted_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/report": {
+      "http": {
+        "method": "GET",
+        "path": "/sources/{sourceKey}/report"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {
+          "includeUnknown": "boolean"
+        },
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "rows",
+            "grain",
+            "dimSet"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/run-rules": {
+      "http": {
+        "method": "GET",
+        "path": "/runs/{runId}/rules"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "entries"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/save-mapping": {
+      "http": {
+        "method": "POST",
+        "path": "/sources/{sourceKey}/mappings"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {
+          "rules": null
+        },
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "variant_key",
+            "output_key",
+            "version",
+            "rules_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/save-output-schema": {
+      "http": {
+        "method": "POST",
+        "path": "/sources/{sourceKey}/outputs"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "key",
+            "version",
+            "fields_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    },
+    "tock/save-schema": {
+      "http": {
+        "method": "POST",
+        "path": "/sources/{sourceKey}/schemas"
+      },
+      "facts": {
+        "pinned": {},
+        "coerce": {},
+        "repeated": {},
+        "takesInput": true,
+        "outputWalk": {
+          "fields": [
+            "id",
+            "source_key",
+            "variant_key",
+            "version",
+            "fields_json",
+            "created_by",
+            "created_at"
+          ],
+          "list": false,
+          "paged": false
+        }
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "tock_count-run",
+      "operation": "tock/count-run",
+      "description": "Count a mapped run and freeze it",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "bot_list",
+                    "threshold",
+                    "dedup_window"
+                  ]
+                },
+                "identifier": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "contentHash": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "kind",
+                "identifier",
+                "contentHash"
+              ]
+            }
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "run:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "schema_version",
+          "filename",
+          "byte_size",
+          "content_hash",
+          "format",
+          "delimiter",
+          "time_field",
+          "subject_field",
+          "status",
+          "period_from",
+          "period_to",
+          "row_count",
+          "rejected_count",
+          "received_at",
+          "received_by",
+          "counted_through",
+          "count_state_json",
+          "counted_at",
+          "complete"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_declare-source",
+      "operation": "tock/declare-source",
+      "description": "Declare a named stream of files",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expectedCadence": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "expectedCadence"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "schema:manage",
+      "outputWalk": {
+        "fields": [
+          "key",
+          "title",
+          "expected_cadence",
+          "discriminators",
+          "created_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_declare-variants",
+      "operation": "tock/declare-variants",
+      "description": "Declare the fields that tell record kinds apart, and the kinds",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "discriminators": {
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "selector": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "selector"
+              ]
+            }
+          }
+        },
+        "required": [
+          "sourceKey",
+          "discriminators",
+          "variants"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "schema:manage",
+      "outputWalk": {
+        "fields": [
+          "sourceKey",
+          "discriminators",
+          "variants"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_deviations",
+      "operation": "tock/deviations",
+      "description": "Where a source declared shape and its data disagree",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "sourceKey",
+                "schemaVersion",
+                "findings"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "sourceKey",
+          "schemaVersion",
+          "findings"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "sourceKey",
+        "schemaVersion",
+        "findings"
+      ]
+    },
+    {
+      "name": "tock_field-coverage",
+      "operation": "tock/field-coverage",
+      "description": "When a field started arriving, and how much history predates it",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "field": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "field",
+                "firstSeen",
+                "lastSeen",
+                "rowsWith",
+                "rowsBefore",
+                "earliest",
+                "runsBefore"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey",
+          "field"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "field",
+          "firstSeen",
+          "lastSeen",
+          "rowsWith",
+          "rowsBefore",
+          "earliest",
+          "runsBefore"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "field",
+        "firstSeen",
+        "lastSeen",
+        "rowsWith",
+        "rowsBefore",
+        "earliest",
+        "runsBefore"
+      ]
+    },
+    {
+      "name": "tock_field-history",
+      "operation": "tock/field-history",
+      "description": "When a field first and last arrived, across every run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "field": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 500
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "entries",
+                "limit",
+                "capped"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "entries",
+          "limit",
+          "capped"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "entries",
+        "limit",
+        "capped"
+      ]
+    },
+    {
+      "name": "tock_get-run",
+      "operation": "tock/get-run",
+      "description": "One run, and how it got where it is",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "source_key",
+                "schema_version",
+                "filename",
+                "byte_size",
+                "content_hash",
+                "format",
+                "delimiter",
+                "time_field",
+                "subject_field",
+                "status",
+                "period_from",
+                "period_to",
+                "row_count",
+                "rejected_count",
+                "received_at",
+                "received_by",
+                "counted_through",
+                "count_state_json",
+                "counted_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "schema_version",
+          "filename",
+          "byte_size",
+          "content_hash",
+          "format",
+          "delimiter",
+          "time_field",
+          "subject_field",
+          "status",
+          "period_from",
+          "period_to",
+          "row_count",
+          "rejected_count",
+          "received_at",
+          "received_by",
+          "counted_through",
+          "count_state_json",
+          "counted_at"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "id",
+        "source_key",
+        "schema_version",
+        "filename",
+        "byte_size",
+        "content_hash",
+        "format",
+        "delimiter",
+        "time_field",
+        "subject_field",
+        "status",
+        "period_from",
+        "period_to",
+        "row_count",
+        "rejected_count",
+        "received_at",
+        "received_by",
+        "counted_through",
+        "count_state_json",
+        "counted_at"
+      ]
+    },
+    {
+      "name": "tock_list-final-measurements",
+      "operation": "tock/list-final-measurements",
+      "description": "Final ad-insertion counts, one per closed day and rule",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "ruleHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "day",
+                "rule_hash",
+                "input_hash",
+                "objects_json",
+                "rules_json",
+                "downloads",
+                "impressions",
+                "findings_json",
+                "recorded_at",
+                "recorded_by"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "day",
+          "rule_hash",
+          "input_hash",
+          "objects_json",
+          "rules_json",
+          "downloads",
+          "impressions",
+          "findings_json",
+          "recorded_at",
+          "recorded_by"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "day",
+        "rule_hash",
+        "input_hash",
+        "objects_json",
+        "rules_json",
+        "downloads",
+        "impressions",
+        "findings_json",
+        "recorded_at",
+        "recorded_by"
+      ]
+    },
+    {
+      "name": "tock_list-mappings",
+      "operation": "tock/list-mappings",
+      "description": "How each kind becomes an output shape",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "source_key",
+                "variant_key",
+                "output_key",
+                "version",
+                "rules_json",
+                "created_by",
+                "created_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "variant_key",
+          "output_key",
+          "version",
+          "rules_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "source_key",
+        "variant_key",
+        "output_key",
+        "version",
+        "rules_json",
+        "created_by",
+        "created_at"
+      ]
+    },
+    {
+      "name": "tock_list-observations",
+      "operation": "tock/list-observations",
+      "description": "What arrived in one run, field by field",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "declared": {
+            "type": "boolean"
+          },
+          "variantKey": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "run_id",
+                "variant_key",
+                "field",
+                "present_count",
+                "null_count",
+                "inferred_type",
+                "distinct_estimate",
+                "declared"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "run_id",
+          "variant_key",
+          "field",
+          "present_count",
+          "null_count",
+          "inferred_type",
+          "distinct_estimate",
+          "declared"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "run_id",
+        "variant_key",
+        "field",
+        "present_count",
+        "null_count",
+        "inferred_type",
+        "distinct_estimate",
+        "declared"
+      ]
+    },
+    {
+      "name": "tock_list-output-schemas",
+      "operation": "tock/list-output-schemas",
+      "description": "The stable shapes declared for a source",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "source_key",
+                "key",
+                "version",
+                "fields_json",
+                "created_by",
+                "created_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "key",
+          "version",
+          "fields_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "source_key",
+        "key",
+        "version",
+        "fields_json",
+        "created_by",
+        "created_at"
+      ]
+    },
+    {
+      "name": "tock_list-provisional-measurements",
+      "operation": "tock/list-provisional-measurements",
+      "description": "Intraday ad-insertion counts, kept apart from the finals",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "ruleHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "day",
+                "rule_hash",
+                "input_hash",
+                "objects_json",
+                "rules_json",
+                "downloads",
+                "impressions",
+                "findings_json",
+                "recorded_at",
+                "recorded_by"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "day",
+          "rule_hash",
+          "input_hash",
+          "objects_json",
+          "rules_json",
+          "downloads",
+          "impressions",
+          "findings_json",
+          "recorded_at",
+          "recorded_by"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "day",
+        "rule_hash",
+        "input_hash",
+        "objects_json",
+        "rules_json",
+        "downloads",
+        "impressions",
+        "findings_json",
+        "recorded_at",
+        "recorded_by"
+      ]
+    },
+    {
+      "name": "tock_list-rows",
+      "operation": "tock/list-rows",
+      "description": "The mapped rows of one run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "run_id",
+                "variant_key",
+                "occurred_at",
+                "subject_key",
+                "dims_json",
+                "metrics_json"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "row:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "run_id",
+          "variant_key",
+          "occurred_at",
+          "subject_key",
+          "dims_json",
+          "metrics_json"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "run_id",
+        "variant_key",
+        "occurred_at",
+        "subject_key",
+        "dims_json",
+        "metrics_json"
+      ]
+    },
+    {
+      "name": "tock_list-runs",
+      "operation": "tock/list-runs",
+      "description": "The runs over a source, newest first",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "source_key",
+                "schema_version",
+                "filename",
+                "byte_size",
+                "content_hash",
+                "format",
+                "delimiter",
+                "time_field",
+                "subject_field",
+                "status",
+                "period_from",
+                "period_to",
+                "row_count",
+                "rejected_count",
+                "received_at",
+                "received_by",
+                "counted_through",
+                "count_state_json",
+                "counted_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "schema_version",
+          "filename",
+          "byte_size",
+          "content_hash",
+          "format",
+          "delimiter",
+          "time_field",
+          "subject_field",
+          "status",
+          "period_from",
+          "period_to",
+          "row_count",
+          "rejected_count",
+          "received_at",
+          "received_by",
+          "counted_through",
+          "count_state_json",
+          "counted_at"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "source_key",
+        "schema_version",
+        "filename",
+        "byte_size",
+        "content_hash",
+        "format",
+        "delimiter",
+        "time_field",
+        "subject_field",
+        "status",
+        "period_from",
+        "period_to",
+        "row_count",
+        "rejected_count",
+        "received_at",
+        "received_by",
+        "counted_through",
+        "count_state_json",
+        "counted_at"
+      ]
+    },
+    {
+      "name": "tock_list-schemas",
+      "operation": "tock/list-schemas",
+      "description": "Every version of a source shape",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "variantKey": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "id",
+                "source_key",
+                "variant_key",
+                "version",
+                "fields_json",
+                "created_by",
+                "created_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "variant_key",
+          "version",
+          "fields_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "id",
+        "source_key",
+        "variant_key",
+        "version",
+        "fields_json",
+        "created_by",
+        "created_at"
+      ]
+    },
+    {
+      "name": "tock_list-sources",
+      "operation": "tock/list-sources",
+      "description": "The sources in this workspace",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 20,
+            "description": "How many entries to return (1–200, default 20). Above the maximum is refused, not capped."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continue a previous page — the cursor it returned."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Walk direction."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "key",
+                "title",
+                "expected_cadence",
+                "discriminators",
+                "created_at"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": true,
+      "takesInput": false,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "key",
+          "title",
+          "expected_cadence",
+          "discriminators",
+          "created_at"
+        ],
+        "list": true,
+        "paged": true
+      },
+      "selectable": [
+        "key",
+        "title",
+        "expected_cadence",
+        "discriminators",
+        "created_at"
+      ]
+    },
+    {
+      "name": "tock_list-variants",
+      "operation": "tock/list-variants",
+      "description": "The record kinds declared for a source",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "discriminators",
+                "variants"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "discriminators",
+          "variants"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "discriminators",
+        "variants"
+      ]
+    },
+    {
+      "name": "tock_map-run",
+      "operation": "tock/map-run",
+      "description": "Bind a profiled run to a schema version",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "runId",
+          "schemaVersion"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "run:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "schema_version",
+          "filename",
+          "byte_size",
+          "content_hash",
+          "format",
+          "delimiter",
+          "time_field",
+          "subject_field",
+          "status",
+          "period_from",
+          "period_to",
+          "row_count",
+          "rejected_count",
+          "received_at",
+          "received_by",
+          "counted_through",
+          "count_state_json",
+          "counted_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_measurement-report",
+      "operation": "tock/measurement-report",
+      "description": "Final ad-insertion counts by campaign, flight, creative, episode or show",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ruleHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "campaign",
+              "flight",
+              "creative",
+              "episode",
+              "show"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ruleHash",
+                "from",
+                "to",
+                "by",
+                "finalDays",
+                "undimensionedDays",
+                "rows",
+                "totals"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "ruleHash",
+          "from",
+          "to",
+          "by"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "ruleHash",
+          "from",
+          "to",
+          "by",
+          "finalDays",
+          "undimensionedDays",
+          "rows",
+          "totals"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "ruleHash",
+        "from",
+        "to",
+        "by",
+        "finalDays",
+        "undimensionedDays",
+        "rows",
+        "totals"
+      ]
+    },
+    {
+      "name": "tock_pacing-read",
+      "operation": "tock/pacing-read",
+      "description": "Impressions so far by flight or campaign, final apart from provisional",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ruleHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "campaign",
+              "flight"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ruleHash",
+                "from",
+                "to",
+                "by",
+                "final",
+                "provisional"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "ruleHash",
+          "from",
+          "to",
+          "by"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "ruleHash",
+          "from",
+          "to",
+          "by",
+          "final",
+          "provisional"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "ruleHash",
+        "from",
+        "to",
+        "by",
+        "final",
+        "provisional"
+      ]
+    },
+    {
+      "name": "tock_read-source-file",
+      "operation": "tock/read-source-file",
+      "description": "Download the file a run was made from",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "run_id",
+                "content_hash",
+                "byte_size",
+                "storage_key",
+                "stored_at",
+                "purge_after"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "row:read",
+      "outputWalk": {
+        "fields": [
+          "run_id",
+          "content_hash",
+          "byte_size",
+          "storage_key",
+          "stored_at",
+          "purge_after"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "run_id",
+        "content_hash",
+        "byte_size",
+        "storage_key",
+        "stored_at",
+        "purge_after"
+      ]
+    },
+    {
+      "name": "tock_receive-run",
+      "operation": "tock/receive-run",
+      "description": "Record a delivered file and open a run over it",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "filename": {
+            "type": "string",
+            "minLength": 1
+          },
+          "byteSize": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "csv",
+              "jsonl"
+            ]
+          },
+          "delimiter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeField": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subjectField": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contentHash": {
+            "type": "string",
+            "minLength": 1
+          },
+          "storageKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+          },
+          "periodFrom": {
+            "type": "string"
+          },
+          "periodTo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceKey",
+          "filename",
+          "byteSize",
+          "format",
+          "delimiter",
+          "timeField",
+          "subjectField",
+          "contentHash",
+          "storageKey",
+          "periodFrom",
+          "periodTo"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "run:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "schema_version",
+          "filename",
+          "byte_size",
+          "content_hash",
+          "format",
+          "delimiter",
+          "time_field",
+          "subject_field",
+          "status",
+          "period_from",
+          "period_to",
+          "row_count",
+          "rejected_count",
+          "received_at",
+          "received_by",
+          "counted_through",
+          "count_state_json",
+          "counted_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_report",
+      "operation": "tock/report",
+      "description": "Counts for one grain and grouping over a period",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "outputKey": {
+            "default": "",
+            "type": "string"
+          },
+          "grain": {
+            "type": "string",
+            "enum": [
+              "hour",
+              "day",
+              "month"
+            ]
+          },
+          "dimSet": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "includeUnknown": {
+            "type": "boolean"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "rows",
+                "grain",
+                "dimSet"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "sourceKey",
+          "grain",
+          "dimSet",
+          "from",
+          "to"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "rows",
+          "grain",
+          "dimSet"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "rows",
+        "grain",
+        "dimSet"
+      ]
+    },
+    {
+      "name": "tock_run-rules",
+      "operation": "tock/run-rules",
+      "description": "The rules in force when a run was counted",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "entries"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Return only these columns of each entry, to keep the answer small. Omit for every column. Applies to the entries of a page; the cursor and paging fields are always returned."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "report:read",
+      "outputWalk": {
+        "fields": [
+          "entries"
+        ],
+        "list": false,
+        "paged": false
+      },
+      "selectable": [
+        "entries"
+      ]
+    },
+    {
+      "name": "tock_save-mapping",
+      "operation": "tock/save-mapping",
+      "description": "Map one record kind into one output shape",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "variantKey": {
+            "default": "",
+            "type": "string"
+          },
+          "outputKey": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "to": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            }
+          }
+        },
+        "required": [
+          "sourceKey",
+          "outputKey",
+          "rules"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "schema:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "variant_key",
+          "output_key",
+          "version",
+          "rules_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_save-output-schema",
+      "operation": "tock/save-output-schema",
+      "description": "Declare a stable shape that counts are built over",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "int",
+                    "decimal",
+                    "timestamp",
+                    "bool"
+                  ]
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "dimension",
+                    "measure",
+                    "ignored"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "role"
+              ]
+            }
+          }
+        },
+        "required": [
+          "sourceKey",
+          "key",
+          "fields"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "schema:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "key",
+          "version",
+          "fields_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    },
+    {
+      "name": "tock_save-schema",
+      "operation": "tock/save-schema",
+      "description": "Save the next version of a source shape",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "variantKey": {
+            "default": "",
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "int",
+                    "decimal",
+                    "timestamp",
+                    "bool"
+                  ]
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "dimension",
+                    "measure",
+                    "ignored"
+                  ]
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "labelField": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "role"
+              ]
+            }
+          }
+        },
+        "required": [
+          "sourceKey",
+          "fields"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      },
+      "pinned": {},
+      "paged": false,
+      "takesInput": true,
+      "permission": "schema:manage",
+      "outputWalk": {
+        "fields": [
+          "id",
+          "source_key",
+          "variant_key",
+          "version",
+          "fields_json",
+          "created_by",
+          "created_at"
+        ],
+        "list": false,
+        "paged": false
+      }
+    }
+  ],
+  "answers": {
+    "tock_deviations": {
+      "type": "object",
+      "properties": {
+        "sourceKey": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "undeclared_field",
+                  "declared_never_arrived",
+                  "type_mismatch",
+                  "cardinality_spike",
+                  "unmatched_records"
+                ]
+              },
+              "field": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "firstSeen": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastSeen": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "kind",
+              "field",
+              "detail",
+              "firstSeen",
+              "lastSeen",
+              "runs"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "sourceKey",
+        "schemaVersion",
+        "findings"
+      ],
+      "additionalProperties": false
+    },
+    "tock_field-coverage": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "firstSeen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSeen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rowsWith": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "rowsBefore": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "earliest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runsBefore": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              },
+              "periodFrom": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "filename",
+              "periodFrom"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "field",
+        "firstSeen",
+        "lastSeen",
+        "rowsWith",
+        "rowsBefore",
+        "earliest",
+        "runsBefore"
+      ],
+      "additionalProperties": false
+    },
+    "tock_field-history": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_key": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string"
+              },
+              "first_seen": {
+                "type": "string"
+              },
+              "last_seen": {
+                "type": "string"
+              },
+              "n": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "source_key",
+              "field",
+              "day",
+              "first_seen",
+              "last_seen",
+              "n"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "capped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "limit",
+        "capped"
+      ],
+      "additionalProperties": false
+    },
+    "tock_get-run": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source_key": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "filename": {
+          "type": "string"
+        },
+        "byte_size": {
+          "type": "number"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "csv",
+                "jsonl"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delimiter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject_field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "received",
+            "profiled",
+            "mapped",
+            "counted",
+            "failed"
+          ]
+        },
+        "period_from": {
+          "type": "string"
+        },
+        "period_to": {
+          "type": "string"
+        },
+        "row_count": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rejected_count": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "received_at": {
+          "type": "string"
+        },
+        "received_by": {
+          "type": "string"
+        },
+        "counted_through": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count_state_json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counted_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "source_key",
+        "schema_version",
+        "filename",
+        "byte_size",
+        "content_hash",
+        "format",
+        "delimiter",
+        "time_field",
+        "subject_field",
+        "status",
+        "period_from",
+        "period_to",
+        "row_count",
+        "rejected_count",
+        "received_at",
+        "received_by",
+        "counted_through",
+        "count_state_json",
+        "counted_at"
+      ],
+      "additionalProperties": false
+    },
+    "tock_list-final-measurements": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string"
+              },
+              "rule_hash": {
+                "type": "string"
+              },
+              "input_hash": {
+                "type": "string"
+              },
+              "objects_json": {
+                "type": "string"
+              },
+              "rules_json": {
+                "type": "string"
+              },
+              "downloads": {
+                "type": "number"
+              },
+              "impressions": {
+                "type": "number"
+              },
+              "findings_json": {
+                "type": "string"
+              },
+              "recorded_at": {
+                "type": "string"
+              },
+              "recorded_by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "day",
+              "rule_hash",
+              "input_hash",
+              "objects_json",
+              "rules_json",
+              "downloads",
+              "impressions",
+              "findings_json",
+              "recorded_at",
+              "recorded_by"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor",
+        "total"
+      ]
+    },
+    "tock_list-mappings": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "variant_key": {
+                "type": "string"
+              },
+              "output_key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              },
+              "rules_json": {
+                "type": "string"
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "variant_key",
+              "output_key",
+              "version",
+              "rules_json",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-observations": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "variant_key": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              },
+              "present_count": {
+                "type": "number"
+              },
+              "null_count": {
+                "type": "number"
+              },
+              "inferred_type": {
+                "type": "string"
+              },
+              "distinct_estimate": {
+                "type": "number"
+              },
+              "declared": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "run_id",
+              "variant_key",
+              "field",
+              "present_count",
+              "null_count",
+              "inferred_type",
+              "distinct_estimate",
+              "declared"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-output-schemas": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              },
+              "fields_json": {
+                "type": "string"
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "key",
+              "version",
+              "fields_json",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-provisional-measurements": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "day": {
+                "type": "string"
+              },
+              "rule_hash": {
+                "type": "string"
+              },
+              "input_hash": {
+                "type": "string"
+              },
+              "objects_json": {
+                "type": "string"
+              },
+              "rules_json": {
+                "type": "string"
+              },
+              "downloads": {
+                "type": "number"
+              },
+              "impressions": {
+                "type": "number"
+              },
+              "findings_json": {
+                "type": "string"
+              },
+              "recorded_at": {
+                "type": "string"
+              },
+              "recorded_by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "day",
+              "rule_hash",
+              "input_hash",
+              "objects_json",
+              "rules_json",
+              "downloads",
+              "impressions",
+              "findings_json",
+              "recorded_at",
+              "recorded_by"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor",
+        "total"
+      ]
+    },
+    "tock_list-rows": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "variant_key": {
+                "type": "string"
+              },
+              "occurred_at": {
+                "type": "string"
+              },
+              "subject_key": {
+                "type": "string"
+              },
+              "dims_json": {
+                "type": "string"
+              },
+              "metrics_json": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "run_id",
+              "variant_key",
+              "occurred_at",
+              "subject_key",
+              "dims_json",
+              "metrics_json"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-runs": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "schema_version": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": "string"
+              },
+              "byte_size": {
+                "type": "number"
+              },
+              "content_hash": {
+                "type": "string"
+              },
+              "format": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "jsonl"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "delimiter": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "time_field": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "subject_field": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "received",
+                  "profiled",
+                  "mapped",
+                  "counted",
+                  "failed"
+                ]
+              },
+              "period_from": {
+                "type": "string"
+              },
+              "period_to": {
+                "type": "string"
+              },
+              "row_count": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rejected_count": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "received_at": {
+                "type": "string"
+              },
+              "received_by": {
+                "type": "string"
+              },
+              "counted_through": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "count_state_json": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "counted_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "schema_version",
+              "filename",
+              "byte_size",
+              "content_hash",
+              "format",
+              "delimiter",
+              "time_field",
+              "subject_field",
+              "status",
+              "period_from",
+              "period_to",
+              "row_count",
+              "rejected_count",
+              "received_at",
+              "received_by",
+              "counted_through",
+              "count_state_json",
+              "counted_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor",
+        "total"
+      ]
+    },
+    "tock_list-schemas": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "variant_key": {
+                "type": "string"
+              },
+              "version": {
+                "type": "number"
+              },
+              "fields_json": {
+                "type": "string"
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "variant_key",
+              "version",
+              "fields_json",
+              "created_by",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-sources": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expected_cadence": {
+                "type": "string"
+              },
+              "discriminators": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "expected_cadence",
+              "discriminators",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries",
+        "nextCursor"
+      ]
+    },
+    "tock_list-variants": {
+      "type": "object",
+      "properties": {
+        "discriminators": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source_key": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "selector": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "source_key",
+              "key",
+              "selector",
+              "created_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "discriminators",
+        "variants"
+      ],
+      "additionalProperties": false
+    },
+    "tock_measurement-report": {
+      "type": "object",
+      "properties": {
+        "ruleHash": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "enum": [
+            "campaign",
+            "flight",
+            "creative",
+            "episode",
+            "show"
+          ]
+        },
+        "finalDays": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "undimensionedDays": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "day": {
+                "type": "string"
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "downloads": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "impressions": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "day",
+              "key",
+              "downloads",
+              "impressions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "totals": {
+          "type": "object",
+          "properties": {
+            "downloads": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "impressions": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "downloads",
+            "impressions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ruleHash",
+        "from",
+        "to",
+        "by",
+        "finalDays",
+        "undimensionedDays",
+        "rows",
+        "totals"
+      ],
+      "additionalProperties": false
+    },
+    "tock_pacing-read": {
+      "type": "object",
+      "properties": {
+        "ruleHash": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "enum": [
+            "campaign",
+            "flight"
+          ]
+        },
+        "final": {
+          "type": "object",
+          "properties": {
+            "undimensionedDays": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "impressions": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "day",
+                  "key",
+                  "impressions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "totals": {
+              "type": "object",
+              "properties": {
+                "impressions": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "impressions"
+              ],
+              "additionalProperties": false
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "undimensionedDays",
+            "rows",
+            "totals",
+            "days"
+          ],
+          "additionalProperties": false
+        },
+        "provisional": {
+          "type": "object",
+          "properties": {
+            "undimensionedDays": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "impressions": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "day",
+                  "key",
+                  "impressions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "totals": {
+              "type": "object",
+              "properties": {
+                "impressions": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "impressions"
+              ],
+              "additionalProperties": false
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "type": "string"
+                  },
+                  "asOf": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "day",
+                  "asOf"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "undimensionedDays",
+            "rows",
+            "totals",
+            "days"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ruleHash",
+        "from",
+        "to",
+        "by",
+        "final",
+        "provisional"
+      ],
+      "additionalProperties": false
+    },
+    "tock_read-source-file": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "byte_size": {
+          "type": "number"
+        },
+        "storage_key": {
+          "type": "string"
+        },
+        "stored_at": {
+          "type": "string"
+        },
+        "purge_after": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "content_hash",
+        "byte_size",
+        "storage_key",
+        "stored_at",
+        "purge_after"
+      ],
+      "additionalProperties": false
+    },
+    "tock_report": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "periodStart": {
+                "type": "string"
+              },
+              "dim1": {
+                "type": "string"
+              },
+              "dim2": {
+                "type": "string"
+              },
+              "label1": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label2": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "events": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "measure": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "periodStart",
+              "dim1",
+              "dim2",
+              "label1",
+              "label2",
+              "events",
+              "measure",
+              "unit",
+              "runId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "grain": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "month"
+          ]
+        },
+        "dimSet": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "rows",
+        "grain",
+        "dimSet"
+      ],
+      "additionalProperties": false
+    },
+    "tock_run-rules": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              },
+              "rule_kind": {
+                "type": "string",
+                "enum": [
+                  "bot_list",
+                  "threshold",
+                  "dedup_window",
+                  "salt",
+                  "mapping"
+                ]
+              },
+              "identifier": {
+                "type": "string"
+              },
+              "content_hash": {
+                "type": "string"
+              },
+              "captured_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "run_id",
+              "rule_kind",
+              "identifier",
+              "content_hash",
+              "captured_at"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "document": {
+    "openapi": "3.1.0",
+    "info": {
+      "title": "Tock",
+      "version": "0.1.0",
+      "description": "Delivered files, declared shapes, and counts that name the run that produced them."
+    },
+    "paths": {
+      "/api/runs/{runId}/count": {
+        "post": {
+          "operationId": "tock-count-run",
+          "summary": "Count a mapped run and freeze it",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "description": "Counts a mapped run and freezes it. Which run is current is derived, never stamped.",
+          "tags": [
+            "Runs"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "bot_list",
+                              "threshold",
+                              "dedup_window"
+                            ]
+                          },
+                          "identifier": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "contentHash": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "identifier",
+                          "contentHash"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "runId"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "schema_version": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "byte_size": {
+                        "type": "number"
+                      },
+                      "content_hash": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "csv",
+                              "jsonl"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "delimiter": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "time_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "subject_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "received",
+                          "profiled",
+                          "mapped",
+                          "counted",
+                          "failed"
+                        ]
+                      },
+                      "period_from": {
+                        "type": "string"
+                      },
+                      "period_to": {
+                        "type": "string"
+                      },
+                      "row_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rejected_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "received_at": {
+                        "type": "string"
+                      },
+                      "received_by": {
+                        "type": "string"
+                      },
+                      "counted_through": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "count_state_json": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "counted_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "complete": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "schema_version",
+                      "filename",
+                      "byte_size",
+                      "content_hash",
+                      "format",
+                      "delimiter",
+                      "time_field",
+                      "subject_field",
+                      "status",
+                      "period_from",
+                      "period_to",
+                      "row_count",
+                      "rejected_count",
+                      "received_at",
+                      "received_by",
+                      "counted_through",
+                      "count_state_json",
+                      "counted_at",
+                      "complete"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources": {
+        "post": {
+          "operationId": "tock-declare-source",
+          "summary": "Declare a named stream of files",
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "tags": [
+            "Sources"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "expectedCadence": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "title",
+                    "expectedCadence"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "expected_cadence": {
+                        "type": "string"
+                      },
+                      "discriminators": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "title",
+                      "expected_cadence",
+                      "discriminators",
+                      "created_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "get": {
+          "operationId": "tock-list-sources",
+          "summary": "The sources in this workspace",
+          "parameters": [
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `created_at` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "created_at",
+                  "key"
+                ],
+                "default": "created_at"
+              }
+            }
+          ],
+          "tags": [
+            "Sources"
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "expected_cadence": {
+                          "type": "string"
+                        },
+                        "discriminators": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "created_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "title",
+                        "expected_cadence",
+                        "discriminators",
+                        "created_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/variants": {
+        "post": {
+          "operationId": "tock-declare-variants",
+          "summary": "Declare the fields that tell record kinds apart, and the kinds",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sourceKey": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "discriminators": {
+                      "maxItems": 4,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "selector": {
+                            "minItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "required": [
+                          "selector"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "sourceKey",
+                    "discriminators",
+                    "variants"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "sourceKey": {
+                        "type": "string"
+                      },
+                      "discriminators": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "variants": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "source_key": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "selector": {
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "source_key",
+                            "key",
+                            "selector",
+                            "created_at"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "sourceKey",
+                      "discriminators",
+                      "variants"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "get": {
+          "operationId": "tock-list-variants",
+          "summary": "The record kinds declared for a source",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "discriminators": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "variants": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "source_key": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "selector": {
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "source_key",
+                            "key",
+                            "selector",
+                            "created_at"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "discriminators",
+                      "variants"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/deviations": {
+        "get": {
+          "operationId": "tock-deviations",
+          "summary": "Where a source declared shape and its data disagree",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "schemaVersion",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          ],
+          "description": "Where the declared shape and the data disagree.",
+          "tags": [
+            "Findings"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "sourceKey": {
+                        "type": "string"
+                      },
+                      "schemaVersion": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "findings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "undeclared_field",
+                                "declared_never_arrived",
+                                "type_mismatch",
+                                "cardinality_spike",
+                                "unmatched_records"
+                              ]
+                            },
+                            "field": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "string"
+                            },
+                            "firstSeen": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "lastSeen": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "runs": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "field",
+                            "detail",
+                            "firstSeen",
+                            "lastSeen",
+                            "runs"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "sourceKey",
+                      "schemaVersion",
+                      "findings"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/fields/coverage": {
+        "get": {
+          "operationId": "tock-field-coverage",
+          "summary": "When a field started arriving, and how much history predates it",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "field",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "firstSeen": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "lastSeen": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rowsWith": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "rowsBefore": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "earliest": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "runsBefore": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "filename": {
+                              "type": "string"
+                            },
+                            "periodFrom": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "filename",
+                            "periodFrom"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "field",
+                      "firstSeen",
+                      "lastSeen",
+                      "rowsWith",
+                      "rowsBefore",
+                      "earliest",
+                      "runsBefore"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/fields": {
+        "get": {
+          "operationId": "tock-field-history",
+          "summary": "When a field first and last arrived, across every run",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "field",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 500
+              }
+            }
+          ],
+          "description": "Kept longer than the runs it came from.",
+          "tags": [
+            "Findings"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "source_key": {
+                              "type": "string"
+                            },
+                            "field": {
+                              "type": "string"
+                            },
+                            "day": {
+                              "type": "string"
+                            },
+                            "first_seen": {
+                              "type": "string"
+                            },
+                            "last_seen": {
+                              "type": "string"
+                            },
+                            "n": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "source_key",
+                            "field",
+                            "day",
+                            "first_seen",
+                            "last_seen",
+                            "n"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "capped": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "entries",
+                      "limit",
+                      "capped"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}": {
+        "get": {
+          "operationId": "tock-get-run",
+          "summary": "One run, and how it got where it is",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "tags": [
+            "Runs"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "schema_version": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "byte_size": {
+                        "type": "number"
+                      },
+                      "content_hash": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "csv",
+                              "jsonl"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "delimiter": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "time_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "subject_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "received",
+                          "profiled",
+                          "mapped",
+                          "counted",
+                          "failed"
+                        ]
+                      },
+                      "period_from": {
+                        "type": "string"
+                      },
+                      "period_to": {
+                        "type": "string"
+                      },
+                      "row_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rejected_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "received_at": {
+                        "type": "string"
+                      },
+                      "received_by": {
+                        "type": "string"
+                      },
+                      "counted_through": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "count_state_json": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "counted_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "schema_version",
+                      "filename",
+                      "byte_size",
+                      "content_hash",
+                      "format",
+                      "delimiter",
+                      "time_field",
+                      "subject_field",
+                      "status",
+                      "period_from",
+                      "period_to",
+                      "row_count",
+                      "rejected_count",
+                      "received_at",
+                      "received_by",
+                      "counted_through",
+                      "count_state_json",
+                      "counted_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/measurements/final": {
+        "get": {
+          "operationId": "tock-list-final-measurements",
+          "summary": "Final ad-insertion counts, one per closed day and rule",
+          "parameters": [
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `day` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "day",
+                  "recorded_at"
+                ],
+                "default": "day"
+              }
+            },
+            {
+              "name": "day",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `day` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "rule_hash",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `rule_hash` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "ruleHash",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "X-Total-Count": {
+                  "description": "Rows matching this request's filter — the same `WHERE` the page ran under, never the whole table. A snapshot: rows written mid-walk can make it disagree with the rows eventually seen.",
+                  "schema": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "day": {
+                          "type": "string"
+                        },
+                        "rule_hash": {
+                          "type": "string"
+                        },
+                        "input_hash": {
+                          "type": "string"
+                        },
+                        "objects_json": {
+                          "type": "string"
+                        },
+                        "rules_json": {
+                          "type": "string"
+                        },
+                        "downloads": {
+                          "type": "number"
+                        },
+                        "impressions": {
+                          "type": "number"
+                        },
+                        "findings_json": {
+                          "type": "string"
+                        },
+                        "recorded_at": {
+                          "type": "string"
+                        },
+                        "recorded_by": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "day",
+                        "rule_hash",
+                        "input_hash",
+                        "objects_json",
+                        "rules_json",
+                        "downloads",
+                        "impressions",
+                        "findings_json",
+                        "recorded_at",
+                        "recorded_by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/mappings": {
+        "get": {
+          "operationId": "tock-list-mappings",
+          "summary": "How each kind becomes an output shape",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `variant_key` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "variant_key",
+                  "output_key",
+                  "version"
+                ],
+                "default": "variant_key"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source_key": {
+                          "type": "string"
+                        },
+                        "variant_key": {
+                          "type": "string"
+                        },
+                        "output_key": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "number"
+                        },
+                        "rules_json": {
+                          "type": "string"
+                        },
+                        "created_by": {
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "source_key",
+                        "variant_key",
+                        "output_key",
+                        "version",
+                        "rules_json",
+                        "created_by",
+                        "created_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "post": {
+          "operationId": "tock-save-mapping",
+          "summary": "Map one record kind into one output shape",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sourceKey": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "variantKey": {
+                      "default": "",
+                      "type": "string"
+                    },
+                    "outputKey": {
+                      "type": "string"
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "to": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "sourceKey",
+                    "outputKey",
+                    "rules"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "variant_key": {
+                        "type": "string"
+                      },
+                      "output_key": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "number"
+                      },
+                      "rules_json": {
+                        "type": "string"
+                      },
+                      "created_by": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "variant_key",
+                      "output_key",
+                      "version",
+                      "rules_json",
+                      "created_by",
+                      "created_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}/observations": {
+        "get": {
+          "operationId": "tock-list-observations",
+          "summary": "What arrived in one run, field by field",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `field` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "declared",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `declared` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "variant_key",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `variant_key` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "variantKey",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "What arrived in one run, field by field.",
+          "tags": [
+            "Findings"
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "run_id": {
+                          "type": "string"
+                        },
+                        "variant_key": {
+                          "type": "string"
+                        },
+                        "field": {
+                          "type": "string"
+                        },
+                        "present_count": {
+                          "type": "number"
+                        },
+                        "null_count": {
+                          "type": "number"
+                        },
+                        "inferred_type": {
+                          "type": "string"
+                        },
+                        "distinct_estimate": {
+                          "type": "number"
+                        },
+                        "declared": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "run_id",
+                        "variant_key",
+                        "field",
+                        "present_count",
+                        "null_count",
+                        "inferred_type",
+                        "distinct_estimate",
+                        "declared"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/outputs": {
+        "get": {
+          "operationId": "tock-list-output-schemas",
+          "summary": "The stable shapes declared for a source",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `key` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "key",
+                  "version"
+                ],
+                "default": "key"
+              }
+            },
+            {
+              "name": "key",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `key` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source_key": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "number"
+                        },
+                        "fields_json": {
+                          "type": "string"
+                        },
+                        "created_by": {
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "source_key",
+                        "key",
+                        "version",
+                        "fields_json",
+                        "created_by",
+                        "created_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "post": {
+          "operationId": "tock-save-output-schema",
+          "summary": "Declare a stable shape that counts are built over",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sourceKey": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "key": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "fields": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "text",
+                              "int",
+                              "decimal",
+                              "timestamp",
+                              "bool"
+                            ]
+                          },
+                          "role": {
+                            "type": "string",
+                            "enum": [
+                              "dimension",
+                              "measure",
+                              "ignored"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "role"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "sourceKey",
+                    "key",
+                    "fields"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "number"
+                      },
+                      "fields_json": {
+                        "type": "string"
+                      },
+                      "created_by": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "key",
+                      "version",
+                      "fields_json",
+                      "created_by",
+                      "created_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/measurements/provisional": {
+        "get": {
+          "operationId": "tock-list-provisional-measurements",
+          "summary": "Intraday ad-insertion counts, kept apart from the finals",
+          "parameters": [
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `recorded_at` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "recorded_at",
+                  "day"
+                ],
+                "default": "recorded_at"
+              }
+            },
+            {
+              "name": "day",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `day` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "rule_hash",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `rule_hash` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "ruleHash",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "X-Total-Count": {
+                  "description": "Rows matching this request's filter — the same `WHERE` the page ran under, never the whole table. A snapshot: rows written mid-walk can make it disagree with the rows eventually seen.",
+                  "schema": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "day": {
+                          "type": "string"
+                        },
+                        "rule_hash": {
+                          "type": "string"
+                        },
+                        "input_hash": {
+                          "type": "string"
+                        },
+                        "objects_json": {
+                          "type": "string"
+                        },
+                        "rules_json": {
+                          "type": "string"
+                        },
+                        "downloads": {
+                          "type": "number"
+                        },
+                        "impressions": {
+                          "type": "number"
+                        },
+                        "findings_json": {
+                          "type": "string"
+                        },
+                        "recorded_at": {
+                          "type": "string"
+                        },
+                        "recorded_by": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "day",
+                        "rule_hash",
+                        "input_hash",
+                        "objects_json",
+                        "rules_json",
+                        "downloads",
+                        "impressions",
+                        "findings_json",
+                        "recorded_at",
+                        "recorded_by"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}/rows": {
+        "get": {
+          "operationId": "tock-list-rows",
+          "summary": "The mapped rows of one run",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `occurred_at` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            }
+          ],
+          "description": "The personal-data read. Guarded by row:read, not report:read.",
+          "tags": [
+            "Rows"
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "run_id": {
+                          "type": "string"
+                        },
+                        "variant_key": {
+                          "type": "string"
+                        },
+                        "occurred_at": {
+                          "type": "string"
+                        },
+                        "subject_key": {
+                          "type": "string"
+                        },
+                        "dims_json": {
+                          "type": "string"
+                        },
+                        "metrics_json": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "run_id",
+                        "variant_key",
+                        "occurred_at",
+                        "subject_key",
+                        "dims_json",
+                        "metrics_json"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/runs": {
+        "get": {
+          "operationId": "tock-list-runs",
+          "summary": "The runs over a source, newest first",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `received_at` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "sort",
+              "in": "query",
+              "required": false,
+              "description": "Which declared column to walk.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "received_at",
+                  "period_from"
+                ],
+                "default": "received_at"
+              }
+            },
+            {
+              "name": "status",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `status` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "tags": [
+            "Runs"
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "X-Total-Count": {
+                  "description": "Rows matching this request's filter — the same `WHERE` the page ran under, never the whole table. A snapshot: rows written mid-walk can make it disagree with the rows eventually seen.",
+                  "schema": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source_key": {
+                          "type": "string"
+                        },
+                        "schema_version": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "filename": {
+                          "type": "string"
+                        },
+                        "byte_size": {
+                          "type": "number"
+                        },
+                        "content_hash": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "csv",
+                                "jsonl"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "delimiter": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "time_field": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "subject_field": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "received",
+                            "profiled",
+                            "mapped",
+                            "counted",
+                            "failed"
+                          ]
+                        },
+                        "period_from": {
+                          "type": "string"
+                        },
+                        "period_to": {
+                          "type": "string"
+                        },
+                        "row_count": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "rejected_count": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "received_at": {
+                          "type": "string"
+                        },
+                        "received_by": {
+                          "type": "string"
+                        },
+                        "counted_through": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "count_state_json": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "counted_at": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "source_key",
+                        "schema_version",
+                        "filename",
+                        "byte_size",
+                        "content_hash",
+                        "format",
+                        "delimiter",
+                        "time_field",
+                        "subject_field",
+                        "status",
+                        "period_from",
+                        "period_to",
+                        "row_count",
+                        "rejected_count",
+                        "received_at",
+                        "received_by",
+                        "counted_through",
+                        "count_state_json",
+                        "counted_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "post": {
+          "operationId": "tock-receive-run",
+          "summary": "Record a delivered file and open a run over it",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "description": "Records a delivered file and opens a run over it.",
+          "tags": [
+            "Runs"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sourceKey": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "filename": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "byteSize": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "format": {
+                      "type": "string",
+                      "enum": [
+                        "csv",
+                        "jsonl"
+                      ]
+                    },
+                    "delimiter": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "timeField": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "subjectField": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "contentHash": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "storageKey": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+                    },
+                    "periodFrom": {
+                      "type": "string"
+                    },
+                    "periodTo": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sourceKey",
+                    "filename",
+                    "byteSize",
+                    "format",
+                    "delimiter",
+                    "timeField",
+                    "subjectField",
+                    "contentHash",
+                    "storageKey",
+                    "periodFrom",
+                    "periodTo"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "schema_version": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "byte_size": {
+                        "type": "number"
+                      },
+                      "content_hash": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "csv",
+                              "jsonl"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "delimiter": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "time_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "subject_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "received",
+                          "profiled",
+                          "mapped",
+                          "counted",
+                          "failed"
+                        ]
+                      },
+                      "period_from": {
+                        "type": "string"
+                      },
+                      "period_to": {
+                        "type": "string"
+                      },
+                      "row_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rejected_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "received_at": {
+                        "type": "string"
+                      },
+                      "received_by": {
+                        "type": "string"
+                      },
+                      "counted_through": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "count_state_json": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "counted_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "schema_version",
+                      "filename",
+                      "byte_size",
+                      "content_hash",
+                      "format",
+                      "delimiter",
+                      "time_field",
+                      "subject_field",
+                      "status",
+                      "period_from",
+                      "period_to",
+                      "row_count",
+                      "rejected_count",
+                      "received_at",
+                      "received_by",
+                      "counted_through",
+                      "count_state_json",
+                      "counted_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/schemas": {
+        "get": {
+          "operationId": "tock-list-schemas",
+          "summary": "Every version of a source shape",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "limit",
+              "in": "query",
+              "required": false,
+              "description": "Page size. Defaults to 20, capped at 200.",
+              "schema": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "default": 20
+              }
+            },
+            {
+              "name": "cursor",
+              "in": "query",
+              "required": false,
+              "description": "The previous page's `nextCursor`. Keyset over `version` — exclusive, so no row is repeated. Follow the `Link` header rather than assembling this yourself: a cursor is only valid for the sort that issued it.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "order",
+              "in": "query",
+              "required": false,
+              "description": "Walk direction.",
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "default": "asc"
+              }
+            },
+            {
+              "name": "variant_key",
+              "in": "query",
+              "required": false,
+              "description": "Only entries whose `variant_key` equals this.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "variantKey",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "tags": [
+            "Schemas"
+          ],
+          "responses": {
+            "200": {
+              "description": "One page of results. The walk is in the response headers.",
+              "headers": {
+                "Link": {
+                  "description": "RFC 8288 link to the next page, e.g. `<https://…/customers?limit=20&cursor=01J8Z…>; rel=\"next\"`. Follow it verbatim — it carries this request's filters and page size. Absent when the walk is over, so a client stops rather than fetching an empty page.",
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              },
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "source_key": {
+                          "type": "string"
+                        },
+                        "variant_key": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "number"
+                        },
+                        "fields_json": {
+                          "type": "string"
+                        },
+                        "created_by": {
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "source_key",
+                        "variant_key",
+                        "version",
+                        "fields_json",
+                        "created_by",
+                        "created_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        },
+        "post": {
+          "operationId": "tock-save-schema",
+          "summary": "Save the next version of a source shape",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "description": "Never edits a version; writes the next one.",
+          "tags": [
+            "Schemas"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "sourceKey": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]*$"
+                    },
+                    "variantKey": {
+                      "default": "",
+                      "type": "string"
+                    },
+                    "fields": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "text",
+                              "int",
+                              "decimal",
+                              "timestamp",
+                              "bool"
+                            ]
+                          },
+                          "role": {
+                            "type": "string",
+                            "enum": [
+                              "dimension",
+                              "measure",
+                              "ignored"
+                            ]
+                          },
+                          "required": {
+                            "type": "boolean"
+                          },
+                          "labelField": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "role"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "sourceKey",
+                    "fields"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "variant_key": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "number"
+                      },
+                      "fields_json": {
+                        "type": "string"
+                      },
+                      "created_by": {
+                        "type": "string"
+                      },
+                      "created_at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "variant_key",
+                      "version",
+                      "fields_json",
+                      "created_by",
+                      "created_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}/map": {
+        "post": {
+          "operationId": "tock-map-run",
+          "summary": "Bind a profiled run to a schema version",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "Idempotency-Key",
+              "in": "header",
+              "required": false,
+              "description": "A token of your choosing identifying this request. Send the SAME token when retrying and the original response is replayed instead of the work being done again; the reply carries `Idempotency-Replayed: true` when it was. Reusing a token for a different request is refused with 409. Remembered for 24 hours.",
+              "schema": {
+                "type": "string",
+                "maxLength": 255
+              }
+            }
+          ],
+          "tags": [
+            "Runs"
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "runId": {
+                      "type": "string"
+                    },
+                    "schemaVersion": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "runId",
+                    "schemaVersion"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source_key": {
+                        "type": "string"
+                      },
+                      "schema_version": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "filename": {
+                        "type": "string"
+                      },
+                      "byte_size": {
+                        "type": "number"
+                      },
+                      "content_hash": {
+                        "type": "string"
+                      },
+                      "format": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "csv",
+                              "jsonl"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "delimiter": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "time_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "subject_field": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "received",
+                          "profiled",
+                          "mapped",
+                          "counted",
+                          "failed"
+                        ]
+                      },
+                      "period_from": {
+                        "type": "string"
+                      },
+                      "period_to": {
+                        "type": "string"
+                      },
+                      "row_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rejected_count": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "received_at": {
+                        "type": "string"
+                      },
+                      "received_by": {
+                        "type": "string"
+                      },
+                      "counted_through": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "count_state_json": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "counted_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "source_key",
+                      "schema_version",
+                      "filename",
+                      "byte_size",
+                      "content_hash",
+                      "format",
+                      "delimiter",
+                      "time_field",
+                      "subject_field",
+                      "status",
+                      "period_from",
+                      "period_to",
+                      "row_count",
+                      "rejected_count",
+                      "received_at",
+                      "received_by",
+                      "counted_through",
+                      "count_state_json",
+                      "counted_at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/measurements/final/report": {
+        "get": {
+          "operationId": "tock-measurement-report",
+          "summary": "Final ad-insertion counts by campaign, flight, creative, episode or show",
+          "parameters": [
+            {
+              "name": "ruleHash",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            {
+              "name": "from",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+              }
+            },
+            {
+              "name": "to",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+              }
+            },
+            {
+              "name": "by",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "campaign",
+                  "flight",
+                  "creative",
+                  "episode",
+                  "show"
+                ]
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "ruleHash": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      },
+                      "by": {
+                        "type": "string",
+                        "enum": [
+                          "campaign",
+                          "flight",
+                          "creative",
+                          "episode",
+                          "show"
+                        ]
+                      },
+                      "finalDays": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "undimensionedDays": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "rows": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "day": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "downloads": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "impressions": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "day",
+                            "key",
+                            "downloads",
+                            "impressions"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "totals": {
+                        "type": "object",
+                        "properties": {
+                          "downloads": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "impressions": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "downloads",
+                          "impressions"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "ruleHash",
+                      "from",
+                      "to",
+                      "by",
+                      "finalDays",
+                      "undimensionedDays",
+                      "rows",
+                      "totals"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/measurements/pacing": {
+        "get": {
+          "operationId": "tock-pacing-read",
+          "summary": "Impressions so far by flight or campaign, final apart from provisional",
+          "parameters": [
+            {
+              "name": "ruleHash",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            {
+              "name": "from",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+              }
+            },
+            {
+              "name": "to",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+              }
+            },
+            {
+              "name": "by",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "campaign",
+                  "flight"
+                ]
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "ruleHash": {
+                        "type": "string"
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      },
+                      "by": {
+                        "type": "string",
+                        "enum": [
+                          "campaign",
+                          "flight"
+                        ]
+                      },
+                      "final": {
+                        "type": "object",
+                        "properties": {
+                          "undimensionedDays": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "rows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "day": {
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "impressions": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "day",
+                                "key",
+                                "impressions"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "totals": {
+                            "type": "object",
+                            "properties": {
+                              "impressions": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "impressions"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "days": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "undimensionedDays",
+                          "rows",
+                          "totals",
+                          "days"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "provisional": {
+                        "type": "object",
+                        "properties": {
+                          "undimensionedDays": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "rows": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "day": {
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "impressions": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "day",
+                                "key",
+                                "impressions"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "totals": {
+                            "type": "object",
+                            "properties": {
+                              "impressions": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "impressions"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "days": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "day": {
+                                  "type": "string"
+                                },
+                                "asOf": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "day",
+                                "asOf"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "undimensionedDays",
+                          "rows",
+                          "totals",
+                          "days"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "ruleHash",
+                      "from",
+                      "to",
+                      "by",
+                      "final",
+                      "provisional"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}/file": {
+        "get": {
+          "operationId": "tock-read-source-file",
+          "summary": "Download the file a run was made from",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "The delivered bytes. Raw rows in their original shape, guarded the same way.",
+          "tags": [
+            "Rows"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "run_id": {
+                        "type": "string"
+                      },
+                      "content_hash": {
+                        "type": "string"
+                      },
+                      "byte_size": {
+                        "type": "number"
+                      },
+                      "storage_key": {
+                        "type": "string"
+                      },
+                      "stored_at": {
+                        "type": "string"
+                      },
+                      "purge_after": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "run_id",
+                      "content_hash",
+                      "byte_size",
+                      "storage_key",
+                      "stored_at",
+                      "purge_after"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/op/tock/record-final-measurement": {
+        "post": {
+          "operationId": "tock-record-final-measurement",
+          "summary": "Record a closed day's ad-insertion count as final",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "day": {
+                      "type": "string",
+                      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                    },
+                    "inputHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "objects": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          },
+                          "contentHash": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$"
+                          },
+                          "byteSize": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "decisions": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "deliveries": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "malformed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "outsideDay": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "contentHash",
+                          "byteSize",
+                          "decisions",
+                          "deliveries",
+                          "malformed",
+                          "outsideDay"
+                        ]
+                      }
+                    },
+                    "rules": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "bot_list",
+                              "threshold",
+                              "dedup_window"
+                            ]
+                          },
+                          "identifier": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "contentHash": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "identifier",
+                          "contentHash"
+                        ]
+                      }
+                    },
+                    "downloads": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "impressions": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "findings": {
+                      "type": "object",
+                      "properties": {
+                        "botDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nonAudioStatus": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "unmatchedDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "conflictedDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "beyondFile": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "botDeliveries",
+                        "nonAudioStatus",
+                        "unmatchedDeliveries",
+                        "conflictedDeliveries",
+                        "beyondFile"
+                      ]
+                    },
+                    "breakdown": {
+                      "type": "object",
+                      "properties": {
+                        "downloads": {
+                          "maxItems": 10000,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "showId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "episodeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "showId",
+                              "episodeId",
+                              "count"
+                            ]
+                          }
+                        },
+                        "impressions": {
+                          "maxItems": 10000,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "showId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "episodeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "campaignId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "flightId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "creativeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "showId",
+                              "episodeId",
+                              "campaignId",
+                              "flightId",
+                              "creativeId",
+                              "count"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "downloads",
+                        "impressions"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "day",
+                    "inputHash",
+                    "objects",
+                    "rules",
+                    "downloads",
+                    "impressions",
+                    "findings"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "day": {
+                        "type": "string"
+                      },
+                      "rule_hash": {
+                        "type": "string"
+                      },
+                      "input_hash": {
+                        "type": "string"
+                      },
+                      "objects_json": {
+                        "type": "string"
+                      },
+                      "rules_json": {
+                        "type": "string"
+                      },
+                      "downloads": {
+                        "type": "number"
+                      },
+                      "impressions": {
+                        "type": "number"
+                      },
+                      "findings_json": {
+                        "type": "string"
+                      },
+                      "recorded_at": {
+                        "type": "string"
+                      },
+                      "recorded_by": {
+                        "type": "string"
+                      },
+                      "recorded": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "day",
+                      "rule_hash",
+                      "input_hash",
+                      "objects_json",
+                      "rules_json",
+                      "downloads",
+                      "impressions",
+                      "findings_json",
+                      "recorded_at",
+                      "recorded_by",
+                      "recorded"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/op/tock/record-provisional-measurement": {
+        "post": {
+          "operationId": "tock-record-provisional-measurement",
+          "summary": "Record an intraday ad-insertion count for pacing",
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "day": {
+                      "type": "string",
+                      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+                    },
+                    "inputHash": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "objects": {
+                      "maxItems": 1000,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          },
+                          "contentHash": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$"
+                          },
+                          "byteSize": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "decisions": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "deliveries": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "malformed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "outsideDay": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "contentHash",
+                          "byteSize",
+                          "decisions",
+                          "deliveries",
+                          "malformed",
+                          "outsideDay"
+                        ]
+                      }
+                    },
+                    "rules": {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "bot_list",
+                              "threshold",
+                              "dedup_window"
+                            ]
+                          },
+                          "identifier": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "contentHash": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "identifier",
+                          "contentHash"
+                        ]
+                      }
+                    },
+                    "downloads": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "impressions": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "findings": {
+                      "type": "object",
+                      "properties": {
+                        "botDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nonAudioStatus": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "unmatchedDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "conflictedDeliveries": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "beyondFile": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "botDeliveries",
+                        "nonAudioStatus",
+                        "unmatchedDeliveries",
+                        "conflictedDeliveries",
+                        "beyondFile"
+                      ]
+                    },
+                    "breakdown": {
+                      "type": "object",
+                      "properties": {
+                        "downloads": {
+                          "maxItems": 10000,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "showId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "episodeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "showId",
+                              "episodeId",
+                              "count"
+                            ]
+                          }
+                        },
+                        "impressions": {
+                          "maxItems": 10000,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "showId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "episodeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "campaignId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "flightId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "creativeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "showId",
+                              "episodeId",
+                              "campaignId",
+                              "flightId",
+                              "creativeId",
+                              "count"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "downloads",
+                        "impressions"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "day",
+                    "inputHash",
+                    "objects",
+                    "rules",
+                    "downloads",
+                    "impressions",
+                    "findings"
+                  ]
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "day": {
+                        "type": "string"
+                      },
+                      "rule_hash": {
+                        "type": "string"
+                      },
+                      "input_hash": {
+                        "type": "string"
+                      },
+                      "objects_json": {
+                        "type": "string"
+                      },
+                      "rules_json": {
+                        "type": "string"
+                      },
+                      "downloads": {
+                        "type": "number"
+                      },
+                      "impressions": {
+                        "type": "number"
+                      },
+                      "findings_json": {
+                        "type": "string"
+                      },
+                      "recorded_at": {
+                        "type": "string"
+                      },
+                      "recorded_by": {
+                        "type": "string"
+                      },
+                      "recorded": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "day",
+                      "rule_hash",
+                      "input_hash",
+                      "objects_json",
+                      "rules_json",
+                      "downloads",
+                      "impressions",
+                      "findings_json",
+                      "recorded_at",
+                      "recorded_by",
+                      "recorded"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/sources/{sourceKey}/report": {
+        "get": {
+          "operationId": "tock-report",
+          "summary": "Counts for one grain and grouping over a period",
+          "parameters": [
+            {
+              "name": "sourceKey",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            {
+              "name": "outputKey",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            {
+              "name": "grain",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string",
+                "enum": [
+                  "hour",
+                  "day",
+                  "month"
+                ]
+              }
+            },
+            {
+              "name": "dimSet",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "from",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "to",
+              "in": "query",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "includeUnknown",
+              "in": "query",
+              "required": false,
+              "schema": {
+                "type": "boolean"
+              }
+            }
+          ],
+          "tags": [
+            "Reports"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "periodStart": {
+                              "type": "string"
+                            },
+                            "dim1": {
+                              "type": "string"
+                            },
+                            "dim2": {
+                              "type": "string"
+                            },
+                            "label1": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "label2": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "events": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "measure": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "unit": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "runId": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "periodStart",
+                            "dim1",
+                            "dim2",
+                            "label1",
+                            "label2",
+                            "events",
+                            "measure",
+                            "unit",
+                            "runId"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "grain": {
+                        "type": "string",
+                        "enum": [
+                          "hour",
+                          "day",
+                          "month"
+                        ]
+                      },
+                      "dimSet": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "grain",
+                      "dimSet"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      },
+      "/api/runs/{runId}/rules": {
+        "get": {
+          "operationId": "tock-run-rules",
+          "summary": "The rules in force when a run was counted",
+          "parameters": [
+            {
+              "name": "runId",
+              "in": "path",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "What a run was counted under, by content hash rather than by name.",
+          "tags": [
+            "Runs"
+          ],
+          "responses": {
+            "200": {
+              "description": "The operation result.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "entries": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "run_id": {
+                              "type": "string"
+                            },
+                            "rule_kind": {
+                              "type": "string",
+                              "enum": [
+                                "bot_list",
+                                "threshold",
+                                "dedup_window",
+                                "salt",
+                                "mapping"
+                              ]
+                            },
+                            "identifier": {
+                              "type": "string"
+                            },
+                            "content_hash": {
+                              "type": "string"
+                            },
+                            "captured_at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "run_id",
+                            "rule_kind",
+                            "identifier",
+                            "content_hash",
+                            "captured_at"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "entries"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            "400": {
+              "$ref": "#/components/responses/ValidationFailed"
+            },
+            "401": {
+              "$ref": "#/components/responses/Unauthenticated"
+            },
+            "403": {
+              "$ref": "#/components/responses/Forbidden"
+            },
+            "404": {
+              "$ref": "#/components/responses/NotFound"
+            },
+            "409": {
+              "$ref": "#/components/responses/Conflict"
+            },
+            "429": {
+              "$ref": "#/components/responses/RateLimited"
+            },
+            "500": {
+              "$ref": "#/components/responses/InternalError"
+            },
+            "503": {
+              "$ref": "#/components/responses/Unavailable"
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Problem": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "detail": {
+              "type": "string"
+            },
+            "instance": {
+              "type": "string"
+            },
+            "error": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string",
+              "enum": [
+                "unauthenticated",
+                "permission_denied",
+                "forbidden",
+                "not_found",
+                "conflict",
+                "validation_failed",
+                "precondition_failed",
+                "rate_limited",
+                "unavailable",
+                "internal"
+              ]
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "permission": {
+              "type": "string",
+              "minLength": 1
+            },
+            "entity": {
+              "type": "object",
+              "properties": {
+                "entityType": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "entityId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "entityType",
+                "entityId"
+              ],
+              "additionalProperties": false
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "errors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "retryAfter": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "storeCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "storeBody": {},
+            "environment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "base": {
+              "type": "string",
+              "minLength": 1
+            },
+            "checkpoints": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "permissions",
+                  "migrations"
+                ]
+              }
+            }
+          },
+          "required": [
+            "type",
+            "title",
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "responses": {
+        "ValidationFailed": {
+          "description": "Validation failed — the input did not parse against the operation schema. Carries `code`: `validation_failed`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "Unauthenticated": {
+          "description": "No session — sign in (or present a bearer token) first. Carries `code`: `unauthenticated`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "Forbidden": {
+          "description": "Refused — the caller lacks the permission this operation checks, or policy forbids it. Carries `code`: `permission_denied` or `forbidden`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "NotFound": {
+          "description": "Unknown operation, or an entity named in the input does not exist. Carries `code`: `not_found`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "Conflict": {
+          "description": "Conflicts with current state — an illegal transition, a name already taken, or a record that is immutable now. Carries `code`: `conflict`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "RateLimited": {
+          "description": "Too many requests for this credential or client address. Wait `Retry-After` seconds, then retry. Carries `code`: `rate_limited`.",
+          "headers": {
+            "Retry-After": {
+              "description": "Seconds to wait before retrying.",
+              "schema": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "RateLimit": {
+              "description": "The budget that refused: `\"<bucket>\";r=0;t=<seconds until it resets>`.",
+              "schema": {
+                "type": "string"
+              }
+            },
+            "RateLimit-Policy": {
+              "description": "Every budget the request was counted against: `\"<bucket>\";q=<limit>;w=<window seconds>`, comma-separated.",
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "InternalError": {
+          "description": "Internal error. The body carries no `detail`, deliberately — an unreviewed message is not disclosed on a multi-tenant surface. Carries `code`: `internal`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        },
+        "Unavailable": {
+          "description": "The deployment cannot serve this — a required platform facility is unconfigured. Carries `code`: `unavailable`.",
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "$ref": "#/components/schemas/Problem"
+              }
+            }
+          }
+        }
+      },
+      "securitySchemes": {
+        "session": {
+          "type": "apiKey",
+          "in": "cookie",
+          "name": "sb_session",
+          "description": "The app's session cookie. Instances on the Better-Auth provider use its cookie instead; same-origin requests carry either automatically."
+        },
+        "bearer": {
+          "type": "http",
+          "scheme": "bearer",
+          "bearerFormat": "JWT"
+        }
+      }
+    },
+    "security": [
+      {
+        "session": []
+      },
+      {
+        "bearer": []
+      }
+    ]
+  }
+});
+
+/**
+ * The scope class: the platform's supervisor (#3466, Track B). It takes every call, holds the alarm
+ * and the live-read sockets, and runs the kernel, the published modules and this app as its facet, loaded
+ * from the bundle `SCOPE_FACET` carries with no network and an empty env. Fresh scopes only: an
+ * object that already holds a scope is refused on every call (docs/architecture/scope-facets.md).
+ */
+export const ScopeDO = defineScopeSupervisorDO({ code: scopeFacetCodeFrom, app: 'tock' });
 
 /** The tenant's identity directory. Re-exported: workerd reads a class from the entry's exports. */
 export { IdentityDO };
@@ -64,6 +11444,12 @@ export interface Env {
   /** Injected at deploy (#1242); absent locally. */
   SUBSTRAT_VERSION_ID?: string;
   SCOPE: DurableObjectNamespace;
+  /** The Worker Loader the supervisor loads the scope's facet through (#3466). */
+  SCOPE_LOADER: WorkerLoader;
+  /** The facet bundle as text: the scope class over this app's modules, never imported here. */
+  SCOPE_FACET?: string;
+  /** The routes facet's bundle as text, in a local run only: an upload carries it as a module of the release. */
+  ROUTES_FACET?: string;
   SWEEPER: DurableObjectNamespace;
   AUTH: DurableObjectNamespace<IdentityDO>;
   /** Local `wrangler dev` only: fall back to DEV_NODE when no router asserted a node. */
@@ -77,17 +11463,14 @@ interface Node {
   scopeId: ScopeId;
 }
 
-/** What the routes this app declares are handed (#3523): the same door the declared operations go through. */
-export interface EntryRoutes {
-  /** Sign-in and the caller: their scope, their files, the scope's settings, a call to another app as them. */
-  readonly door: typeof door;
-  /** The caller's scope stub, flagged as the declared operations' stubs are. 401 for nobody. */
-  readonly stub: typeof stub;
-  /** The routed (tenant, scope), from the router's verified assertion. */
-  readonly nodeFor: typeof nodeFor;
-  /** Give a person the bootstrap shapes the provision module declares on a record, now rather than never. */
-  readonly grantDeclaredShape: typeof grantDeclaredShape;
-}
+/** The env a route has in its facet (25d A): the platform's two handles, and no binding of this script's. */
+export type RoutesEnv = RoutesFacetEnv;
+
+/**
+ * What the routes this app declares are handed in their facet (25d A): the door, the caller's stub, the
+ * routed node and `grantDeclaredShape`, each a call to the platform's door through its handle.
+ */
+export type EntryRoutes = RoutesFacetRoutes<RoutesEnv>;
 
 /** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */
 const DEV_NODE: Node = {
@@ -98,7 +11481,7 @@ const DEV_NODE: Node = {
 const OWNER_ROLE_KEY = 'admin';
 
 /** The routed (tenant, scope): from a verified router assertion, or the dev node. */
-function nodeFor(req: Request, env: Env): Node {
+function routedNodeFor(req: Request, env: Env): Node {
   let routed;
   try {
     routed = readRoutedNode(req.headers, { expectedSecret: env.ROUTER_SECRET, allowUnsigned: env.ALLOW_DEV_NODE === 'true' });
@@ -111,6 +11494,9 @@ function nodeFor(req: Request, env: Env): Node {
   throw new HTTPException(503, { message: 'no scope was asserted for this request (missing router assertion)' });
 }
 
+/** The routed node, or the one the door handle pinned on a request it made for the routes facet (25d A). */
+const nodeFor = pinnedNodeFor<Env>(routedNodeFor);
+
 /** The host every route, the sweeper and the platform surface build. Exported for a workerd suite. */
 export function hostFor(env: Env): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope: env.SCOPE, attachmentExtractors: defaultAttachmentExtractors(), permissions });
@@ -122,12 +11508,67 @@ function sweeper(env: Env): DurableObjectStub & ScopeSweeperDo {
   return env.SWEEPER.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as DurableObjectStub & ScopeSweeperDo;
 }
 
+/**
+ * The routes facet a local run loads itself (25d A): an upload's platform routes module loads it instead,
+ * and publishes the door hooks' way in (`routesFacetHooksFrom`), which is how this entry tells the two apart.
+ */
+const LOCAL_ROUTES = localRoutesFacet({ app: 'tock', live: 'RoutesLiveDoor', door: 'RoutesDoorHandle' });
+
+/**
+ * The world as data (25d A), read from ./world by the vertical-host it pins (`worldDeclarationOf`):
+ * the cast this script seats, and whether the module has a `build`, which the routes facet runs over the
+ * world the platform is seating (`routesWorldBuild`). This script imports none of the module.
+ */
+const WORLD = readWorldDeclaration({
+  "kind": "substrat.world-declaration",
+  "version": 1,
+  "personas": [
+    {
+      "sub": "dev|ines",
+      "name": "Ines Delgado",
+      "email": "ines@fjord.test",
+      "note": "admin · Fjord Audio",
+      "role": "admin"
+    },
+    {
+      "sub": "dev|tomas",
+      "name": "Tomas Reuter",
+      "email": "tomas@fjord.test",
+      "note": "analyst · uploads and counts, cannot write a schema",
+      "role": "analyst"
+    },
+    {
+      "sub": "dev|wren",
+      "name": "Wren Okafor",
+      "email": "wren@fjord.test",
+      "note": "viewer · reads counts, never rows",
+      "role": "viewer"
+    },
+    {
+      "sub": "dev|petra",
+      "name": "Petra Halvorsen",
+      "email": "petra@backlot.test",
+      "note": "admin · Backlot Media — a nobody at Fjord",
+      "role": "admin",
+      "elsewhere": true
+    }
+  ],
+  "build": false
+});
+
+/** The world's `build`, run in the routes facet of the tenant being seated. */
+const WORLD_BUILD = routesWorldBuild({
+  hooksFor: (tenant, scope) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant, scope) as RoutesHooksHandle,
+  target: routesWorldTarget,
+});
+
 const door = workerDoor<Env>({
   directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),
   nodeFor,
   hostFor,
   envSpec: [],
-  world: WORLD,
+  world: { personas: WORLD.personas },
+  ...(WORLD.build ? { worldBuild: WORLD_BUILD } : {}),
 });
 
 /** The caller's scope stub, flagged so a committed intent or export is drained in seconds. 401 if nobody. */
@@ -155,6 +11596,18 @@ async function grantDeclaredShape(c: Context<{ Bindings: Env }>, entity: EntityR
   for (const shape of shapes) await host.grantEntityShapeLocal(scopeId, principal, entity, shape.permissions);
 }
 
+/** The routes facet's live-read handle (25d A): a fetcher, pinned to the tenant by its props. */
+export const RoutesLiveDoor = defineRoutesLiveDoor<Env>((env) => hostFor(env).liveReads);
+
+/** The routes facet's door handle (25d A): this door, on requests whose node it pins to the tenant in its props. */
+export const RoutesDoorHandle = defineRoutesDoor<Env>((env, tenant, ctx) => new RoutesDoorCalls(door, env, tenant, ctx, { grantDeclaredShape }));
+
+// The platform's routes module forwards the handles it makes to these.
+registerRoutesDoor({ live: RoutesLiveDoor, door: RoutesDoorHandle });
+
+/** A local run's dispatch to the routes facet; deployed, the platform's routes module has dispatched already. */
+const dispatchRoutes = routesFacetDispatch<Env>({ nodeFor, facet: (_c, node) => LOCAL_ROUTES.fetcher(node.tenantId) });
+
 const app = new Hono<{ Bindings: Env }>();
 
 // FIRST: Hono composes in registration order, so a route above this line would go unlogged.
@@ -168,12 +11621,14 @@ app.use(
 
 door.mount(app);
 
+// The app's own routes, in their facet: behind the door, ahead of the declared operations. Deployed,
+// the platform's routes module has asked them already, before this script's code ran.
+app.use('*', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));
+
 app.onError((err, c) => problemResponse(c, err));
-// The app's own routes: behind the door, ahead of the declared operations and the catch-alls.
-mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });
 /** The typed client the release holds (`substrat client`), served at /api/client.ts behind the sign-in (#4395). */
 const CLIENT_SOURCE = "// GENERATED by tools/client-emit.mts from spec/model.ts — do not edit by hand.\n//\n// Re-emit with `substrat client` (in the Substrat repository, `pnpm lint:client`). With\n// `--check` in CI it fails on drift, so the client cannot fall behind the model the way a\n// hand-written one did.\n//\n// Standalone on purpose: no imports, so the browser bundle carries no schema library\n// and `tools/declared-deps.mjs` has nothing to object to.\n\n/** A failed request. `status` is the interesting field — 403 is the permission model answering. */\nexport class ApiError extends Error {\n  constructor(\n    readonly status: number,\n    message: string,\n    readonly body: unknown,\n  ) {\n    super(message);\n    this.name = 'ApiError';\n  }\n}\n\n/**\n * One page of a paged read, reassembled from the response.\n *\n * The BODY is the entries and always was; the walk rides in headers (#829), which is\n * what let paging be adopted without renaming a live endpoint's response. This puts\n * the two back together so a caller sees a page rather than a header protocol.\n *\n * `next` is an absolute URL to FOLLOW (RFC 8288), not a cursor to reassemble — this\n * request's filters and page size travel with it. Its absence is how the walk ends.\n */\nexport interface Paged<T> {\n  entries: T[];\n  /** Hand back to `follow()`. `null` when there is no next page. */\n  next: string | null;\n  /** From `X-Total-Count`, and only for a read that declares `total`. */\n  total: number | null;\n}\n\n/**\n * A read that is named and not made: which one, with what input. `reads` builds them and\n * `@substrat-run/app-client` takes them; a plain object, so it can be compared and kept.\n */\nexport interface ReadOf<T> {\n  readonly operation: string;\n  /** The method of this client that makes the same read by itself. */\n  readonly method: string;\n  readonly input?: Record<string, unknown>;\n  /** Answers a page of rows, and can be asked for more of them. */\n  readonly paged?: true;\n  /** Always made by its own method, because the answer carries headers this client has to see. */\n  readonly alone?: true;\n  /** Only a type: what the read answers. Never set. */\n  readonly answers?: T;\n}\n\nexport interface ClientOptions {\n  /** Prefixed to every declared path. Matches `mountOperations`' own default. */\n  baseUrl?: string;\n  /** Per-request headers — an auth token, or this demo's `x-principal` persona seam. */\n  headers?: () => Record<string, string>;\n  /** Injectable so the client works under a test harness, not only in a browser. */\n  fetch?: typeof globalThis.fetch;\n  /**\n   * Pull a message out of an error body.\n   *\n   * The one thing here the model does NOT declare: an app picks its error\n   * envelope in its own `app.onError`, so this is a best effort over the shapes in\n   * use — `{ error }`, and problem+json's `detail`/`title` — and an app that\n   * answers something else says so here rather than being guessed at.\n   */\n  errorMessage?: (body: unknown, response: Response) => string | undefined;\n}\n\nfunction defaultErrorMessage(body: unknown): string | undefined {\n  if (typeof body !== 'object' || body === null) return undefined;\n  const b = body as Record<string, unknown>;\n  for (const key of ['error', 'detail', 'title', 'message']) {\n    if (typeof b[key] === 'string') return b[key] as string;\n  }\n  return undefined;\n}\n\n\n/** `tock_sources` — declared in spec/model.ts. */\nexport interface Source {\n  key: string;\n  title: string;\n  expected_cadence: string;\n  discriminators: string | null;\n  created_at: string;\n}\n\n/** `tock_variants` — declared in spec/model.ts. */\nexport interface Variant {\n  id: string;\n  source_key: string;\n  key: string;\n  selector: string;\n  created_at: string;\n}\n\n/** `tock_schemas` — declared in spec/model.ts. */\nexport interface Schema {\n  id: string;\n  source_key: string;\n  variant_key: string;\n  version: number;\n  fields_json: string;\n  created_by: string;\n  created_at: string;\n}\n\n/** `tock_runs` — declared in spec/model.ts. */\nexport interface Run {\n  id: string;\n  source_key: string;\n  schema_version: number | null;\n  filename: string;\n  byte_size: number;\n  content_hash: string;\n  format: \"csv\" | \"jsonl\" | null;\n  delimiter: string | null;\n  time_field: string | null;\n  subject_field: string | null;\n  status: \"received\" | \"profiled\" | \"mapped\" | \"counted\" | \"failed\";\n  period_from: string;\n  period_to: string;\n  row_count: number | null;\n  rejected_count: number | null;\n  received_at: string;\n  received_by: string;\n  counted_through: string | null;\n  count_state_json: string | null;\n  counted_at: string | null;\n}\n\n/** `tock_source_files` — declared in spec/model.ts. */\nexport interface SourceFile {\n  run_id: string;\n  content_hash: string;\n  byte_size: number;\n  storage_key: string;\n  stored_at: string;\n  purge_after: string;\n}\n\n/** `tock_rule_states` — declared in spec/model.ts. */\nexport interface RuleState {\n  id: string;\n  run_id: string;\n  rule_kind: \"bot_list\" | \"threshold\" | \"dedup_window\" | \"salt\" | \"mapping\";\n  identifier: string;\n  content_hash: string;\n  captured_at: string;\n}\n\n/** `tock_salts` — declared in spec/model.ts. */\nexport interface Salt {\n  day: string;\n  salt_id: string;\n  secret: string | null;\n  created_at: string;\n  destroyed_at: string | null;\n}\n\n/** `tock_observations` — declared in spec/model.ts. */\nexport interface Observation {\n  id: string;\n  run_id: string;\n  variant_key: string;\n  field: string;\n  present_count: number;\n  null_count: number;\n  inferred_type: string;\n  distinct_estimate: number;\n  declared: number;\n}\n\n/** `tock_field_history` — declared in spec/model.ts. */\nexport interface FieldHistory {\n  source_key: string;\n  field: string;\n  day: string;\n  first_seen: string;\n  last_seen: string;\n  n: number;\n}\n\n/** `tock_rows` — declared in spec/model.ts. */\nexport interface Row {\n  id: string;\n  run_id: string;\n  variant_key: string;\n  occurred_at: string;\n  subject_key: string;\n  dims_json: string;\n  metrics_json: string;\n}\n\n/** `tock_output_schemas` — declared in spec/model.ts. */\nexport interface OutputSchema {\n  id: string;\n  source_key: string;\n  key: string;\n  version: number;\n  fields_json: string;\n  created_by: string;\n  created_at: string;\n}\n\n/** `tock_mappings` — declared in spec/model.ts. */\nexport interface Mapping {\n  id: string;\n  source_key: string;\n  variant_key: string;\n  output_key: string;\n  version: number;\n  rules_json: string;\n  created_by: string;\n  created_at: string;\n}\n\n/** `tock_rollups` — declared in spec/model.ts. */\nexport interface Rollup {\n  source_key: string;\n  output_key: string;\n  grain: string;\n  dim_set: string;\n  period_start: string;\n  dim1: string;\n  dim2: string;\n  run_id: string;\n  events: number;\n  measure: string | null;\n  unit: string | null;\n}\n\n/** `tock_labels` — declared in spec/model.ts. */\nexport interface Label {\n  run_id: string;\n  dim: string;\n  value: string;\n  label: string;\n  captured_at: string;\n}\n\n/** `tock_final_measurements` — declared in spec/model.ts. */\nexport interface FinalMeasurement {\n  id: string;\n  day: string;\n  rule_hash: string;\n  input_hash: string;\n  objects_json: string;\n  rules_json: string;\n  downloads: number;\n  impressions: number;\n  findings_json: string;\n  recorded_at: string;\n  recorded_by: string;\n}\n\n/** `tock_provisional_measurements` — declared in spec/model.ts. */\nexport interface ProvisionalMeasurement {\n  id: string;\n  day: string;\n  rule_hash: string;\n  input_hash: string;\n  objects_json: string;\n  rules_json: string;\n  downloads: number;\n  impressions: number;\n  findings_json: string;\n  recorded_at: string;\n  recorded_by: string;\n}\n\n/** `tock_final_measurement_counts` — declared in spec/model.ts. */\nexport interface FinalMeasurementCount {\n  rule_hash: string;\n  day: string;\n  metric: \"download\" | \"impression\";\n  show_id: string;\n  episode_id: string;\n  campaign_id: string;\n  flight_id: string;\n  creative_id: string;\n  measurement_id: string;\n  count: number;\n}\n\n/** `tock_provisional_measurement_counts` — declared in spec/model.ts. */\nexport interface ProvisionalMeasurementCount {\n  rule_hash: string;\n  day: string;\n  metric: \"download\" | \"impression\";\n  show_id: string;\n  episode_id: string;\n  campaign_id: string;\n  flight_id: string;\n  creative_id: string;\n  measurement_id: string;\n  count: number;\n}\n\n/** The signed-in person, as `GET /me` answers. */\nexport interface Session {\n  principal: string;\n  /** The name to show: the person's name, else their address. */\n  display: string;\n  email?: string;\n}\n\n/** Nobody holds the app's owner seat yet: a sign-in may claim it. */\nexport interface NeedsSetup {\n  status: 'needs-setup';\n  /** Whether a plain sign-in still claims the seat. */\n  firstSignInOpen: boolean;\n  /** The seat is kept for the address its owner asked with. */\n  ownerAddressReserved?: true;\n}\n\n/** Every operation this app binds to HTTP, one method each. */\nexport interface TockClient {\n  /**\n   * Count a mapped run and freeze it\n   *\n   * `POST /runs/{runId}/count` — `tock/count-run`\n   */\n  countRun(input: { runId: string; rules?: ({ kind: \"bot_list\" | \"threshold\" | \"dedup_window\"; identifier: string; contentHash: string })[] }): Promise<{ id: string; source_key: string; schema_version: number | null; filename: string; byte_size: number; content_hash: string; format: \"csv\" | \"jsonl\" | null; delimiter: string | null; time_field: string | null; subject_field: string | null; status: \"received\" | \"profiled\" | \"mapped\" | \"counted\" | \"failed\"; period_from: string; period_to: string; row_count: number | null; rejected_count: number | null; received_at: string; received_by: string; counted_through: string | null; count_state_json: string | null; counted_at: string | null; complete: boolean }>;\n\n  /**\n   * Declare a named stream of files\n   *\n   * `POST /sources` — `tock/declare-source`\n   */\n  declareSource(input: { key: string; title: string; expectedCadence: string }): Promise<Source>;\n\n  /**\n   * Declare the fields that tell record kinds apart, and the kinds\n   *\n   * `POST /sources/{sourceKey}/variants` — `tock/declare-variants`\n   */\n  declareVariants(input: { sourceKey: string; discriminators: string[]; variants: { selector: string[] }[] }): Promise<{ sourceKey: string; discriminators: string[]; variants: Variant[] }>;\n\n  /**\n   * Where a source declared shape and its data disagree\n   *\n   * `GET /sources/{sourceKey}/deviations` — `tock/deviations`\n   */\n  deviations(input: { sourceKey: string; schemaVersion?: number }): Promise<{ sourceKey: string; schemaVersion: number; findings: ({ kind: \"undeclared_field\" | \"declared_never_arrived\" | \"type_mismatch\" | \"cardinality_spike\" | \"unmatched_records\"; field: string; detail: string; firstSeen: string | null; lastSeen: string | null; runs: number })[] }>;\n\n  /**\n   * When a field started arriving, and how much history predates it\n   *\n   * `GET /sources/{sourceKey}/fields/coverage` — `tock/field-coverage`\n   */\n  fieldCoverage(input: { sourceKey: string; field: string }): Promise<{ field: string; firstSeen: string | null; lastSeen: string | null; rowsWith: number; rowsBefore: number; earliest: string | null; runsBefore: { id: string; filename: string; periodFrom: string }[] }>;\n\n  /**\n   * When a field first and last arrived, across every run\n   *\n   * `GET /sources/{sourceKey}/fields` — `tock/field-history`\n   */\n  fieldHistory(input: { sourceKey: string; field?: string; limit?: number }): Promise<{ entries: FieldHistory[]; limit: number; capped: boolean }>;\n\n  /**\n   * One run, and how it got where it is\n   *\n   * `GET /runs/{runId}` — `tock/get-run`\n   */\n  getRun(input: { runId: string }): Promise<Run>;\n\n  /**\n   * Final ad-insertion counts, one per closed day and rule\n   *\n   * `GET /measurements/final` — `tock/list-final-measurements`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `day` unless `sort` names another declared column.\n   */\n  listFinalMeasurements(input: { day?: string; ruleHash?: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"day\" | \"recorded_at\" }): Promise<Paged<FinalMeasurement>>;\n\n  /**\n   * How each kind becomes an output shape\n   *\n   * `GET /sources/{sourceKey}/mappings` — `tock/list-mappings`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `variant_key` unless `sort` names another declared column.\n   */\n  listMappings(input: { sourceKey: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"variant_key\" | \"output_key\" | \"version\" }): Promise<Paged<Mapping>>;\n\n  /**\n   * What arrived in one run, field by field\n   *\n   * `GET /runs/{runId}/observations` — `tock/list-observations`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `field` unless `sort` names another declared column.\n   */\n  listObservations(input: { runId: string; declared?: boolean; variantKey?: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"field\" }): Promise<Paged<Observation>>;\n\n  /**\n   * The stable shapes declared for a source\n   *\n   * `GET /sources/{sourceKey}/outputs` — `tock/list-output-schemas`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `key` unless `sort` names another declared column.\n   */\n  listOutputSchemas(input: { sourceKey: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"key\" | \"version\" }): Promise<Paged<OutputSchema>>;\n\n  /**\n   * Intraday ad-insertion counts, kept apart from the finals\n   *\n   * `GET /measurements/provisional` — `tock/list-provisional-measurements`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `recorded_at` unless `sort` names another declared column.\n   */\n  listProvisionalMeasurements(input: { day?: string; ruleHash?: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"recorded_at\" | \"day\" }): Promise<Paged<ProvisionalMeasurement>>;\n\n  /**\n   * The mapped rows of one run\n   *\n   * `GET /runs/{runId}/rows` — `tock/list-rows`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `occurred_at` unless `sort` names another declared column.\n   */\n  listRows(input: { runId: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"occurred_at\" }): Promise<Paged<Row>>;\n\n  /**\n   * The runs over a source, newest first\n   *\n   * `GET /sources/{sourceKey}/runs` — `tock/list-runs`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `received_at` unless `sort` names another declared column.\n   */\n  listRuns(input: { sourceKey: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"received_at\" | \"period_from\" }): Promise<Paged<Run>>;\n\n  /**\n   * Every version of a source shape\n   *\n   * `GET /sources/{sourceKey}/schemas` — `tock/list-schemas`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `version` unless `sort` names another declared column.\n   */\n  listSchemas(input: { sourceKey: string; variantKey?: string; limit?: number; order?: \"asc\" | \"desc\"; sort?: \"version\" }): Promise<Paged<Schema>>;\n\n  /**\n   * The sources in this workspace\n   *\n   * `GET /sources` — `tock/list-sources`\n   *\n   * Paged: walk it with `follow(page.next)` until `next` is `null`.\n   * Sorted by `created_at` unless `sort` names another declared column.\n   */\n  listSources(input?: { limit?: number; order?: \"asc\" | \"desc\"; sort?: \"created_at\" | \"key\" }): Promise<Paged<Source>>;\n\n  /**\n   * The record kinds declared for a source\n   *\n   * `GET /sources/{sourceKey}/variants` — `tock/list-variants`\n   */\n  listVariants(input: { sourceKey: string }): Promise<{ discriminators: string[]; variants: Variant[] }>;\n\n  /**\n   * Bind a profiled run to a schema version\n   *\n   * `POST /runs/{runId}/map` — `tock/map-run`\n   */\n  mapRun(input: { runId: string; schemaVersion: number }): Promise<Run>;\n\n  /**\n   * Final ad-insertion counts by campaign, flight, creative, episode or show\n   *\n   * `GET /measurements/final/report` — `tock/measurement-report`\n   */\n  measurementReport(input: { ruleHash: string; from: string; to: string; by: \"campaign\" | \"flight\" | \"creative\" | \"episode\" | \"show\" }): Promise<{ ruleHash: string; from: string; to: string; by: \"campaign\" | \"flight\" | \"creative\" | \"episode\" | \"show\"; finalDays: string[]; undimensionedDays: string[]; rows: ({ day: string; key: string | null; downloads: number | null; impressions: number })[]; totals: { downloads: number; impressions: number } }>;\n\n  /**\n   * Impressions so far by flight or campaign, final apart from provisional\n   *\n   * `GET /measurements/pacing` — `tock/pacing-read`\n   */\n  pacingRead(input: { ruleHash: string; from: string; to: string; by: \"campaign\" | \"flight\" }): Promise<{ ruleHash: string; from: string; to: string; by: \"campaign\" | \"flight\"; final: { undimensionedDays: string[]; rows: ({ day: string; key: string | null; impressions: number })[]; totals: { impressions: number }; days: string[] }; provisional: { undimensionedDays: string[]; rows: ({ day: string; key: string | null; impressions: number })[]; totals: { impressions: number }; days: { day: string; asOf: string }[] } }>;\n\n  /**\n   * Download the file a run was made from\n   *\n   * `GET /runs/{runId}/file` — `tock/read-source-file`\n   */\n  readSourceFile(input: { runId: string }): Promise<SourceFile>;\n\n  /**\n   * Record a delivered file and open a run over it\n   *\n   * `POST /sources/{sourceKey}/runs` — `tock/receive-run`\n   */\n  receiveRun(input: { sourceKey: string; filename: string; byteSize: number; format: \"csv\" | \"jsonl\"; delimiter: string | null; timeField: string; subjectField: string | null; contentHash: string; storageKey: string; periodFrom: string; periodTo: string }): Promise<Run>;\n\n  /**\n   * Counts for one grain and grouping over a period\n   *\n   * `GET /sources/{sourceKey}/report` — `tock/report`\n   */\n  report(input: { sourceKey: string; outputKey?: string; grain: \"hour\" | \"day\" | \"month\"; dimSet: string; from: string; to: string; includeUnknown?: boolean }): Promise<{ rows: ({ periodStart: string; dim1: string; dim2: string; label1: string | null; label2: string | null; events: number; measure: string | null; unit: string | null; runId: string })[]; grain: \"hour\" | \"day\" | \"month\"; dimSet: string }>;\n\n  /**\n   * The rules in force when a run was counted\n   *\n   * `GET /runs/{runId}/rules` — `tock/run-rules`\n   */\n  runRules(input: { runId: string }): Promise<{ entries: RuleState[] }>;\n\n  /**\n   * Map one record kind into one output shape\n   *\n   * `POST /sources/{sourceKey}/mappings` — `tock/save-mapping`\n   */\n  saveMapping(input: { sourceKey: string; variantKey?: string; outputKey: string; rules: { from: string; to: string }[] }): Promise<Mapping>;\n\n  /**\n   * Declare a stable shape that counts are built over\n   *\n   * `POST /sources/{sourceKey}/outputs` — `tock/save-output-schema`\n   */\n  saveOutputSchema(input: { sourceKey: string; key: string; fields: Record<string, { type: \"text\" | \"int\" | \"decimal\" | \"timestamp\" | \"bool\"; role: \"dimension\" | \"measure\" | \"ignored\" }> }): Promise<OutputSchema>;\n\n  /**\n   * Save the next version of a source shape\n   *\n   * `POST /sources/{sourceKey}/schemas` — `tock/save-schema`\n   */\n  saveSchema(input: { sourceKey: string; variantKey?: string; fields: Record<string, { type: \"text\" | \"int\" | \"decimal\" | \"timestamp\" | \"bool\"; role: \"dimension\" | \"measure\" | \"ignored\"; required?: boolean; labelField?: string }> }): Promise<Schema>;\n\n  /**\n   * Fetch the next page of any paged read, given a previous page's `next`.\n   *\n   * One method for every paged read rather than one per read: `next` is a URL that\n   * already carries the filters, so there is nothing left for a caller to restate.\n   */\n  follow<T>(next: string): Promise<Paged<T>>;\n\n  /**\n   * Many reads in one request, `POST /reads`. `@substrat-run/app-client` writes the body and\n   * reads the answer; an app calls `live` instead of this.\n   */\n  askReads(body: unknown): Promise<Response>;\n\n  /**\n   * Who is signed in, `GET /me` (the session route `@substrat-run/vertical-auth` mounts).\n   * `null` when nobody is (401), and `NeedsSetup` when nobody holds the app's owner seat yet.\n   * `Extra` is the app's own fields, which its route adds and the model does not declare.\n   */\n  me<Extra extends object = Record<never, never>>(): Promise<(Session & Extra) | NeedsSetup | null>;\n}\n\n/** What a read answers: the rows of a page, and anything else as its method answers it. */\ntype AnswerOf<M extends keyof TockClient> = TockClient[M] extends (...args: never[]) => Promise<infer A>\n  ? A extends { entries: infer Rows; next: string | null } ? Rows : A\n  : never;\n\nconst read = <M extends keyof TockClient>(operation: string, method: M, how: { paged?: true; alone?: true } = {}) =>\n  (...[input]: TockClient[M] extends (...args: infer P) => unknown ? P : never): ReadOf<AnswerOf<M>> =>\n    ({ operation, method, ...(input === undefined ? {} : { input: input as Record<string, unknown> }), ...how });\n\n/** Every read, named with its input for `live`. Making one sends nothing. */\nexport const reads = {\n  /** Where a source declared shape and its data disagree */\n  deviations: read(\"tock/deviations\", \"deviations\"),\n  /** When a field started arriving, and how much history predates it */\n  fieldCoverage: read(\"tock/field-coverage\", \"fieldCoverage\"),\n  /** When a field first and last arrived, across every run */\n  fieldHistory: read(\"tock/field-history\", \"fieldHistory\"),\n  /** One run, and how it got where it is */\n  getRun: read(\"tock/get-run\", \"getRun\"),\n  /** Final ad-insertion counts, one per closed day and rule */\n  listFinalMeasurements: read(\"tock/list-final-measurements\", \"listFinalMeasurements\", { paged: true }),\n  /** How each kind becomes an output shape */\n  listMappings: read(\"tock/list-mappings\", \"listMappings\", { paged: true }),\n  /** What arrived in one run, field by field */\n  listObservations: read(\"tock/list-observations\", \"listObservations\", { paged: true }),\n  /** The stable shapes declared for a source */\n  listOutputSchemas: read(\"tock/list-output-schemas\", \"listOutputSchemas\", { paged: true }),\n  /** Intraday ad-insertion counts, kept apart from the finals */\n  listProvisionalMeasurements: read(\"tock/list-provisional-measurements\", \"listProvisionalMeasurements\", { paged: true }),\n  /** The mapped rows of one run */\n  listRows: read(\"tock/list-rows\", \"listRows\", { paged: true }),\n  /** The runs over a source, newest first */\n  listRuns: read(\"tock/list-runs\", \"listRuns\", { paged: true }),\n  /** Every version of a source shape */\n  listSchemas: read(\"tock/list-schemas\", \"listSchemas\", { paged: true }),\n  /** The sources in this workspace */\n  listSources: read(\"tock/list-sources\", \"listSources\", { paged: true }),\n  /** The record kinds declared for a source */\n  listVariants: read(\"tock/list-variants\", \"listVariants\"),\n  /** Final ad-insertion counts by campaign, flight, creative, episode or show */\n  measurementReport: read(\"tock/measurement-report\", \"measurementReport\"),\n  /** Impressions so far by flight or campaign, final apart from provisional */\n  pacingRead: read(\"tock/pacing-read\", \"pacingRead\"),\n  /** Download the file a run was made from */\n  readSourceFile: read(\"tock/read-source-file\", \"readSourceFile\"),\n  /** Counts for one grain and grouping over a period */\n  report: read(\"tock/report\", \"report\"),\n  /** The rules in force when a run was counted */\n  runRules: read(\"tock/run-rules\", \"runRules\"),\n};\n\n/**\n * The plumbing below is deliberately untyped against the interface above, and cast\n * once at the end.\n *\n * `send` cannot know an operation's return type — it has a `Response`, not a schema\n * — so every method would otherwise need its own `as` and the file would carry\n * fourteen casts instead of one. The interface is what a caller sees, and it IS\n * derived from the model; this is the seam where a runtime that speaks `unknown`\n * meets it.\n */\ntype Args = Record<string, unknown>;\n\nconst omit = (input: Record<string, unknown>, keys: string[]): Record<string, unknown> => {\n  const out: Record<string, unknown> = {};\n  for (const [k, v] of Object.entries(input ?? {})) if (!keys.includes(k)) out[k] = v;\n  return out;\n};\n\n/** Declared fields become a query string; `undefined` is absent rather than the string \"undefined\". */\nconst query = (values: Record<string, unknown> | undefined): string => {\n  if (!values) return '';\n  const params = new URLSearchParams();\n  for (const [k, v] of Object.entries(values)) {\n    if (v === undefined || v === null) continue;\n    params.set(k, String(v));\n  }\n  const s = params.toString();\n  return s ? `?${s}` : '';\n};\n\n/**\n * The `rel=\"next\"` URL out of an RFC 8288 `Link` header, or null.\n *\n * Only `next` is looked for because only `next` is sent: keyset paging walks one\n * way and does not know its own offset, so there is no `prev`, `first` or `last`\n * to honour. A header naming some other relation is not this walk's.\n */\nconst nextFrom = (header: string | null): string | null => {\n  if (!header) return null;\n  for (const part of header.split(',')) {\n    const match = /^\\s*<([^>]+)>\\s*;\\s*(.+)$/.exec(part);\n    if (match && /rel\\s*=\\s*\"?next\"?/.test(match[2] as string)) return match[1] as string;\n  }\n  return null;\n};\n\nexport function createClient(options: ClientOptions = {}): TockClient {\n  const baseUrl = options.baseUrl ?? '/api';\n  const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);\n  const readMessage = options.errorMessage ?? defaultErrorMessage;\n\n  /** One request, against a path that is ALREADY prefixed and query-stringed. */\n  const raw = async (fullPath: string, method: string, body: unknown): Promise<Response> => {\n    const hasBody = body !== undefined && method !== 'GET' && method !== 'DELETE';\n    return await doFetch(fullPath, {\n      method,\n      headers: {\n        ...(hasBody ? { 'content-type': 'application/json' } : {}),\n        ...(options.headers?.() ?? {}),\n      },\n      ...(hasBody ? { body: JSON.stringify(body) } : {}),\n    });\n  };\n\n  const parse = async (res: Response): Promise<unknown> => {\n    const text = await res.text();\n    if (!res.ok) {\n      let body: unknown = null;\n      try {\n        body = text ? JSON.parse(text) : null;\n      } catch {\n        // A refusal from in front of the app (an edge's HTML 502) is not JSON; its status still says what happened.\n      }\n      throw new ApiError(res.status, readMessage(body, res) ?? res.statusText, body);\n    }\n    return text ? JSON.parse(text) : null;\n  };\n\n  const send = async (path: string, method: string, body: unknown, params: unknown): Promise<unknown> =>\n    await parse(await raw(`${baseUrl}${path}${query(params as Record<string, unknown>)}`, method, body));\n\n  /**\n   * A paged read: the entries come from the body, the walk from the headers.\n   *\n   * A cross-origin caller reads neither header without `Access-Control-Expose-Headers`,\n   * and the symptom is not an error — it is a list that looks like it has one page. Under\n   * a same-origin dev proxy (this demo) or a same-origin deployment, both are readable.\n   */\n  const readPage = async (res: Response): Promise<Paged<unknown>> => {\n    const entries = (await parse(res)) as unknown[];\n    const total = res.headers.get('X-Total-Count');\n    return { entries, next: nextFrom(res.headers.get('Link')), total: total === null ? null : Number(total) };\n  };\n\n  const page = async (path: string, method: string, body: unknown, params: unknown): Promise<Paged<unknown>> =>\n    await readPage(await raw(`${baseUrl}${path}${query(params as Record<string, unknown>)}`, method, body));\n\n  return {\n    countRun: (input: Args) =>\n      send(`/runs/${encodeURIComponent(String(input.runId))}/count`, \"POST\", omit(input, [\"runId\"]), undefined),\n    declareSource: (input: Args) =>\n      send(\"/sources\", \"POST\", input, undefined),\n    declareVariants: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/variants`, \"POST\", omit(input, [\"sourceKey\"]), undefined),\n    deviations: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/deviations`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    fieldCoverage: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/fields/coverage`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    fieldHistory: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/fields`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    getRun: (input: Args) =>\n      send(`/runs/${encodeURIComponent(String(input.runId))}`, \"GET\", undefined, omit(input, [\"runId\"])),\n    listFinalMeasurements: (input: Args) =>\n      page(\"/measurements/final\", \"GET\", undefined, input),\n    listMappings: (input: Args) =>\n      page(`/sources/${encodeURIComponent(String(input.sourceKey))}/mappings`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    listObservations: (input: Args) =>\n      page(`/runs/${encodeURIComponent(String(input.runId))}/observations`, \"GET\", undefined, omit(input, [\"runId\"])),\n    listOutputSchemas: (input: Args) =>\n      page(`/sources/${encodeURIComponent(String(input.sourceKey))}/outputs`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    listProvisionalMeasurements: (input: Args) =>\n      page(\"/measurements/provisional\", \"GET\", undefined, input),\n    listRows: (input: Args) =>\n      page(`/runs/${encodeURIComponent(String(input.runId))}/rows`, \"GET\", undefined, omit(input, [\"runId\"])),\n    listRuns: (input: Args) =>\n      page(`/sources/${encodeURIComponent(String(input.sourceKey))}/runs`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    listSchemas: (input: Args) =>\n      page(`/sources/${encodeURIComponent(String(input.sourceKey))}/schemas`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    listSources: (input?: Args) =>\n      page(\"/sources\", \"GET\", undefined, input),\n    listVariants: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/variants`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    mapRun: (input: Args) =>\n      send(`/runs/${encodeURIComponent(String(input.runId))}/map`, \"POST\", omit(input, [\"runId\"]), undefined),\n    measurementReport: (input: Args) =>\n      send(\"/measurements/final/report\", \"GET\", undefined, input),\n    pacingRead: (input: Args) =>\n      send(\"/measurements/pacing\", \"GET\", undefined, input),\n    readSourceFile: (input: Args) =>\n      send(`/runs/${encodeURIComponent(String(input.runId))}/file`, \"GET\", undefined, omit(input, [\"runId\"])),\n    receiveRun: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/runs`, \"POST\", omit(input, [\"sourceKey\"]), undefined),\n    report: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/report`, \"GET\", undefined, omit(input, [\"sourceKey\"])),\n    runRules: (input: Args) =>\n      send(`/runs/${encodeURIComponent(String(input.runId))}/rules`, \"GET\", undefined, omit(input, [\"runId\"])),\n    saveMapping: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/mappings`, \"POST\", omit(input, [\"sourceKey\"]), undefined),\n    saveOutputSchema: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/outputs`, \"POST\", omit(input, [\"sourceKey\"]), undefined),\n    saveSchema: (input: Args) =>\n      send(`/sources/${encodeURIComponent(String(input.sourceKey))}/schemas`, \"POST\", omit(input, [\"sourceKey\"]), undefined),\n    askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),\n    me: async () => {\n      const res = await raw(`${baseUrl}/me`, 'GET', undefined);\n      return res.status === 401 ? null : await parse(res);\n    },\n    follow: async (next: string) => {\n      // The link names the API's OWN origin, which under a dev proxy is not the origin\n      // this page was served from. So the path is kept and the origin is taken from\n      // whatever this client was configured to talk to: relative for a browser, which\n      // keeps the request same-origin, absolute for a harness that has no page.\n      const link = new URL(next, 'http://substrat.invalid');\n      const target = /^https?:\\/\\//.test(baseUrl)\n        ? new URL(link.pathname + link.search, baseUrl).href\n        : link.pathname + link.search;\n      return await readPage(await raw(target, 'GET', undefined));\n    },\n  } as unknown as TockClient;\n}\n";
-mountOperations(app, tockOperations, stub, { docs: { document: API_DOCUMENT, client: CLIENT_SOURCE, modules: permissions.modules }, reads: true });
+mountOperations(app, OPERATIONS, stub, { docs: { client: CLIENT_SOURCE, modules: permissions.modules }, reads: true });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

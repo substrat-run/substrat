@@ -388,6 +388,8 @@ export {
   parentlessScopeRefusal,
   provisionedParent,
   provisionedScopeType,
+  ROLE_NOT_ON_SCOPE_TYPE,
+  roleNotOnScopeType,
   SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
@@ -441,6 +443,9 @@ export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './do
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
 export {
   SOURCE_READ_DDL,
+  SOURCE_PROCESS_PER_PERSON_PER_HOUR,
+  SOURCE_PROCESS_PER_PERSON_PER_MINUTE,
+  SOURCE_READS_PER_PERSON_PER_HOUR,
   SOURCE_READS_PER_PERSON_PER_MINUTE,
   listSourceReads,
   mintSourceRead,
@@ -453,6 +458,21 @@ export {
   type SourceReadRedeemDeps,
   type SourceReadVerbDeps,
 } from './source-read.js';
+// #4315: presigned uploads — the session, its proofs, redemption and settlement, for both adapters.
+export {
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  sourceWriteTypeAdmitted,
+  type SourceUploadMintInput,
+  type SourceUploadRedeemDeps,
+  type SourceUploadRedeemExpect,
+  type SourceUploadVerbDeps,
+  type SourceWritePolicy,
+} from './source-upload.js';
 export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
@@ -1244,6 +1264,8 @@ export {
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   wireAuthAccessTarget,
   WIRE_AUTH_FILTER_TEXT_MAX,
   writeDeploymentWireAuth,
