@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const BUCKET = 'substrat-local-cluster';
@@ -42,7 +43,8 @@ async function makeBucket(port, secretKey) {
 
 /** Starts the store and answers the environment the nodes read it from, and how to stop it. */
 export async function clusterEnv(CONFIG, P, log, saveState) {
-  const minio = process.env.LOCAL_ENV_MINIO ?? spawnSync('which', ['minio'], { encoding: 'utf8' }).stdout.trim();
+  const local = join(homedir(), '.substrat-local', 'bin', 'minio');
+  const minio = process.env.LOCAL_ENV_MINIO ?? (existsSync(local) ? local : spawnSync('which', ['minio'], { encoding: 'utf8' }).stdout.trim());
   if (!minio || !existsSync(minio)) throw new Error('no minio on PATH (or LOCAL_ENV_MINIO): the cluster needs an S3-compatible store');
   const dir = join(CONFIG.home, 's3');
   mkdirSync(join(dir, 'data'), { recursive: true });

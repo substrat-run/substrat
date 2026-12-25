@@ -33,7 +33,12 @@ pnpm local-env node a stop      # planned stop (SIGTERM);  `node a kill` is kill
   `LOCAL_ENV_DISK_MB` (4096) stops the environment.
 - Stopped by default: nothing starts on its own, and it stops itself after `LOCAL_ENV_IDLE_MIN` (60)
   minutes with no request.
-- Nothing is installed. The cluster needs a `minio` on PATH (or `LOCAL_ENV_MINIO`).
+- Nothing is installed globally. The cluster needs a `minio` at `~/.substrat-local/bin/minio` (or on PATH, or
+  `LOCAL_ENV_MINIO`); its API and console bind 127.0.0.1, with throwaway keys made on first start, test data
+  only. MinIO is archived and gets no security fixes, so keep it to this use. Get the official binary and
+  check its sum before making it executable:
+  `gh release download RELEASE.2025-09-07T16-13-09Z -R minio/minio -p 'minio.darwin-arm64.RELEASE.2025-09-07T16-13-09Z*'`,
+  `shasum -a 256` against the `.sha256sum` file, then `install -m 755` it into `~/.substrat-local/bin/minio`.
 
 ## What `prove` shows
 

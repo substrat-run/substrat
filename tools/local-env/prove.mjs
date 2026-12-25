@@ -192,7 +192,10 @@ export async function prove() {
   const bl = await bjorn.call(`${a}/api/lists/${list.id}`);
   check("another person is refused Ada's list", bl.status === 403 || bl.status === 404, `status ${bl.status}`);
 
-  if (clustered) return failover(ada, a, b);
+  if (clustered) {
+    skip('move into a facet and back', 'run it without --cluster: a move copies between two classes of one node');
+    return failover(ada, a, b);
+  }
 
   // 2. An ordinary scope into a facet and back, under constant writes.
   const rollback = async () => {
@@ -277,5 +280,5 @@ async function failover(ada, a, b) {
   await round('a', 'stop');
   await round('b', 'kill');
   await round('a', 'kill');
-  console.log(`\n${results.filter((r) => r.ok && !r.skipped).length} passed`);
+  console.log(`\n${results.filter((r) => r.ok && !r.skipped).length} passed, ${results.filter((r) => r.skipped).length} skipped`);
 }
