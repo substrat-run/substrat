@@ -233,6 +233,7 @@ import {
   personUsesOf,
   pushedIssuerScopeProblems,
 } from '@substrat-run/contracts';
+import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
   ScopeDumpChange,
@@ -15728,8 +15729,49 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const perDeployment = { routerDigest: await deploymentCredentialDigest(own.router), platformDigest: await deploymentCredentialDigest(own.platform) };
       wire = { ...wire, record: { ...wire.record, perDeployment } };
     }
+    await withdrawPlatformHostBefore(admin, actor, slug, ref, wire.record.platformHost);
     await deploy(ref, { ...bundle, bindings: [...bundle.bindings, ...wire.bindings] }, inPlace);
     return wire;
+  };
+
+  /**
+   * K-64 (#4187): the capability record never claims more than the script runs. The router believes a
+   * script's store-proof confirmation, for an app `STORE_PROOF_ATTESTED` names, only while the record
+   * names a trusted platform host build, and the record of an upload is written after it, with a failed
+   * write swallowed. A serving script is re-uploaded in place by every promote, re-serve and backout,
+   * so before an upload that drops the host the script's record names, or carries another build, the
+   * record is written again without it, and a read or a write that fails refuses the upload with nothing
+   * sent. A new host is named only by the record written after the upload succeeds, so a lost write
+   * there leaves the record claiming less, which the router refuses.
+   */
+  const withdrawPlatformHostBefore = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    next: WireAuthRecord['platformHost'],
+  ): Promise<void> => {
+    if (!admin.listWireAuth || !admin.recordWireAuth) return;
+    const refuse = (what: string) =>
+      new ControlPlaneError(
+        503,
+        `'${ref}' was not uploaded: its capability record ${what}, and it may name a platform host build this upload does not carry, ` +
+          'which the router would go on believing for code the app wrote (K-64). Nothing was sent; retry the upload',
+      );
+    let stored: DeploymentWireAuth | undefined;
+    try {
+      [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: ref, limit: 1 });
+    } catch {
+      throw refuse('could not be read');
+    }
+    const held = stored?.record.platformHost;
+    if (!stored || !held || held.digest === next?.digest) return;
+    const { platformHost: _dropped, ...record } = stored.record;
+    try {
+      await admin.recordWireAuth(actor, { ...stored, record, recordedAt: new Date().toISOString() });
+    } catch {
+      throw refuse('could not be written without the platform host it names');
+    }
   };
 
   /**

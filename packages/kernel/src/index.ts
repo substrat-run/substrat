@@ -1264,6 +1264,8 @@ export {
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   wireAuthAccessTarget,
   WIRE_AUTH_FILTER_TEXT_MAX,
   writeDeploymentWireAuth,
