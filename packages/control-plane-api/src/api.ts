@@ -186,6 +186,10 @@ import {
   surfaceName,
   modelUsageLine,
   tenantId as tenantIdSchema,
+  STAFF_READ_QUERY_MAX,
+  STAFF_READ_QUERY_VALUE_MAX,
+  STAFF_READ_RESERVED_QUERY,
+  staffReadName,
   tenantStatus,
   versionOrigin,
   z,
@@ -232,6 +236,7 @@ import {
   offerDelegations,
   personUsesOf,
   pushedIssuerScopeProblems,
+  INSTALL_REVIEW_REASONS,
 } from '@substrat-run/contracts';
 import type { DeploymentWireAuth, WireAuthRecord } from '@substrat-run/contracts';
 import type {
@@ -363,7 +368,7 @@ import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './hel
 import { enforcesOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
-import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
+import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
@@ -371,6 +376,7 @@ import {
 } from './copy-job.js';
 import type { DeclaredScopeStore, PlatformScopeStores } from './platform-scope-stores.js';
 import { reapedWorkspaceOf, scopeBuildRefusal, scopePushTarget, type ReapedWorkspace } from './scope-build.js';
+import type { TenantStudioEnd } from './tenant-studio-end.js';
 import { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 import {
   BINDABLE_INSTALL_STATUSES,
@@ -411,6 +417,7 @@ import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentPeerCap, reconcileEnvironmentScope } from './environment-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { bundlePrunedRefusal } from './archive-script-retention.js';
+import { UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript, deleteDeletedAppScripts, deletedAppBefore, isMigrationTagRefusal } from './deleted-app-scripts.js';
 import { markPrunedVersions, prunedMarksInput, prunedMarksUndoInput, undoPrunedMarks, type ListNamespaceScriptsFn } from './pruned-marks.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import {
@@ -1137,6 +1144,12 @@ export interface ControlPlaneApiOptions {
   traceSampling?: { serving?: number; previews?: number };
   /** Hosted deployments accept source only. The private build service returns release parts. */
   sourceBuilds?: SourceBuildService;
+  /**
+   * #4379: arms the removal of a tenant's own studio workspace (`tenant-studio-end.ts`) before a staff
+   * reap's last step, so the tenant never ends with nothing left to remove it. A throw stops the reap,
+   * whose scopes are already reaped, and a retry finishes it. Absent: no studio, nothing armed.
+   */
+  tenantStudioEnd?: TenantStudioEnd;
   /**
    * D-66: `'refuse'` retires the waited-for deploy. A client of `POST /verticals/:slug/deploy` that
    * does not send `Prefer: respond-async` is answered 426 naming the CLI that asks by default, and
@@ -2469,6 +2482,12 @@ const adoptVerticalServingBody = adoptServingBody.strict();
 const adoptMajorBody = z.object({
   major: z.number().int().nonnegative(),
   acknowledge: bindAcknowledgement.optional(),
+  /**
+   * D-84 (#3614): the install review the tenant read of the version the move goes to. Given, the move
+   * binds that version only, and is refused when the version, or what its review shows, has changed
+   * since. Left out, the move is judged as it was (a staff or CLI caller names none).
+   */
+  review: z.object({ versionId: z.string().min(1), digest: z.string().min(1) }).strict().optional(),
 }).strict();
 
 // A snapshot request (preview-and-snapshots.md §3/§9). `expiresAt` opts into the GC
@@ -4711,6 +4730,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...(backup ? { backupRef: backupRefOf(backup) } : {}),
           }));
       }
+      // #4379: before the tenant ends, never after, so a failure to arm leaves it `deleting` for a retry.
+      await options.tenantStudioEnd?.arm(tenantId);
       await c.var.admin.reapTenant(actor, tenantId);
       return c.json(await c.var.admin.getTenant(actor, tenantId));
     } catch (e) {
@@ -4719,6 +4740,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return relayRefusal(c, e);
       }
       throw e;
+    }
+  });
+
+  // #4379: the dry run of a tenant's studio workspace removal: what the builder would delete once the
+  // tenant is reaped, read and nothing else, for any tenant. Staff/service only (not in BUILDER_ROUTES).
+  app.get('/tenants/:tenantId/studio-workspace', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const studio = options.sourceBuilds?.tenantWorkspace;
+    if (!studio) return refuseStatus(c, 501, 'this control plane was given no build service, so it keeps no studio workspace');
+    try {
+      return c.json(await studio.contents(tenantId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      return refuseStatus(c, 502, 'the build service could not be reached; nothing was read');
     }
   });
 
@@ -7775,7 +7810,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const judgeMajorMove = async (
     c: ReqCtx,
     scope: Scope,
-    opts: { major: number; acknowledge?: BindAcknowledgement },
+    opts: { major: number; acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } },
   ): Promise<{ already: true; slug: string; current: NonNullable<MajorsServed['current']>; newest: number } | MajorMove> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
@@ -7800,6 +7835,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const on = scriptMajorOf(scope.servingRef, served);
     if (on?.kind === 'current') return { already: true, slug, current, newest };
+    // D-84 (#3614): a move that carries the review it was shown binds that version, and no other. A
+    // release published since (another version, or the same one with other rows) is refused, and
+    // reading the review again is what shows what the move would take.
+    if (opts.review) {
+      const stale = () =>
+        new MajorMoveRefused(
+          `a newer version of '${slug}' was published since the review was read: review it again before moving scope ${scopeId} ` +
+            `to major ${newest}. Nothing was moved.`,
+          INSTALL_REVIEW_REASONS.stale,
+        );
+      if (opts.review.versionId !== current.versionId) throw stale();
+      const now = await installReviewOf({ admin: c.var.admin, actor }, slug, { withholdSql: false, versionId: current.versionId });
+      if (now?.review.digest !== opts.review.digest) throw stale();
+    }
     if (!on) {
       throw new ControlPlaneError(
         409,
@@ -7926,7 +7975,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     c: ReqCtx,
     tenantId: TenantId,
     scopeId: ScopeId,
-    opts: { major: number; acknowledge?: BindAcknowledgement },
+    opts: { major: number; acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } },
   ): Promise<{
     vertical: string;
     major: number;
@@ -10523,6 +10572,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(page);
   });
 
+  // #4737: a read an app declares it serves to staff (`staffReads` on its platform surface), for one
+  // scope. Staff only: on neither allowlist, so a builder or a tenant credential is refused. GET only,
+  // and the deployment is asked at the one route that takes a NAME, so no other `/internal/*` route,
+  // the platform's own or the app's, is reachable through it. The pair is checked first (K-3), and the
+  // read leaves access rows naming the staff member (K-24): one before the app is asked, one with its outcome.
+  // The client bounds the time and the size, and withholds an answer carrying the platform's credential.
+  const staffReadQueryKey = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+  app.get('/tenants/:tenantId/scopes/:scopeId/staff-reads/:name', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const name = staffReadName.safeParse(c.req.param('name'));
+    if (!name.success) return refuse(c, 'validation_failed', 'a staff read is named in lower-case letters, digits and hyphens');
+    const query = c.req.query();
+    const keys = Object.keys(query);
+    if (keys.length > STAFF_READ_QUERY_MAX) return refuse(c, 'validation_failed', `a staff read takes at most ${STAFF_READ_QUERY_MAX} query parameters`);
+    for (const k of keys) {
+      if ((STAFF_READ_RESERVED_QUERY as readonly string[]).includes(k)) {
+        return refuse(c, 'validation_failed', `a staff read's ${k} is the path's, not the query's`);
+      }
+      if (!staffReadQueryKey.test(k) || query[k]!.length > STAFF_READ_QUERY_VALUE_MAX) {
+        return refuse(c, 'validation_failed', `a staff read's query names are letters, digits, '_', '.' and '-', and each value is at most ${STAFF_READ_QUERY_VALUE_MAX} characters`);
+      }
+    }
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope));
+    // The person is on record BEFORE the app runs anything (`asked`), so a read that fails, times out
+    // or is withheld still leaves its row; a row that cannot be written stops the read here. Its
+    // outcome is a second row: `answered` with the count handed on, or `failed` with the status.
+    const record = (outcome: Record<string, unknown>, resultCount: number) =>
+      c.var.admin.recordDelegatedRead(c.get('actor'), {
+        method: 'appStaffRead',
+        tenantId,
+        scopeId,
+        params: { read: name.data, app: scope.vertical, ...outcome, query },
+        resultCount,
+      });
+    await record({ outcome: 'asked' }, 0);
+    let answer: unknown;
+    try {
+      answer = await vertical.staffRead({ tenantId, scopeId, name: name.data, query });
+    } catch (e) {
+      await record({ outcome: 'failed', status: e instanceof ControlPlaneError ? e.status : 500 }, 0);
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    await record({ outcome: 'answered' }, Array.isArray(answer) ? answer.length : answer === null ? 0 : 1);
+    return c.json(answer);
+  });
+
   // #3877: the queue's two moves: end a receiver's pause now (its first send is still the one probe),
   // or make a waiting message due now (its attempts kept, its lane never jumped). The tenant's own
   // credential and staff alike, as resend and discard; the admin log keeps who asked, what was named
@@ -11123,7 +11223,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
       const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
-      if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      // #3134: an app's machine client is off while the app is suspended, and the same client is on
+      // again whenever the app is live again: an unsuspend, or the restore of a scope archived while it
+      // was suspended (the console offers Archive on a suspended scope). A resume of a client that was
+      // never paused changes nothing, and one an operator disabled stays off. After the transition, so
+      // a suspend never waits on an auth-server; a failure is answered, and the same request repeated
+      // finishes the client instead of being refused as no transition. Only an app that may hold one:
+      // every other scope keeps the transition graph's 409 on a repeat.
+      const machineSettled = action === 'suspend' ? 'suspended' : action === 'unsuspend' || action === 'unarchive' ? 'active' : null;
+      const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
+      const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
+      const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
+      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      if (machine) {
+        try {
+          await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');
+        } catch (e) {
+          // Our own words only: neither an issuer's text nor an app's is quoted.
+          const reason = e instanceof ControlPlaneError ? `the auth-server answered ${e.status}` : 'the auth-server could not be reached';
+          return refuseStatus(
+            c,
+            502,
+            machineSettled === 'suspended'
+              ? `scope ${scopeId} is suspended, but its machine client may still get tokens at its auth-server — repeat this request to retry`
+              : `scope ${scopeId} is active again, but its machine client may still be off at its auth-server — repeat this request to retry`,
+            { reason },
+          );
+        }
+      }
       if (plugin) {
         try {
           await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
@@ -13731,9 +13858,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/adopt-major', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const { major, acknowledge } = await readJsonBody(c, adoptMajorBody);
+    const { major, acknowledge, review } = await readJsonBody(c, adoptMajorBody);
     try {
-      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge })) });
+      return c.json({ moved: scopeId, ...(await adoptScopeOntoMajor(c, tenantId, scopeId, { major, acknowledge, review })) });
     } catch (e) {
       if (e instanceof MajorMoveRefused) return relayRefusal(c, e, { reason: e.reason });
       if (e instanceof ControlPlaneError) return relayRefusal(c, e, exportBreaksOf(e));
@@ -15519,8 +15646,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // Delete a vertical + its versions and channels. Refused below the seam while any
-  // scope is still bound — surfaces as a 4xx via mapError, naming the count. Dispatch
-  // scripts become orphans for cleanup (#248).
+  // scope is still bound — surfaces as a 4xx via mapError, naming the count.
+  //
+  // #5254: then the scripts named after the slug alone (its serving script, each earlier major's) are
+  // deleted, past `deletedAppScriptDeleteRefusal`, since a push of the same slug would otherwise meet
+  // them and every promote would fail. The answer's `scripts` says which went and why any stayed; the
+  // app is deleted either way. The version archive scripts, named with a ULID, are left to the orphan
+  // cleanup (#248), as before.
   //
   // A CONFINED principal deletes only what its tenant owns (#977). This route had no
   // ownership check at all, because it was staff-only and the dashboard — which calls
@@ -15531,8 +15663,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // 404, not 403: a slug this tenant does not own reads as absent, the same
     // existence-hiding reflex the registry's other per-slug reads use (K-3).
     if (await notOwned(c.get('principal'), slug)) return refuse(c, 'not_found', 'not found');
-    await c.var.admin.deleteVertical(c.get('actor'), slug);
-    return c.json({ slug, deleted: true });
+    const admin = c.var.admin;
+    const actor = c.get('actor');
+    const vertical = options.deleteVerticalScript ? await verticalOf(admin, actor, slug) : undefined;
+    const before = vertical ? await deletedAppBefore(admin, actor, vertical) : undefined;
+    await admin.deleteVertical(actor, slug);
+    if (!before || !options.deleteVerticalScript) return c.json({ slug, deleted: true });
+    const scripts = await deleteDeletedAppScripts({ admin, actor, deleteScript: options.deleteVerticalScript }, before);
+    console.log(JSON.stringify({ substrat: 'deleted-app-scripts', vertical: slug, ...scripts }));
+    return c.json({ slug, deleted: true, scripts });
   });
 
   // Who owned a vertical slug when (#2501): every period, opened when the slug was registered and
@@ -16219,7 +16358,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined,
     );
     const servedBefore = prior?.versionId ?? null;
-    const wire = !opts.promoting ? await upload() : await retryingSlowStartup(upload, {
+    // #5254: a script the directory has no serving record of, which the runtime holds already at another tag.
+    // Refused in words, never uploaded over: it can hold data the platform no longer knows of.
+    const uploadOnce = async (): Promise<WireUpload> => {
+      try {
+        return await upload();
+      } catch (e) {
+        if (!prior && isMigrationTagRefusal(e)) throw new UnrecordedServingScript(slug, ref);
+        throw e;
+      }
+    };
+    const wire = !opts.promoting ? await uploadOnce() : await retryingSlowStartup(uploadOnce, {
       waits: options.startupRetryWaitsMs,
       // On the record whatever the next try answers: an app this close to the limit is refused again.
       onRefused: ({ error, attempt, attempts, waitMs }) => recordFailure({
@@ -17428,6 +17577,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // have filed it under reads only the sentence.
         // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
+        if (!served && e instanceof UnrecordedServingScript) {
+          const said = e.message;
+          const withheld = withheldFailure(c, {
+            operation: 'promote.serve', stage: 'serve-in-place', vertical: slug, version: versionId,
+            tenantId: (await failureSubject(c)).tenantId, status: 409, message: `${said} (the runtime holds '${e.ref}' at another migration tag)`,
+          }, e, (reference) => `${said} (reference ${reference})`);
+          c.set('failureRecorded', true);
+          return refuse(c, 'conflict', `${said} (reference ${withheld.reference})`, { reason: UNRECORDED_SERVING_SCRIPT_REASON, reference: withheld.reference });
+        }
         const tooSlow = !served && isStartupTooSlow(e);
         const sentence = (reference: string): string => {
           if (e instanceof ServeRecordBehindScript) {

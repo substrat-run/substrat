@@ -275,6 +275,9 @@ import {
   type VerticalVersion,
   type ResolvedIdentity,
   type QueryScopeInput,
+  type BoundQueryScopeInput,
+  type ScopeQueryParams,
+  scopeQueryParams,
   type ReadScopeTableInput,
   type RoleAssignment,
   type RoleDefinition,
@@ -3023,7 +3026,7 @@ interface ScopeStubRpc {
   migrationBookmarksIfHeld(): Promise<{ bookmark: string; takenAt: string; pending: string[] }[] | null>;
   introspectTablesIfHeld(): Promise<ScopeTable[] | null>;
   introspectTableIfHeld(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null>;
-  introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null>;
+  introspectQueryIfHeld(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null>;
   undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null>;
   redrainCountIfHeld(drainedBefore: string): Promise<number | null>;
   /** #1705 PR 3: the replay lever, on the scope's queue, in one transaction. */
@@ -5501,8 +5504,14 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** The SQL console's CP-less path (#219): guarded as the table page is (#2563). */
-  async introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
-    return unwrapReply(heldOrRefused(scopeId, await this.scopeStub(scopeId).introspectQueryIfHeld(input.sql)));
+  async introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<ScopeQueryResult> {
+    // #4737: bound values ride only when there are some, so a scope object from before them is asked as before.
+    const stub = this.scopeStub(scopeId);
+    const reply =
+      input.params === undefined || input.params.length === 0
+        ? await stub.introspectQueryIfHeld(input.sql)
+        : await stub.introspectQueryIfHeld(input.sql, scopeQueryParams.parse(input.params));
+    return unwrapReply(heldOrRefused(scopeId, reply));
   }
 
   /**
@@ -11495,7 +11504,7 @@ export class CloudflareScopeHost implements ScopeHost {
           }
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
-        await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
+        await this.directory('insertVertical', parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
           this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {

@@ -76,6 +76,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -308,6 +309,9 @@ import {
   resolveVerticalInstanceFrom,
   LEGACY_SCOPE_ROWS_BACKFILL,
   loadDirectoryDump,
+  HELD_CONNECTION_REVOCATIONS_SQL,
+  reapplyConnectionRevocations,
+  type HeldConnectionRevocation,
   storesFencedRefusal,
   type ImpersonationRow,
   redactSubjectDirectoryText,
@@ -2407,6 +2411,8 @@ export const REPLIED_METHODS = [
   'updateVerticalTenantProvisioner',
   'updateVerticalEmailSender',
   'updateVerticalTraceSampling',
+  // Refuses a slug whose script names another slug holds or held, with conflict.
+  'insertVertical',
   'deleteVertical',
   'admitVersion',
   'rejectVersion',
@@ -4513,6 +4519,9 @@ export class ControlPlaneDO extends DurableObject {
       }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
+      // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
+      // again once the dump has landed: a copy older than a revoke never brings it back.
+      const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4548,6 +4557,7 @@ export class ControlPlaneDO extends DurableObject {
           for (const row of rows) this.sql.exec(sql, ...(row as unknown[]));
         },
       });
+      reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.
@@ -5050,7 +5060,9 @@ export class ControlPlaneDO extends DurableObject {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
-        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+        // #4379: the removal of its studio workspace with it, in one handoff, so a tenant reap is never
+        // armed without it. It waits for the reap, and a deployment with no studio drops it.
+        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }, { kind: 'studio', unit: tenantId, dueAt }]);
       }
       return before;
     };
@@ -7524,6 +7536,8 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
+      // Each script name belongs to one slug for good, judged beside the insert.
+      assertScriptNamesFree(doRedactionSql(this.sql), slug);
       const changed = this.sql.exec(
         'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,

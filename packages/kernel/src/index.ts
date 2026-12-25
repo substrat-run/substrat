@@ -653,6 +653,7 @@ export {
   ATTACHMENT_SEARCH_TOO_MANY_OWNERS,
   ATTACHMENT_TEXT_BACKFILL_BATCH,
   ATTACHMENT_TEXT_BACKFILL_JOB,
+  ATTACHMENT_TEXT_BACKFILL_WALK,
   ATTACHMENT_TEXT_DDL,
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
@@ -661,12 +662,14 @@ export {
   attachmentExtractorSetKey,
   attachmentRecordOfRow,
   attachmentTextBackfillJob,
+  attachmentTextCensus,
   attachmentTextJob,
   attachmentTextRecheckJob,
   enqueueAttachmentText,
   kernelJobFor,
   queueAttachmentTextBackfill,
   readAttachmentText,
+  readAttachmentTextPage,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
@@ -674,10 +677,14 @@ export {
   searchAttachments,
   startAttachmentTextBackfill,
   startAttachmentTextRecheck,
+  takeAttachmentTextPage,
 } from './attachment-text.js';
 export type {
   AttachmentRowShape,
   AttachmentTextBackfillBatch,
+  AttachmentTextCarryPage,
+  AttachmentTextCarryRow,
+  AttachmentTextCensus,
   AttachmentTextRecheckPage,
   KernelJobHandlers,
   UnsupportedAttachment,
@@ -891,6 +898,21 @@ export {
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
+export {
+  REQUIREMENTS_OF_QUERY,
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+} from './entity-requirement.js';
+export type { ContextFence, ContextFenceSource, Requirement, RequirementReader } from './entity-requirement.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
@@ -1089,7 +1111,7 @@ export {
 } from './wire-nonce.js';
 export { ALLOWANCE_PAUSE_REASON, allowancePauseWriteRefusal, backgroundPauseRefusal, isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, pausedSql, pausedUntilAt, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, unknownScopeRefusal, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';
-export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, type DirectoryDumpRows, type KernelColumnsOf } from './spine-restore.js';
+export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, type DirectoryDumpRows, type HeldConnectionRevocation, type KernelColumnsOf } from './spine-restore.js';
 // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
 export {
   SCOPE_ADMIN_LOG_TABLE,
@@ -2055,6 +2077,7 @@ export {
 export {
   VERTICAL_OWNERS_BACKFILL,
   VERTICAL_OWNERS_DDL,
+  assertScriptNamesFree,
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,

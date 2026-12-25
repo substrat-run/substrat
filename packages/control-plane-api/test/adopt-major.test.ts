@@ -120,6 +120,12 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect(res.status, await res.clone().text()).toBe(200);
     return res.json();
   };
+  /** The install review of what a move would bind, as the installer reads it (#3613). */
+  const reviewOf = async (): Promise<{ versionId: string; digest: string }> => {
+    const res = await app.request(`/tenants/${installer}/install-review?vertical=${encodeURIComponent(slug)}`, { headers: asInstaller });
+    expect(res.status, await res.clone().text()).toBe(200);
+    return ((await res.json()) as { review: { versionId: string; digest: string } }).review;
+  };
   const scope = (s: ScopeId) => host.admin.getScopeRecord(staff, installer, s);
   const forksOf = async (s: ScopeId) =>
     (await host.admin.listScopes(staff, { tenantId: installer })).filter((x) => x.forkedFrom === s);
@@ -232,10 +238,30 @@ describe('adopt-serving between majors, and the notice to an install (K-65, #353
     expect(await forksOf(s)).toEqual([]);
   });
 
+  // D-84 (#3614): the move binds the version whose review the tenant read, and no other.
+  it('refuses a move whose review is of a version, or of rows, that are not what it would bind now, and moves nothing', async () => {
+    const s = (await host.admin.listScopes(staff, { tenantId: installer }))[0]!.id;
+    const read = await reviewOf();
+    // The digest of the version it would bind, altered: what the review showed is not what is there.
+    const tampered = await post(installer, s, 'adopt-major', { major: 2, review: { ...read, digest: 'f'.repeat(64) } }, asInstaller);
+    expect(tampered.status).toBe(409);
+    expect(await tampered.json()).toMatchObject({ reason: 'install_review_stale', detail: expect.stringContaining('review it again') });
+    // A release published between the review and Move: the version the move would bind is another.
+    const v202 = await publish(slug, '2.0.2', [MIGRATION_1, MIGRATION_2]);
+    const now = (await host.admin.verticalServing(staff, slug))!;
+    await host.admin.setVerticalServing(staff, slug, { ...now, versionId: v202 }, now);
+    const late = await post(installer, s, 'adopt-major', { major: 2, review: read }, asInstaller);
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({ reason: 'install_review_stale', detail: expect.stringContaining('a newer version') });
+    expect(await scope(s)).toMatchObject({ servingRef: stem });
+    expect(await forksOf(s)).toEqual([]);
+    expect((await reviewOf()).versionId).toBe(v202);
+  });
+
   it('moves the install by its tenant’s choice: snapshot first, data onto the newer script, then the route', async () => {
     const s = (await host.admin.listScopes(staff, { tenantId: installer }))[0]!.id;
     const current = (await host.admin.verticalServing(staff, slug))!;
-    const res = await post(installer, s, 'adopt-major', { major: 2 }, asInstaller);
+    const res = await post(installer, s, 'adopt-major', { major: 2, review: await reviewOf() }, asInstaller);
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { snapshot: ScopeId };
     expect(body).toMatchObject({

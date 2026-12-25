@@ -96,7 +96,7 @@ import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { markProjectRemoved, studioSenderOf } from './record-retention.js';
 import { eraseSenderInChat, plainHistory, senderInChat, type HistoryEntry } from './history-erasure.js';
 import { noteAgentForErasure, type AgentErasure } from './sender-erasure.js';
-import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
+import { deleteProject, deleteWorkspace, RemovalGate, workspaceContents, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
 import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
@@ -1606,10 +1606,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				return refuse(503, 'the app could not say whether you may build here; nobody is let in until it does');
 			}
 		}
+		// The dry run of the removal below (#4379): what it would take, read and nothing else.
+		if (url.pathname === '/internal/workspace/contents' && req.method === 'GET') {
+			const accepted = await this.#accepted.first();
+			const running = this.#occupant
+				?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : this.#removal.building ? { what: 'a build' } : null);
+			return json(200, { projects: workspaceContents((await this.#registry()).projects), running: running ? { what: running.what } : null });
+		}
 		// D-94: the scope this workspace was for is reaped. Refused while anything runs in it, so a turn
 		// or a build cannot write back what was just deleted; the reap is retried. A GET asks only
 		// whether anything does, before the reap has touched the scope's data. The worker addresses a
-		// scope's workspace only, never a tenant's own.
+		// scope's workspace, and a tenant's own once the control plane says the tenant is reaped (#4379,
+		// tenant-workspace.ts).
 		if (url.pathname === '/internal/workspace' && (req.method === 'GET' || req.method === 'DELETE')) {
 			// Asked first: nothing below waits before the workspace is claimed.
 			const accepted = await this.#accepted.first();
