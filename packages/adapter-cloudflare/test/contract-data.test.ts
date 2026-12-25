@@ -65,6 +65,7 @@ import {
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
   systemAttachmentRemoveContractSuite,
+  stubAttachmentsContractSuite,
   containerPassContractSuite,
   attachmentTextContractSuite,
   type AttachmentTextHostOptions,
@@ -541,6 +542,8 @@ uploadLinkReplayContractSuite('adapter-cloudflare', orphanSweepFixture);
 attachmentRefusalContractSuite('adapter-cloudflare', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-cloudflare', attachmentHostFixture);
+// #3140: a person's files ride the stub they act through.
+stubAttachmentsContractSuite('adapter-cloudflare', attachmentHostFixture);
 
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door and the real ScopeDO.
 containerPassContractSuite('adapter-cloudflare', (containerPasses) => attachmentHostFixture({ containerPasses }));

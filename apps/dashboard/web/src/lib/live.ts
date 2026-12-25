@@ -28,11 +28,14 @@ const POLL_EVERY_MS = 30_000;
  * - The failure record: five minutes. Hundreds of rows, and nobody waits for them by the second.
  * - A window that has ended (`until` named): an hour. Its answer cannot change, so the clock only keeps a
  *   long-open tab from showing a window the control plane has since dropped.
+ * - Usage and billing (`readMeteredUsage`, `readPlatformUsage`): ten minutes. They are figures per closed day,
+ *   rolled up once a day, and reading them sums rows in the control plane's store.
  * - Everything else: half a minute.
  */
 const TELEMETRY_EVERY_MS = 120_000;
 const SELDOM_EVERY_MS = 300_000;
 const ENDED_EVERY_MS = 3_600_000;
+const USAGE_EVERY_MS = 600_000;
 const EVERY_MS: Partial<Record<keyof typeof reads, number>> = {
   fleetHealth: TELEMETRY_EVERY_MS,
   appMetrics: TELEMETRY_EVERY_MS,
@@ -42,6 +45,8 @@ const EVERY_MS: Partial<Record<keyof typeof reads, number>> = {
   publicReads: TELEMETRY_EVERY_MS,
   getAppTraffic: TELEMETRY_EVERY_MS,
   getAppOverlays: TELEMETRY_EVERY_MS,
+  readMeteredUsage: USAGE_EVERY_MS,
+  readPlatformUsage: USAGE_EVERY_MS,
   listDeploymentIssues: SELDOM_EVERY_MS,
   listDeploymentFailures: SELDOM_EVERY_MS,
 };

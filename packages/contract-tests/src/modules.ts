@@ -49,6 +49,7 @@ import { bindMod } from './bind-module.js';
 import { uploadLinkMod } from './upload-link-module.js';
 import { storeProofMod } from './store-proof-module.js';
 import { sourceReadMod } from './source-read-module.js';
+import { sourceUploadMod } from './source-upload-module.js';
 import { retentionMod, retentionPurgeMod } from './system-remove-module.js';
 import { manyMigrationsMod } from './many-migrations.js';
 import { commentedDdlMod } from './migration-comments.js';
@@ -3246,6 +3247,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // #4315: the source-read fixture. Inert for every other suite — only `sourceReadContractSuite`
   // grants its entitlement or invokes an `sr/*` operation, and its key is held by no other role.
   sourceReadMod,
+  // #4315: the source-upload fixture. Inert for every other suite — only `sourceUploadContractSuite`
+  // grants its entitlement or invokes an `su/*` operation, and its key is held by no other role.
+  sourceUploadMod,
   // #3434: a target with a `removePermission`, for `systemAttachmentRemoveContractSuite`. Inert
   // for every other suite — only that suite grants its entitlement.
   retentionMod,

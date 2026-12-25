@@ -479,6 +479,23 @@ describe('a CP-less host holds a scope by the lifecycle delivered to it (#1713)'
     expect((await hostFor().runDueSchedules(SCHED, t, s)).fired).toBe(2);
   });
 
+  it('D-88 (#4280): a scope of a team held at the serving ceiling holds its background work, takes writes, and runs again once the hold lapses', async () => {
+    const s = await seat();
+    const held = (until: string): ScopeLifecycle => ({ ...life('active'), heldUntil: until as ScopeLifecycle['at'] });
+    expect(await hostFor().setLifecycleLocal(s, held('2999-01-01T00:00:00.000Z'))).toMatchObject({ applied: true });
+    const waits = /background work is held until 2999-01-01/;
+    await expect(hostFor().drainDue(t, s)).rejects.toThrow(waits);
+    await expect(hostFor().runDueJobs(t, s)).rejects.toThrow(waits);
+    expect(await hostFor().runDueSchedules(SCHED, t, s)).toMatchObject({ fired: 0, skipped: 2, lifecycleHeld: true });
+    expect(await hostFor().lifecycleHeld(s)).toBe(true);
+    // The router refuses the team's traffic; a write that reaches the scope anyway is the platform's, and is taken.
+    await (await hostFor().getScope(owner, t, s)).invoke('perm/write-note', { note: 'x' });
+
+    await hostFor().setLifecycleLocal(s, held('2000-01-01T00:00:00.000Z'));
+    expect(await hostFor().lifecycleHeld(s)).toBe(false);
+    expect((await hostFor().runDueSchedules(SCHED, t, s)).fired).toBe(2);
+  });
+
   it('a held tenant holds its scope in the directory\'s words — suspended and deleting alike', async () => {
     const s = await seat();
     await hostFor().setLifecycleLocal(s, life('active', 'suspended'));

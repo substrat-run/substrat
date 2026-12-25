@@ -66,7 +66,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  */
 export const SCOPE_WORK_ORIGINS = {
   operation: ['invoke', 'readTogether', 'processRunStatus', 'appProcessRunStatus'],
-  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'sourceReadRedeemReply', 'sourceReadSettleReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
+  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'sourceReadRedeemReply', 'sourceReadSettleReply', 'sourceUploadRedeemReply', 'sourceUploadSettleReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
   migration: ['migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'appliedMigrations', 'appliedMigrationsIfHeld'],
@@ -76,7 +76,7 @@ export const SCOPE_WORK_ORIGINS = {
     'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
-    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
+    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
     'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],

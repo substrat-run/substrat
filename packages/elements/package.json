@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/elements",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Substrat's web components: Lit elements on Web Awesome's free core, themed through its --wa-* tokens, with the model-bound pieces (an entity table first) a vertical drops in",
   "license": "Apache-2.0",
   "repository": {
@@ -60,6 +60,14 @@
     "./date-input-model": {
       "types": "./dist/date-input-model.d.ts",
       "default": "./dist/date-input-model.js"
+    },
+    "./entity-form": {
+      "types": "./dist/entity-form.d.ts",
+      "default": "./dist/entity-form.js"
+    },
+    "./entity-form-model": {
+      "types": "./dist/entity-form-model.d.ts",
+      "default": "./dist/entity-form-model.js"
     },
     "./reference-picker": {
       "types": "./dist/reference-picker.d.ts",

@@ -188,6 +188,8 @@ interface ModuleLike {
     }[];
     /** #4315: which key reads a file-source provider's items, checked on which of the app's entities. */
     sourceReads?: { provider: string; permission: string; entityType: string }[];
+    /** #4315: which key uploads to a file-source provider's storage, on which entity, how large and which types. */
+    sourceWrites?: { provider: string; permission: string; entityType: string; maxBytes: number; contentTypes?: string[] }[];
   };
   /** A registration's operations — present on a ModuleRegistration, absent on a bare manifest (#1835). */
   operations?: { handlers: Record<string, unknown>; checks?: Record<string, CheckLike> };
@@ -1032,6 +1034,34 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| Provider | Minter must hold | On entity type | Declared by |`,
       `| --- | --- | --- | --- |`,
       ...sourceReads.map((r) => `| ${code(r.provider)} | ${code(r.permission)} | ${code(r.entityType)} | ${code(r.module)} |`),
+      ``,
+    );
+    section += 1;
+  }
+
+  // §_. Source uploads (#4315): a provider whose storage a person may upload a file to directly, through
+  // links the platform judges for one key in the bound folder. A separate key from reading, so a new or
+  // widened upload door is its own line in the reviewed diff. Absent when nothing declares one.
+  const sourceWrites = modules
+    .flatMap((m) => (m.manifest.sourceWrites ?? []).map((w) => ({ module: m.manifest.id, ...w })))
+    .sort((a, b) => a.provider.localeCompare(b.provider, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (sourceWrites.length) {
+    out.push(
+      `## ${section}. Source uploads — who may upload a file straight to its source`,
+      ``,
+      `An operation may start an upload of one file into the connected folder, and each later step of it`,
+      `(part links, resuming, completing) is a fresh single-use proof. The minter must hold the key shown on`,
+      `the app's entity of the type shown at every step, and again when the platform redeems each proof;`,
+      `only the minter continues an upload, and any holder of the key may abort it. The folder's own setting`,
+      `must allow writing, which it does not by default. An agent, a connection or a background job cannot`,
+      `start one. A type family never admits an active type; only an exact entry does.`,
+      ``,
+      `| Provider | Minter must hold | On entity type | Largest file | Types | Declared by |`,
+      `| --- | --- | --- | --- | --- | --- |`,
+      ...sourceWrites.map(
+        (w) =>
+          `| ${code(w.provider)} | ${code(w.permission)} | ${code(w.entityType)} | ${w.maxBytes} bytes | ${w.contentTypes ? w.contentTypes.map(code).join(', ') : 'any type that is not active'} | ${code(w.module)} |`,
+      ),
       ``,
     );
     section += 1;

@@ -162,6 +162,7 @@ export * from './money.js';
 export * from './attachments.js';
 export * from './file-source.js';
 export * from './source-item.js';
+export * from './source-upload.js';
 export * from './commerce-source.js';
 export * from './calendar-source.js';
 export * from './payment-source.js';
