@@ -720,8 +720,9 @@ whether the platform gave up. A repeat answers revoked again. Only the scope's o
 revoked; the tenant's connection, or another scope's, is refused as an unknown one is. Connecting the
 same account again makes a new connection. The platform's backups keep a copy of the encrypted
 credential until they age out. If the platform restores its directory from an older backup, the revoke
-is applied again and the credential deleted again. Only a lost directory, restored from scratch, forgets
-a revoke made since its backup, as it forgets every other change made since then.
+is applied again and the credential deleted again, as long as the directory it restores over still holds
+the revoke. A lost directory restored from scratch, or one already restored from a backup older than the
+revoke, forgets a revoke made since that backup, as it forgets every other change made since then.
 
 An unbound connection still holds its credential, so to find what earlier disconnects left, list the
 scope's own live connections, bound or not, from the worker after your operation's check:

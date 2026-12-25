@@ -18,10 +18,11 @@
  *    text, which no dump carries, in pages of its own (`exportAttachmentTextPage`,
  *    `takeAttachmentTextPage`): the load queues no extraction again (`carriesAttachmentText`).
  * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count), the newest outbox
- *    id and the attachment text per status on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
+ *    id and the attachment text per status on both sides (`moveCheck`), and two things that move no
+ *    write revision: a mark as a copy and the lifecycle the platform delivered (D-88). Then the scope's unfinished work, which lives in key-value storage
  *    and so in no dump (`ScopeWorkState`): the target takes the source's, and wakes for it.
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
- *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
+ *    write revision, and on the copy mark and the lifecycle the check read. A write that landed after the final batch moves the revision, the wipe is refused
  *    and the source keeps that write as a kept copy. The kept marker is released and the order starts
  *    again at 1, whose load replaces what the target holds. Nothing routes to the target until a wipe
  *    has succeeded, so a refused wipe loses nothing.
@@ -55,6 +56,7 @@ import type {
   ScopeDumpPageTable,
   ScopeId,
   SignedPlatformProof,
+  StoredScopeLifecycle,
   TenantId,
 } from '@substrat-run/contracts';
 import {
@@ -457,11 +459,30 @@ export interface FacetMoveCheck {
    */
   markedCopy?: boolean;
   /**
+   * D-88: the lifecycle the platform last delivered here, as one comparable line (`lifecycleKey`; null:
+   * none). The dump carries it, but a delivery is bookkeeping and moves no revision, so one after the
+   * final batch is seen by no later batch and no revision fence: the check compares it, a difference
+   * copies again, and the seal is fenced on what the check read (`expectLifecycle`). Absent from a side
+   * too old to say: not compared then.
+   */
+  lifecycle?: string | null;
+  /**
    * Track B: the scope's attachment text, per status and the bytes indexed. No dump carries it, so the
    * move carries it after the load (`takeAttachmentTextPage`), and the check holds the two sides to the
    * same. Absent from a side too old to say: not compared then.
    */
   attachmentText?: AttachmentTextCensus;
+}
+
+/**
+ * A stored lifecycle as the line a move compares (`FacetMoveCheck.lifecycle`): every field but `at`,
+ * which says when it was delivered and not what it is. Both sides read it through the same schema, so
+ * the same row reads as the same line.
+ */
+export function lifecycleKey(state: StoredScopeLifecycle | null): string | null {
+  if (state === null) return null;
+  const { at: _at, ...what } = state;
+  return JSON.stringify(what);
 }
 
 /** One page of a side's attachment text, as a move carries it (`readAttachmentTextPage`). */
@@ -520,7 +541,7 @@ export interface FacetMoveSide {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; transitionFence?: number; dropStage?: boolean },
+    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; expectLifecycle?: string | null; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
@@ -543,8 +564,9 @@ export interface FacetMoveSide {
   noteObjectCopy(scopeId: ScopeId): Promise<void>;
   /**
    * The object form, as a busy scope's source (`FACET_MOVE_CALL_HOLD_MS`): hold the calls at its door for
-   * at most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`), once the calls already inside have finished.
-   * `held: false` when another hold is on, or the calls inside did not finish within the bound.
+   * at most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`), counted from this call. It answers once the
+   * calls already inside have finished, and their time comes out of the bound. `held: false` when
+   * another hold is on, or the calls inside did not finish within the bound.
    */
   holdCalls?(holdId: string, ms: number): Promise<{ held: boolean }>;
   /** End the hold `holdId` began, letting the calls it held run. False when it had ended already. */
@@ -663,6 +685,7 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
   if ((a.peerCap ?? null) !== (b.peerCap ?? null)) return false;
   if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
+  if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) return false;
   if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
@@ -682,11 +705,12 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
   const cap = (a.peerCap ?? null) !== (b.peerCap ?? null) ? ['peer cap'] : [];
   const marked = (a.markedCopy ?? false) !== (b.markedCopy ?? false) ? [`marked a copy ${a.markedCopy ?? false}→${b.markedCopy ?? false}`] : [];
+  const lifecycle = a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle ? ['lifecycle'] : [];
   const text =
     a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)
       ? [`attachment text ${censusKey(a.attachmentText)}→${censusKey(b.attachmentText)}`]
       : [];
-  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...text].join(', ');
+  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...lifecycle, ...text].join(', ');
 }
 
 /** A text census as one comparable line: each status's rows, in name order, and the bytes indexed. */
@@ -1010,6 +1034,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             copyAgain(`the source was marked a copy after it was read (${checkDiff(a, b)})`);
             continue;
           }
+          // D-88: so does a lifecycle delivered since the final batch: the next copy carries it.
+          if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) {
+            copyAgain(`a lifecycle was delivered to the source after it was read (${checkDiff(a, b)})`);
+            continue;
+          }
           throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
         }
 
@@ -1028,11 +1057,13 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             expectRevision: revision,
             // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.
             ...(a.markedCopy !== undefined ? { expectMarkedCopy: a.markedCopy } : {}),
+            // D-88: and on the lifecycle it read, which a delivery changes without a revision.
+            ...(a.lifecycle !== undefined ? { expectLifecycle: a.lifecycle } : {}),
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
           },
         );
         if (sealed) return { attempt, pages, batches, check: b };
-        copyAgain('a write landed after the final batch (or a mark as a copy), so the fenced tombstone was refused');
+        copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
       } finally {
         if (holdUntil > 0) await settle(() => from.releaseCalls?.(holdId));
       }

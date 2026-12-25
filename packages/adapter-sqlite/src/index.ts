@@ -15854,6 +15854,8 @@ export class SqliteScopeHost implements ScopeHost {
         const [paused, held] = [row?.paused ?? null, row?.held ?? null];
         return paused === null ? held : held === null || paused >= held ? paused : held;
       },
+      tenantStatusOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT status FROM tenants WHERE tenant_id = ?').get(tenantId) as { status: TenantStatus } | undefined)?.status ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];

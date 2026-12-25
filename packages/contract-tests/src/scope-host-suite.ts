@@ -11699,8 +11699,9 @@ export function scopeHostContractSuite(
     });
 
     // A suspended team keeps its connections: none opens and none is swept while it is suspended, and
-    // every one opens and is swept again, with its secret and state, once it is active.
-    it('a suspended team opens and sweeps no connection, and resumes with every one whole', async () => {
+    // every one opens and is swept again, with its secret and state, once it is active. A team in its
+    // delete grace is the same, and an un-delete brings every connection back.
+    it('a suspended or deleting team opens and sweeps no connection, and resumes with every one whole', async () => {
       const t = tenantId.parse(ulid());
       const vertical = 'suspend-conn';
       await host.admin.createTenant(staff, { id: t, slug: `suspend-conn-${t.toLowerCase()}`, name: 'Suspend conn' });
@@ -11722,6 +11723,12 @@ export function scopeHostContractSuite(
       await host.admin.setTenantStatus(staff, t, 'active');
       expect((await host.admin.openConnection(t, vertical, 'suspend-a'))?.secret).toEqual({ accessToken: 'tok-suspend' });
       expect(await host.admin.getConnectorState(id, 'cursor')).toBe('c1');
+      expect(await sweep()).toEqual([id]);
+      await host.admin.setTenantStatus(staff, t, 'deleting');
+      expect(await host.admin.openConnection(t, vertical, 'suspend-a')).toBeUndefined();
+      expect(await sweep()).toEqual([]);
+      await host.admin.setTenantStatus(staff, t, 'active');
+      expect((await host.admin.openConnection(t, vertical, 'suspend-a'))?.secret).toEqual({ accessToken: 'tok-suspend' });
       expect(await sweep()).toEqual([id]);
       await host.admin.revokeConnection(staff, id);
     });
