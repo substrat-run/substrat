@@ -358,10 +358,11 @@ A connector whose provider calls back declares it, and the platform verifies the
 ```
 
 The provider is pointed at `POST /connectors/webhooks/<connectionId>` on the control plane, served only
-while `CONNECTOR_WEBHOOKS=on`, which no environment sets. The route finds the connection and the
+while `CONNECTOR_WEBHOOKS=on`, which no environment sets. A call whose declared length is over 1 MiB is
+a 413 before anything else, the same for every id. Otherwise the route finds the connection and the
 serving version's declaration, reads the signing secret from the connection's credential, only then
-reads the body up to 1 MiB (a larger one is a 413), and verifies the call (control-plane-api's
-`receiveConnectorWebhook`):
+reads the body up to 1 MiB (a larger one is answered as an unknown connection is), and verifies the
+call (control-plane-api's `receiveConnectorWebhook`):
 
 | scheme | signature | age | remembered by |
 |---|---|---|---|

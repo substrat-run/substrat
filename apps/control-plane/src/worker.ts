@@ -471,7 +471,7 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
-import { readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
 import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
@@ -9010,11 +9010,7 @@ export default {
               .catch((err) => console.error('[connector-webhook] the delivery did not run', err)),
           );
         }
-        if (ingress.status === 404) return refuse('not_found', 'not found');
-        if (ingress.status === 413) return refuseStatus(413, 'the body is larger than a webhook may be');
-        if (ingress.status === 429) return refuseStatus(429, 'too many requests');
-        if (ingress.status === 503) return refuseStatus(503, 'busy');
-        return c.json(ingress.body);
+        return connectorWebhookResponse(ingress);
       } catch (err) {
         // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
         console.error('[connector-webhook] failed before the answer', err);
