@@ -321,6 +321,13 @@ last-modified time, asks the storage what arrived (`status`), and sends only the
 what you saved when the upload ends, and call `abortSourceUpload(steps, sessionId)` for one the person
 dismisses; a session left open is aborted by the platform when it expires.
 
+**Resume and two tabs.** A resume is checked by name, size and last-modified time. A `Blob` has no
+last-modified time, so for one only the name (`options.name`) and the size are checked: resume files the
+person chose again, not blobs you built. Two tabs on the same file are not coordinated: both can resume the
+session and spend its ceilings, and the second completion is refused. Where that can happen, hold a lock
+(`navigator.locks.request(sessionId, …)`) around the resume. Cancelling during `complete` ends as
+`cancelled`, but the file may already have landed.
+
 **What it does for you**
 
 - **Parts at once: 3** (`concurrency`). A browser keeps six connections to one host over HTTP/1.1, so three
@@ -332,7 +339,12 @@ dismisses; a session left open is aborted by the platform when it expires.
 - **A failed part** is sent again on a fresh link, four tries in all, after a back-off of 0.5 s doubling
   to 8 s (`maxTries`, `backoffMs`, `maxBackoffMs`). It also keeps inside the per-session ceilings
   (`parts` calls, 20 `status` reads, 5 completions) before the platform has to refuse.
-- **Progress** is in bytes, as the storage takes them; `loaded` steps down when a part is retried.
+- **Progress** is in bytes of parts known to be at the storage, each counted once and never over the size of
+  the file. It falls only when a part is lost (the storage's own list, read when a completion comes up
+  short, no longer holds it).
+- **A stalled connection** is dropped after 60 s without a byte (`stallMs`, 0 turns it off) and the part is
+  sent again. Only the default `XMLHttpRequest` transport can tell; with a `put` of your own, time it out
+  there. A storage's `Retry-After` on a part is waited out.
 - **ETags** are not sent to `complete` unless you pass `reportEtags: true`: the platform completes from the
   storage's own list of parts, and a storage that does not expose `ETag` still works.
 
@@ -352,7 +364,10 @@ A `start` is never asked again after an answer it could not read, since it may h
 
 **The queue** keeps at most five uploads open (`SOURCE_UPLOADS_OPEN_PER_PERSON`) and 100 GiB declared, in
 the order added, and starts the next when one ends. A failed upload keeps its session open on the platform
-so that it can resume, so abort what the person will not resume.
+so that it can resume. That session still counts toward the five until it is resumed, aborted or expires,
+so call `abortSourceUpload` for one the person will not resume. An upload that ends `refused` and cannot
+resume (a name that is taken, say) is aborted by the queue itself. A file's own `signal` cancels it while it
+waits in the queue.
 
 ## Before the switch goes on
 

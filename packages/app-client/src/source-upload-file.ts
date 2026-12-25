@@ -97,11 +97,15 @@ export interface PutRequest {
   signal: AbortSignal;
   /** Bytes of the body sent so far. */
   onProgress(sent: number): void;
+  /** Drop the request when no byte has gone for this long (0: never). */
+  stallMs?: number;
 }
 /** `etag` is `null` when the storage does not expose it to the page. */
 export interface PutResponse {
   status: number;
   etag: string | null;
+  /** The storage's `Retry-After`, in seconds, when it sent one the page may read. */
+  retryAfterSeconds?: number;
 }
 /** Send one body to one link. Rejects on a dropped connection; never on a status. */
 export type SourcePut = (request: PutRequest) => Promise<PutResponse>;
@@ -274,6 +278,8 @@ export interface UploadOptions {
   reportEtags?: boolean;
   /** A link with less life than this is not used, and a fresh one is asked for. 20 s by default. */
   linkMarginMs?: number;
+  /** A part that sends no byte for this long is dropped and tried again, 60 s by default; 0 turns it off. Only the default `XMLHttpRequest` transport can tell. */
+  stallMs?: number;
   /** Send one body. The default is `XMLHttpRequest` (it reports progress), or `fetch` where there is none. */
   put?: SourcePut;
   /** Wait. Cut short, with the signal's reason, when the signal fires. */
@@ -286,7 +292,7 @@ export interface UploadResult {
   sessionId: string;
   /** The item the platform landed. */
   itemId: string;
-  /** Bytes this call sent. Less than the file's size on a resume. */
+  /** Bytes of the parts this call sent, each counted once. Less than the file's size on a resume. */
   sentBytes: number;
   resumed: boolean;
 }
@@ -299,6 +305,11 @@ export const sourceUploadFingerprint = (file: Blob & { name?: string; lastModifi
 });
 
 // ─── The default transport ───────────────────────────────────────────────────────────────────────
+
+const retryAfter = (header: string | null): { retryAfterSeconds?: number } => {
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds > 0 ? { retryAfterSeconds: Math.min(seconds, 3600) } : {};
+};
 
 const FORBIDDEN_TO_SET = new Set(['content-length', 'host', 'connection']);
 
@@ -313,28 +324,48 @@ export const defaultSourcePut: SourcePut = (request) => {
       signal: request.signal,
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-    }).then((r) => ({ status: r.status, etag: r.headers.get('etag') }));
+    }).then((r) => ({ status: r.status, etag: r.headers.get('etag'), ...retryAfter(r.headers.get('retry-after')) }));
   }
   return new Promise<PutResponse>((resolve, reject) => {
     if (request.signal.aborted) return reject(abortError());
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', request.url);
     for (const [name, value] of Object.entries(request.headers)) if (!FORBIDDEN_TO_SET.has(name.toLowerCase())) xhr.setRequestHeader(name, value);
-    xhr.upload.onprogress = (e) => request.onProgress(e.loaded);
+    // A connection that stops without an error never reaches the retry logic: no byte for `stallMs` drops it.
+    let stalled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (request.stallMs) {
+        timer = setTimeout(() => {
+          stalled = true;
+          xhr.abort();
+        }, request.stallMs);
+      }
+    };
+    xhr.upload.onprogress = (e) => {
+      watch();
+      request.onProgress(e.loaded);
+    };
     const stop = () => xhr.abort();
     request.signal.addEventListener('abort', stop, { once: true });
-    xhr.onload = () => {
+    const finish = () => {
+      if (timer !== undefined) clearTimeout(timer);
       request.signal.removeEventListener('abort', stop);
-      resolve({ status: xhr.status, etag: xhr.getResponseHeader('ETag') });
+    };
+    xhr.onload = () => {
+      finish();
+      resolve({ status: xhr.status, etag: xhr.getResponseHeader('ETag'), ...retryAfter(xhr.getResponseHeader('Retry-After')) });
     };
     xhr.onerror = () => {
-      request.signal.removeEventListener('abort', stop);
+      finish();
       reject(new TypeError('the connection to the storage dropped'));
     };
     xhr.onabort = () => {
-      request.signal.removeEventListener('abort', stop);
-      reject(abortError());
+      finish();
+      reject(stalled ? new TypeError('the connection to the storage stalled') : abortError());
     };
+    watch();
     xhr.send(request.body);
   });
 };
@@ -373,7 +404,13 @@ class Stop extends Error {
  *   that fails or whose link has run out is sent on a fresh one. Exactly the headers a link answers are
  *   sent (the browser sets `Content-Length`; a link naming another length than the slice fails the
  *   upload as `plan`, since the storage would refuse it).
- * - **Ceilings:** `parts` calls stay within the session's `2 × parts + 2`, `status` reads within 20,
+ * - **Resume** is checked by name, size and last-modified time. A `Blob` has no last-modified time, so for
+ *   one only the name (`options.name`) and the size are checked. Two tabs on one file are not coordinated:
+ *   both could resume the session and spend its ceilings, and the second completion is refused. Take a lock
+ *   (`navigator.locks.request(sessionId, …)`) around a resume where that can happen.
+ * - **Cancelling** during `complete` ends as `cancelled`, but the file may already have landed: the platform
+ *   finishes a completion it has begun.
+ * - **Ceilings:** every request counts, a retried step included: `parts` calls stay within the session's `2 × parts + 2`, `status` reads within 20,
  *   completions within 5; the helper stops itself before the platform has to.
  */
 export async function uploadSourceFile(file: Blob & { name?: string; lastModified?: number }, steps: SourceUploadSteps, options: UploadOptions = {}): Promise<UploadResult> {
@@ -382,13 +419,16 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   const sleep = options.sleep ?? defaultSleep;
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
-  const concurrency = Math.max(1, Math.floor(options.concurrency ?? 3));
-  const linkBatch = Math.min(limits.partsPerCall, Math.max(1, Math.floor(options.linkBatch ?? concurrency)));
-  const maxTries = Math.max(1, Math.floor(options.maxTries ?? 4));
-  const completeTries = Math.min(limits.completeCalls, Math.max(1, Math.floor(options.completeTries ?? 2)));
-  const backoffMs = options.backoffMs ?? 500;
-  const maxBackoffMs = options.maxBackoffMs ?? 8000;
-  const linkMarginMs = options.linkMarginMs ?? 20_000;
+  // A number that is not a finite one (NaN, Infinity) is the default: a NaN try count would never be reached.
+  const num = (v: number | undefined, fallback: number, min: number): number => Math.max(min, Math.floor(typeof v === 'number' && Number.isFinite(v) ? v : fallback));
+  const concurrency = num(options.concurrency, 3, 1);
+  const linkBatch = Math.min(limits.partsPerCall, num(options.linkBatch, concurrency, 1));
+  const maxTries = num(options.maxTries, 4, 1);
+  const completeTries = Math.min(limits.completeCalls, num(options.completeTries, 2, 1));
+  const backoffMs = num(options.backoffMs, 500, 0);
+  const maxBackoffMs = num(options.maxBackoffMs, 8000, 0);
+  const linkMarginMs = num(options.linkMarginMs, 20_000, 0);
+  const stallMs = num(options.stallMs, 60_000, 0);
   const outside = options.signal;
 
   const info: SourceUploadFile = { ...sourceUploadFingerprint(file, options.name), type: file.type || 'application/octet-stream' };
@@ -437,7 +477,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
       try {
         return await run();
       } catch (err) {
-        if (signal.aborted) throw err;
+        if (signal.aborted || err instanceof Stop) throw err;
         const r = refusalOf(err);
         if (!isTransient(r)) {
           // `rate_limited` leaves an open session open: it is waited out by the person, and resumed.
@@ -456,17 +496,18 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   let plan: SourceUploadPlan;
   let partCount: number;
   let sizeOf: (n: number) => number;
-  const received = new Map<number, number>();
+  /** Parts known to be at the storage (this call's, or its own list's), each counted once, with the bytes it holds. */
+  const arrived = new Map<number, number>();
   const sent = new Map<number, number>();
-  const done = new Set<number>();
+  /** Parts this call has sent, once each, for `sentBytes`. */
+  const sentParts = new Set<number>();
   const etags = new Map<number, string>();
-  let sentBytes = 0;
   let lastLoaded = -1;
   const report = () => {
     let loaded = 0;
-    for (const size of received.values()) loaded += size;
-    for (const n of done) loaded += sizeOf(n);
-    for (const [n, s] of sent) if (!done.has(n)) loaded += Math.min(s, sizeOf(n));
+    for (const size of arrived.values()) loaded += size;
+    for (const [n, s] of sent) if (!arrived.has(n)) loaded += Math.min(s, sizeOf(n));
+    loaded = Math.min(loaded, total);
     if (loaded !== lastLoaded) {
       lastLoaded = loaded;
       options.onProgress?.({ loaded, total });
@@ -527,11 +568,16 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
 
     // ── What is missing: everything on a fresh start, the storage's word on a resume.
     const readStatus = async (): Promise<number[]> => {
-      if (++statusReads > limits.statusCalls) throw failed('the session has no more status reads', undefined);
-      const answer = await call('status', () => steps.status(sessionId as string, step));
-      received.clear();
+      const answer = await call('status', () => {
+        // Every request is one the platform counts, however many the helper made of one step.
+        if (++statusReads > limits.statusCalls) throw new Stop(failed('the session has no more status reads', undefined));
+        return steps.status(sessionId as string, step);
+      });
+      // The storage's list is the truth: a part this call sent that it does not list is lost, and is counted so no more.
+      arrived.clear();
       if (answer.kind === 'single') {
         if (plan.kind !== 'single') throw new Stop(new SourceUploadError('plan', 'the status answered for a single PUT in a multipart plan', { sessionId }));
+        if (answer.present) arrived.set(1, total);
         return answer.present ? [] : [1];
       }
       if (plan.kind !== 'multipart') throw new Stop(new SourceUploadError('plan', 'the status answered for parts in a single-PUT plan', { sessionId }));
@@ -539,7 +585,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
       for (const p of answer.received) {
         if (p.number >= 1 && p.number <= partCount && p.size === sizeOf(p.number)) {
           have.add(p.number);
-          received.set(p.number, p.size);
+          arrived.set(p.number, p.size);
         }
       }
       // A part the storage lists at another size is sent again, whatever `missing` says.
@@ -562,9 +608,11 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         }
         const wanted = [n];
         if (!fresh) for (const m of pending()) if (wanted.length < linkBatch && m !== n && !usable(links.get(m))) wanted.push(m);
-        if (++partsCalls > sourceUploadPartsCallCeiling(partCount)) throw failed("the session's parts calls are used up", undefined);
         const asked = (async () => {
-          const answer = await call('parts', () => steps.parts(sessionId as string, wanted.map((number) => ({ number })), step));
+          const answer = await call('parts', () => {
+            if (++partsCalls > sourceUploadPartsCallCeiling(partCount)) throw new Stop(failed("the session's parts calls are used up", undefined));
+            return steps.parts(sessionId as string, wanted.map((number) => ({ number })), step);
+          });
           for (const l of answer.links) if (wanted.includes(l.number)) links.set(l.number, l);
         })();
         asking = asked.finally(() => {
@@ -594,6 +642,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
             headers: link.headers,
             body,
             signal,
+            stallMs,
             onProgress: (s) => {
               sent.set(n, s);
               report();
@@ -604,9 +653,9 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         }
         if (signal.aborted) throw signal.reason;
         if (response && response.status >= 200 && response.status < 300) {
-          done.add(n);
+          arrived.set(n, size);
           sent.delete(n);
-          sentBytes += size;
+          sentParts.add(n);
           if (response.etag) etags.set(n, response.etag);
           report();
           return;
@@ -620,7 +669,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         const again = dropped !== undefined || status === 403 || status === 408 || status === 429 || (status !== undefined && status >= 500);
         if (!again) throw new Stop(failed(`the storage refused part ${n} (${status})`, undefined));
         if (tries >= maxTries) throw new Stop(failed(`part ${n} kept failing`, dropped));
-        await wait(delayFor(tries));
+        await wait(delayFor(tries, response?.retryAfterSeconds));
       }
     };
 
@@ -652,22 +701,26 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
     // ── Complete. A completion that finds the parts short is followed by the missing ones.
     let itemId: string | undefined;
     for (let attempt = 1; itemId === undefined; attempt++) {
-      if (++completeCalls > limits.completeCalls) throw failed('the session has no more completions', undefined);
       const reported = options.reportEtags && etags.size > 0 ? [...etags].map(([number, etag]) => ({ number, etag })) : undefined;
       try {
         // Asked again only when the platform says the storage was out of reach: a lost answer may be a landed file.
-        itemId = (await call('complete', () => steps.complete(sessionId as string, reported, step), { tries: 2, onlyUnreachable: true })).itemId;
+        itemId = (await call('complete', () => {
+            if (++completeCalls > limits.completeCalls) throw new Stop(failed('the session has no more completions', undefined));
+            return steps.complete(sessionId as string, reported, step);
+          }, { tries: 2, onlyUnreachable: true })).itemId;
       } catch (err) {
         // An app's route may forward only the problem's code: `conflict` is both a short completion and a name taken.
         const short = err instanceof SourceUploadError && (err.reason === 'source_upload_incomplete' || (err.reason === undefined && err.code === 'conflict'));
         if (!(err instanceof SourceUploadError) || !short || attempt >= completeTries) throw err;
         missing = await readStatus();
         // Nothing is missing and the platform still refused with no reason: the name is taken, which is the person's.
-        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: true, cause: err });
+        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: false, cause: err });
         report();
         await sendMissing(missing);
       }
     }
+    let sentBytes = 0;
+    for (const n of sentParts) sentBytes += sizeOf(n);
     return { sessionId, itemId, sentBytes, resumed };
   } catch (raw) {
     const err = raw instanceof Stop ? raw.error : raw;
