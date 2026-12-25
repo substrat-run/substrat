@@ -97,7 +97,7 @@ export const peerCallRequest = z
     onBehalf: peerOnBehalf.optional(),
   })
   .strict()
-  .refine((r) => (r.vertical === undefined) !== (r.contract === undefined), 'a peer call names one target: vertical or contract');
+  .refine((r) => (r.vertical === undefined) !== (r.contract === undefined), 'a peer call names one target: an app or a contract');
 export type PeerCallRequest = z.infer<typeof peerCallRequest>;
 
 /**
