@@ -88,7 +88,7 @@ refuses a second lockfile anywhere below it.
 pnpm test              # the scenario, including the denials
 pnpm lint:boundaries   # the layer rules
 pnpm typecheck
-pnpm exec substrat push --check  # check the deployment locally without uploading
+pnpm exec substrat push --check  # check the deployment locally without uploading; it also refuses a missing pnpm lockfile
 ```
 
 `lint:boundaries` is the one to run early and often: it is the mechanical enforcement of the

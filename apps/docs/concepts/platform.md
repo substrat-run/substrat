@@ -226,6 +226,11 @@ one when the app declares schedules and exports none). That sweeper is a singlet
 alarm that walks its own roster of scopes and runs `drainDue` and the due schedules for
 each.
 
+A team whose background work is paused at its free allowance, or held at its serving ceiling (D-88),
+has that work wait rather than fail. Its app's schedules, connector sweeps, inbound mail delivery and
+queued mail, connector and peer calls are left due and unclaimed, so no attempt is spent. They run on
+the first pass after the hold ends. Both holds are platform switches, off by default.
+
 On the hosted control plane a pass first claims its cron slot. A slot that already ran, or one that
 arrives while another pass holds the claim, does nothing, and the next slot picks up what is pending.
 The claim is a guard, not a guarantee: it ends by itself after 13 minutes, and a pass that cannot ask

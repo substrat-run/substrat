@@ -375,11 +375,11 @@ export async function emitEntry(
     const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       throw new CannotRun(
-        'substrat.entry.people takes its master from substrat.people, which declares none.\n' +
-          '  Remedy: declare substrat.people: { "master": "<slug>" }, the app this one takes its people from.',
+        'substrat.entry.people takes its master from the people of a substrat.dependencies entry, which none declares.\n' +
+          '  Remedy: add "people": {} to the substrat.dependencies entry naming the app this one takes its people from: [{ "app": "<slug>", "people": {} }].',
       );
     }
-    if (!calls.includes(master)) throw new CannotRun(`substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
+    if (!calls.includes(master)) throw new CannotRun(`substrat.dependencies takes its people from '${master}', which no entry names; asking it is a peer call`);
     if (typeof provision.rolesFromMaster !== 'function') {
       throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this app's own`);
     }
@@ -396,7 +396,7 @@ export async function emitEntry(
     };
   } else if (declaredPeople !== undefined) {
     throw new CannotRun(
-      "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
+      "a substrat.dependencies entry takes this app's people from another app, but substrat.entry does not.\n" +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
     );
   }
@@ -419,13 +419,13 @@ export async function emitEntry(
   const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
-      `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
-        `  Remedy: add '${unasked}' to substrat.calls, or drop 'peer' from that delegation's channels.`,
+      `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.dependencies does not name it: asking which client it is is a peer call.\n` +
+        `  Remedy: add { "app": "${unasked}" } to substrat.dependencies, or drop 'peer' from that delegation's channels.`,
     );
   }
   // #4532 (D-96): an app that owns its people takes a call made to its MCP endpoint for one of them from an
   // app its modules delegate to on the `mcp` channel (absent channels are `mcp` alone). The door asks that
-  // app which client it is, which is a peer call, so it must be in substrat.calls.
+  // app which client it is, which is a peer call, so it must be in substrat.dependencies.
   const onMcp = people !== undefined
     ? []
     : (provision.MODULES as { manifest?: { delegations?: { actor?: string; channels?: string[] }[] } }[])
@@ -435,14 +435,14 @@ export async function emitEntry(
   const mcpUnasked = onMcp.map((d) => d.actor!).find((actor) => !calls.includes(actor));
   if (mcpUnasked !== undefined) {
     throw new CannotRun(
-      `${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
-        `  Remedy: add '${mcpUnasked}' to substrat.calls, or drop 'mcp' from that delegation's channels.`,
+      `${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.dependencies does not name it: asking which client it is is a peer call.\n` +
+        `  Remedy: add { "app": "${mcpUnasked}" } to substrat.dependencies, or drop 'mcp' from that delegation's channels.`,
     );
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
     if (calls.length === 0) {
-      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.calls names no app");
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.dependencies names no app");
     }
   }
 
