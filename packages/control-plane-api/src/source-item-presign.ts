@@ -34,7 +34,8 @@ import type { SourcePresignPrepared } from './vertical-connectors.js';
  * 2. **The proof** is redeemed in that scope, once, matching the provider, the connection and the item,
  *    and its minter's key is checked again there. Every failure is one refusal, `source_read_refused`,
  *    and so is a proof minted for `process`, which is never a browser's link. Before it, the install's
- *    hourly cap (§4.14) answers `rate_limited` and spends nothing.
+ *    hourly cap (§4.14) answers `rate_limited` and spends nothing; after it, the person's share does, and
+ *    only a call it admits is counted against the install (`SourceInstallCap`).
  * 3. **The connection** is live, usable by the scope, and bound to it.
  * 4. **The connector** declares `presign`, and the connection's server passed the header check (§4.9).
  * 5. **The item id** is in the grammar, checked here before the provider is asked.
@@ -91,6 +92,19 @@ export function sourceReadRefusal(reason: SourceReadReason) {
   return substratError(CODE_OF[reason], SAID[reason], { reason });
 }
 
+/**
+ * §4.14: the install's hourly cap on one path, asked in two halves around the redemption. `hasRoom`
+ * looks without counting, before the proof is redeemed, so a call refused for the install spends no
+ * proof. `count` adds the call once its person's share has admitted it, and refuses nothing, so a call
+ * refused for a person is not counted against the install. Calls in flight together may each find room
+ * before any of them is counted: the install's hour can pass its line by as many calls as are in flight
+ * at once, each of them counted against its person's share.
+ */
+export interface SourceInstallCap {
+  hasRoom(install: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+  count(install: { tenantId: TenantId; vertical: string }): Promise<void>;
+}
+
 /** What both read relays share: the proven caller, the redemption and its audit row (§4.3, §4.13). */
 export interface SourceReadRelayOptions {
   /** Whether the caller was established as the scope it names. */
@@ -99,16 +113,13 @@ export interface SourceReadRelayOptions {
   redeem(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null>;
   /** Settle the read's audit row in the scope's deployment. */
   settle(scope: { tenantId: TenantId; scopeId: ScopeId }, body: SourceReadSettleBody): Promise<void>;
-  /**
-   * §4.14: counts one call against the install's (tenant, app) hourly cap for this path; false when the
-   * cap is reached. Asked before the proof is redeemed, so a refused call spends no proof. Absent:
-   * nothing is counted.
-   */
-  withinInstallCap?(install: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+  /** §4.14: the install's (tenant, app) hourly cap for this path (`SourceInstallCap`). Absent: nothing is counted. */
+  installCap?: SourceInstallCap;
   /**
    * §4.14: counts one call against the person's hourly share of the install, across all its scopes;
    * false when the share is used. The person is known only from the redemption, so it is asked after
-   * it: a refused call has spent its proof, and its row is settled refused. Absent: nothing is counted.
+   * it: a refused call has spent its proof, and its row is settled refused. A call refused here is not
+   * counted against the install. Absent: nothing is counted.
    */
   withinPersonCap?(install: { tenantId: TenantId; vertical: string; person: string }): Promise<boolean>;
 }
@@ -123,7 +134,7 @@ export interface RedeemedRead {
 }
 
 /**
- * Steps 1 and 2 of both relays, and the install's cap between them: the caller proven as the scope,
+ * Steps 1 and 2 of both relays, and the caps around them: the caller proven as the scope,
  * the connection the scope's app holds, then the proof redeemed once in the scope, which checks its
  * minter's key again. Every refusal after the redemption settles the row.
  */
@@ -141,7 +152,8 @@ export async function redeemedSourceRead(
     (c) => c.id === input.connectionId,
   );
   if (!connection) throw sourceReadRefusal(SOURCE_READ_REASON.readRefused);
-  if (options.withinInstallCap && !(await options.withinInstallCap({ tenantId: scope.tenantId, vertical: scope.vertical }))) {
+  const install = { tenantId: scope.tenantId, vertical: scope.vertical };
+  if (options.installCap && !(await options.installCap.hasRoom(install))) {
     throw substratError('rate_limited', "this app's hourly count of reads at the customer's storage is reached; ask again later");
   }
   const redeemed = await options.redeem(at, {
@@ -157,11 +169,19 @@ export async function redeemedSourceRead(
     options.settle(at, { scopeId: input.scopeId, readId: redeemed.readId, outcome, ...more });
   if (
     options.withinPersonCap &&
-    !(await options.withinPersonCap({ tenantId: scope.tenantId, vertical: scope.vertical, person: redeemed.mintedBy }))
+    !(await options.withinPersonCap({ ...install, person: redeemed.mintedBy }))
   ) {
     // The row's outcome stays within the reasons a deployment already reads; the caller is told why.
     await settle(SOURCE_READ_REASON.readRefused);
     throw substratError('rate_limited', "one person's hourly share of reads at the customer's storage for this app is used; ask again later");
+  }
+  if (options.installCap) {
+    try {
+      await options.installCap.count(install);
+    } catch (e) {
+      await settle(SOURCE_READ_REASON.readRefused);
+      throw e;
+    }
   }
   return {
     scope,
