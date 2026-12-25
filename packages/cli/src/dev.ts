@@ -11,6 +11,8 @@ export interface DevOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** The control plane the model relay signs in to (`--cp`); else SUBSTRAT_CP_URL, the current environment. */
+  cp?: string;
   /** `--connectors`: a local connector run's network — the provider, the provider recorded, or the recording (#3379). */
   connectors?: DevConnectorMode;
   /** `--any-outbound`: leave the app's own `fetch` unheld in this run (D-93 Q1). A connector's stays held. */
