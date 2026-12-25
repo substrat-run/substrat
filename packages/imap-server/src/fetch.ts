@@ -47,14 +47,17 @@ function item(name: string): FetchItem {
   if (!m) throw new ImapSyntaxError('unknown fetch item');
   let section = m[2]!.trim();
   let fields: string[] = [];
-  const list = /^(.*?)\s*\(([^()]*)\)$/s.exec(section);
+  // `HEADER.FIELDS (a b)`: cut at the parenthesis by hand, since a pattern over a client's long run of spaces backtracks.
+  const open = section.indexOf('(');
+  const list = open >= 0 && section.endsWith(')') && !section.slice(open + 1, -1).includes('(') && !section.slice(open + 1, -1).includes(')');
   if (list) {
-    section = list[1]!;
-    fields = [...list[2]!.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g)].map((x) => (x[1] ?? x[2]!).replace(/\\(.)/g, '$1'));
+    const inner = section.slice(open + 1, -1);
+    section = section.slice(0, open).trimEnd();
+    fields = [...inner.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g)].map((x) => (x[1] ?? x[2]!).replace(/\\(.)/g, '$1'));
     if (fields.length > MAX_HEADER_FIELDS) throw new ImapSyntaxError('too many header fields');
   }
   const s = SECTION.exec(section);
-  if (!s || (/^HEADER\.FIELDS/i.test(s[2] ?? '') !== (list !== null))) throw new ImapSyntaxError('bad section');
+  if (!s || (/^HEADER\.FIELDS/i.test(s[2] ?? '') !== list)) throw new ImapSyntaxError('bad section');
   const partial = m[3] === undefined ? null : { start: Number(m[3]), length: Number(m[4]) };
   const label = `BODY[${section}${list ? ` (${fields.map((f) => (/^[^\s"()\\]+$/.test(f) ? f : `"${f.replace(/["\\]/g, '\\$&')}"`)).join(' ')})` : ''}]${partial ? `<${partial.start}>` : ''}`;
   return { kind: 'section', label, section, fields, marksSeen: !m[1], partial };

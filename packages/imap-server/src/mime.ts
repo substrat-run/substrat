@@ -11,6 +11,21 @@
 /** The most parts one message is walked into, and the deepest it nests: a message is not trusted to bound itself. */
 export const MAX_PARTS = 1000;
 export const MAX_NESTING = 16;
+/** What is built from one message's headers, whatever it says: how many, how much text, how many addresses and parameters. */
+export const MAX_HEADERS = 512;
+export const MAX_HEADER_BLOCK = 256 * 1024;
+export const MAX_HEADER_VALUE = 64 * 1024;
+export const MAX_ADDRESSES = 256;
+export const MAX_PARAMS = 32;
+
+/** What a parse did, for a test that holds its cost to the message's size. */
+export interface ParseMeter {
+  parts: number;
+  /** Characters examined while looking for line ends, blank lines and delimiters. */
+  scanned: number;
+  /** Multipart delimiters collected. */
+  delimiters: number;
+}
 
 export interface Header {
   name: string;
@@ -63,28 +78,33 @@ export interface ParsedMessage extends MimePart {
   readonly text: string;
 }
 
-export function parseMessage(raw: Uint8Array): ParsedMessage {
+export function parseMessage(raw: Uint8Array, meter?: ParseMeter): ParsedMessage {
   const text = toBinaryString(raw);
-  const budget = { parts: 0 };
+  const budget: ParseMeter = meter ?? { parts: 0, scanned: 0, delimiters: 0 };
   const root = parsePart(text, 0, text.length, 'text', 'plain', 0, budget);
   return Object.assign(root, { text });
 }
 
-/** The header block of `[start, end)`: where it ends, and where the body begins. */
-function headerEnd(text: string, start: number, end: number): { headerEnd: number; bodyStart: number } {
-  if (text.startsWith('\r\n', start)) return { headerEnd: start, bodyStart: start + 2 };
-  if (text[start] === '\n') return { headerEnd: start, bodyStart: start + 1 };
-  const re = /\r?\n\r?\n/g;
-  re.lastIndex = start;
-  const m = re.exec(text);
-  if (m && m.index < end) return { headerEnd: m.index + (text[m.index] === '\r' ? 2 : 1), bodyStart: m.index + m[0].length };
+/** The header block of `[start, end)`: where it ends, and where the body begins. Looks at no byte outside the part. */
+function headerEnd(text: string, start: number, end: number, meter: ParseMeter): { headerEnd: number; bodyStart: number } {
+  let at = start;
+  while (at < end) {
+    const nl = text.indexOf('\n', at);
+    if (nl < 0 || nl >= end) {
+      meter.scanned += end - at;
+      return { headerEnd: end, bodyStart: end };
+    }
+    meter.scanned += nl - at + 1;
+    if (nl === at || (nl === at + 1 && text[at] === '\r')) return { headerEnd: at, bodyStart: nl + 1 };
+    at = nl + 1;
+  }
   return { headerEnd: end, bodyStart: end };
 }
 
-function readHeaders(text: string, start: number, end: number): Header[] {
+function readHeaders(text: string, start: number, end: number, meter: ParseMeter): Header[] {
   const out: Header[] = [];
   let at = start;
-  while (at < end) {
+  while (at < end && out.length < MAX_HEADERS) {
     let nl = text.indexOf('\n', at);
     if (nl < 0 || nl >= end) nl = end - 1;
     let lineEnd = nl + 1;
@@ -93,9 +113,10 @@ function readHeaders(text: string, start: number, end: number): Header[] {
       const n = text.indexOf('\n', lineEnd);
       lineEnd = n < 0 || n >= end ? end : n + 1;
     }
+    meter.scanned += lineEnd - at;
     const raw = text.slice(at, lineEnd).replace(/\r?\n[ \t]+/g, ' ').replace(/\r?\n$/, '');
     const colon = raw.indexOf(':');
-    if (colon > 0 && !/[\s\x00-\x1f]/.test(raw.slice(0, colon))) out.push({ name: raw.slice(0, colon), value: raw.slice(colon + 1).trim(), start: at, end: lineEnd });
+    if (colon > 0 && !/[\s\x00-\x1f]/.test(raw.slice(0, colon))) out.push({ name: raw.slice(0, colon), value: raw.slice(colon + 1).trim().slice(0, MAX_HEADER_VALUE), start: at, end: lineEnd });
     at = lineEnd;
   }
   return out;
@@ -105,10 +126,10 @@ const headerOf = (hs: Header[], name: string): string | null => hs.find((h) => h
 
 /** `type/subtype; a=b; c="d"` — parameters without RFC 2231 continuations, which only a filename ever needs. */
 function parseParameterised(value: string | null): { main: string; params: Record<string, string> } {
-  if (!value) return { main: '', params: {} };
+  if (!value) return { main: '', params: Object.create(null) };
   const parts = splitOutsideQuotes(value, ';');
-  const params: Record<string, string> = {};
-  for (const p of parts.slice(1)) {
+  const params: Record<string, string> = Object.create(null);
+  for (const p of parts.slice(1, MAX_PARAMS + 1)) {
     const eq = p.indexOf('=');
     if (eq < 1) continue;
     let v = p.slice(eq + 1).trim();
@@ -133,10 +154,10 @@ function splitOutsideQuotes(s: string, sep: string): string[] {
   return out;
 }
 
-function parsePart(text: string, start: number, end: number, defType: string, defSub: string, depth: number, budget: { parts: number }): MimePart {
+function parsePart(text: string, start: number, end: number, defType: string, defSub: string, depth: number, budget: ParseMeter): MimePart {
   budget.parts++;
-  const { headerEnd: hEnd, bodyStart } = headerEnd(text, start, end);
-  const headers = readHeaders(text, start, hEnd);
+  const { headerEnd: hEnd, bodyStart } = headerEnd(text, start, end, budget);
+  const headers = readHeaders(text, start, Math.min(hEnd, start + MAX_HEADER_BLOCK), budget);
   const ct = parseParameterised(headerOf(headers, 'content-type'));
   const [t, s] = ct.main.toLowerCase().split('/');
   const type = t && s && /^[\w.+-]+$/.test(t) && /^[\w.+-]+$/.test(s) ? t : defType;
@@ -164,7 +185,7 @@ function parsePart(text: string, start: number, end: number, defType: string, de
   if (type === 'text' || (type === 'message' && subtype === 'rfc822')) part.lines = countLines(text, bodyStart, end);
   if (depth >= MAX_NESTING) return part;
   if (type === 'multipart' && ct.params.boundary) {
-    for (const [a, b] of splitMultipart(text, bodyStart, end, ct.params.boundary)) {
+    for (const [a, b] of splitMultipart(text, bodyStart, end, ct.params.boundary, budget)) {
       if (budget.parts >= MAX_PARTS) break;
       part.children.push(parsePart(text, a, b, 'text', 'plain', depth + 1, budget));
     }
@@ -180,26 +201,38 @@ function countLines(text: string, a: number, b: number): number {
   return n;
 }
 
-/** The byte ranges between a multipart's delimiter lines; the preamble and epilogue belong to nobody. */
-function splitMultipart(text: string, start: number, end: number, boundary: string): [number, number][] {
+/**
+ * The byte ranges between a multipart's delimiter lines; the preamble and epilogue belong to nobody.
+ * Collects no more delimiters than the parts it will build, and looks only as far along a line as it
+ * takes to know whether the line is a delimiter.
+ */
+function splitMultipart(text: string, start: number, end: number, boundary: string, meter: ParseMeter): [number, number][] {
   const delim = `--${boundary}`;
-  const starts: { line: number; next: number; closing: boolean }[] = [];
+  const starts: { line: number; next: number }[] = [];
   let at = start;
-  while (at < end) {
+  while (at < end && starts.length <= MAX_PARTS) {
     const i = text.indexOf(delim, at);
-    if (i < 0 || i >= end) break;
-    const atLineStart = i === start || text[i - 1] === '\n';
-    const after = i + delim.length;
-    const closing = text.startsWith('--', after);
-    const lineEnd = text.indexOf('\n', after);
-    if (atLineStart && /^[ \t]*(--)?[ \t]*\r?$/.test(text.slice(after, lineEnd < 0 ? end : lineEnd).replace(/^--/, closing ? '--' : ''))) {
-      starts.push({ line: i, next: lineEnd < 0 || lineEnd >= end ? end : lineEnd + 1, closing });
-      if (closing) break;
+    if (i < 0 || i >= end) {
+      meter.scanned += end - at;
+      break;
     }
-    at = after;
+    meter.scanned += i - at + delim.length;
+    at = i + delim.length;
+    if (i !== start && text[i - 1] !== '\n') continue;
+    let j = at;
+    const closing = text.startsWith('--', j);
+    if (closing) j += 2;
+    while (j < end && (text[j] === ' ' || text[j] === '\t')) j++;
+    if (text[j] === '\r') j++;
+    meter.scanned += j - at;
+    if (j < end && text[j] !== '\n') continue;
+    meter.delimiters++;
+    starts.push({ line: i, next: Math.min(j + 1, end) });
+    at = Math.max(at, j);
+    if (closing) break;
   }
   const out: [number, number][] = [];
-  for (let k = 0; k < starts.length - 1; k++) {
+  for (let k = 0; k < starts.length - 1 && out.length < MAX_PARTS; k++) {
     // The line break before a delimiter belongs to the delimiter.
     let b = starts[k + 1]!.line;
     if (text[b - 1] === '\n') b--;
@@ -254,7 +287,7 @@ function stripComments(s: string): string {
 export function parseAddresses(value: string | null): Address[] {
   if (!value) return [];
   const out: Address[] = [];
-  for (const item of splitAddresses(stripComments(value))) {
+  for (const item of splitAddresses(stripComments(value)).slice(0, MAX_ADDRESSES)) {
     const m = /^(.*?)<([^<>]*)>\s*$/s.exec(item);
     const spec = (m ? m[2]! : item).trim();
     let name: string | null = m ? m[1]!.trim() : null;
@@ -271,6 +304,8 @@ const hasHighBits = (s: string) => /[^\x20-\x7e]/.test(s);
 /** An IMAP nstring: NIL, a quoted string, or a literal for what a quoted string cannot hold. */
 export function nstring(s: string | null): string {
   if (s === null) return 'NIL';
+  // A literal may hold any byte but NUL (IMAP4rev1; literal8 is another extension).
+  s = s.replaceAll('\0', ' ');
   if (hasHighBits(s)) return `{${s.length}}\r\n${s}`;
   return `"${s.replace(/[\\"]/g, '\\$&')}"`;
 }

@@ -14,7 +14,7 @@ describe('modified UTF-7 mailbox names', () => {
     expect(decodeMailboxName(wire)).toBe(plain);
   });
 
-  it.each(['&AOQ', '&-&', '&!!!-', '\u00e4', 'a\u0001b', '&AOQ-&2D0-'])('refuses %j', (wire) => {
+  it.each(['&AOQ', '&-&', '&!!!-', '\u00e4', 'a\u0001b', '&AOQ-&2D0-', '&AGE-', '&AA0ACg-', '&AAA-', '&AH8-'])('refuses %j', (wire) => {
     expect(() => decodeMailboxName(wire)).toThrow(ImapSyntaxError);
   });
 
