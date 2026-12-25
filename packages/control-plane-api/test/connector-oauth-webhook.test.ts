@@ -411,6 +411,72 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
       expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2' });
     });
 
+    // A first write has no connection to lease yet. The directory keeps one live connection per account, so the
+    // second of two first writes for one account is answered as busy, and the first's half is kept whole.
+    const raced = { status: 503, message: expect.stringMatching(/connected by another call at the same moment; try again/) };
+
+    it("a typed secret first, an account's first round inside its window: the typed write is refused, retryable, and the round's token is kept", async () => {
+      const g = gate();
+      duringTypedProbe = g.pause;
+      const typed = paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e);
+      await g.arrived;
+      expect(await round({ access_token: 'access-1', refresh_token: 'refresh-1' })).toMatchObject({ kind: 'connected' });
+      g.open();
+      const refused = await typed;
+      expect(refused).toBeInstanceOf(ConnectionRelayError);
+      expect(refused).toMatchObject(raced);
+      expect(await rows()).toHaveLength(1);
+      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1' });
+      await paste({ signingSecret: SECRET }, 'user-42');
+      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
+    });
+
+    it("an account's first round, a typed secret inside its window: the round is refused, retryable, and the typed secret is kept", async () => {
+      const g = gate();
+      const create = host.admin.createConnection.bind(host.admin);
+      vi.spyOn(host.admin, 'createConnection').mockImplementationOnce(async (...args) => {
+        await g.pause();
+        return create(...args);
+      });
+      const connecting = round({ access_token: 'access-1', refresh_token: 'refresh-1' });
+      await g.arrived;
+      await paste({ signingSecret: SECRET }, 'user-42');
+      g.open();
+      expect(await connecting).toMatchObject({ kind: 'page', refusal: 'oauth_store_failed', status: 503 });
+      expect(await rows()).toHaveLength(1);
+      expect(await secretOf('user-42')).toEqual({ signingSecret: SECRET });
+      await round({ access_token: 'access-1', refresh_token: 'refresh-1' });
+      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-1', signingSecret: SECRET });
+    });
+
+    it("passes a first write's own failure on unchanged when no connection of its account was made meanwhile, or when looking for one fails", async () => {
+      const failure = new Error('the directory could not write');
+      vi.spyOn(host.admin, 'createConnection').mockRejectedValueOnce(failure);
+      expect(await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e)).toBe(failure);
+
+      const list = host.admin.listConnections.bind(host.admin);
+      vi.spyOn(host.admin, 'createConnection').mockImplementationOnce(async () => {
+        vi.spyOn(host.admin, 'listConnections').mockRejectedValueOnce(new Error('the lookup failed too'));
+        throw failure;
+      });
+      expect(await paste({ signingSecret: SECRET }, 'user-42').catch((e: unknown) => e)).toBe(failure);
+      vi.restoreAllMocks();
+      expect(await list(staff, { tenantId: t })).toEqual([]);
+    });
+
+    it('two first writes for different accounts each make their own connection', async () => {
+      const g = gate();
+      duringTypedProbe = g.pause;
+      const typed = paste({ signingSecret: 'whsec-other' }, 'user-77');
+      await g.arrived;
+      await round({ access_token: 'access-1' });
+      g.open();
+      await typed;
+      expect(await rows()).toHaveLength(2);
+      expect(await secretOf('user-77')).toEqual({ signingSecret: 'whsec-other' });
+      expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1' });
+    });
+
     it('an oauth-only reconnect between a refresh\'s last read and its write is refused, so the refresh never writes over it', async () => {
       declared = oauthOnly;
       await round({ access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 1 });

@@ -101,7 +101,7 @@ function commandWithBuiltin(flags: string[], command: 'push' | 'preview', lockfi
         import { syncBuiltinESMExports } from 'node:module';
         import { writeFileSync } from 'node:fs';
         import { join } from 'node:path';
-        process.argv = [process.execPath, ${JSON.stringify(cli)}, ${command === 'push' ? "'push'," : "'preview', 'create',"} ${JSON.stringify(dir)}, '--tag', 'pr-1', '--cp', 'https://cp.invalid', '--token', 'test-token'];
+        process.argv = [process.execPath, ${JSON.stringify(cli)}, ${command === 'push' ? "'push'," : "'preview', 'create',"} ${JSON.stringify(dir)}, ${command === 'push' ? '' : "'--tag', 'pr-1',"} '--cp', 'https://cp.invalid', '--token', 'test-token'];
         let buildCount = 0;
         cp.execFileSync = (file, args) => {
           // The project's own wrangler, run by node: installFakeWrangler gives the push one to resolve.
