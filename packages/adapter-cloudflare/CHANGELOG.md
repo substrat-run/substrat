@@ -1,5 +1,7 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.295.1
+
 ## 0.295.0
 
 ### Minor Changes
