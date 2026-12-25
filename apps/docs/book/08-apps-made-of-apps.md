@@ -70,7 +70,7 @@ different places, which is why “I declared the other app” is only part of th
 
 <CommunicationFlow kind="peer" />
 
-First, the **caller** declares `substrat.calls: ['acme/crm']` in its package manifest.
+First, the **caller** declares `substrat.dependencies: [{ "app": "acme/crm" }]` in its package manifest.
 This says where its host code intends to call. It grants nothing in the CRM.
 
 Second, the **platform** identifies the caller from the dispatch and resolves a CRM
@@ -278,7 +278,7 @@ plugin's scope.
 **The revocation bound is a number, and only a plugin can shorten it.** A block or a role change in the first app reaches the
 plugin within the kept answer's lifetime, which is 300 seconds unless the plugin asks for less.
 It can only ask for less. The plugin declares how long it keeps an answer in its `package.json`
-(`substrat.people.ttlSeconds`), and `substrat push` refuses anything above 300. The door keeps an
+(`people.ttlSeconds` in its `substrat.dependencies` entry for that app), and `substrat push` refuses anything above 300. The door keeps an
 answer for what its own wiring says, which repeats the declared value, and clamps that to the same
 ceiling. A shorter time buys a faster revocation with more
 calls. No event delivery is involved, so no paused or skipped edge can lose a

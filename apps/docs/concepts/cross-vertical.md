@@ -43,11 +43,11 @@ The declarations have different jobs:
 
 | Declaration | Owned by | Meaning |
 |---|---|---|
-| `substrat.calls: ['acme/crm']` in package metadata | Board-room | This app intends to call the CRM |
+| `substrat.dependencies: [{ "app": "acme/crm" }]` in package metadata | Board-room | This app intends to call the CRM |
 | `peers` naming `acme/board-room` in the module manifest | CRM | This caller may invoke these operations with these permissions |
 | Peer binding, when there is more than one target instance | Tenant admin, on the calling app | This instance of board-room calls that instance of CRM |
 
-The target's declaration is the grant. Merely listing a target in `substrat.calls` gives
+The target's declaration is the grant. Merely listing a target in `substrat.dependencies` gives
 the caller no access. Permissions are seated when the target scope is provisioned or
 re-provisioned; the target rechecks peer admission, the operation allowlist and the kill
 switch on each call. Cutting off the peer takes effect on its next call and survives
