@@ -956,6 +956,12 @@ containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   });
   return {
     host,
+    // #3823: straight to the scope's own file, as a scope from before its module's job holds it.
+    forgetJobSeats: async (tenant, scope, moduleId) => {
+      const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
+      db.prepare('DELETE FROM _substrat_tuples WHERE subject = ?').run(`system:${moduleId}`);
+      db.close();
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

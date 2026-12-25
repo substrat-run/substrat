@@ -221,6 +221,12 @@ export interface ContainerPlacement {
    * to), and the most bytes one such read may carry. Absent: the container reaches nothing but its door.
    */
   readonly publicRead?: { readonly maxBytes: number };
+  /**
+   * #3823: how many of this job's passes may hold a container in one scope at a time. Absent: the
+   * platform's `CONTAINER_PASS_CONCURRENCY_DEFAULT`. A pass with none free waits without an attempt
+   * (`containerPassConcurrencyOf` is the count a host applies).
+   */
+  readonly maxConcurrent?: number;
 }
 
 /** The runtimes a container pass may name. Each is an image the platform builds and pins. */
@@ -235,6 +241,26 @@ export const CONTAINER_PASS_DEADLINE_MAX_MS = 6 * 60 * 60_000;
 
 /** The deadline a placement that names none gets. */
 export const CONTAINER_PASS_DEADLINE_DEFAULT_MS = 30 * 60_000;
+
+/**
+ * #3823: how many of one job's passes run at once in one scope when its placement names no
+ * `maxConcurrent`, so a 500-episode import starts five containers, not 500.
+ */
+export const CONTAINER_PASS_CONCURRENCY_DEFAULT = 5;
+
+/** #3823: the most passes of one job a placement may declare to run at once in one scope. */
+export const CONTAINER_PASS_CONCURRENCY_MAX = 50;
+
+/**
+ * #3823: the count of a job's passes that may hold a container in one scope at a time, from a
+ * placement as a release carried it. One from before the field, or a malformed one, reads as the
+ * default; one over the ceiling as the ceiling. `containerPlacementOf` refuses both at push.
+ */
+export function containerPassConcurrencyOf(placement: Pick<ContainerPlacement, 'maxConcurrent'>): number {
+  const n = placement.maxConcurrent;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) return CONTAINER_PASS_CONCURRENCY_DEFAULT;
+  return Math.min(n, CONTAINER_PASS_CONCURRENCY_MAX);
+}
 
 
 /** Parse one placement as a package declares it; the message names what is wrong. */
@@ -259,12 +285,20 @@ export function containerPlacementOf(job: string, raw: unknown): ContainerPlacem
     throw new Error(`${where}: maxAttempts is an integer from 1 to 20`);
   }
   const publicRead = publicReadDeclarationOf(r.publicRead, where);
+  const maxConcurrent = r.maxConcurrent;
+  if (
+    maxConcurrent !== undefined &&
+    (typeof maxConcurrent !== 'number' || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > CONTAINER_PASS_CONCURRENCY_MAX)
+  ) {
+    throw new Error(`${where}: maxConcurrent is an integer from 1 to ${CONTAINER_PASS_CONCURRENCY_MAX}`);
+  }
   return {
     runtime: r.runtime,
     instance,
     passDeadlineMs: deadline,
     ...(retry !== undefined ? { retry: { maxAttempts: retry } } : {}),
     ...(publicRead ? { publicRead } : {}),
+    ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
   };
 }
 
