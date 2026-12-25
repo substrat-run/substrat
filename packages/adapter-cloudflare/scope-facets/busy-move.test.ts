@@ -122,10 +122,10 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
         // The first seal meets a write, so the try holds; every later one comes after the bound.
         if (seals++ === 0) await touch(t, s, 'late');
         else {
-          // Judged by order, not by a time: did the held write run before this seal was tried? Only the
-          // source's own bound ends the hold before a seal (the move releases it after), so a write still
+          // Judged by order, not by a time: did the held write run before this seal was tried, within a wait far below the 2 s default but far above a slow run? Only the
+          // source's own bound (the injected 100 ms, not the default) ends the hold before a seal (the move releases it after), so a write still
           // held after the generous wait means the bound did not end it. A slow machine only delays it.
-          beforeSeal.push(await Promise.race([Promise.all(held).then(() => true), sleep(5_000).then(() => false)]));
+          beforeSeal.push(await Promise.race([Promise.all(held).then(() => true), sleep(1_500).then(() => false)]));
         }
         return from.wipeCarried(scope, stamp, away, opts);
       },
