@@ -1455,7 +1455,9 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   tenant (K-68) is handed back first, and the dual-write carries the same removals to its object.
   As a second line, the connector sweep sweeps no connection of a team that is not `active`, and
   opening a connection answers none for such a team. A suspended team's connections are left as
-  they are, so it comes back with every one of them.
+  they are, so it comes back with every one of them, and so does a team un-deleted before its reap.
+  Nothing refreshes a provider's token while the team is paused this way, so whether a provider's
+  grant still works after a long pause depends on how long that provider's refresh token lives.
 
 **Keep vs clear.** The line is the same one the §4.4 scope reap draws, lifted to the tenant:
 destroy the data (scope storage) and the PII/config (identities, tuples, roles, entitlements,

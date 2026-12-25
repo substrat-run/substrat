@@ -4811,14 +4811,15 @@ async function sweepConnections(
   // A team that is not active (suspended, deleting, reaped) has none of its connections swept: its status
   // read once a pass, and nothing written, so a suspended team's connections are swept again once it is
   // active. A status this cannot read skips the team's connections for the pass, said in the report.
-  const getTenant = host.admin.getTenant?.bind(host.admin);
+  // Unaudited (`tenantStatusOf`), so a sweep run in an object of its own, outside a pass's summary, writes no access row.
+  const statusOf = host.admin.tenantStatusOf?.bind(host.admin);
   const tenantStatusOf = new Map<TenantId, Promise<string | null>>();
   const tenantNotActive = (tenantId: TenantId): Promise<string | null> => {
-    if (!getTenant) return Promise.resolve(null);
+    if (!statusOf) return Promise.resolve(null);
     let found = tenantStatusOf.get(tenantId);
     if (!found) {
-      found = getTenant(options.actor, tenantId).then(
-        (t) => (t && t.status !== 'active' ? t.status : null),
+      found = statusOf(options.actor, tenantId).then(
+        (status) => (status !== null && status !== 'active' ? status : null),
         (err: unknown) => {
           report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}` });
           return 'unreadable';
