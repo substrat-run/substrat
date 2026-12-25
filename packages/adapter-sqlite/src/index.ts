@@ -8713,6 +8713,29 @@ export class SqliteScopeHost implements ScopeHost {
             },
           }
         : {}),
+      // #3140: a person's files ride the stub they act through. A person acting as themselves only:
+      // an impersonated, delegated or purge stub is another door, and a files surface minted for it
+      // would not carry its bound or its ceiling. Built here rather than through `this.attachments`,
+      // which would mint a second stub through `getScope` and refuse a child scope's direct door.
+      ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
+        ? {
+            attachments: async () => {
+              // The gate `host.attachments` meets through `getScope`, asked again now: a stub is held
+              // for a while, and a scope or tenant suspended since it was minted serves no files. Not
+              // `getScope` itself, which refuses a child scope's direct door.
+              const live = this.directory.prepare('SELECT status FROM scopes WHERE scope_id = ?').get(scopeId) as
+                | { status: string }
+                | undefined;
+              if (!live) throw substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+              await this.personDoor(authority.id as PrincipalId, tenantId, scopeId, live.status, undefined, undefined);
+              const scopeRow = this.directory
+                .prepare('SELECT vertical FROM scopes WHERE scope_id = ?')
+                .get(scopeId) as { vertical: string | null } | undefined;
+              const store = this.attachmentStore(tenantId, scopeRow?.vertical ?? null);
+              return this.buildAttachments(rt, asPrincipal(authority.id), store);
+            },
+          }
+        : {}),
       // D-90: a person following a process they may read. Not an impersonation session's or a
       // delegated stub's: neither starts a process (`process_start_not_own`).
       ...(authority.kind === 'principal' && sessionId === undefined && delegation === undefined && !purge && processPass === undefined
