@@ -39,6 +39,7 @@ import {
   scriveCredentialHosts,
   scriveDeliveryOpens,
   scriveReturnCalls,
+  SCRIVE_SCRIPT_ROLES,
   sweepScriveReconciliations,
   type ScriveReconcileResult,
   type ScriveReturnDoor,
@@ -571,11 +572,18 @@ const scriveConfig = (env: ConnectorEnv): Record<string, string> =>
  * the bytes beside the call. It runs
  * here whatever `REMOTE_CONNECTORS` says. Its ledger is handed live, or, with `scrive` in
  * `CONNECTOR_STATE_IN_CALL` (unset everywhere), carried in the call as `scriveCallState` names it, with
- * the writes answered and applied here: the state a hop would carry. Scrive has no script.
+ * the writes answered and applied here: the state a hop would carry.
+ *
+ * §5.1 (D-73's TEST pilot): Scrive's script, `substrat-connector-scrive`, serves its `reconcile` alone
+ * (`SCRIVE_SCRIPT_ROLES`). A reconcile is placed there only where `REMOTE_CONNECTORS` names `scrive`, the
+ * call carries its ledger row (`CONNECTOR_STATE_IN_CALL`), the deployed script declares it enforces a
+ * binding carried in the call, and the router signs its door; `bindings` is what the reconcile then
+ * carries. `REMOTE_CONNECTORS` names `scrive` in no environment, so every Scrive call is served here.
  */
 function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
   return {
     provider: 'scrive',
+    script: { roles: SCRIVE_SCRIPT_ROLES },
     events: SCRIVE_EVENTS,
     serve: async (request, io) => {
       // Nothing beside the call that it carries: a dispatch reads its provider base and callback origin from `config`.
@@ -586,6 +594,8 @@ function scriveSpec(env: ConnectorEnv): ConnectorScriptSpec {
     config: () => scriveConfig(env),
     hosts: () => [new URL(required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL')).hostname],
     guard: guardFor(env, 'scrive'),
+    // B16: what a reconcile placed on the script carries, which the script enforces there.
+    bindings: bindingsFor(env, 'scrive'),
     carriedState: scriveCallState,
     deliveryOpens: scriveDeliveryOpens,
   };
@@ -628,8 +638,8 @@ function scriveDoor(env: ConnectorEnv, host: ScopeHost, id: string, { fetch, of 
   return firstPartyReturnDoor<ScriveReconcileResult>(
     environmentOwnableConnectionDoor(host, id, 'scrive', { fetch, of, guard: guardFor(env, 'scrive'), actor: SCRIVE_RETURN_ACTOR }),
     'scrive',
-    // §5.1: a reconcile placed on Scrive's script, where its registration declares one serving `reconcile`
-    // (none does yet) and `REMOTE_CONNECTORS` names it, lands through a door the router signs: the one
+    // §5.1: a reconcile placed on Scrive's script, which its registration declares for `reconcile`, where
+    // `REMOTE_CONNECTORS` names it (no environment does), lands through a door the router signs: the one
     // operation Scrive's reconcile invokes, and the one sealed PDF it uploads.
     placedReconcile(
       scriveReturnCalls({ baseUrl: () => required(env.SCRIVE_BASE_URL, 'SCRIVE_BASE_URL'), ...(carriesState(env, 'scrive') ? { carried: true as const } : {}) }),

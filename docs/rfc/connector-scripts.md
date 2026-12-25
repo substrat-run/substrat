@@ -270,8 +270,9 @@ here so it can be reversed by a later decision rather than discovered in code.
   declares a script serving `reconcile` and `REMOTE_CONNECTORS` names the provider. The call must also carry
   its state (`CONNECTOR_STATE_IN_CALL`), since no live state crosses a hop, and, as for a probe or a send (D-81, B16),
   the deployed script must declare that it enforces a binding carried in the call, which the reconcile
-  then carries. Scrive declares no script, so nothing is placed. Where
-  one is placed, the control plane opens a door in the connection's own state first
+  then carries. Scrive's registration declares its script for `reconcile` alone (`SCRIVE_SCRIPT_ROLES`;
+  `substrat-connector-scrive`, `connectors/scrive/src/script.ts`), deployed nowhere, and no environment's
+  `REMOTE_CONNECTORS` names `scrive`, so nothing is placed. Where one is placed, the control plane opens a door in the connection's own state first
   (`substrat:landing-door:<id>`, `openLandingDoor` in control-plane-api). The door holds its one scope, its
   record, the operations it may invoke, the uploads it has left and its expiry. Scrive's door admits
   `protocol/record-signature` and one upload.

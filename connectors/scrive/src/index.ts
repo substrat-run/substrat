@@ -48,6 +48,7 @@ export {
   type ScriveCallLanding,
   scriveReturnCalls,
 } from './call.js';
+export { SCRIVE_SCRIPT_ROLES, serveScriveScriptCall, type ScriveScriptAnswer, type ScriveScriptDeps } from './remote.js';
 
 /**
  * The Scrive connector — the OUTBOUND half of external signing.

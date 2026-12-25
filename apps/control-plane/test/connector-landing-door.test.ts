@@ -16,6 +16,7 @@ import {
 import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { connectionStateOf } from '@substrat-run/control-plane-api';
 import { landConnectorScriptLanding, placedReconcile, type ConnectorScriptEnv } from '../src/connector-scripts.js';
+import { connectorSweepersFor, type ConnectorEnv } from '../src/connectors.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -193,5 +194,70 @@ describe('a reconcile over a hop lands through a door the call opened (§5.1)', 
       expect(c.inProcess).toBe(1);
     }
     expect(scripted).toBe(0);
+  });
+});
+
+/**
+ * Scrive's own registration (the TEST pilot): its script is declared for `reconcile`, and a sweep's reconcile
+ * goes there only once `REMOTE_CONNECTORS` names Scrive. TEST's switches today (`CONNECTOR_STATE_IN_CALL`
+ * naming Scrive, `REMOTE_CONNECTORS` naming Bolagsverket alone) keep it in this process.
+ */
+describe("Scrive's registration places its reconcile on its script only where REMOTE_CONNECTORS names it", () => {
+  const scrive = connectionId.parse(ulid());
+  const BASE = 'https://api.scrive.example';
+  const SCRIVE_SECRET = { clientId: 'client-id-synthetic', clientSecret: 'client-secret-synthetic', tokenId: 'token-id-synthetic', tokenSecret: 'token-secret-synthetic' };
+  const row = { documentId: 'doc-1', instanceId: 'inst-9', scopeId: scope, tenantId: t, vertical: 'ticket0', contentHash: 'ab'.repeat(32), parties: [{ requestId: 'req-1', label: 'A', kind: 'principal', ref: 'p-1' }] };
+
+  beforeAll(async () => {
+    const h = host();
+    await h.admin.createConnection(staff, { id: scrive, tenantId: t, vertical: 'ticket0', provider: 'scrive', label: 'Scrive', secret: SCRIVE_SECRET });
+    await h.admin.putConnectorState(scrive, 'scrive:dispatch:inst-9', row, { tenantId: t });
+  });
+
+  const sweep = async (over: Partial<ConnectorEnv>) => {
+    const sent: { target: unknown; request: unknown }[] = [];
+    const provider: string[] = [];
+    const calls = {
+      describeScript: async (): Promise<ConnectorCallTransportResult> => ({ status: 200, body: { provider: 'scrive', credentialBinding: true } }),
+      callScript: async (target: unknown, request: unknown): Promise<ConnectorCallTransportResult> => {
+        sent.push({ target, request });
+        return { status: 200, body: { ok: true, result: { documentId: 'doc-1', documentStatus: 'pending', recorded: [], skipped: [], needsAttention: [], complete: false }, state: [], uses: [] } };
+      },
+    };
+    const sweeper = connectorSweepersFor({ ...(env as unknown as ConnectorEnv), SCRIVE_BASE_URL: BASE, CONNECTOR_STATE_IN_CALL: 'scrive', CONNECTOR_CALLS: calls, ...over } as ConnectorEnv)['scrive']!;
+    const result = await sweeper(host(), scrive, {
+      // In this process the reconcile asks Scrive itself: stood in by a refusal, so nothing leaves the test.
+      fetch: async (input) => {
+        provider.push(String(input));
+        throw new Error('the provider is not reached in this test');
+      },
+      of: { tenantId: t },
+    });
+    return { sent, provider, result: result as { polled: number; failed: unknown[] } };
+  };
+
+  it("serves it here with TEST's switches, and sends nothing to the script", async () => {
+    const { sent, provider, result } = await sweep({ REMOTE_CONNECTORS: 'bolagsverket' });
+    expect(sent).toEqual([]);
+    expect(provider).toEqual([`${BASE}/api/v2/documents/doc-1/get`]);
+    expect(result.failed).toHaveLength(1);
+  });
+
+  it('places it on substrat-connector-scrive with a door ask and the credential binding once REMOTE_CONNECTORS names Scrive', async () => {
+    const { sent, provider, result } = await sweep({ REMOTE_CONNECTORS: 'bolagsverket,scrive' });
+    expect(provider).toEqual([]);
+    expect(result.polled).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.target).toMatchObject({ script: 'substrat-connector-scrive', tenantId: t, hosts: ['api.scrive.example'], door: { id: expect.any(String), seconds: 60 } });
+    expect(connectorScriptCallRequest.parse(sent[0]!.request)).toMatchObject({
+      role: 'reconcile',
+      provider: 'scrive',
+      record: 'inst-9',
+      scopeId: scope,
+      config: { baseUrl: BASE },
+      credentialBinding: { clientSecret: { hosts: ['api.scrive.example'] }, tokenSecret: { hosts: ['api.scrive.example'] } },
+      state: [expect.objectContaining({ key: 'scrive:dispatch:inst-9' })],
+    });
+    expect(sent[0]!.request).not.toHaveProperty('door'); // the router signs it in
   });
 });

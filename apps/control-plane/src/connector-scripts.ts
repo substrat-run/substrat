@@ -987,8 +987,8 @@ export interface ConnectorLandingAllowance {
 /**
  * §5.1 (docs/rfc/connector-scripts.md, owner decision 2026-12-08): a first-party connector's return calls
  * (`firstPartyReturnDoor`'s `connector`), with each `reconcile` placed on the connector's script where its
- * registration declares one serving `reconcile` and `REMOTE_CONNECTORS` selects it. Off by default twice
- * over: no registration declares that placement yet, and `REMOTE_CONNECTORS` is unset everywhere.
+ * registration declares one serving `reconcile` and `REMOTE_CONNECTORS` selects it. Scrive's registration
+ * declares one (the TEST pilot); `REMOTE_CONNECTORS` names `scrive` in no environment, so it is off.
  *
  * Placed on the script only where the call carries its state (`carriedState`, `CONNECTOR_STATE_IN_CALL`),
  * since a hop carries no live state, and, as for a probe or a send (D-81, B16), only where the spec can read
