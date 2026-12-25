@@ -3,9 +3,9 @@
  * to or remove, which process it may signal, and which numbers it accepts as ceilings.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 /** The file `start` writes first in a folder it made. Only a folder holding it is ever removed. */
 export const MARKER = '.substrat-local-env';
@@ -25,9 +25,9 @@ export function assertHome(home, { repo, user = homedir(), mayCreate = false }) 
   if (typeof home !== 'string' || home.trim() === '' || !isAbsolute(home)) {
     throw new Error(`LOCAL_ENV_DIR must be an absolute path (got ${JSON.stringify(home)})`);
   }
-  const p = resolve(home);
-  const r = resolve(repo);
-  const u = resolve(user);
+  const p = resolveReal(resolve(home));
+  const r = resolveReal(resolve(repo));
+  const u = resolveReal(resolve(user));
   if (p === sep || within(r, p) || within(u, p) || within(p, r)) {
     throw new Error(`refusing ${p}: it is, contains or lies inside the repository or the user's home`);
   }
@@ -39,6 +39,18 @@ export function assertHome(home, { repo, user = homedir(), mayCreate = false }) 
   if (entries.includes(MARKER) && readFileSync(join(p, MARKER), 'utf8').startsWith('substrat local-env data folder')) return p;
   if (entries.length === 0 && mayCreate) return p;
   throw new Error(`refusing ${p}: this environment did not make it (no ${MARKER} marker in it)`);
+}
+/** `p` with every symlink in its existing part followed, so an alias of the repository is the repository. */
+function resolveReal(p) {
+  const rest = [];
+  let at = p;
+  while (!lstatOrNull(at) && dirname(at) !== at) {
+    rest.unshift(at.slice(dirname(at).length + 1));
+    at = dirname(at);
+  }
+  // The final component is judged as itself below (a symlink there is refused), not followed.
+  if (rest.length === 0 && lstatOrNull(at)?.isSymbolicLink()) return join(realpathSync(dirname(at)), at.slice(dirname(at).length + 1));
+  return join(realpathSync(at), ...rest);
 }
 const lstatOrNull = (p) => {
   try {
@@ -60,7 +72,18 @@ export function commandOf(pid) {
 }
 
 /** Is `pid` a live process whose command line holds `needle`? A reused pid is not. */
-export const isOurs = (pid, needle) => commandOf(pid)?.includes(needle) === true;
+export const isOurs = (pid, needle) => holds(commandOf(pid), needle);
+
+/** `needle` stands in `command` as whole words: `keeper /tmp/env` is not `keeper /tmp/env2`. */
+export function holds(command, needle) {
+  if (!command) return false;
+  for (let i = command.indexOf(needle); i !== -1; i = command.indexOf(needle, i + 1)) {
+    const before = i === 0 ? ' ' : command[i - 1];
+    const after = command[i + needle.length] ?? ' ';
+    if (/[\s=]/.test(before) && /\s/.test(after)) return true;
+  }
+  return false;
+}
 
 /** A positive number from the environment, or the default; a value that is not one is refused, never read as 0 or NaN. */
 export function positive(name, fallback, env = process.env) {

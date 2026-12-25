@@ -103,3 +103,17 @@ test('ceilings must be positive numbers, and a child gets no credentials from th
   const env = childEnv({ A: '1' }, { PATH: '/bin', AWS_SESSION_TOKEN: 't', AWS_PROFILE: 'p', HOME: '/h' });
   assert.deepEqual(env, { PATH: '/bin', HOME: '/h', A: '1' });
 });
+
+test('a pid is ours only if its command names this very folder, not a longer one that starts the same', async () => {
+  const { holds } = await import('./safety.mjs');
+  assert.equal(holds('node x.mjs keeper /tmp/env', 'keeper /tmp/env'), true);
+  assert.equal(holds('node x.mjs keeper /tmp/env2', 'keeper /tmp/env'), false);
+  assert.equal(holds('workerd serve -d do-storage=/tmp/env/nodes/a -s http=1', 'do-storage=/tmp/env/nodes/a'), true);
+  assert.equal(holds('workerd serve -d do-storage=/tmp/env/nodes/ab -s http=1', 'do-storage=/tmp/env/nodes/a'), false);
+});
+
+test('an alias of the repository or the home is the repository or the home', () => {
+  const alias = fresh('alias');
+  symlinkSync(repo, alias);
+  assert.throws(() => assertHome(join(alias, 'data'), where), /refusing/);
+});

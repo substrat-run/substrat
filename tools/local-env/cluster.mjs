@@ -45,7 +45,7 @@ async function makeBucket(port, secretKey) {
 }
 
 /** Starts the store and answers the environment the nodes read it from, and how to stop it. */
-export async function clusterEnv(CONFIG, P, log, saveState) {
+export async function clusterEnv(CONFIG, P, log, saveState, onStarted) {
   const local = join(homedir(), '.substrat-local', 'bin', 'minio');
   const minio = process.env.LOCAL_ENV_MINIO ?? (existsSync(local) ? local : spawnSync('which', ['minio'], { encoding: 'utf8' }).stdout.trim());
   if (!minio || !existsSync(minio)) throw new Error('no minio on PATH (or LOCAL_ENV_MINIO): the cluster needs an S3-compatible store');
@@ -61,8 +61,19 @@ export async function clusterEnv(CONFIG, P, log, saveState) {
     stdio: ['ignore', 'ignore', 'inherit'],
     env: childEnv({ MINIO_ROOT_USER: ACCESS, MINIO_ROOT_PASSWORD: secret }),
   });
+  log(`bucket store started, pid ${child.pid}`);
+  const exited = new Promise((r) => child.once('exit', r));
+  /** SIGTERM, a bounded wait for it to go, then SIGKILL. */
+  const stopStore = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGTERM');
+    const done = await Promise.race([exited.then(() => true), new Promise((r) => setTimeout(() => r(false), 8000))]);
+    if (!done) child.kill('SIGKILL');
+  };
+  // Known to the keeper's shutdown, and to `stop`'s fallback, before the first wait.
+  saveState({ s3: { pid: child.pid } });
+  onStarted?.(stopStore);
   try {
-    log(`bucket store started, pid ${child.pid}`);
     const deadline = Date.now() + 30_000;
     for (;;) {
       try {
@@ -79,7 +90,6 @@ export async function clusterEnv(CONFIG, P, log, saveState) {
     child.kill('SIGKILL');
     throw e;
   }
-  saveState({ s3: { pid: child.pid } });
   return {
     env: {
       WORKERD_CLUSTER_BUCKET: `s3://${BUCKET}/cluster`,
@@ -89,8 +99,6 @@ export async function clusterEnv(CONFIG, P, log, saveState) {
       AWS_ACCESS_KEY_ID: ACCESS,
       AWS_SECRET_ACCESS_KEY: secret,
     },
-    stop: async () => {
-      child.kill('SIGTERM');
-    },
+    stop: stopStore,
   };
 }

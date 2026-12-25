@@ -17,7 +17,7 @@
  * Needs `pnpm build` of the packages Todo and the CLI depend on first.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -43,7 +43,12 @@ const paths = (home = CONFIG.home) => ({
 });
 const P = paths();
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
-const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+/** Replaced by rename, so a reader never meets a half-written file. */
+const writeJson = (file, value) => {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, file);
+};
 /** A process this environment started: its pid, and a fragment only its own command line holds. */
 const keeperTag = () => `keeper ${CONFIG.home}`;
 const nodeTag = (name) => `do-storage=${P.node(name)}`;
@@ -238,6 +243,7 @@ async function keeper() {
   const nodes = {};
   const routers = [];
   let clusterCfg;
+  let storeStop;
   let stopping = false;
   /** Everything this keeper started, taken down; on a signal, a ceiling, or any failure of its own. */
   const shutdown = async (why, code = 0) => {
@@ -251,7 +257,7 @@ async function keeper() {
     while (Object.keys(nodes).length > 0 && Date.now() < deadline) await sleep(200);
     for (const n of Object.values(nodes)) n.child.kill('SIGKILL');
     try {
-      await clusterCfg?.stop?.();
+      await storeStop?.();
     } catch {
       // the store is the last thing to go, and is killed with the process group below if it is not
     }
@@ -310,11 +316,14 @@ async function keeper() {
   };
 
   const control0 = readJson(P.control, { want: { a: true } });
-  const clusterEnv = control0.cluster ? (await import('./cluster.mjs')).clusterEnv(CONFIG, P, log, saveState) : undefined;
+  const clusterEnv = control0.cluster ? (await import('./cluster.mjs')).clusterEnv(CONFIG, P, log, saveState, (stopStore) => (storeStop = stopStore)) : undefined;
   clusterCfg = clusterEnv ? await clusterEnv : undefined;
   if (control0.want.a) spawnNode('a', clusterCfg);
   await ready(CONFIG.nodes.a.inner);
-  if (control0.want.b) spawnNode('b', clusterCfg);
+  if (control0.want.b) {
+    spawnNode('b', clusterCfg);
+    await ready(CONFIG.nodes.b.inner); // not ready until every node asked for answers
+  }
 
   const { state, fresh } = loadState(join(CONFIG.home, 'serve-state.json'));
   state.owner = owner;

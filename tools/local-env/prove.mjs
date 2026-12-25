@@ -10,6 +10,7 @@
  *      acknowledged against what is stored
  */
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG } from './config.mjs';
@@ -134,6 +135,7 @@ function writer(c, bases, listId, tag) {
     async stop() {
       running = false;
       await Promise.allSettled(lanes);
+      maxGap = Math.max(maxGap, Date.now() - lastAck); // an outage that runs to the end counts
       return { acked, attempts, errors: Object.fromEntries(errors), maxGapMs: maxGap };
     },
   };
@@ -174,8 +176,8 @@ export async function prove() {
   const made = await ada.call(`${a}/api/lists`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'proof' }) });
   const list = made.ok ? await made.json() : null;
   check('operation as that person (create list)', made.ok && list?.id !== undefined, `status ${made.status}`);
-  const mine = await (await ada.call(`${a}/api/lists`)).json();
-  check('the person reads it back', mine.some((l) => l.id === list.id));
+  const back = await ada.call(`${a}/api/lists/${list.id}`);
+  check('the person reads it back', back.ok && (await back.json()).id === list.id);
   check('the scope is served by the supervisor', (await scopeClass()) === 'supervised');
   if (!clustered) {
     // The facet's own database, on this node's disk: Todo's rows are in it and not in the object form's.
@@ -216,6 +218,7 @@ export async function prove() {
   check('the scope is made ordinary (rolled back to its object)', (await rollback()) === 200 && (await scopeClass()) === 'object');
   const l2 = await (await ada.call(`${a}/api/lists`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'moves' }) })).json();
 
+  const everAcked = new Set(); // every write acknowledged in either move, checked again at the end
   let w = writer(ada, [a], l2.id, 'in');
   await sleep(1500);
   const reg = await internal('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) });
@@ -223,6 +226,7 @@ export async function prove() {
   check('the scope moved into its facet', await untilClass('supervised'));
   await sleep(1500);
   let out = await w.stop();
+  for (const id of out.acked) everAcked.add(id);
   let stored = await itemsOf(ada, a, l2.id);
   let lost = [...out.acked].filter((id) => !stored.has(id));
   check('move in: every acknowledged write is stored', out.acked.size > 20 && lost.length === 0, `${out.acked.size} acknowledged, ${stored.size} stored, ${lost.length} lost, longest gap ${out.maxGapMs} ms, refused ${JSON.stringify(out.errors)}`);
@@ -233,8 +237,9 @@ export async function prove() {
   check('the scope is an ordinary one again', (await scopeClass()) === 'object');
   await sleep(1500);
   out = await w.stop();
+  for (const id of out.acked) everAcked.add(id);
   stored = await itemsOf(ada, a, l2.id);
-  lost = [...out.acked].filter((id) => !stored.has(id));
+  lost = [...everAcked].filter((id) => !stored.has(id));
   check('move back: every acknowledged write is stored', out.acked.size > 20 && lost.length === 0, `${out.acked.size} acknowledged, ${stored.size} stored, ${lost.length} lost, longest gap ${out.maxGapMs} ms, refused ${JSON.stringify(out.errors)}`);
 
   skip('stop a node under writes', 'needs `local-env start --cluster` and a bucket');
@@ -243,9 +248,10 @@ export async function prove() {
 
 /** Two nodes on one bucket: a planned stop, then a kill -9, under writes. */
 async function failover(ada, a, b) {
-  const run = (...args) => spawnSync(process.execPath, [new URL('./local-env.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./local-env.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
   const l = await (await ada.call(`${a}/api/lists`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'failover' }) })).json();
   const bases = [a, b];
+  const everAcked = new Set(); // across rounds: nothing acknowledged in an earlier one may go missing in a later one
   const upNodes = () => JSON.parse(readFileSync(join(CONFIG.home, 'state.json'), 'utf8')).nodes;
   const waitUp = async (name) => {
     const deadline = Date.now() + 60_000;
@@ -266,11 +272,20 @@ async function failover(ada, a, b) {
   const round = async (name, verb) => {
     const w = writer(ada, bases, l.id, verb);
     await sleep(2000);
-    run('node', name, verb);
+    const before = upNodes()[name]?.pid;
+    const cmd = run('node', name, verb);
+    check(`${verb} of node ${name} was carried out`, cmd.status === 0 && before !== undefined && /sent to/.test(cmd.stdout), (cmd.stdout + cmd.stderr).trim());
+    let gone = false;
+    for (let i = 0; i < 30 && !gone; i += 1) {
+      await sleep(500);
+      gone = upNodes()[name]?.pid === undefined;
+    }
+    check(`node ${name} went down`, gone);
     await sleep(45_000);
     const out = await w.stop();
+    for (const id of out.acked) everAcked.add(id);
     const stored = await itemsOf(ada, bases[name === 'a' ? 1 : 0], l.id);
-    const lost = [...out.acked].filter((id) => !stored.has(id));
+    const lost = [...everAcked].filter((id) => !stored.has(id));
     check(`${verb === 'kill' ? 'kill -9' : 'planned stop'} of node ${name}: every acknowledged write is stored`, out.acked.size > 20 && lost.length === 0,
       `${out.acked.size} acknowledged, ${stored.size} stored, ${lost.length} lost, longest gap ${out.maxGapMs} ms`);
     check(`writes went on after it`, out.maxGapMs < 40_000, `longest gap ${out.maxGapMs} ms`);
