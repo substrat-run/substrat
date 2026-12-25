@@ -147,6 +147,24 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
   });
 
+  it("holds the attachment text a carry reads and takes to the control plane's signed call (#5260)", async () => {
+    const { t, s } = await freshScope();
+    const read = (after: string | null) => ({ method: 'GET' as const, target: `/internal/attachment-text?scopeId=${s}${after === null ? '' : `&after=${after}`}` });
+    // Unsigned, the app's own code is refused; the signed read runs once, for the page it was signed for.
+    await expect(host.withPlatformProof(null).exportAttachmentTextPageLocal(s, null)).rejects.toThrow(FOR_NOW);
+    const proof = await signed(t, s, read(null));
+    await expect(host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, 'other')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null });
+    // The take is held to its signed rows and fence: other rows, or another `last`, are refused before the nonce is spent.
+    const take = await signed(t, s, post('/internal/attachment-text', { scopeId: s, rows: [], first: true, last: true }));
+    await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: false })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).takeAttachmentTextLocal(s, [], { first: true, last: true })).rejects.toThrow(FOR_NOW);
+    expect(await host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: true })).toMatchObject({ taken: 0 });
+    // A route that does not reach the method does not carry it.
+    const other = await signed(t, s, post('/internal/rewind', { scopeId: s, rows: [], first: true, last: true }));
+    await expect(host.withPlatformProof(other).takeAttachmentTextLocal(s, [], { first: true, last: true })).rejects.toThrow(FINALLY);
+  });
+
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {
     // A supervisor with the switch off, and an app running both classes whose object form serves the
     // scope: the stub leaves the dump out whenever it carries a proof, so each reads it from the body.

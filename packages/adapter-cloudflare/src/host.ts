@@ -2923,11 +2923,11 @@ interface ScopeStubRpc {
   /** #2450: drop the stage, if it is still this one. */
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
-  exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
-  /** #5260: take one page of a carried scope's attachment text (`verified`: only for the same bytes). */
-  takeAttachmentTextPage(
+  exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
+  /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
+  takeAttachmentTextPlatform(
     rows: readonly AttachmentTextCarryRow[],
-    opts: { first: boolean; expect?: LoadMarker; verified?: boolean; last?: boolean },
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
   ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>>;
   /** #1722: wipe a carried copy if nothing was loaded since `expectLoadStamp`; false when refused. */
   wipeCarried(
@@ -5949,7 +5949,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * names the digest of the bytes it was read from. Reads only.
    */
   async exportAttachmentTextPageLocal(scopeId: ScopeId, after: string | null, opts?: { maxBytes?: number }): Promise<AttachmentTextCarryPage> {
-    return unwrapReply(await this.scopeStub(scopeId).exportAttachmentTextPage(after, opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}));
+    return unwrapReply(await this.scopeStub(scopeId).exportAttachmentTextPlatform(after, opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}));
   }
 
   /**
@@ -5966,10 +5966,9 @@ export class CloudflareScopeHost implements ScopeHost {
     opts: { first: boolean; last: boolean; expect?: LoadMarker },
   ): Promise<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }> {
     return unwrapReply(
-      await this.scopeStub(scopeId).takeAttachmentTextPage(rows, {
+      await this.scopeStub(scopeId).takeAttachmentTextPlatform(rows, {
         first: opts.first,
         last: opts.last,
-        verified: true,
         ...(opts.expect ? { expect: opts.expect } : {}),
       }),
     );

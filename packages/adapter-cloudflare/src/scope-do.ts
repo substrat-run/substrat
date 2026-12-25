@@ -308,6 +308,7 @@ import {
   enqueueAttachmentText,
   reconcileAttachmentText,
   readAttachmentTextPage,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
@@ -15112,6 +15113,35 @@ function scopeClass(
           return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
         }),
       );
+    }
+
+    /**
+     * #5260: `exportAttachmentTextPage` as the control plane's carry onto another script asks for it
+     * (`/internal/attachment-text`), a method of its own so a supervisor can hold it to the control
+     * plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding a move's own calls. A page is
+     * at most `SCOPE_DUMP_PAGE_MAX_BYTES`, whatever is asked.
+     */
+    exportAttachmentTextPlatform(after: string | null, opts: { maxBytes?: number } = {}): Promise<DoReply<AttachmentTextCarryPage>> {
+      const maxBytes = opts.maxBytes;
+      return this.exportAttachmentTextPage(after, {
+        maxBytes: maxBytes === undefined ? SCOPE_DUMP_PAGE_MAX_BYTES : Math.min(maxBytes, SCOPE_DUMP_PAGE_MAX_BYTES),
+      });
+    }
+
+    /**
+     * #5260: `takeAttachmentTextPage` as that carry takes a page: always verified against the digests,
+     * and at most `ATTACHMENT_TEXT_TAKE_MAX_ROWS` rows (a page the export can serve is never more).
+     */
+    takeAttachmentTextPlatform(
+      rows: readonly AttachmentTextCarryRow[],
+      opts: { first: boolean; last: boolean; expect?: LoadMarker },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
+      if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
+        return replyOf(() => {
+          throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
+        });
+      }
+      return this.takeAttachmentTextPage(rows, { ...opts, verified: true });
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */

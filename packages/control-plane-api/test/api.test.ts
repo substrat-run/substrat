@@ -2396,6 +2396,13 @@ describe('control-plane API', () => {
 
     it("a push carries the source's attachment text after the load, and the load leaves extraction to it (#5260)", async () => {
       const a = await push('pr-text', v1);
+      // A source that cannot serve its text sends no flag: the load must queue extraction itself, since
+      // nothing follows it, or every carried attachment would be left with no text row and no run.
+      restoreOpts.length = 0;
+      expect((await push('pr-text', v2)).status).toBe(200);
+      expect(restoreOpts).toHaveLength(1);
+      expect(restoreOpts[0]).not.toHaveProperty('carriesAttachmentText');
+      await push('pr-text', v1);
       withText = true;
       restoreOpts.length = 0;
       calls.length = 0;

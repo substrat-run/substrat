@@ -151,6 +151,13 @@ export function kernelJobFor(
 export const ATTACHMENT_TEXT_BACKFILL_BATCH = 200;
 
 /**
+ * The most rows one page of carried text holds (#5260), as the stores take it and the app's route
+ * parses it: a page is read until its rows count 64 bytes each beside their text, up to a dump page
+ * (4 MiB), so no page the export serves is longer. A bound on what a take is asked to write at once.
+ */
+export const ATTACHMENT_TEXT_TAKE_MAX_ROWS = 65_537;
+
+/**
  * Refuse a job registered under the kernel's own module id — every adapter's `registerJob`
  * calls this first.
  *

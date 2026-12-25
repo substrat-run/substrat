@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
-import { ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
+import { ATTACHMENT_TEXT_TAKE_MAX_ROWS, ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
 
@@ -761,6 +761,12 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await (await take(host, body)).json()).toEqual({ taken: 0, marker: { loadStamp: 's', revision: '1' } });
     expect(host.calls).toEqual(['exportAttachmentTextPageLocal', 'takeAttachmentTextLocal']);
     expect((await take(host, { ...body, first: undefined })).status).toBe(400);
+    // Bounded: a page no larger than a dump page is asked for, and no more rows than one can hold.
+    const big = await appWith(host).request(`/internal/attachment-text?scopeId=${SCOPE}&maxBytes=${SCOPE_DUMP_PAGE_MAX_BYTES + 1}`, { headers: authed() }, ENV);
+    expect(big.status).toBe(400);
+    const row = { attachmentId: 'a', status: 'indexed', extractor: null, body: null, bodyBytes: null, truncated: false, detail: null, updatedAt: 'now' };
+    expect((await take(host, { ...body, rows: Array.from({ length: ATTACHMENT_TEXT_TAKE_MAX_ROWS + 1 }, () => row) })).status).toBe(400);
+    expect((await take(host, { ...body, rows: [{ ...row, body: 'x'.repeat(33 * 1024 * 1024) }] })).status).toBe(413);
     expect((await take(host, body, { 'content-type': 'application/json' })).status).toBe(403);
     expect((await appWith(host).request('/internal/attachment-text?scopeId=' + SCOPE, {}, ENV)).status).toBe(403);
     const older = fakeHost({ exportAttachmentTextPageLocal: undefined, takeAttachmentTextLocal: undefined });

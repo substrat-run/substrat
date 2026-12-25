@@ -33,6 +33,7 @@ import {
   type RoleState,
   type KeptCopy,
   type LoadMarker,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   type AttachmentTextCarryPage,
   type AttachmentTextCarryRow,
   type CopyRestoreFence,
@@ -332,6 +333,7 @@ import {
   type SourceUploadRedeemed,
   type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
+  SCOPE_DUMP_PAGE_MAX_BYTES,
 } from '@substrat-run/contracts';
 
 /**
@@ -1380,10 +1382,14 @@ const attachmentTextRow = z.object({
   sha256: z.string().nullable().optional(),
 });
 
+/** #5260: the most a take's body may be, in characters: a page is at most 4 MiB of text, and JSON can spell a byte in six. */
+const ATTACHMENT_TEXT_TAKE_MAX_BODY = 32 * 1024 * 1024;
+
 /** #5260: a page of carried attachment text to take, with the fence the previous take answered. */
 const attachmentTextTakeBody = z.object({
   scopeId: scopeIdOf,
-  rows: z.array(attachmentTextRow),
+  // A page the export serves is never longer (`ATTACHMENT_TEXT_TAKE_MAX_ROWS`).
+  rows: z.array(attachmentTextRow).max(ATTACHMENT_TEXT_TAKE_MAX_ROWS),
   first: z.boolean(),
   last: z.boolean(),
   expect: z.object({ loadStamp: z.string().min(1).nullable(), revision: z.string().min(1).nullable() }).optional(),
@@ -2376,21 +2382,25 @@ export function mountPlatformSurface<Env extends object>(
   // the destination after its load, keeps a row only for an attachment of the same digest and, on the
   // last page, queues extraction for every attachment left without one. A host built before them
   // answers 501, and the platform lets the load queue extraction as it always did.
+  // Held by the supervisor like the other transfer routes that move a scope's data: with the signed relay
+  // on, the control plane's proof of the call goes with it (`signedHostFor`).
   app.get('/internal/attachment-text', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.exportAttachmentTextPageLocal) return refuseStatus(c, 501, 'this deployment does not export attachment text (#5260) — redeploy it');
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const after = c.req.query('after');
     const maxBytes = c.req.query('maxBytes');
     return c.json(
-      await host.exportAttachmentTextPageLocal(scopeId, after ? after : null, maxBytes ? { maxBytes: z.coerce.number().int().positive().parse(maxBytes) } : {}),
+      await host.exportAttachmentTextPageLocal(scopeId, after ? after : null, maxBytes ? { maxBytes: z.coerce.number().int().positive().max(SCOPE_DUMP_PAGE_MAX_BYTES).parse(maxBytes) } : {}),
     );
   });
 
   app.post('/internal/attachment-text', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.takeAttachmentTextLocal) return refuseStatus(c, 501, 'this deployment does not take attachment text (#5260) — redeploy it');
-    const body = attachmentTextTakeBody.parse(await c.req.json());
+    const text = await c.req.text();
+    if (text.length > ATTACHMENT_TEXT_TAKE_MAX_BODY) return refuseStatus(c, 413, 'a page of attachment text is larger than a page can be (#5260)');
+    const body = attachmentTextTakeBody.parse(JSON.parse(text));
     return c.json(await host.takeAttachmentTextLocal(body.scopeId, body.rows, { first: body.first, last: body.last, ...(body.expect ? { expect: body.expect } : {}) }));
   });
 
