@@ -97,6 +97,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/model-providers` | The model catalogue + rate card behind platform-provided models | AGPL + commercial |
 | `packages/psl` | The public suffix list, for hostname decisions | AGPL + commercial |
 | `packages/engine-test-kit` | What an engine's own suite is written against | AGPL, private |
+| `packages/imap-server` | IMAP4rev1 written against the inbound-connection contract (`apps/tcp-bridge`, #5228): framing and parsing with hard limits, then the commands over a mail store and a password check it is handed. Knows no app, no mailbox table and no deployment, and is connected to nothing deployed. Private so it moves easily | AGPL, private |
 | `packages/builder-generator` · `packages/builder-workspace` | The builder studio's agent loop and its workspace/snapshot half | AGPL, private |
 | `packages/ui` | Shared UI primitives. `@substrat-run/ui/wa` draws them with Web Awesome and `<sub-entity-table>`, for the dashboard and the console; the root export stays for the apps that register no Web Awesome. It reaches Web Awesome through `@substrat-run/elements` alone: a dependency of its own resolves a second copy, and two copies defining one custom element throw on load | AGPL, private |
 | `packages/portal-starter` | The app shell a generated vertical's `app/` starts from — Lit over `@substrat-run/elements`: themes, user menu, hash routing, one entity table. A builder reference (`copy_reference`), so it compiles on every PR | Apache-2.0, private |
