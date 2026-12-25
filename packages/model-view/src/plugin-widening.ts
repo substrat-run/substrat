@@ -95,6 +95,13 @@ export function pluginWidening(baseManifestJson: string | null | undefined, head
   if (!base || !head || !(isPlugin(base) || isPlugin(head))) return [];
   const grown: { path: string; detail: string }[] = [];
   for (const field of INSTALL_REVIEW_MANIFEST_FIELDS) growth(field, fieldOf(base, field), fieldOf(head, field), grown);
+  // Removal is not growth, with this one exception: a declared `outbound` (even `[]`) restricts direct
+  // egress to its hosts, and a manifest that declares none leaves egress unenforced
+  // (`outboundOfManifestJson`: absent reads as null, unenforced). Dropping the list lifts the restriction
+  // the admin reviewed.
+  if (Array.isArray(fieldOf(base, 'outbound')) && fieldOf(head, 'outbound') === undefined) {
+    grown.push({ path: 'outbound', detail: 'no longer declared: direct outbound egress is no longer restricted to the hosts the admin reviewed' });
+  }
   return grown.map(({ path, detail }) => ({
     level: 'major',
     artifact: 'manifest',

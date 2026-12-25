@@ -152,6 +152,17 @@ describe('a base that recorded no artifacts (D-84, #3615)', () => {
     expect(breakingWithinMajorRefusal(refusal)).toMatchObject({ extensions: { reason: BREAKING_WITHIN_MAJOR_REASON } });
   });
 
+  it('refuses a head whose manifest cannot be read over a plugin base, and leaves a base that is no plugin alone', () => {
+    for (const unreadable of [null, '{', '[]']) {
+      const { classify, calls } = ranking('none');
+      const refusal = judge(side('a', '1.0.0', plugin()), side('b', '1.1.0', unreadable), classify)!;
+      expect(refusal).toContain('recorded no readable manifest');
+      expect(calls).toEqual([]);
+      expect(judge(side('a', '1.0.0', JSON.stringify({ model: {} })), side('b', '1.1.0', unreadable), classify)).toBeNull();
+    }
+    expect(judge(side('a', '1.0.0', plugin()), side('b', '1.1.0', plugin()), ranking('none').classify)).toBeNull();
+  });
+
   it('with neither artifacts nor a readable manifest cannot be judged: a plugin over it is refused, any other app is not judged', () => {
     for (const unreadable of [null, '{', '[]']) {
       const { classify, calls } = ranking('none');

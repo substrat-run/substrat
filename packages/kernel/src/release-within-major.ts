@@ -227,6 +227,14 @@ export function releaseWithinMajorRefusal(input: {
         `be judged is major (K-65, D-84). ${wayOut}${tail}`
       );
     }
+    // A head whose manifest cannot be read has nothing to compare: the classifier reads it as "no change",
+    // which for a plugin base would pass a release nobody could judge.
+    if (!parseObject(head.manifestJson) && declaresPlugin(base.manifestJson)) {
+      return (
+        `${subject} is refused: ${head.version} recorded no readable manifest, so what the install review of plugin ` +
+        `${base.version} showed cannot be compared with it, and what cannot be judged is major (K-65, D-84). ${wayOut}${tail}`
+      );
+    }
     let widened: ReturnType<ReleaseClassifier>;
     try {
       widened = classify(
