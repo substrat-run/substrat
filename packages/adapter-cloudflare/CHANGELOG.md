@@ -1,5 +1,32 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.292.0
+
+### Minor Changes
+
+- 2e9f3c8: A container job declares `maxConcurrent` (1 to 50, five when it names none): a pass with no free slot in its scope waits without an attempt. Every job drive seats the job keys its modules declare before a pass runs, so a scope that gained a job on a promote no longer refuses its passes until it is reconciled (#3823, K-86).
+- 86114f7: An entity can need a second key (K-85). `ctx.requireKey(entity, key)` marks it, and `ctx.releaseKey(entity, key)` takes the mark away; only a caller holding the key on the entity may do either. A check of any key on the entity, or on anything beneath it, then also needs the marked key on the marked entity, and a refusal names that key (`requires` on the decision). `ctx.relink` refuses to move anything off a marked part for a caller who does not hold the mark's key, whatever the operation checked. `ctx.page`, `ctx.search`, the scope-wide history walks, the attachment routes and search, and live reads leave out what is beneath a mark the caller does not pass, and `ctx.grantedEntities` answers `incomplete` with the reason `requirement` instead of `all`. An entity with no mark above it, and a scope with none, behave as before. `entityRequirementContractSuite` holds both adapters to it.
+- 8d3530d: Staff can call a read an app declares it serves to staff (#4737). An app names each one in `staffReads` on `mountPlatformSurface`. A read gets no `env` and no host, only the scope's read-only console (`sql`), so it cannot write through what it is handed. `sql` refuses what the console hides (`hiddenQueryRefusal`) and takes bound values (`scopeQueryParams`, on both hosts' `introspectScopeQuery`), so a value staff gave is never read as SQL. It is served at `GET /internal/staff-read/<name>` and listed at `GET /internal/staff-reads`. The control plane serves it at `GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Only staff may call it. The control plane checks that the scope belongs to the tenant, and asks only at that one route, so no other `/internal/*` route can be reached through it. It bounds the time to 30 s and the answer to 1 MiB, holds back any answer that contains the platform credential, and writes an `appStaffRead` access-log row naming the staff member before the app is asked, then a second row with the outcome (`VerticalClient.staffRead`, contracts' `staffReadName` and bounds).
+- 97e5d08: #4379: once a tenant is reaped, its own studio workspace is deleted too: every project's hosted repositories, sandboxes, chats and build records, with each project's conversation record deleted 30 days later. Never while the tenant is still deleting and can be restored. The builder checks with the control plane that the tenant is reaped and refuses anything else, refuses while a turn or a build runs, and the control plane retries until it is done; a team's own GitHub repository is never deleted. Staff can list what would go first with `GET /tenants/:tenantId/studio-workspace`.
+
+### Patch Changes
+
+- b50cd80: Registering an app refuses a slug whose Cloudflare script names another slug, registered now or before, already derives, so every script name belongs to one app.
+- a14fd1a: A scope's move into a facet, and back, carries its attachment text instead of queueing extraction again, so a scope holding attachments moves on its first try and stays searchable; the backfill queues again a row an earlier move left pending with no run.
+- 4aa2521: A directory restore keeps every connection revocation the directory holds: a connection revoked after the copy was taken stays revoked, with no credential, connector state or live grant (#4828). The scope-host suite holds it, and its twin, on both adapters.
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+
 ## 0.291.0
 
 ### Minor Changes
