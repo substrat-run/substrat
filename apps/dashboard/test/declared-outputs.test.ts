@@ -128,6 +128,8 @@ describe('the dashboard’s declared outputs (#2426)', () => {
       config: { mode: 'oidc', issuer: 'https://issuer.example.test', clientId: 'client', clientSecret: 'secret' },
     });
     await call(own, 'dashboard/get-app-auth', { appScopeId: app });
+    await call(own, 'dashboard/set-app-outside-clients', { appScopeId: app, clientIds: ['https://portal.example.test/oauth-client.json'] });
+    await call(own, 'dashboard/get-app-outside-clients', { appScopeId: app });
 
     // -- team + members
     const org = orgId.parse(ulid());

@@ -114,7 +114,10 @@ it('encrypts configuration for the placed app only and never falls back when its
   await expect(unavailable!.configureInstance(input)).rejects.toMatchObject({ status: 503 });
   const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }));
   const placed = await regionalConfig(db, app, secrets, send);
-  await placed!.configureInstance(input);
+  expect(await placed!.configureInstance(input)).toEqual({ enforces: [] });
+  // A region cannot say what its issuer enforces (#4395): a question is answered as naming nothing, unsent.
+  expect(await placed!.configureInstance({ ...input, entries: [] })).toEqual({ enforces: [] });
+  expect(send).toHaveBeenCalledTimes(1);
   const [url, init] = send.mock.calls[0]!;
   expect(url).toBe('https://control.west.example.test/internal/configure');
   expect(init).toMatchObject({ method: 'POST', redirect: 'error' });
