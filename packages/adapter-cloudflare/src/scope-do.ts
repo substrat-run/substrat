@@ -1206,6 +1206,47 @@ export type ProjectedEntitlementRow = { entitlement_key: string; expires_at: str
 export type ProjectedConnectionKeyRow = { connection_id: string; provider: string; key_id: string; public_key: string };
 
 /**
+ * Converge one tenant's rows of a projected table on `want`, writing only the difference: a stored
+ * row the snapshot leaves out is deleted, a missing or differing one is written, and an equal one is
+ * not touched. The same end state as deleting the tenant's rows and inserting `want` (a duplicate key
+ * in `want` ends as its last row, as `INSERT OR REPLACE` left it), without the four or so rows written
+ * per unchanged row a full replace costs on every fan-out and reconcile. The difference is taken
+ * against the STORED rows, so a row edited behind the projection's back is still repaired.
+ * `table` and the column names are this file's constants, never input. No write statement runs when
+ * nothing differs, so an unchanged projection does not even bump the write revision.
+ */
+function convergeTenantRows(
+  sql: SqlStorage,
+  table: string,
+  tenantId: string,
+  keys: readonly string[],
+  values: readonly string[],
+  want: readonly Record<string, unknown>[],
+): void {
+  const keyOf = (row: Record<string, unknown>) => JSON.stringify(keys.map((k) => row[k] ?? null));
+  const desired = new Map<string, Record<string, unknown>>();
+  for (const row of want) desired.set(keyOf(row), row);
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const row of sql.exec(`SELECT ${[...keys, ...values].join(', ')} FROM ${table} WHERE tenant_id = ?`, tenantId)) {
+    stored.set(keyOf(row), row);
+  }
+  for (const [key, row] of stored) {
+    if (desired.has(key)) continue;
+    sql.exec(`DELETE FROM ${table} WHERE tenant_id = ? AND ${keys.map((k) => `${k} = ?`).join(' AND ')}`, tenantId, ...keys.map((k) => row[k]));
+  }
+  const columns = [...keys, ...values];
+  for (const [key, row] of desired) {
+    const held = stored.get(key);
+    if (held && values.every((v) => (held[v] ?? null) === (row[v] ?? null))) continue;
+    sql.exec(
+      `INSERT OR REPLACE INTO ${table} (tenant_id, ${columns.join(', ')}) VALUES (?, ${columns.map(() => '?').join(', ')})`,
+      tenantId,
+      ...columns.map((c) => row[c]),
+    );
+  }
+}
+
+/**
  * #2555: the directory's current permission state for one scope, as a fan-out projects it
  * (`tenantProjection` and the vertical's connection keys), written by a control-plane-full load in
  * its own transaction after the dump's rows are in. The roles are judged there against the state
@@ -4767,36 +4808,12 @@ function scopeClass(
      * fail-closed direction an unlinked identity takes.
      */
     private replaceConnectionKeysIn(tenantId: string, connectionKeys: readonly ProjectedConnectionKeyRow[]): void {
-      this.sql.exec(`DELETE FROM _substrat_connection_keys WHERE tenant_id = ?`, tenantId);
-      for (const k of connectionKeys) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_connection_keys
-             (tenant_id, connection_id, provider, key_id, public_key)
-           VALUES (?, ?, ?, ?, ?)`,
-          tenantId,
-          k.connection_id,
-          k.provider,
-          k.key_id,
-          k.public_key,
-        );
-      }
+      convergeTenantRows(this.sql, '_substrat_connection_keys', tenantId, ['connection_id'], ['provider', 'key_id', 'public_key'], connectionKeys);
     }
 
-    /** The tenant's projected entitlements, fully replaced, in the caller's unit. */
+    /** The tenant's projected entitlements, fully replaced, in the caller's unit (only the difference is written). */
     private replaceEntitlementsIn(tenantId: string, entitlements: readonly ProjectedEntitlementRow[]): void {
-      this.sql.exec(`DELETE FROM _substrat_entitlements WHERE tenant_id = ?`, tenantId);
-      for (const e of entitlements) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_entitlements
-             (tenant_id, entitlement_key, expires_at, quota, plan)
-           VALUES (?, ?, ?, ?, ?)`,
-          tenantId,
-          e.entitlement_key,
-          e.expires_at,
-          e.quota,
-          e.plan,
-        );
-      }
+      convergeTenantRows(this.sql, '_substrat_entitlements', tenantId, ['entitlement_key'], ['expires_at', 'quota', 'plan'], entitlements);
     }
 
     /** The seat and the recorded-off positions, in the caller's unit. */
@@ -17045,43 +17062,20 @@ function scopeClass(
       // #2531: judged before the first write of the unit, on what the scope holds now.
       if (judgement) this.refuseRoleSetInUnit(tenantId, roles.map(roleShapeOfRow), judgement);
       // Written before any guard below can return early, so every projection leaves it.
-      this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, PROVISIONED_FOR_KEY, tenantId);
+      this.putMetaIfChanged(PROVISIONED_FOR_KEY, tenantId);
       // #2531: a role the new set leaves out is TOMBSTONED, not deleted: it keeps the keys and the
       // holder it had, and grants nothing (every reader skips a revoked row). Kept for good, as
       // evidence (K-21): the reserved-key rule reads a system-held tombstone as the stored
       // definition it was, so a release that drops a role and a later one that adds it back
       // are judged as one that kept it. A row already tombstoned keeps its first `revoked_at`;
       // a role the set names is written live again below, which clears it.
-      this.sql.exec(
-        `UPDATE _substrat_roles SET revoked_at = ? WHERE tenant_id = ? AND revoked_at IS NULL`,
-        new Date().toISOString(),
-        tenantId,
-      );
-      for (const r of roles) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_roles (tenant_id, role_key, permissions, source, holder, revoked_at)
-           VALUES (?, ?, ?, ?, ?, NULL)`,
-          tenantId,
-          r.role_key,
-          r.permissions,
-          r.source,
-          r.holder === 'system' ? 'system' : r.holder == null ? null : 'person',
-        );
-      }
-      this.sql.exec(`DELETE FROM _substrat_tenant_tuples WHERE tenant_id = ?`, tenantId);
-      for (const t of tuples) {
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_tenant_tuples
-             (tenant_id, subject, relation, object, expires_at, revoked_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          tenantId,
-          t.subject,
-          t.relation,
-          t.object,
-          t.expires_at,
-          t.revoked_at,
-        );
-      }
+      //
+      // Every table below is written as the DIFFERENCE between the snapshot and the rows this
+      // scope stores, read in this unit: the end state is the full replace's, and an unchanged
+      // projection writes nothing. Read from the stored rows, never from a digest of the last
+      // snapshot, so a scope whose rows drifted is still repaired by the next reconcile.
+      this.convergeRoles(tenantId, roles);
+      convergeTenantRows(this.sql, '_substrat_tenant_tuples', tenantId, ['subject', 'relation', 'object'], ['expires_at', 'revoked_at'], tuples);
       if (entitlements !== undefined) {
         this.replaceEntitlementsIn(tenantId, entitlements);
         // #304: once a scope has been projected WITH entitlements even once, its gate
@@ -17089,27 +17083,13 @@ function scopeClass(
         // denies). Left unset, a scope provisioned before #304 keeps trusting upstream
         // until a projection (fanOut / reconcile / re-provision) back-fills it — so the
         // enforcement flip is per-scope and never strands an un-back-filled scope.
-        this.sql.exec(
-          `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('entitlements_enforced', '1')`,
-        );
+        this.putMetaIfChanged('entitlements_enforced', '1');
       }
       // #406: identity links ride the same snapshot. Full replace, so an unlink is
       // durable against every later projection — unlike the compiled-in map this
       // replaces, where a version rollback silently resurrected a removed login.
       if (identities !== undefined) {
-        this.sql.exec(`DELETE FROM _substrat_identity_links WHERE tenant_id = ?`, tenantId);
-        for (const i of identities) {
-          this.sql.exec(
-            `INSERT OR REPLACE INTO _substrat_identity_links
-               (tenant_id, provider, external_id, principal_id, scope_id)
-             VALUES (?, ?, ?, ?, ?)`,
-            tenantId,
-            i.provider,
-            i.external_id,
-            i.principal_id,
-            i.scope_id,
-          );
-        }
+        convergeTenantRows(this.sql, '_substrat_identity_links', tenantId, ['provider', 'external_id'], ['principal_id', 'scope_id'], identities);
       }
       // #687: connection sealing keys ride the same snapshot.
       if (connectionKeys !== undefined) this.replaceConnectionKeysIn(tenantId, connectionKeys);
@@ -17124,6 +17104,7 @@ function scopeClass(
       // of the owner seat or of a `system:` schedule grant on the next reconcile. And a
       // module switched off (#1666) gets no `system:` grant seated, new or old.
       for (const st of scopeTuples ?? []) {
+        if (this.seatIsNoOp(st)) continue;
         const seat = seatScopeTuple(st.subject, st.relation, st.object, st.expires_at);
         this.sql.exec(seat.sql, ...seat.params);
       }
@@ -17161,10 +17142,61 @@ function scopeClass(
       // regardless of this flag, so the owner grant is written above in the same unit — this
       // guard is the belt to that suspenders, and it protects the CP-backed flip outright.)
       if (roles.length > 0 && !this.hasEffectiveRoleGrant(tenantId)) return switched;
-      this.sql.exec(
-        `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('permission_source', 'local')`,
-      );
+      this.putMetaIfChanged('permission_source', 'local');
       return switched;
+    }
+
+    /**
+     * The tenant's role rows converged on `roles`, writing only the difference, to the end state the
+     * old full write left: every live role the set leaves out is tombstoned (a row already
+     * tombstoned keeps its first `revoked_at`), and every role the set names is live with its
+     * definition. A role whose stored row already says exactly that is not written.
+     */
+    private convergeRoles(tenantId: string, roles: readonly ProjectedRoleRow[]): void {
+      const holderOf = (r: ProjectedRoleRow) => (r.holder === 'system' ? 'system' : r.holder == null ? null : 'person');
+      const desired = new Map<string, ProjectedRoleRow>();
+      for (const r of roles) desired.set(r.role_key, r);
+      const stored = this.sql
+        .exec(`SELECT role_key, permissions, source, holder, revoked_at FROM _substrat_roles WHERE tenant_id = ?`, tenantId)
+        .toArray() as { role_key: string; permissions: string; source: string; holder: string | null; revoked_at: string | null }[];
+      const held = new Map(stored.map((r) => [r.role_key, r]));
+      const now = new Date().toISOString();
+      for (const r of stored) {
+        if (r.revoked_at !== null || desired.has(r.role_key)) continue;
+        this.sql.exec(`UPDATE _substrat_roles SET revoked_at = ? WHERE tenant_id = ? AND role_key = ? AND revoked_at IS NULL`, now, tenantId, r.role_key);
+      }
+      for (const r of desired.values()) {
+        const h = held.get(r.role_key);
+        if (h && h.revoked_at === null && h.permissions === r.permissions && h.source === r.source && h.holder === holderOf(r)) continue;
+        this.sql.exec(
+          `INSERT OR REPLACE INTO _substrat_roles (tenant_id, role_key, permissions, source, holder, revoked_at)
+           VALUES (?, ?, ?, ?, ?, NULL)`,
+          tenantId,
+          r.role_key,
+          r.permissions,
+          r.source,
+          holderOf(r),
+        );
+      }
+    }
+
+    /**
+     * Whether `seatScopeTuple` would change nothing for this tuple: its row is there and either
+     * revoked (a seat leaves a revoke alone, #1659) or live with the same expiry. Anything else runs
+     * the seat as before, switch-off predicate and all.
+     */
+    private seatIsNoOp(st: { subject: string; relation: string; object: string; expires_at: string | null }): boolean {
+      const row = this.sql
+        .exec(`SELECT expires_at, revoked_at FROM _substrat_tuples WHERE subject = ? AND relation = ? AND object = ?`, st.subject, st.relation, st.object)
+        .toArray()[0] as { expires_at: string | null; revoked_at: string | null } | undefined;
+      return row !== undefined && (row.revoked_at !== null || row.expires_at === st.expires_at);
+    }
+
+    /** A `_substrat_meta` value written only when it differs from the stored one, so an unchanged projection writes none. */
+    private putMetaIfChanged(key: string, value: string): void {
+      const row = this.sql.exec(`SELECT value FROM _substrat_meta WHERE key = ?`, key).toArray()[0] as { value: string } | undefined;
+      if (row?.value === value) return;
+      this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, key, value);
     }
 
     /**
