@@ -142,7 +142,7 @@ async function rememberDelivery(deps: Pick<VerticalConnectorDeps, 'host'>, conne
 
 /** What the route answers the provider, and the delivery to run after the answer, when there is one. */
 export interface ConnectorWebhookIngress {
-  status: 200 | 404 | 429 | 503;
+  status: 200 | 404 | 413 | 429 | 503;
   body: Record<string, unknown>;
   /** Why, for the log; never sent. */
   log: string;
@@ -152,6 +152,7 @@ export interface ConnectorWebhookIngress {
 
 const refused = (log: string): ConnectorWebhookIngress => ({ status: 404, body: { error: 'not found' }, log });
 const limited = (log: string): ConnectorWebhookIngress => ({ status: 429, body: { error: 'too many requests' }, log });
+const tooLarge = (log: string): ConnectorWebhookIngress => ({ status: 413, body: { error: 'too large' }, log });
 
 /** The headers the app is handed: the scheme's forwarded ones, never the signature. */
 function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Record<string, string> {
@@ -166,13 +167,15 @@ function forwardedHeaders(scheme: ConnectorWebhookScheme, headers: Headers): Rec
 /**
  * One call to `/connectors/webhooks/:connectionId`, judged: under `admission`'s limits, the connection id
  * is first held to its own limit and to the ids the directory recently did not know (the caller holds the
- * source to its limit before the body is read); then the connection must be a live app-defined
- * one, owned by no named environment, whose serving version declares a webhook, and the call must verify
- * against the secret its credential holds. A delivery already remembered is answered and runs nothing.
+ * source to its limit); then the connection must be a live app-defined one, owned by no named
+ * environment, whose serving version declares a webhook. Only then is the body read, when `body` is a
+ * reader, and the call must verify against the secret its credential holds. The delivery is built and
+ * checked before it is remembered, so a body that cannot be handed on is never answered as seen. A
+ * delivery already remembered is answered and runs nothing.
  */
 export async function receiveConnectorWebhook(
   deps: VerticalConnectorDeps,
-  input: { connectionId: string | undefined; body: Uint8Array; headers: Headers; admission?: WebhookAdmission },
+  input: { connectionId: string | undefined; body: Uint8Array | (() => Promise<Uint8Array | 'too-large'>); headers: Headers; admission?: WebhookAdmission },
 ): Promise<ConnectorWebhookIngress> {
   const id = connectionIdSchema.safeParse(input.connectionId ?? '');
   if (!id.success) return refused('malformed connection id');
@@ -199,25 +202,37 @@ export async function receiveConnectorWebhook(
   } catch (e) {
     return refused(e instanceof Error ? e.message : String(e));
   }
+  const body = typeof input.body === 'function' ? await input.body() : input.body;
+  if (body === 'too-large') return tooLarge(`${connection.id}: the body is larger than a webhook may be`);
   const now = Date.parse(deps.now());
-  const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body: input.body, headers: input.headers, now });
+  const verdict = await verifyConnectorWebhook({ scheme: webhook.scheme, secret, body, headers: input.headers, now });
   if (!verdict.ok) return refused(verdict.reason);
   // Slack's handshake: answered by the platform, after the signature, and never the app's.
   if (verdict.challenge !== undefined) return { status: 200, body: { challenge: verdict.challenge }, log: `${connection.id}: url_verification answered` };
-  const remembered = await rememberDelivery(deps, connection, verdict.id, now, CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS[webhook.scheme]);
-  if (remembered === 'seen') return { status: 200, body: { ok: true }, log: `${connection.id}: delivery ${verdict.id} already received; nothing ran` };
-  if (remembered === 'busy') return { status: 503, body: { error: 'busy' }, log: `${connection.id}: delivery ${verdict.id} could not be remembered; the provider may retry` };
-  const delivery = connectorWebhookDelivery.parse({
+  // Built before it is remembered: a delivery remembered and then refused would answer the provider's
+  // retry as already received, and the app would never see it. Bytes that are not UTF-8 are refused
+  // rather than replaced, which would grow the text past the bound the bytes were held to.
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+  } catch {
+    return refused(`${connection.id}: the body is not UTF-8 text`);
+  }
+  const delivery = connectorWebhookDelivery.safeParse({
     id: verdict.id,
     scheme: webhook.scheme,
     receivedAt: new Date(now).toISOString(),
     headers: forwardedHeaders(webhook.scheme, input.headers),
-    body: new TextDecoder().decode(input.body),
+    body: text,
   });
+  if (!delivery.success) return tooLarge(`${connection.id}: the delivery does not fit what an app is handed`);
+  const remembered = await rememberDelivery(deps, connection, verdict.id, now, CONNECTOR_WEBHOOK_REPLAY_WINDOW_SECONDS[webhook.scheme]);
+  if (remembered === 'seen') return { status: 200, body: { ok: true }, log: `${connection.id}: delivery ${verdict.id} already received; nothing ran` };
+  if (remembered === 'busy') return { status: 503, body: { error: 'busy' }, log: `${connection.id}: delivery ${verdict.id} could not be remembered; the provider may retry` };
   return {
     status: 200,
     body: { ok: true },
     log: `${connection.id}: delivery ${verdict.id} verified`,
-    run: () => runVerticalConnectorWebhook(deps, connection, delivery),
+    run: () => runVerticalConnectorWebhook(deps, connection, delivery.data),
   };
 }

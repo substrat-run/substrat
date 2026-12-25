@@ -33,9 +33,9 @@ import {
  */
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
-async function hmac(secret: string, data: string): Promise<string> {
+async function hmac(secret: string, data: string | Uint8Array<ArrayBuffer>): Promise<string> {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return hex(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+  return hex(await crypto.subtle.sign('HMAC', key, typeof data === 'string' ? enc.encode(data) : data));
 }
 const headersOf = (h: Record<string, string>) => new Headers(h);
 const NOW = '2026-12-24T12:00:00.000Z';
@@ -230,12 +230,14 @@ describe('receiveConnectorWebhook (#4806)', () => {
     const admission = new WebhookAdmission({ perConnectionPerMinute: 1 });
     const lookups = vi.spyOn(host.admin, 'connectionTenant');
     const stranger = connectionId.parse(ulid());
-    const go = async (id: string) => receiveConnectorWebhook(deps(), { connectionId: id, body: enc.encode('{}'), headers: await github('{}'), admission });
+    const reads = vi.fn(async (): Promise<Uint8Array | 'too-large'> => enc.encode('{}'));
+    const go = async (id: string) => receiveConnectorWebhook(deps(), { connectionId: id, body: reads, headers: await github('{}'), admission });
     expect((await go(stranger)).status).toBe(404);
     expect((await go(stranger)).status).toBe(404);
     expect((await go(row.id)).status).toBe(200);
     expect((await go(row.id)).status).toBe(429);
     expect(lookups).toHaveBeenCalledTimes(2);
+    expect(reads).toHaveBeenCalledTimes(1); // the body is read only for the call that got past them
     expect(calls).toEqual([]);
   });
 
@@ -243,6 +245,28 @@ describe('receiveConnectorWebhook (#4806)', () => {
     answer = () => ({ ok: true, result: { scopes: [{ scopeId: a, land: [{ event: 'push' }] }], more: false }, state: [{ key: 'cursor', value: 'x' }], uses: [] });
     const report = await (await receive('{}')).run!();
     expect(report).toEqual({ landed: 0, failed: [{ scopeId: '*', error: expect.stringMatching(/writes no state/) }] });
+    expect(landed).toEqual([]);
+  });
+
+  it('remembers no delivery it cannot hand on, so the retry is judged again rather than answered as seen', async () => {
+    const bytes = new Uint8Array(1024).fill(0xff); // signed, within the byte bound, and not UTF-8
+    const headers = headersOf({ 'x-hub-signature-256': `sha256=${await hmac(SECRET, bytes)}`, 'x-github-event': 'push' });
+    const go = () => receiveConnectorWebhook(deps(), { connectionId: row.id, body: bytes, headers });
+    expect(await go()).toMatchObject({ status: 404, log: expect.stringMatching(/not UTF-8/) });
+    expect(await go()).toMatchObject({ status: 404, log: expect.stringMatching(/not UTF-8/) });
+    expect(await receiveConnectorWebhook(deps(), { connectionId: row.id, body: async () => 'too-large', headers })).toMatchObject({ status: 413 });
+  });
+
+  it('lands nothing in a scope that moved to another version while the connector answered', async () => {
+    const moving: VerticalConnectorDeps = {
+      ...deps(),
+      resolve: async ({ scopeId: scope }) => ({
+        declaration,
+        target: { deploymentRef: scope !== null && calls.length > 0 ? 'ref-moved' : 'ref-serving', slug: SLUG, tenantId: t, scopeId: scope, hosts: ['api.hub.example'] },
+      }),
+    };
+    const ingress = await receiveConnectorWebhook(moving, { connectionId: row.id, body: enc.encode('{}'), headers: await github('{}') });
+    expect(await ingress.run!()).toEqual({ landed: 0, failed: [{ scopeId: a, error: expect.stringMatching(/moved to another version/) }] });
     expect(landed).toEqual([]);
   });
 });

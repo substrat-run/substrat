@@ -8884,10 +8884,11 @@ export default {
     app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
       if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
       if (!WEBHOOK_ADMISSION.admitSource(c.req.header('cf-connecting-ip') ?? 'unknown', Date.now())) return refuseStatus(429, 'too many requests');
-      const body = await readConnectorWebhookBody(c.req.raw);
-      if (body === 'too-large') return refuseStatus(413, 'the body is larger than a webhook may be');
       try {
         const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
+        // The body is read by the ingress, after the connection's own limit and the directory: an id it
+        // refuses costs no read.
+        const body = () => readConnectorWebhookBody(c.req.raw);
         const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
         console.log(`[connector-webhook] ${ingress.log}`);
         if (ingress.run) {
@@ -8899,6 +8900,7 @@ export default {
           );
         }
         if (ingress.status === 404) return refuse('not_found', 'not found');
+        if (ingress.status === 413) return refuseStatus(413, 'the body is larger than a webhook may be');
         if (ingress.status === 429) return refuseStatus(429, 'too many requests');
         if (ingress.status === 503) return refuseStatus(503, 'busy');
         return c.json(ingress.body);

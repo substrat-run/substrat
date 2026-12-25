@@ -859,6 +859,13 @@ export async function runVerticalConnectorWebhook(
       }
       try {
         if (scoped.land.length > 0) {
+          // The scope may have moved to another version while the connector answered: that version's
+          // operation is not the one this answer was made for, so its sweep reads it instead.
+          const now = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
+          if ('refused' in now || now.target.deploymentRef !== level.target.deploymentRef) {
+            failed.push({ scopeId: scoped.scopeId, error: 'the scope moved to another version while the connector answered; nothing was landed, and its sweep reads it' });
+            continue;
+          }
           const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
           for (const input of scoped.land) {
             await scope.invoke(binding.operation, input);

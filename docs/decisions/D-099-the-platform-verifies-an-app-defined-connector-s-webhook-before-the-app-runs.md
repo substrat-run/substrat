@@ -27,9 +27,11 @@ only what it verified, after the provider has been answered.** [vertical-connect
 - **The platform holds the secret.** `secretField` is a credential field that is secret, required, sent
   nowhere (`sentTo: { hosts: [] }`) and never injected. It is withheld from the connector's code on every
   call and from what an install review says the app sees (D-91).
-- **Verified before anything runs.** The body is read up to 1 MiB; the signature is compared in
-  constant time (Web Crypto's `verify`); a signed timestamp more than five minutes off is refused; a
-  delivery already received is answered and runs nothing. Every refusal is one uniform 404.
+- **Verified before anything runs.** The body is read up to 1 MiB, after the connection is found, and
+  a larger one is a 413; the signature is compared in constant time (Web Crypto's `verify`); a signed
+  timestamp more than five minutes off is refused (`slack-v0`, the scheme that signs one); a body that
+  is not UTF-8 is refused; a delivery already received is answered and runs nothing. Every refusal of a
+  call that is not admitted or does not verify is one uniform 404.
 - **Answered first.** The provider gets its answer before the app is called. Slack's
   `url_verification` challenge is answered by the platform and never reaches the app.
 - **One connection-level call.** The verified delivery goes to the serving version as a `webhook` call,
@@ -38,7 +40,9 @@ only what it verified, after the provider has been answered.** [vertical-connect
   operation. A delivery writes no connector state: deliveries run side by side under no lease, so the
   cursors stay the sweep's.
 - **Push collapses the sweep's latency, never replaces it.** A delivery that fails after the answer, an
-  oversized one, and a scope on other code are the sweep's to land. Work starts from the event (K-69).
+  oversized one, and a scope on other code, or moved to it while the connector answered, are the sweep's
+  to land, when the connector declares a sweep; one with a webhook and no sweep has no floor, which is
+  its author's choice. Work starts from the event (K-69).
 - **Remembered by what is signed.** A delivery is remembered by its signature, so by the signed bytes and
   never by an unsigned header: for `github` the signature over the body, for `slack-v0` the timestamp and
   signature. The memory is one row per connection, at most 500 entries, each kept a day for `github`
