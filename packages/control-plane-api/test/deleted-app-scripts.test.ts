@@ -146,6 +146,29 @@ describe('a deleted app leaves no script its slug serves from (#5254)', () => {
     expect(namespace.has(ref)).toBe(true);
   });
 
+  it('keeps the script a promote of the same slug creates while the guard reads the directory', async () => {
+    const a = await push('raced', '0.1.0');
+    const ref = stableDeploymentRefFor(a.verticalSlug);
+    expect(namespace.has(ref)).toBe(false);
+    // The same slug pushed again and promoted while the guard walks the tenants, after its first read
+    // of the registry: that first promote creates the script, and nothing about it is in that read.
+    const list = host.admin.listScopeScriptCopies.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'listScopeScriptCopies').mockImplementationOnce(async (...args) => {
+      const again = await push('raced', '0.1.0');
+      const promoted = await promote(again.verticalSlug, again.id);
+      expect(promoted.status, await promoted.clone().text()).toBe(200);
+      return list(...args);
+    });
+    try {
+      const gone = await del(a.verticalSlug);
+      expect(gone.status, await gone.clone().text()).toBe(200);
+      expect(await gone.json()).toMatchObject({ scripts: { deleted: [], kept: [{ ref, reason: expect.stringMatching(/registered app/) }] } });
+      expect(namespace.get(ref)).toBe('v1');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('refuses a promote onto a script the platform has no record of, in words a builder can act on', async () => {
     const v1 = await push('leftover', '0.1.0');
     // A script of the slug's name at a later tag, and no serving record: what a delete before #5254 left.

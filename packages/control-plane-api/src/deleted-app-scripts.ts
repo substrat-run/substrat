@@ -174,6 +174,19 @@ export async function deleteDeletedAppScripts(
       continue;
     }
     try {
+      // The registry again, immediately before the delete: the walk above takes many reads, and a push
+      // and first promote of a slug can land during it. A promote needs its app registered first, so an
+      // app this read does not find cannot have created the script before the delete below.
+      // An environment's script carries `_e`, so it is never one of the names judged here.
+      if (registeredAppScripts(await admin.listVerticals(actor), []).has(ref)) {
+        out.kept.push({ ref, reason: `the script '${ref}' of the deleted app '${slug}' is kept: a registered app derives or records it` });
+        continue;
+      }
+    } catch (err) {
+      out.kept.push({ ref, reason: `the registry could not be read again before the delete: ${err instanceof Error ? err.message : String(err)}` });
+      continue;
+    }
+    try {
       if ((await deps.deleteScript(ref)).deleted) out.deleted.push(ref);
     } catch (err) {
       out.kept.push({ ref, reason: `the delete failed: ${err instanceof Error ? err.message : String(err)}` });
