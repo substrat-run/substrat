@@ -56,8 +56,9 @@ export async function drainedOrNotHeld<R>(input: {
   if (input.unrecorded?.backsOff(input.scopeId)) {
     throw new ScopeNotHeld(`held back: refused as unknown for its tenant and filed, so asked once a day (#4319)`);
   }
+  let drained: R;
   try {
-    return await input.drain();
+    drained = await input.drain();
   } catch (err) {
     if (!isScopeUnknown(err, input.tenantId, input.scopeId)) throw err;
     const now = await input.record();
@@ -67,6 +68,8 @@ export async function drainedOrNotHeld<R>(input: {
     input.unrecorded.refuse(input.tenantId, input.scopeId);
     throw new ScopeNotHeld(said);
   }
+  input.unrecorded?.drained(input.scopeId);
+  return drained;
 }
 
 /** How far back an existing row for the scope counts as "already filed". */

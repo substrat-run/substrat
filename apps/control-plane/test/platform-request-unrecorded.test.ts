@@ -4,6 +4,7 @@ import { opsFailureFingerprint } from '@substrat-run/contracts';
 import { ScopeNotHeld, unknownScopeRefusal, type OpsFailureInput, type OpsFailureFilter } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-api';
 import { drainedOrNotHeld } from '../src/event-drain-not-held.js';
+import { platformRequestSweepRun } from '../src/worker.js';
 import {
   UNRECORDED_ASK_SLOTS,
   UNRECORDED_REFILE_MS,
@@ -32,7 +33,8 @@ function ledger(opts: { failReads?: boolean } = {}) {
     listOpsFailures: vi.fn(async (_a: PlatformActorId, f: OpsFailureFilter = {}) => {
       if (opts.failReads) throw new Error('directory down');
       const hit = rows
-        .filter((r) => (!f.fingerprint || r.fingerprint === f.fingerprint) && (!f.since || r.at >= f.since))
+        .filter((r) => (!f.fingerprint || r.fingerprint === f.fingerprint) && (!f.operation || r.operation === f.operation))
+        .filter((r) => !f.since || r.at >= f.since)
         .filter((r) => !f.cursor || r.id < f.cursor)
         .sort((a, b) => b.id.localeCompare(a.id));
       return hit.slice(0, f.limit ?? hit.length);
@@ -56,16 +58,17 @@ const T = 'tenant-a' as TenantId;
 const scopeIds = (n: number, prefix = '01JUNRECORDEDSCOPE') =>
   Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(26 - prefix.length, '0')}` as ScopeId);
 const active = (id: ScopeId, over: Partial<Scope> = {}) => ({ id, tenantId: T, status: 'active', kind: 'install', ...over }) as Scope;
-const refusal = (s: ScopeId) => new ControlPlaneError(404, `GET /internal/platform-requests (404): ${unknownScopeRefusal(T, s)}`);
+const refusal = (s: ScopeId, t: TenantId = T) =>
+  new ControlPlaneError(404, `GET /internal/platform-requests (404): ${unknownScopeRefusal(t, s)}`);
 
 /** A deployment that refuses the scopes in `refusing`, counting every call it is made. */
-function deployment(refusing: ReadonlySet<string>) {
+function deployment(refusing: ReadonlySet<string>, error: (s: ScopeId) => Error = refusal) {
   const calls = { total: 0, refused: 0 };
   const drainOf = (s: ScopeId) => async () => {
     calls.total += 1;
     if (refusing.has(s)) {
       calls.refused += 1;
-      throw refusal(s);
+      throw error(s);
     }
     return { drained: 0 };
   };
@@ -80,6 +83,7 @@ async function pass(
   now: Date,
   backOff: boolean,
   log: (line: unknown) => void = () => {},
+  status: Scope['status'] = 'active',
 ) {
   led.setClock(now);
   const unrecorded = backOff ? await unrecordedPassOf({ admin: led.admin, actor: ACTOR, now, log }) : undefined;
@@ -91,7 +95,7 @@ async function pass(
         tenantId: T,
         scopeId: s,
         drain: dep.drainOf(s),
-        record: async () => { recordReads += 1; return active(s); },
+        record: async () => { recordReads += 1; return active(s, { status }); },
         ...(unrecorded ? { unrecorded } : {}),
       });
       outcomes.ok += 1;
@@ -147,10 +151,65 @@ describe('the unrecorded back-off (#4319)', () => {
     expect(dep.calls.refused).toBe(2);
     expect(asked.outcomes.standing).toBe(1);
     expect(led.rows).toHaveLength(1);
-    // A push recorded its tenant: the next day's slot drains it.
+    // A push recorded its tenant: the next day's slot drains it, and the hold ends with that.
     refusing.clear();
     const converged = await pass([s!], dep, led, at(slot, 1), true);
     expect(converged.outcomes.ok).toBe(1);
+    expect(led.rows.map((r) => r.stage)).toEqual(['unrecorded', 'unrecorded-cleared']);
+    expect(led.rows[1]).toMatchObject({ tenantId: null, scopeId: s });
+    // The pass after, not its slot: asked like any scope, and not filed again.
+    const calls = dep.calls.total;
+    const after = await pass([s!], dep, led, at((slot + 1) % UNRECORDED_ASK_SLOTS, 1), true);
+    expect(dep.calls.total).toBe(calls + 1);
+    expect(after.outcomes.ok).toBe(1);
+    expect(led.rows).toHaveLength(2);
+  });
+
+  it('files a scope refused again after it was cleared, and holds it back again', async () => {
+    const [s] = scopeIds(1);
+    const led = ledger();
+    const refusing = new Set<string>([s!]);
+    const dep = deployment(refusing);
+    await pass([s!], dep, led, at(0), true);
+    const slot = unrecordedAskSlot(s!) || 1;
+    refusing.clear();
+    await pass([s!], dep, led, at(slot, 1), true);
+    refusing.add(s!);
+    await pass([s!], dep, led, at((slot + 1) % UNRECORDED_ASK_SLOTS, 1), true);
+    expect(led.rows.map((r) => r.stage)).toEqual(['unrecorded', 'unrecorded-cleared', 'unrecorded']);
+  });
+
+  it.each([
+    ['a transient failure', (s: ScopeId) => new ControlPlaneError(503, `GET /internal/platform-requests (503): upstream`)],
+    ['a 404 for another tenant', (s: ScopeId) => refusal(s, 'tenant-b' as TenantId)],
+    ['a 404 for another scope', (_s: ScopeId) => refusal('01JOTHERSCOPE0000000000000' as ScopeId)],
+  ])('keeps %s an error: no row, and asked again on the next pass', async (_name, error) => {
+    const [s] = scopeIds(1);
+    const led = ledger();
+    const dep = deployment(new Set([s!]), error);
+    const first = await pass([s!], dep, led, at(0), true);
+    const notSlot = unrecordedAskSlot(s!) === 1 ? 2 : 1;
+    const second = await pass([s!], dep, led, at(notSlot), true);
+    expect(first.outcomes.failed + second.outcomes.failed).toBe(2);
+    expect(dep.calls.total).toBe(2);
+    expect(led.rows).toEqual([]);
+  });
+
+  it('keeps a scope the directory no longer lists as active an error, and files nothing', async () => {
+    const [s] = scopeIds(1);
+    const led = ledger();
+    const dep = deployment(new Set([s!]));
+    const r = await pass([s!], dep, led, at(0), true, () => {}, 'archived');
+    expect(r.outcomes.failed).toBe(1);
+    expect(led.rows).toEqual([]);
+  });
+
+  it('keeps a count on the fleet row without failing it', () => {
+    const report = { errors: [], platformRequestTotals: { scopes: 0, drained: 0, done: 0, failed: 0, pending: 0, skipped: 0, unreachable: 0, unsettleable: 0 } };
+    const run = platformRequestSweepRun(report as never, '2026-12-26T00:15:00.000Z', { refused: 1, backedOff: 34 });
+    expect(run.outcome).toBe('ok');
+    expect(run.error).toContain('35 scope(s) refused as unknown for their tenant');
+    expect(platformRequestSweepRun(report as never, '2026-12-26T00:15:00.000Z').error).toBeNull();
   });
 
   it('files a scope again once its row is a week old, so a lasting refusal is said weekly', async () => {

@@ -86,10 +86,11 @@ describe('a scope its deployment refuses as unknown (#4140, #4319)', () => {
     vi.useRealTimers();
   });
 
-  it('holds both as standing: the row is not failed by a refusal it already filed', async () => {
+  it('holds both as standing: the row is not failed, and counts the install it held back', async () => {
     const run = await row();
     expect(run.outcome).toBe('ok');
-    expect(run.error).toBeNull();
+    expect(run.error).toContain('1 scope(s) refused as unknown for their tenant');
+    expect(run.error).not.toContain(fork);
   });
 
   it('asks the fork on every pass and the install only on the first, and writes nothing into it', () => {
