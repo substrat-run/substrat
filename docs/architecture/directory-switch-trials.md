@@ -14,7 +14,7 @@ description: The order in which the directory split's remaining switches are tri
 the first switches of [K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md).
 This page covers the switches that are on in **no** environment yet. For each one it gives the trial in the
 test environment that comes before production: what the trial must show, how to turn the switch back off,
-and whether it needs people signed in to a test team. It names only what is on `main`, and section 8's switch,
+and whether it needs people signed in to a test team. It names only what is on `main`, and section 9's switch,
 which arrives in the same change as its section. A switch is ready for its trial when the code it runs is deployed to the
 test environment. Turning one on in production is the owner's step, and it still follows
 [directory-switch-watch.md §3](directory-switch-watch.md#3-watching-a-switch-scriptsdirectory-switch-watchmjs).
@@ -55,6 +55,7 @@ and `DIRECTORY_INSTALL_INDEX_READS=on`. Every trial below assumes all seven are 
 | 6 | `DIRECTORY_FLEET_LISTS` (`registry`) | control plane | the summary's and the index's backfills run | No: staff lists |
 | 7 | `DIRECTORY_TENANT_CLAIMS` (`registry`) | control plane | the mirror | **Yes**, or staff creates |
 | 8 | `DIRECTORY_ROUTE_READS` (`compare`, then `object`) | control plane | `DIRECTORY_CUTOVER`, a test tenant cut over | No: any request to its names |
+| 9 | `DIRECTORY_CONNECTION_LIST` (`compare`, then `lake`) | control plane | `DIRECTORY_CONNECTIONS_LAKE`, and the lake bound | No: staff lists |
 
 The first three either only compare or move one decision for one tenant at a time. Numbers 4 and 5 go
 together: the walks' guarantee holds only with the intents on. The fleet lists read what 4 and 5 keep
@@ -64,10 +65,8 @@ nobody can create.
 Number 8 was added after the order was set. It needs only `DIRECTORY_CUTOVER` and a tenant cut over, and it
 reads nothing for any other tenant. Under `compare` it only compares, so it may take any free day.
 
-`DIRECTORY_CONNECTIONS_LAKE`, and the connection half of `DIRECTORY_FLEET_LISTS=registry`, **have no test
-trial**. The stream they need (`DIRECTORY_LAKE_STREAM`) and the lake's bucket (`LAKE_BUCKET`) are bound in
-production only. In the test environment `GET /connections/health` keeps reading the copy, with the switch
-on or off. Their first trial is the owner's in production.
+Number 9 was added after the order too. It reads only, and under `compare` the copy still answers, so it may
+take any free day once its stream and lake are bound (section 9).
 
 ## 1. `DIRECTORY_CONNECTION_LOOKUP`
 
@@ -193,7 +192,7 @@ page by page until their `next` is empty, so tenants at rest are listed.
   which still reads the copy, reversed.
 - **Scope list.** `GET /scopes` holds every scope that belongs to an app. A scope with no app is in no index
   and is not listed: that is the one expected difference.
-- **Connection list.** `GET /connections/health` naming no tenant is unchanged (see the order above).
+- **Connection list.** `GET /connections/health` naming no tenant is unchanged: it has its own switch (section 9).
 - No error line `install index: the fleet’s scopes could not be read from the indexes, answered from the
   directory's copy`.
 
@@ -266,3 +265,52 @@ suspend the tenant and resume it.
   and the tenant objects show both.
 
 **Way back.** Remove the line, or step back from `object` to `compare`. Nothing is stored by the switch.
+
+## 9. `DIRECTORY_CONNECTION_LIST`
+
+The fleet's connection list: `GET /connections/health` naming no tenant, the staff console's connections page.
+Under `lake` it reads the latest version of each connection the tenant objects sent to the lake
+(`DIRECTORY_CONNECTIONS_LAKE`), a fixed number of lake queries per request and never a call to a tenant's
+object. A read naming a tenant reads that tenant's rows in every mode.
+
+- **Under `compare`** the copy answers at once, labels and errors included. After the answer, off the request,
+  the lake's list is read and compared with what the copy answered. In each isolate at most one comparison runs
+  at a time and at most one starts a minute, each given 20 s. A load inside the minute is skipped, and the next
+  line counts it.
+- **Under `lake`** the lake answers, with `asOf` and `consistency: 'eventual'`. It has no label, error text or
+  account reference, so those are empty on the page. A lake that cannot be read is logged, and the copy answers.
+
+**Before.** The test environment binds neither the stream (`DIRECTORY_LAKE_STREAM`) nor the lake's bucket
+(`LAKE_BUCKET`), so nothing reaches the lake and nothing can be read from it. Without them `compare` writes
+`fleet-connections.compare-unavailable` once a minute and compares nothing, and `lake` reads the copy. The trial
+needs both bound in the test account first, which is the owner's step. Then turn on `DIRECTORY_CONNECTIONS_LAKE`
+and leave it an hour, so every object has sent its connections once.
+
+**Steps.**
+1. Turn on `compare`, and leave it a day.
+2. Then turn on `lake` in its own PR.
+
+**Signed-in traffic.** None needed. Staff open the console's connections page, filtered and unfiltered. During
+the day, a person in a test team connecting, using and revoking a connection helps: the comparison then sees
+changes in flight.
+
+**Must show.**
+- **Under `compare`:** `fleet-connections.compare-level` lines. A `fleet-connections.compare-differs` line counts
+  each kind of difference: `missingFromLake`, `onlyInLake`, and `differs` by field. Each line names at most ten
+  tenant ids, never a connection's id, label, account or error.
+  - **`differs.tenant` must never appear.** It counts connections the lake lists under another team than the
+    copy does. Under `lake` such a connection would show under the wrong team. One occurrence is a finding that
+    stops the trial.
+  - A connection made in the last five minutes is counted as `recent`, not missing. A connection revoked
+    within the feed's four minutes can appear once as `onlyInLake`. A count that repeats with no write is a
+    finding. The use timestamps are not compared, because each call moves them and the lake is up to four
+    minutes behind.
+  - There must be no `fleet-connections.compare-failed` line, apart from a lake that is down for a moment.
+- **Under `lake`:** the page holds the connections the copy does, as of `asOf`, and the summary counts agree.
+  There must be no `fleet-connections.lake-read-failed` line.
+- **Cost.** Under `compare` each isolate reads the lake at most once a minute, and only while staff load the
+  page. Under `lake`, each load costs the lake's queries (500 connections a query, refused past 40). The watch's
+  counts for the tenant objects do not change: the list never calls them.
+
+**Way back.** Remove the line, or step back from `lake` to `compare`. Nothing is stored by the switch. The feed
+(`DIRECTORY_CONNECTIONS_LAKE`) has its own line.

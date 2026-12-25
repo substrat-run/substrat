@@ -219,6 +219,8 @@ import {
   createControlPlaneApi,
   gateAllowanceCache,
   wireCountsCache,
+  fleetConnectionsComparer,
+  type FleetConnectionsComparer,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   pruneArchiveScripts,
@@ -1486,10 +1488,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * default): the directory's copy. `registry`: the team list (`GET /tenants`) reads the summary each
    * tenant object projects into the registry, with `asOf`; it needs `DIRECTORY_TENANT_SUMMARY` on and its
    * backfill run, or tenants at rest are missing. Off in every environment until the owner says go.
-   * The fleet's connection list (`GET /connections/health` naming no tenant) then reads the lake, where
-   * `DIRECTORY_CONNECTIONS_LAKE` feeds it.
+   * The fleet's connection list has its own switch, `DIRECTORY_CONNECTION_LIST`.
    */
   DIRECTORY_FLEET_LISTS?: string;
+  /**
+   * K-68 step 3f, part B3: where the fleet's connection list (`GET /connections/health` naming no tenant)
+   * reads. Unset, `off` or `copy` (the default): the directory's copy. `compare`: the copy answers, and
+   * after the answer the lake's list (fed by `DIRECTORY_CONNECTIONS_LAKE`) is read and compared, at most one
+   * comparison at a time and one a minute per isolate, each given 20 s, as counts on a log line. `lake`: the
+   * lake answers, dated, the copy where it cannot be read. Needs the lake bound (`LAKE_BUCKET`); without it
+   * `compare` says so once a minute and `lake` reads the copy. Anything else refuses to start. Off in every environment.
+   */
+  DIRECTORY_CONNECTION_LIST?: string;
   /**
    * D-89 (Q5): `on` refuses a push that still writes a spelling the one dependency replaces (`substrat.calls`,
    * `substrat.people`, an import naming its sender), naming what replaces it. Unset or anything else (the
@@ -3015,6 +3025,18 @@ function fleetListsFor(env: Env): { fleetListsFrom?: 'registry' } {
   if (value === 'registry') return { fleetListsFrom: 'registry' };
   throw new Error(`DIRECTORY_FLEET_LISTS must be 'copy' or 'registry', not ${JSON.stringify(value)}`);
 }
+
+/** K-68 step 3f, part B3: `DIRECTORY_CONNECTION_LIST`, the fleet connection list's source. A typo refuses to start. */
+function connectionListFor(env: Env): { connectionListFrom?: 'compare' | 'lake'; fleetConnectionsCompare?: FleetConnectionsComparer } {
+  const value = env.DIRECTORY_CONNECTION_LIST;
+  if (value === undefined || value === '' || value === 'off' || value === 'copy') return {};
+  if (value === 'compare') return { connectionListFrom: 'compare', fleetConnectionsCompare: FLEET_CONNECTIONS_COMPARER };
+  if (value === 'lake') return { connectionListFrom: 'lake' };
+  throw new Error(`DIRECTORY_CONNECTION_LIST must be 'off', 'compare' or 'lake', not ${JSON.stringify(value)}`);
+}
+
+/** One per isolate: the plane builds its API per request, and the comparisons are bounded per isolate. */
+const FLEET_CONNECTIONS_COMPARER = fleetConnectionsComparer();
 
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {
   if (!env.CF_ACCOUNT_ID || !env.R2_SQL_TOKEN || !env.LAKE_BUCKET) return undefined;
@@ -9277,6 +9299,8 @@ export default {
         lakeQuery: lakeQueryFor(env),
         // K-68: the registry's staff team list and hostname claims; absent with no DIRECTORY_REGISTRY ⇒ 501.
         ...directoryRegistryFor(env),
+        // K-68 3f, B3: the fleet's connection list, off unless `DIRECTORY_CONNECTION_LIST` says otherwise.
+        ...connectionListFor(env),
         ...(env.REFUSE_OLD_SPELLINGS?.trim() === 'on' ? { refuseOldSpellings: true } : {}),
         traceDeliveries: env.BROKER_TRACE_DELIVERIES === 'lake' ? 'lake' : undefined,
         // D-85: the container pass ledger, off unless the environment turns it on.
