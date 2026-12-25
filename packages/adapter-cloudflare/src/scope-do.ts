@@ -498,7 +498,6 @@ import {
   facetMoveBackoffMs,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
-  FACET_MOVE_CALL_HOLD_MAX_MS,
   FACET_MOVE_CALL_HOLD_MS,
   facetMoveDueAt,
   lifecycleKey,
@@ -516,6 +515,7 @@ import {
   type ScopeClassRecord,
   type ScopeWorkState,
 } from './scope-facet-move.js';
+import { CallDoor } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -3218,20 +3218,11 @@ function scopeClass(
      * calls the route sends (`serveCall`, `serveSigned`) wait out once each, ended by the move or by its
      * own timer at the bound. Memory only: a reset ends it, and the calls it held with it, none of them run.
      */
-    #callHold: { id: string; released: Promise<void>; end: () => void } | null = null;
-    /** The calls past the door and not yet answered, and who waits for there to be none (`holdCalls`). */
-    #callsInside = 0;
-    #callsIdle: (() => void)[] = [];
+    readonly #door = new CallDoor();
 
     /** Run one call that came through the door: after the hold on it, if any, which it waits out once. */
-    async #throughDoor<T>(body: () => Promise<T>): Promise<T> {
-      if (this.#callHold) await this.#callHold.released;
-      this.#callsInside++;
-      try {
-        return await body();
-      } finally {
-        if (--this.#callsInside === 0) for (const idle of this.#callsIdle.splice(0)) idle();
-      }
+    #throughDoor<T>(body: () => Promise<T>): Promise<T> {
+      return this.#door.through(body);
     }
     /**
      * #3466: which call a read belongs to. Each supervised call and catch-up pass runs in its own
@@ -15177,34 +15168,13 @@ function scopeClass(
      */
     async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
       this.assertObjectForm('holdCalls');
-      if (this.#callHold) return { held: this.#callHold.id === holdId };
-      const bound = Math.min(Math.max(ms, 0), FACET_MOVE_CALL_HOLD_MAX_MS);
-      if (bound === 0) return { held: false };
-      let open!: () => void;
-      const released = new Promise<void>((resolve) => (open = resolve));
-      const timer = setTimeout(() => hold.end(), bound);
-      const hold = {
-        id: holdId,
-        released,
-        end: () => {
-          clearTimeout(timer);
-          if (this.#callHold === hold) this.#callHold = null;
-          open();
-        },
-      };
-      this.#callHold = hold;
-      // A call already past the door may still write: the hold counts once it has answered.
-      if (this.#callsInside > 0) await Promise.race([new Promise<void>((idle) => this.#callsIdle.push(idle)), released]);
-      return { held: this.#callHold === hold };
+      return this.#door.hold(holdId, ms);
     }
 
     /** End the hold `holdId` began (`holdCalls`), letting the calls it held run. */
     async releaseCalls(holdId: string): Promise<{ released: boolean }> {
       this.assertObjectForm('releaseCalls');
-      const hold = this.#callHold;
-      if (hold?.id !== holdId) return { released: false };
-      hold.end();
-      return { released: true };
+      return this.#door.release(holdId);
     }
 
     /**
