@@ -33,6 +33,7 @@ import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmi
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
+import { appConnectorOAuthOn, connectorOAuthClientIn, connectorOAuthClientsOf, connectorOAuthResponse } from './connector-oauth.js';
 import {
   CONNECT_CREDENTIAL_TOKEN_FIELD,
   connectCredentialPostPaired,
@@ -86,6 +87,8 @@ import {
   CONNECT_REQUEST_PATH_PREFIX,
   CONNECT_CREDENTIAL_KIND,
   CONNECT_CREDENTIAL_PATH_PREFIX,
+  CONNECTOR_OAUTH_CALLBACK_PATH,
+  CONNECTOR_OAUTH_START_PATH,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
   outsideConnectorProvider,
@@ -332,6 +335,11 @@ import {
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
+  completeConnectorOAuthRound,
+  refreshConnectorOAuth,
+  startConnectorOAuthRound,
+  type ConnectorOAuthCompleteDeps,
+  type CredentialResolverDeps,
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
   outsideConnectorBinder,
@@ -2334,6 +2342,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SOURCE_ITEM_PRESIGN?: string;
   /**
+   * #4806: `on` runs the consent round (`/connect-oauth/start`, `/connect-oauth/callback`) and renews the
+   * tokens of an app-defined connector that declares `oauth`. Set in no environment: until it is, both
+   * routes answer 404, no round is minted for such a provider, and a due token is refused, never renewed.
+   */
+  APP_CONNECTOR_OAUTH?: string;
+  /**
+   * #4806: the apps' OAuth clients, a JSON secret keyed `<app slug>/<provider>`: each the client pair and
+   * the authorize and token hosts it is approved for (`connectorOAuthClients`). Never handed to an app.
+   */
+  APP_CONNECTOR_OAUTH_CLIENTS?: string;
+  /**
    * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
    * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
    * route answers 404 and reads nothing.
@@ -3502,6 +3521,82 @@ function resolveVerticalVersionFor(
 function servingConnectorDeclaration(env: Env, actor: PlatformActorId): VerticalConnectorDeclarationOf {
   return (provider, { tenantId, vertical }) =>
     resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), actor), { tenantId, vertical, scopeId: null, provider });
+}
+
+/** #4806: who reads and renews an app-defined connector's OAuth token: the platform, never a person. */
+const CONNECTOR_OAUTH_ACTOR = platformActorId.parse('01JZ00000000000000000000CB');
+
+/**
+ * #4806: what a round's mint takes for an app-defined provider, while the switch is on and this control
+ * plane knows its own public origin: the platform's start there, for a provider the app's serving version
+ * declares `oauth` for.
+ */
+function appOAuthMintOptionFor(env: Env): { appOAuth?: NonNullable<Parameters<typeof relayConnectUrl>[3]['appOAuth']> } {
+  if (!appConnectorOAuthOn(env) || !env.PLATFORM_CP_URL) return {};
+  return {
+    appOAuth: {
+      startUrl: `${env.PLATFORM_CP_URL.replace(/\/+$/, '')}${CONNECTOR_OAUTH_START_PATH}`,
+      declares: async (provider, { tenantId, vertical }) => {
+        const found = await resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), CONNECTOR_OAUTH_ACTOR), { tenantId, vertical, scopeId: null, provider });
+        return !('refused' in found) && found.declaration.oauth !== undefined;
+      },
+    },
+  };
+}
+
+/**
+ * #4806: the consent round's dependencies. The credential is stored by the upsert relay's core, as the
+ * platform's credential form stores a typed one (probe, then seal), keyed on the account the connector's
+ * probe names, so one person's round rotates that person's connection and never another's.
+ */
+function connectorOAuthRoundDepsFor(env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectorOAuthCompleteDeps {
+  const host = hostFor(env);
+  const clients = connectorOAuthClientsOf(env.APP_CONNECTOR_OAUTH_CLIENTS);
+  const upsert = connectionUpsertOptionsFor(env, waitUntil, true);
+  return {
+    connectState: connectStateKeysOf(env),
+    publicOrigin: env.PLATFORM_CP_URL,
+    verticalOf: async (t, s) => (await host.admin.getScopeRecord(CONNECTOR_OAUTH_ACTOR, t, s))?.vertical ?? null,
+    declarationOf: (provider, { tenantId, vertical }) =>
+      resolveVerticalConnectorTarget(verticalConnectorReadsOf(host, CONNECTOR_OAUTH_ACTOR), { tenantId, vertical, scopeId: null, provider }),
+    client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
+    now: () => Date.now(),
+    fetch: (request) => fetch(request),
+    store: async (input) => {
+      const result = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, input, {
+        ...upsert,
+        accountFromProbe: (provider) => provider === input.provider || upsert.accountFromProbe?.(provider) === true,
+      });
+      return { account: result.probe?.accountRef ?? null };
+    },
+    log: (line) => console.log(JSON.stringify(line)),
+  };
+}
+
+/** #4806: the resolver's renewal of a due OAuth token, while the switch is on. */
+function connectorOAuthRefreshFor(env: Env, host: ReturnType<typeof hostFor>): Pick<CredentialResolverDeps, 'refresh'> {
+  if (!appConnectorOAuthOn(env)) return {};
+  const clients = connectorOAuthClientsOf(env.APP_CONNECTOR_OAUTH_CLIENTS);
+  return {
+    refresh: (input) =>
+      refreshConnectorOAuth(
+        {
+          admin: host.admin,
+          actor: CONNECTOR_OAUTH_ACTOR,
+          reopen: async () => {
+            const row = (await host.admin.listConnections(CONNECTOR_OAUTH_ACTOR, { tenantId: input.tenantId, vertical: input.vertical, provider: input.provider })).find((c) => c.id === input.connectionId);
+            if (!row) return undefined;
+            const open = await host.admin.openConnection(input.tenantId, input.vertical, input.provider, row.externalAccountRef ?? undefined, row.ownerScopeId ?? undefined);
+            return open?.id === input.connectionId ? (open.secret as Record<string, string>) : undefined;
+          },
+          client: (vertical, provider) => connectorOAuthClientIn(clients, vertical, provider),
+          fetch: (request) => fetch(request),
+          now: () => Date.now(),
+          log: (line) => console.log(JSON.stringify(line)),
+        },
+        input,
+      ),
+  };
 }
 
 /** The persona issuer's one object (#3108). */
@@ -6198,6 +6293,8 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
             }
           : {}),
         ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
+        // #4806: a due OAuth token is renewed before it is injected, behind APP_CONNECTOR_OAUTH.
+        ...connectorOAuthRefreshFor(this.env, host),
         now: () => new Date().toISOString(),
       },
       caller,
@@ -8620,6 +8717,7 @@ export default {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
             connectState: connectStateKeysOf(c.env),
             flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(c.env),
             // #3410: a round asked for as the scope's own is held to the upsert relay's proof.
             scopeOwned: {
               proven: caller.proven,
@@ -8655,6 +8753,7 @@ export default {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
             connectState: connectStateKeysOf(c.env),
             flows: connectFlowsFor(),
+            ...appOAuthMintOptionFor(c.env),
             scopeOwned: {
               scopeOwnable,
               readLandings: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
@@ -8673,6 +8772,26 @@ export default {
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
     // event. The value is never logged, echoed, or written anywhere but the connection store. The
     // upsert relay above stays accepted until step 7.
+    // #4806: the consent round of an app-defined connector that declares `oauth`, on this origin and its one
+    // exact redirect address. A person's browser, sent here with the state the mint signed, is sent on to
+    // the provider with a PKCE challenge whose verifier stays in a cookie for that state; the callback
+    // exchanges the code at the declared token endpoint and stores the token through the upsert relay's
+    // core. The app's code never sees the code, the client or a token. Behind APP_CONNECTOR_OAUTH: 404 off.
+    app.get(CONNECTOR_OAUTH_START_PATH, async (c) => {
+      if (!appConnectorOAuthOn(c.env)) return c.notFound();
+      return connectorOAuthResponse(await startConnectorOAuthRound(connectorOAuthRoundDepsFor(c.env, (p) => c.executionCtx.waitUntil(p)), c.req.query('token') ?? ''));
+    });
+    app.get(CONNECTOR_OAUTH_CALLBACK_PATH, async (c) => {
+      if (!appConnectorOAuthOn(c.env)) return c.notFound();
+      const page = await completeConnectorOAuthRound(connectorOAuthRoundDepsFor(c.env, (p) => c.executionCtx.waitUntil(p)), {
+        state: c.req.query('state') ?? '',
+        code: c.req.query('code') ?? null,
+        error: c.req.query('error') ?? null,
+        cookieHeader: c.req.header('cookie') ?? null,
+      });
+      return connectorOAuthResponse(page);
+    });
+
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
