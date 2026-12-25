@@ -96,7 +96,9 @@ pnpm add @substrat-run/adapter-cloudflare
 - **The directory's split objects** — a registry object and one directory object per tenant
   (K-68), created beside `ControlPlaneDO` and kept as a copy of it by a trigger-captured
   dual-write, a backfill and a comparison, each behind its own switch (`DIRECTORY_MIRROR`,
-  `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The first cut-over (a verified
+  `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The backfill remembers, per owner,
+  which tables its object already holds: a table added to the mirror, or switched off and on again, is
+  the only one a new run sends, and a restore of the directory still refills everything. The first cut-over (a verified
   tenant reads and first-writes its role definitions in its own object) is behind
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,
