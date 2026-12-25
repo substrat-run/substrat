@@ -658,8 +658,12 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         // Asked again only when the platform says the storage was out of reach: a lost answer may be a landed file.
         itemId = (await call('complete', () => steps.complete(sessionId as string, reported, step), { tries: 2, onlyUnreachable: true })).itemId;
       } catch (err) {
-        if (!(err instanceof SourceUploadError) || err.reason !== 'source_upload_incomplete' || attempt >= completeTries) throw err;
+        // An app's route may forward only the problem's code: `conflict` is both a short completion and a name taken.
+        const short = err instanceof SourceUploadError && (err.reason === 'source_upload_incomplete' || (err.reason === undefined && err.code === 'conflict'));
+        if (!(err instanceof SourceUploadError) || !short || attempt >= completeTries) throw err;
         missing = await readStatus();
+        // Nothing is missing and the platform still refused with no reason: the name is taken, which is the person's.
+        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: true, cause: err });
         report();
         await sendMissing(missing);
       }
