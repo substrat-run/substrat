@@ -645,6 +645,15 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261217.1
+      '@substrat-run/adapter-sqlite':
+        specifier: workspace:^
+        version: link:../../packages/adapter-sqlite
+      '@substrat-run/contract-tests':
+        specifier: workspace:^
+        version: link:../../packages/contract-tests
+      '@substrat-run/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
       '@substrat-run/vertical-auth':
         specifier: workspace:^
         version: link:../../packages/vertical-auth
@@ -654,6 +663,9 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      hono:
+        specifier: ^4.13.13
+        version: 4.13.28
       typescript:
         specifier: 'catalog:'
         version: 7.1.2

@@ -164,7 +164,10 @@ export function assertAllowed(decision: Decision): asserts decision is Extract<
   { allowed: true }
 > {
   if (!decision.allowed) {
-    throw new PermissionDenied(`permission denied: ${decision.checked}`, {
+    // K-85: the key only. The message reaches a 403, and a marked entity above the checked one is
+    // one the caller is fenced from; `decision.requires` carries the entity when it is the checked one.
+    const missing = decision.requires ? ` (needs '${decision.requires.permission}' as well)` : '';
+    throw new PermissionDenied(`permission denied: ${decision.checked}${missing}`, {
       permission: decision.checked,
       node: decision.node,
     });

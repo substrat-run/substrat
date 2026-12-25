@@ -1,14 +1,43 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, connectorScriptDescription } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, connectorScriptDescription } from '@substrat-run/contracts';
 import { fetchLikeOf, type FetchLike } from '@substrat-run/kernel';
 import { bolagsverketCallConfig, bolagsverketEgressHosts, serveBolagsverketCall } from '../src/remote.js';
-import { API_BASE, CREDENTIAL, TOKEN, TOKEN_URL, fakeFetch } from './fixture.js';
+import { ACTIVE, API_BASE, CREDENTIAL, TOKEN, TOKEN_URL, fakeFetch } from './fixture.js';
 
 /** The script's serving half (docs/rfc/connector-scripts.md). The transport is the control plane's workerd suite. */
 const CONFIG = bolagsverketCallConfig({ environment: 'test', tokenUrl: TOKEN_URL, apiBase: API_BASE });
 const candidate = { role: 'probe-candidate', provider: 'bolagsverket', secret: CREDENTIAL, config: CONFIG };
 const serve = (body: unknown, fake = fakeFetch([{ status: 200, body: '' }], { status: 200, body: { ...TOKEN, scope: 'vardefulla-datamangder:read' } })) =>
   serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'POST', body, fetchLikeOf(fake.fetch));
+
+const CONNECTION = { id: '01J00000000000000000000001', tenantId: '01J00000000000000000000000', vertical: 'todo', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL };
+const SCOPE = '01J00000000000000000000002';
+const OPERATION = 'crm/record-organisation-lookup';
+const BINDING = { scopeId: SCOPE, operation: OPERATION, permission: 'organisation:record', options: {}, declared: {}, boundAt: '2026-11-18T09:00:00.000Z' };
+/** A lookup as the control plane places it on the script: the event, the binding, the configuration, and nothing opened. */
+const lookup = (organisationNumber: string) => ({
+  role: 'dispatch',
+  provider: 'bolagsverket',
+  connection: CONNECTION,
+  scopeId: SCOPE,
+  binding: BINDING,
+  event: {
+    id: '01J0000000000000000000000E',
+    type: 'bolagsverket.organisation-lookup-requested',
+    schemaVersion: 1,
+    occurredAt: '2026-11-18T09:00:00.000Z',
+    tenantId: CONNECTION.tenantId,
+    scopeId: SCOPE,
+    actor: '01J0000000000000000000000A',
+    entity: { entityType: 'customer', entityId: 'cust-1' },
+    piiClass: 'none',
+    payload: { requestId: 'req-1', organisationNumber },
+  },
+  state: [],
+  config: CONFIG,
+  opened: { cells: [], attachments: [] },
+});
+const callLookup = (body: unknown, fake: ReturnType<typeof fakeFetch>) => serveBolagsverketCall(CONNECTOR_CALL_PATH, 'POST', body, fetchLikeOf(fake.fetch));
 
 describe('the Bolagsverket connector script', () => {
   it('probes a candidate, reporting each provider call as a use and writing no state', async () => {
@@ -35,27 +64,69 @@ describe('the Bolagsverket connector script', () => {
     expect(fake.calls).toEqual([]);
   });
 
-  it('serves the connection-level roles only, on the probe path only', async () => {
-    const connection = { id: '01J00000000000000000000001', tenantId: '01J00000000000000000000000', vertical: 'meridian', provider: 'bolagsverket', externalAccountRef: null, expiresAt: null, secret: CREDENTIAL };
-    const bind = { role: 'bind', provider: 'bolagsverket', connection, scopeId: '01J00000000000000000000002', options: {} };
+  it('serves the probes on the probe path and the lookup on the call path, and nothing else', async () => {
+    const bind = { role: 'bind', provider: 'bolagsverket', connection: CONNECTION, scopeId: SCOPE, options: {} };
     expect(await serve(bind)).toEqual({ status: 400, body: { error: expect.stringMatching(/bind is not served/) } });
-    // A dispatch is scoped, and the script is handed no door into a scope to land it through.
-    const event = {
-      id: '01J0000000000000000000000E',
-      type: 'bolagsverket.organisation-lookup-requested',
-      schemaVersion: 1,
-      occurredAt: '2026-11-18T09:00:00.000Z',
-      tenantId: connection.tenantId,
-      scopeId: bind.scopeId,
-      actor: '01J0000000000000000000000A',
-      entity: { entityType: 'customer', entityId: 'cust-1' },
-      piiClass: 'none',
-      payload: { requestId: 'req-1', organisationNumber: '5560000001' },
-    };
-    const dispatch = { role: 'dispatch', provider: 'bolagsverket', connection, scopeId: bind.scopeId, binding: null, event, state: [] };
-    expect(await serve(dispatch)).toEqual({ status: 400, body: { error: expect.stringMatching(/dispatch is not served/) } });
-    expect((await serveBolagsverketCall('/internal/connector-call', 'POST', candidate, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(404);
-    expect((await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'GET', null, fetchLikeOf(fakeFetch([]).fetch))).status).toBe(405);
+    expect(await serve(lookup('5560000001'))).toEqual({ status: 400, body: { error: `a lookup (dispatch) is served on ${CONNECTOR_CALL_PATH}` } });
+    const fake = fakeFetch([]);
+    expect(await serveBolagsverketCall(CONNECTOR_CALL_PATH, 'POST', candidate, fetchLikeOf(fake.fetch))).toEqual({
+      status: 400,
+      body: { error: `${CONNECTOR_CALL_PATH} serves the lookup (dispatch) only` },
+    });
+    expect((await serveBolagsverketCall('/internal/connector-reconcile', 'POST', candidate, fetchLikeOf(fake.fetch))).status).toBe(404);
+    expect((await serveBolagsverketCall(CONNECTOR_PROBE_PATH, 'GET', null, fetchLikeOf(fake.fetch))).status).toBe(405);
+    expect((await serveBolagsverketCall(CONNECTOR_CALL_PATH, 'GET', null, fetchLikeOf(fake.fetch))).status).toBe(405);
+    expect(fake.calls).toEqual([]);
+  });
+
+  // D-73's TEST pilot: the lookup as its own program, handed no door into the scope.
+  describe('the lookup on the call path', () => {
+    const landingBase = { requestId: 'req-1', subject: null, connectionId: CONNECTION.id, checkedAt: expect.any(String) };
+
+    it('answers what it would land, through the binding\'s operation, and reports each provider call as a use', async () => {
+      const fake = fakeFetch([{ status: 200, body: ACTIVE }]);
+      const answer = await callLookup(lookup('556000-0001'), fake);
+      expect(answer).toEqual({
+        status: 200,
+        body: {
+          ok: true,
+          result: null,
+          state: [],
+          uses: [expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true, status: 200 })],
+          land: [{ operation: OPERATION, input: { ...landingBase, outcome: 'found', reason: null, result: expect.objectContaining({ exists: true, orgnr: '5560000001' }) } }],
+        },
+      });
+      expect(fake.apiCalls()).toEqual([expect.objectContaining({ url: `${API_BASE}/organisationer` })]);
+      expect(JSON.stringify(answer.body)).not.toContain(CREDENTIAL.clientSecret);
+    });
+
+    it('answers a refused client\'s landing on the failure, so the platform lands it before failing the call', async () => {
+      const answer = await callLookup(lookup('5560000001'), fakeFetch([], { status: 401, body: { error: 'invalid_client' } }));
+      expect(answer).toMatchObject({
+        status: 200,
+        body: { ok: false, refused: true, status: 401, origin: 'provider', land: [{ operation: OPERATION, input: { ...landingBase, outcome: 'refused', result: null } }] },
+      });
+    });
+
+    it('answers no landing and calls nothing when the scope has no landing bound', async () => {
+      const fake = fakeFetch([]);
+      const answer = await callLookup({ ...lookup('5560000001'), binding: null }, fake);
+      expect(answer).toMatchObject({ status: 200, body: { ok: false, land: [], error: expect.stringMatching(/no Bolagsverket landing is bound/) } });
+      expect(fake.calls).toEqual([]);
+    });
+
+    it('enforces the binding the call carries, refusing the secret before it is sent (B16)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const fake = fakeFetch([]);
+        const answer = await callLookup({ ...lookup('5560000001'), credentialBinding: { clientSecret: { hosts: ['elsewhere.invalid'] } } }, fake);
+        expect(fake.calls).toEqual([]);
+        expect(answer).toMatchObject({ status: 200, body: { ok: false, land: [], error: expect.stringMatching(/refused before it was sent \(D-81\)/) } });
+        expect(JSON.stringify(answer.body) + JSON.stringify(warn.mock.calls)).not.toContain(CREDENTIAL.clientSecret);
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   it('refuses, before it is sent, a client secret a call carrying no binding would follow off its declared host (D-81)', async () => {

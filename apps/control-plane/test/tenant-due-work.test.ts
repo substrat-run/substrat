@@ -421,6 +421,57 @@ describe('K-69 tenant due work', () => {
     expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
   });
 
+  it("removes a reaped tenant's own studio workspace after its reap, and keeps retrying a builder that cannot be reached (#4379)", async () => {
+    const { h, t } = await provision(false);
+    await h.admin.setTenantStatus(actor, t, 'deleting');
+    let builderUp = false;
+    const asked: string[] = [];
+    const SOURCE_BUILDER = {
+      fetch: async (req: Request) => {
+        asked.push(`${req.method} ${new URL(req.url).pathname} ${req.headers.get('x-substrat-tenant')}`);
+        return builderUp ? new Response(null, { status: 204 }) : Response.json({ detail: 'the builder is down' }, { status: 503 });
+      },
+    };
+    const bindings = { TENANT_RETENTION_DAYS: '0', SOURCE_BUILDER };
+    const { handoffs, TENANT_DUE_WORK } = captureHandoffs();
+    await pass({ ...bindings, TENANT_DUE_WORK });
+    // Handed over together, so a tenant's reap is never armed without it.
+    expect(handoffs.get(t)?.map((i) => i.kind)).toEqual(['tenant', 'studio']);
+    await fire(t, handoffs.get(t) ?? [], bindings);
+    expect((await h.admin.getTenant(actor, t))?.status).toBe('reaped');
+    // Asked after the tenant's reap in the same alarm, which did not wait for it.
+    expect(asked).toEqual([`DELETE /internal/tenant-workspace ${t}`]);
+    builderUp = true;
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const key = `row:studio:${t}`;
+      const row = await state.storage.get<{ attempts: number; nextAt: number }>(key);
+      // Not done: kept on its back-off.
+      expect(row?.attempts).toBe(1);
+      // The next pass hands the same row over again (#5246: an unchanged handoff writes nothing): the
+      // back-off stands, and so does an alarm for it.
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      await owner.ensure(t, (handoffs.get(t) ?? []).filter((i) => i.kind === 'studio'));
+      expect(await state.storage.get(key)).toEqual(row);
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      await state.storage.put(key, { ...row, nextAt: Date.now() - 1 });
+      await owner.alarm();
+      expect(await state.storage.get(key)).toBeUndefined();
+      await state.storage.deleteAlarm();
+    });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("asks the studio nothing for a tenant un-deleted since its row was armed (#4379)", async () => {
+    const { t } = await provision(false);
+    const asked: string[] = [];
+    const bindings = { SOURCE_BUILDER: { fetch: async (req: Request) => { asked.push(req.url); return new Response(null, { status: 204 }); } } };
+    await fire(t, [{ kind: 'studio', unit: t, dueAt: Date.now() - 1 }], bindings);
+    expect(asked).toEqual([]);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      expect(await state.storage.get(`row:studio:${t}`)).toBeUndefined();
+    });
+  });
+
   it("takes a custom domain's issuance steps on its tenant's alarm, not the pass (#3540)", async () => {
     const { h, t, s } = await provision(false);
     const name = `shop-${t.toLowerCase()}.example.com`;

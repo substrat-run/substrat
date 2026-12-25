@@ -500,6 +500,17 @@ describe('builder auth — live self-serve path', () => {
     expect(res.status).toBe(403);
   });
 
+  it('tenant-status answers the studio a tenant\'s status, null for an unknown one, and only with the service token (#4379)', async () => {
+    const ask = (tenantId: string, token?: string) => SELF.fetch('https://cp.test/internal/builder/tenant-status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { 'x-service-token': token } : {}) },
+      body: JSON.stringify({ tenantId }),
+    });
+    expect((await ask(t)).status).toBe(403);
+    expect(await (await ask(t, 'test-service-token')).json()).toEqual({ status: 'active' });
+    expect(await (await ask(ulid(), 'test-service-token')).json()).toEqual({ status: null });
+  });
+
   it('a membership without the builder entitlement is listed, not entitled, with the login\'s principal there', async () => {
     expect(await lookup()).toMatchObject({ entitled: false, principal: me });
   });

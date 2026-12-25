@@ -255,12 +255,6 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    */
   LOGIN_TEAMS_FROM_KV?: string;
   /**
-   * D-84 (plugin-listing.md §3, Q8): `'on'` shows a plugin in a team's install catalog only where an
-   * install offers every contract it uses, as the install preflight plans it (`withPluginHosts`).
-   * Anything else is today's catalog, with the plugin marked.
-   */
-  PLUGIN_CATALOG_HOST_FILTER?: string;
-  /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
    * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
    * and `-test`). Bound in wrangler.jsonc, and inert until `LOGIN_TEAMS_FROM_KV` is on: the directory
@@ -1542,7 +1536,8 @@ async function teamCatalogIn(ctx: TeamContext) {
       installable: v.source === 'builtin' || (await cp.listChannels(v.slug)).some((ch) => ch.channel === 'prod'),
     })),
   );
-  return ctx.c.env.PLUGIN_CATALOG_HOST_FILTER === 'on' ? withPluginHosts(offered, (slug) => cp.installPreflight(slug)) : offered;
+  // D-84: a plugin is listed only where an install in the team could host it (`withPluginHosts`).
+  return withPluginHosts(offered, (slug) => cp.installPreflight(slug));
 }
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
@@ -3291,18 +3286,109 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
 }
 
 /**
+ * D-84 (#3614, plugin-listing.md §6): the plane's install review of the newer major this app may move
+ * to, and the notice it was read for. Only a review of exactly the version the notice offers; any
+ * other, an unreadable one or none is null, which is "nothing to show or to move on", never a review
+ * of another version.
+ */
+async function moveReviewRead(ctx: TeamContext, appScopeId: string) {
+  const { c, node } = ctx;
+  const { appRow } = await teamAppTarget(ctx, appScopeId);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const notice = await cp.releaseNotice(scopeId.parse(appRow.app_scope_id));
+  if (!notice?.newerMajor || !notice.vertical) return null;
+  // installReview answers null for the expected codeless 404/409; a transport error or a 5xx is an outage, not "no review".
+  const review = await cp.installReview(notice.vertical);
+  return review && review.version.versionId === notice.newerMajor.versionId ? review : null;
+}
+
+/** A registry row or declaration as one line of its own words, whole: what is bound is what is shown. */
+const lineOf = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/** A contract's members by name, so a member added under an existing contract shows. */
+const contractLine = (name: string, members: unknown): string => {
+  const m = (members ?? {}) as Record<string, unknown>;
+  const parts = ['operations', 'events', 'entities']
+    .map((kind) => [kind, Object.keys((m[kind] ?? {}) as object).sort()] as const)
+    .filter(([, names]) => names.length > 0)
+    .map(([kind, names]) => `${kind} ${names.join(', ')}`);
+  return parts.length ? `${name}: ${parts.join('; ')}` : name;
+};
+
+/** A connector declaration as one line a person can read: who it is, what it asks for, what it may do. */
+const connectorLine = (c: unknown): string => {
+  const k = (c ?? {}) as { provider?: string; label?: string; fields?: { label?: string; key?: string; secret?: boolean }[]; grants?: unknown[]; events?: unknown[]; sweeps?: boolean; binds?: boolean; dispatches?: boolean };
+  if (typeof k.provider !== 'string') return lineOf(c);
+  const asks = (k.fields ?? []).map((f) => `${f.label ?? f.key}${f.secret ? ' (secret)' : ''}`).join(', ');
+  const does = [
+    k.grants?.length ? `${k.grants.length} standing grant${k.grants.length === 1 ? '' : 's'}` : '',
+    k.events?.length ? `${k.events.length} event${k.events.length === 1 ? '' : 's'}` : '',
+    k.sweeps ? 'sweeps' : '', k.binds ? 'binds' : '', k.dispatches ? 'dispatches' : '',
+  ].filter(Boolean).join(', ');
+  return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
+};
+
+/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  if (!review) return { review: null };
+  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
+    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+  };
+  const registry = Object.entries(otherRegistry)
+    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+    .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
+  const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
+    name,
+    rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
+  }));
+  return {
+    review: {
+      versionId: review.version.versionId,
+      version: review.version.version,
+      major: review.version.major,
+      digest: review.review.digest,
+      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
+      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
+      registry,
+      ownerGrants: [...(review.ownerGrants ?? [])],
+      outbound: [...(review.outbound ?? [])],
+      connectors: (review.connectors ?? []).map(connectorLine),
+      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
+      dependencies: (review.dependencies ?? []).map(lineOf),
+      contracts,
+      // null is "not available", never "none" (InstallReviewFacts).
+      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+      unreadable: [...review.unreadable],
+    },
+  };
+}
+
+/**
  * K-65 (#3539 part 3): move one app from an earlier major of its vertical onto the newest one, the
  * team's own choice, after the same app-management check as Update. The plane copies the data,
  * keeps a snapshot on the earlier major and flips the route last; any refusal leaves the app where
  * it was. Recorded in the team's own activity once it has moved, as an Update is.
  */
-async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement }) {
+async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement; review: { versionId: string; digest: string } }) {
   const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/authorize-scope-change', {});
   const target = scopeId.parse(appRow.app_scope_id);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const notice = await cp.releaseNotice(target);
+  // D-84 (#3614): a move binds the version whose review the team was shown. The route needs that
+  // review; it is read again here, and a move whose review is not the one the plane holds now (a
+  // release published since, or no review to read) is refused, and the control plane judges the same
+  // on its own rows. The dialog reads the review again and shows what changed.
+  const reviewNow = await moveReviewRead(ctx, appScopeId);
+  if (!reviewNow) {
+    throw new HTTPException(409, { message: 'the install review of the newer major cannot be read, so the move is not made: nothing was moved' });
+  }
+  if (reviewNow.review.versionId !== body.review.versionId || reviewNow.review.digest !== body.review.digest) {
+    throw new HTTPException(409, { message: 'a newer version was published since the review was read: review it again before moving. Nothing was moved' });
+  }
   // #1756: asked before anything moves, so a refused move is answered with the apps it would break.
   if (!body.acknowledge?.exportBreak && notice?.newerMajor) {
     const breaks = await cp.bindingImpact(target, notice.newerMajor.versionId);
@@ -3310,7 +3396,7 @@ async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, bod
   }
   let moved: Awaited<ReturnType<typeof cp.adoptMajor>>;
   try {
-    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
+    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge, review: body.review });
   } catch (e) {
     // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
     if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
@@ -4005,6 +4091,35 @@ async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provi
 }
 
 /**
+ * #4315 (source-item-presign.md §11 Q3, Q4): the bound folder's mode, for the connection's page, or
+ * null where no choice is offered: a provider that is no vertical connector, a connector that takes no
+ * uploads, a folder not bound, or a control plane with uploads off, which answers 404 as before the
+ * door existed. Best effort, as the other reads beside the activity are.
+ */
+async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string, principal: string) {
+  if (!isVerticalConnectorProvider(connection.provider)) return null;
+  try {
+    // Asked for the person the page is shown to: on a shared connection only its holder may allow uploads (D-99).
+    const { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId), principal);
+    return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Choose read or read-write for the folder one of this app's connections binds (§11 Q4). Gated exactly
+ * as the connection's other acts are, on the in-scope `dashboard:manage-integrations` check, resolved
+ * among this app's own live rows, and attributed to the person whose check passed. The control plane
+ * audits it, refuses a storage that takes no uploads, and answers 404 where uploads are off.
+ */
+async function setAppConnectionUploadModeIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string, mode: 'read' | 'read-write') {
+  const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const { conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
+  return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed };
+}
+
+/**
  * Resolve one app's live connection for a provider, with the caller's own permission
  * proven first — the shared preamble of the two inspection routes below.
  *
@@ -4114,8 +4229,8 @@ async function getAppIntegrationActivityIn(
   live = false,
   source: 'provider' | 'ledger' = 'ledger',
 ) {
-  const { connectionId, cp, connection, spec } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
-  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders] = await Promise.all([
+  const { connectionId, cp, connection, spec, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders, uploads] = await Promise.all([
     // A connector with no activity view (Microsoft 365 records no ledger of its own) answers 501.
     // That is an empty ledger, not a failed drawer: the stored credential, the certificate and the
     // send test below are what a rotation starts from, and losing them meant the form could not
@@ -4140,6 +4255,7 @@ async function getAppIntegrationActivityIn(
     spec.certificate ? cp.connectionCertificate(connectionId) : Promise.resolve(null),
     // #2343: the send test's picker, as a list (a display field is cut short). Best-effort too.
     spec.sendsMail ? cp.connectionSenders(connectionId).catch((): string[] => []) : Promise.resolve([]),
+    appUploadMode(cp, connection, appScopeId, principal),
   ]);
   return {
     ...activity,
@@ -4151,6 +4267,7 @@ async function getAppIntegrationActivityIn(
     mailSenders,
     // Current health, read in this request. The list page's copy can be minutes old.
     connection: (await syncStanding(cp)).view(connection),
+    uploads,
     // #1232: newest first — the strip renders it verbatim.
     sweepRuns: sweepRuns.map((r) => ({
       id: r.id,
@@ -7520,6 +7637,7 @@ const routeHandlers = {
   'dashboard/get-app-schedules': async (ctx, { scopeId: app }) => appSchedulesIn(ctx, app),
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
+  'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
@@ -7564,6 +7682,8 @@ const routeHandlers = {
     removeAppConnectionIn(ctx, app, provider, id),
   'dashboard/choose-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     chooseAppConnectionIn(ctx, app, provider, id),
+  'dashboard/set-app-connection-upload-mode': async (ctx, { scopeId: app, provider, connectionId: id, mode }) =>
+    setAppConnectionUploadModeIn(ctx, app, provider, id, mode),
   'dashboard/verify-app-integration': async (ctx, { scopeId: app, provider }) =>
     verifyAppIntegrationIn(ctx, app, provider),
   'dashboard/verify-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>

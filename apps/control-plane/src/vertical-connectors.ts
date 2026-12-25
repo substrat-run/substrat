@@ -42,7 +42,9 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
  *
  * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
- * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked.
+ * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked. The
+ * calls of an upload the platform signs (#4315 §18) leave by the same sender (`sendToTypedHost`), so
+ * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`.
  */
 export function verticalConnectorDepsFor(
   env: {
@@ -55,6 +57,8 @@ export function verticalConnectorDepsFor(
   } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  /** #4315 (§5.8): where uploads are on, what an unbind settles the uploads it aborts first with (`sourceUploadEndingFor`). */
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
   const typedHosts = typedHostsSentBy(env);
@@ -62,6 +66,7 @@ export function verticalConnectorDepsFor(
   return {
     host,
     actor,
+    ...uploads,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     ...(typedHosts ? { typedHosts } : {}),
@@ -85,8 +90,9 @@ export function verticalConnectorBinderFor(
   env: { CONNECTOR_CALLS?: ConnectorCallsBinding },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): (connection: { provider: string }) => ConnectionBinder | undefined {
-  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor)) : undefined);
+  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor, uploads)) : undefined);
 }
 
 /**

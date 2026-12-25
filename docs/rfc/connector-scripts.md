@@ -89,7 +89,11 @@ Bolagsverket
   The credential summary (a read of the platform's own store) and the sweep (a no-op that calls
   nothing) stay in-process either way. So does the organisation lookup dispatch, added after the pilot
   shipped: `dispatch` is a scoped role, which phase 1 does not carry (§3.5), so "its operations" here
-  are the probes.
+  are the probes. *Since the owner's TEST pilot (#3377):* with `bolagsverket` also in
+  `CONNECTOR_DISPATCH_HOP`, set in no environment, the lookup goes to the script on
+  `CONNECTOR_CALL_PATH`, which is handed no door and answers what it would land; the control plane lands
+  it and raises any failure, and never runs it in-process instead. `CONNECTOR_HOP_TIMING` runs it both
+  ways and logs one `connector-hop-timing` line per delivery.
 
 ### 3.2 Credentials and configuration travel per call
 
@@ -124,7 +128,8 @@ dispatches a connector call into a vertical.
 - **No scoped roles.** `bind`, `sweep` and `dispatch` are refused by the router and the script. They
   need the scope lease and the state application of §2, which Bolagsverket does not exercise.
   *Since #3377 the router admits one:* a `dispatch` that carries everything the platform opened for it
-  (`opened`), its attachments' bytes framed into the call's body. The control plane sends none.
+  (`opened`), its attachments' bytes framed into the call's body. The control plane sends one only for
+  Bolagsverket's lookup behind `CONNECTOR_DISPATCH_HOP` (§3.1), with nothing opened.
 - **No connector state** crosses the call; Bolagsverket keeps none. A script that answers state writes
   is treated as a failure.
 - **The egress refusal text names a vertical's `package.json`.** It is the vertical's message, and

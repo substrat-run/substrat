@@ -17,7 +17,7 @@ import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } fro
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
 import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
-import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
+import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState, StoreScriptQuietRecord } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type {
@@ -63,6 +63,7 @@ import type {
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
+  ConnectionShareAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
   StudioRecordBackfillAudit,
@@ -782,6 +783,11 @@ export interface OperationContext {
    * assertAllowed(await ctx.check(FOLDER_WRITE, to));   // may put it in there
    * ctx.relink(doc, from, to);
    * ```
+   *
+   * **One thing it does check: a mark (K-85).** Moving `child` off a `from` that is on or beneath
+   * a mark the caller does not pass is refused (`PermissionDenied`), whatever the operation
+   * checked, since it would take that mark away from everything moved, as `releaseKey` does.
+   * Moving into a marked part asks nothing more: it only adds a requirement.
    */
   relink(child: EntityRef, from: EntityRef, to: EntityRef): void;
   /**
@@ -909,6 +915,30 @@ export interface OperationContext {
   grant(principal: PrincipalId, permission: PermissionKey, entity: EntityRef): Promise<void>;
   /** Withdraw a grant this caller could have made. Same guardrails. */
   revoke(principal: PrincipalId, permission: PermissionKey, entity: EntityRef): Promise<void>;
+  /**
+   * Mark `entity` as needing `permission` as well (K-85, #4855): from now on every check on it,
+   * or on anything beneath it along declared parent edges, needs `permission` on `entity` beside
+   * whatever key it asks for. A principal holding `permission` at the scope, on `entity` or on
+   * anything above it passes; `ctx.grant(principal, permission, entity)` is how one person is
+   * let in. It ADDS a requirement and never denies one: there are no negative grants (K-2).
+   *
+   * The caller must hold `permission` on `entity` itself, so a mark never shuts out the person
+   * placing it. Refuses a key reserved to a system principal (#2430), as `grant` does.
+   * Transactional with the operation. Placing a mark that is already live changes nothing.
+   *
+   * What it reaches: `ctx.check` on the entity or anything beneath it, so every operation, the
+   * attachment surface and live updates; `ctx.page` and `ctx.search`, which leave out the rows
+   * the caller is fenced from; and `ctx.grantedEntities`, whose node-wide `all` becomes
+   * `incomplete` (`reason: 'requirement'`) for a caller fenced from any mark. What it cannot
+   * reach is a module's own `ctx.sql` read: a list written in SQL after a node-level check
+   * filters its own rows (`ctx.check(key, row)`, or `ctx.page`).
+   */
+  requireKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
+  /**
+   * Take a mark `requireKey` placed off — a tombstone (K-21). The caller must hold `permission`
+   * on `entity`: removing a requirement widens who reads beneath it.
+   */
+  releaseKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
   /**
    * May the CALLER confer `roleKey` at this node? (K-21, membership.md §5.1.)
    *
@@ -4158,6 +4188,12 @@ export interface HostAdmin {
    */
   backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * A tenant's status on its own row, or null for an unknown tenant. Unaudited, like `backgroundHoldOf`:
+   * a machine read the connector sweep makes for each team it sweeps, which an access row a run would
+   * only repeat. Optional: a host without it has every team's connections swept, as before.
+   */
+  tenantStatusOf?(actor: PlatformActorId, tenantId: TenantId): Promise<TenantStatus | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -4316,6 +4352,28 @@ export interface HostAdmin {
     input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number },
   ): Promise<boolean>;
   releaseStoreDriverHold(actor: PlatformActorId, input: { driver: string; holder: string }): Promise<void>;
+  /**
+   * D-70, option 1: the store-script retention's record of when it first found a (driver, app) store
+   * script with nothing holding it (`store_script_quiet`), or null. A read only.
+   */
+  storeScriptQuiet(actor: PlatformActorId, input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  /**
+   * Record that the retention found the script with nothing holding it, unless an earlier pass did, and
+   * answer the record as it stands: the first date stands. Taken under the driver's exclusive hold.
+   */
+  noteStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  /**
+   * Start the retention's clock again for a script: every push and serve of the app does, under the
+   * driver's shared hold, and a pass that found something holding it. With `vertical`, for every
+   * store script of the app: a scope of it coming or going does, under the app hold
+   * (`withStoreAppHold`). Removing no row is not an error.
+   */
+  clearStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string } | { vertical: string }): Promise<void>;
+  /**
+   * The retention deleted the script: its quiet record goes, and the delete is audited
+   * (`deleteStoreScript`, before: the record; after: the script, its driver and its app).
+   */
+  recordStoreScriptDeleted(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string; quietSince: string }): Promise<void>;
   /**
    * Begin a rollout (or a rollback) of a stored release, as the driver's exclusive holder; refused
    * (`conflict`) otherwise. A rollback must name `storeDriverState`'s `rollbackTarget`. Audited
@@ -6159,6 +6217,12 @@ export interface HostAdmin {
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
+  /**
+   * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it, written once
+   * the list moved, naming the connection, the scope and the person who asked. Throws when the row
+   * cannot be written.
+   */
+  recordConnectionShareChange(actor: PlatformActorId, entry: ConnectionShareAudit): Promise<void>;
 
   recordPeerBindingChange(actor: PlatformActorId, entry: PeerBindingAudit): Promise<void>;
 

@@ -14,6 +14,7 @@ import {
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
   connectLinkContractSuite,
+  connectionsEndingContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
@@ -40,6 +41,7 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
+  entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
   stubAttachmentsContractSuite,
   attachmentTextContractSuite,
@@ -300,6 +302,20 @@ connectLinkContractSuite(
     (host as unknown as { directory: { exec(q: string): void } }).directory.exec(sql);
   },
 );
+
+// #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection.
+connectionsEndingContractSuite('adapter-sqlite', async (options) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-connections-ending-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
 
 // #1748: findings — the tenant inbox, its lifecycle, rules and retention, on the directory.
 scopeStoreContractSuite('adapter-sqlite', async (scopeStores) => {
@@ -937,6 +953,8 @@ uploadLinkReplayContractSuite('adapter-sqlite', orphanSweepFixture);
 
 // #113: an attachment refusal reaches the caller typed — the pure adapter's half of the parity.
 attachmentRefusalContractSuite('adapter-sqlite', attachmentHostFixture);
+// K-85 (#4855): a second key on part of a scope, on every read path, the attachment surface included.
+entityRequirementContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3140: a person's files ride the stub they act through.
@@ -953,6 +971,12 @@ containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   });
   return {
     host,
+    // #3823: straight to the scope's own file, as a scope from before its module's job holds it.
+    forgetJobSeats: async (tenant, scope, moduleId) => {
+      const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
+      db.prepare('DELETE FROM _substrat_tuples WHERE subject = ?').run(`system:${moduleId}`);
+      db.close();
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });

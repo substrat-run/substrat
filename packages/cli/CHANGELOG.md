@@ -1,5 +1,53 @@
 # @substrat-run/cli
 
+## 0.107.0
+
+### Minor Changes
+
+- 79a0e80: A peer call can name the contract it uses and one of its members instead of the app (`door.peerAs(c, { contract }, member, input)`): the directory resolves it through the install's binding for that contract and maps the member to the operation the bound install offers it through. The local broker, `devDelegate` and `substrat serve --peer` resolve it the same way. An entry may keep refresh tokens when its model uses a contract, with no app in `substrat.dependencies`.
+
+### Patch Changes
+
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/contracts@0.284.0
+
+## 0.106.3
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [79daa62]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/control-plane-client@0.28.0
+
+## 0.106.2
+
+### Patch Changes
+
+- 13bfc7b: The entry's refusals name `substrat.dependencies`, the spelling that replaces `substrat.calls` and `substrat.people`; nothing new is refused.
+- ac5928e: Source uploads (#4315), behind the switch that is off: redemption refuses a later step proved by anyone but the person who started the upload (an abort excepted), and `mintUpload` refuses a name whose renamed form would pass 255 bytes under the `rename` rule, before any session exists. `substrat push` refuses a `sourceReads` or `sourceWrites` entry naming a key no module declares, or a provider declared twice.
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/control-plane-client@0.27.0
+  - @substrat-run/model-view@0.18.0
+
 ## 0.106.1
 
 ### Patch Changes

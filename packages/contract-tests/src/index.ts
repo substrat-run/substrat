@@ -112,6 +112,8 @@ export {
 } from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
+export { fenceMod, FENCE_MODULE_ID, FENCE_READ, FENCE_SECRET } from './fence-module.js';
+export { entityRequirementContractSuite } from './entity-requirement-suite.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
 export { delegationCeilingMod, DELEGATION_CEILING_MODULE_ID } from './delegation-ceiling-module.js';
 export { asyncLogContractSuite, type AsyncLogFixture } from './async-log-suite.js';
@@ -142,6 +144,7 @@ export { unreadableScopeRowContractSuite } from './unreadable-scope-row-suite.js
 export { storedVerticalCopyContractSuite } from './stored-vertical-copy-suite.js';
 // connections.md §3.5.4: a vertical's mailed connect link — single-use, revocable, expiring.
 export { connectLinkContractSuite } from './connect-link-suite.js';
+export { connectionsEndingContractSuite, type ConnectionsEndingHostOptions } from './connections-ending-suite.js';
 export { causedByContractSuite, scopeCausedByContractSuite } from './caused-by-suite.js';
 export { causedByMod } from './caused-by-module.js';
 // #1184: the membership executor — accept, redelivery, rollback, and the authority bound.
@@ -194,7 +197,7 @@ export {
   processMod,
 } from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
-export { containerPassContractSuite } from './container-pass-suite.js';
+export { containerPassContractSuite, type ContainerPassFixture } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {

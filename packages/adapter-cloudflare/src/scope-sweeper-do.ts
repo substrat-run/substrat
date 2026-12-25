@@ -158,6 +158,12 @@ export interface ScopeSweeperDoConfig<Env> {
    */
   intervalMs: number;
   /**
+   * Whether a pass at this time (epoch ms) reports the pulse of a scope whose schedules were all not
+   * due: the one `skipped` row that tells the dashboard the sweeper reached it (`schedulePulseDue`,
+   * contracts). Default that; a test pins it.
+   */
+  schedulePulse?: (atMs: number) => boolean;
+  /**
    * The deployment's host — build it from the env's bindings per invocation,
    * never cached (a `CloudflareScopeHost` holds DO stubs, which are owned by
    * the event that created them). CODE-TIME, closed over like `defineScopeDO`'s
@@ -511,6 +517,7 @@ export function defineScopeSweeperDO<Env>(
           // #2517: the requests this scope's purge runs enqueued so far in the pass, across modules —
           // nothing drains between them, so a later purge head the cap refuses waits for the next pass.
           let purgeRequests = 0;
+          let pulseOp: string | null = null;
           for (const reg of registrations) {
             try {
               // #3540: this sweeper takes a scope alarm's call (`runScopePurges`), so a scope whose
@@ -542,15 +549,11 @@ export function defineScopeSweeperDO<Env>(
                 });
               }
               for (const run of r.runs ?? []) {
-                passRuns.push({
-                  kind: 'schedule',
-                  operation: run.operation,
-                  outcome: run.outcome,
-                  at: passAt as SweepRunsPayload['entries'][number]['at'],
-                  ...(run.outcome === 'failed'
-                    ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null }
-                    : {}),
-                });
+                passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
+              }
+              // A schedule not due writes no row; this is the one signal that the pass reached the scope.
+              if (pulseOp === null && (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length) {
+                pulseOp = reg.schedules[0]?.operation ?? null;
               }
             } catch (err) {
               report.errors.push({
@@ -561,6 +564,9 @@ export function defineScopeSweeperDO<Env>(
             }
           }
           if (touched) report.schedules.scopes += 1;
+          if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
+            passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
+          }
           // #1232: freshness verdicts join the same batch — ONCE per scope, since
           // the evaluator aggregates every module's expectations (per-module calls
           // would fight over shared gating state and dedupe units). Change-gated +
@@ -617,6 +623,36 @@ const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
 /** K-69 (#3540): whether the deployment runs ordinary schedules from each scope's own alarm. */
 const cadenceDueByAlarm = (env: unknown): boolean =>
   (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
+
+/**
+ * One schedule outcome as the sweep-run entry the pass reports. A `skipped` run that reaches here is
+ * never "not due" (the host reports none): it is a schedule switched off, held by the scope's
+ * lifecycle, or deferred, and the entry says which, so the control plane keeps it.
+ */
+function scheduleRunEntry(
+  run: NonNullable<ScheduleRunReport['runs']>[number],
+  r: ScheduleRunReport,
+  at: SweepRunsPayload['entries'][number]['at'],
+): SweepRunsPayload['entries'][number] {
+  const error =
+    run.outcome === 'failed'
+      ? (r.errors.find((e) => e.operation === run.operation)?.error ?? null)
+      : run.outcome === 'skipped'
+        ? r.switchedOff
+          ? 'switched off or held on this scope'
+          : r.lifecycleHeld
+            ? "held by the scope's lifecycle"
+            : 'deferred: the platform-request queue is full'
+        : undefined;
+  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }) };
+}
+
+/**
+ * `schedulePulseDue` of `@substrat-run/contracts`, written out: this module is bundled into every
+ * vertical's upload, and a runtime import of contracts' barrel would add all of it. A test holds the
+ * two equal (`test/schedule-pulse.test.ts`).
+ */
+export const schedulePulseDue = (atMs: number): boolean => atMs % (10 * 60_000) < 3 * 60_000;
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -685,15 +721,7 @@ export async function runScopeDueWork(
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;
       if (r.platformRequests) needsPlatformDrain = true;
-      for (const run of r.runs ?? []) {
-        passRuns.push({
-          kind: 'schedule',
-          operation: run.operation,
-          outcome: run.outcome,
-          at: passAt as SweepRunsPayload['entries'][number]['at'],
-          ...(run.outcome === 'failed' ? { error: r.errors.find((e) => e.operation === run.operation)?.error ?? null } : {}),
-        });
-      }
+      for (const run of r.runs ?? []) passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
     } catch {
       answer.failed += 1;
     }

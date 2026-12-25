@@ -64,6 +64,7 @@ import {
   invocationLevelOf,
   NO_APPLICATION_DETAIL,
   peerCallRequest,
+  PEER_CLIENT_OPERATION,
   peerCallResponse,
   peerCaller,
   previewCallerMessage,
@@ -218,6 +219,11 @@ export interface Env {
   STORE_CALLER_KEY?: string;
   /** K-67: the actor key a person's store actor is keyed with (secret). Unset ⇒ no store call names a person. */
   STORE_ACTOR_KEY?: string;
+  /**
+   * K-64 (#4187): the apps whose store calls only platform code may confirm (`off`, `canary:<app>` or
+   * `fleet`, read as K-58's rollouts are). Unset in every environment, which is B5's ask unchanged.
+   */
+  STORE_PROOF_ATTESTED?: string;
   /**
    * The router's `sign` flag (RFC wire-signing §5, step 2): `on` puts a signed envelope beside the
    * legacy headers on every request dispatched to a deployment and on every peer invocation.
@@ -1277,7 +1283,10 @@ export async function handlePeerCall(
   const { serving: _serving, ...unserving } = caller;
   const resolveAs = request.onBehalf === undefined ? caller : unserving;
   const personCall = request.onBehalf !== undefined;
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
+  // D-89: the target is the app the call names, or the contract, which stands for the install the
+  // caller's own install is bound to for it.
+  const named = request.contract ?? request.vertical!;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, named, request.scopeId, personCall);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1286,7 +1295,28 @@ export async function handlePeerCall(
       message: decision.message,
     };
   }
-  if (decision.outcome === 'recorded') return answerRecordedPeerCall(caller, request, decision);
+  if (decision.outcome === 'recorded') {
+    // A recording holds calls by app and operation; a call naming a contract and a member has none of its own.
+    if (request.contract !== undefined) {
+      return { ok: false, status: 404, code: 'not_found', message: `a recording answers calls naming an app, and this one names ${request.contract}` };
+    }
+    return answerRecordedPeerCall(caller, request, decision);
+  }
+  // D-89: a call naming a contract names one of its members, and runs the operation the target offers it
+  // through. The platform's own question (`PEER_CLIENT_OPERATION`) is no member and passes as it is.
+  let operation = request.operation;
+  if (request.contract !== undefined && operation !== PEER_CLIENT_OPERATION) {
+    const offered = decision.operations !== undefined && Object.hasOwn(decision.operations, operation) ? decision.operations[operation] : undefined;
+    if (offered === undefined) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'not_found',
+        message: `'${decision.vertical}' offers no member '${operation}' of ${request.contract}`,
+      };
+    }
+    operation = offered;
+  }
   if (!env.DISPATCH) {
     return { ok: false, status: 503, code: 'unavailable', message: 'this router cannot dispatch peer calls' };
   }
@@ -1358,7 +1388,7 @@ export async function handlePeerCall(
         ...(decision.asks === 'person' ? { asks: 'person' } : {}),
         tenantId: decision.tenantId,
         scopeId: decision.scopeId,
-        operation: request.operation,
+        operation,
         ...(request.input === undefined ? {} : { input: request.input }),
         ...(request.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
         // #3161: the person the call is made for, as a token only the TARGET verifies. Passed on

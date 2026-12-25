@@ -11,11 +11,15 @@
  *       "runtime": "node24-ffmpeg",
  *       "instance": "standard-1",
  *       "passDeadline": "PT1H",
+ *       "maxConcurrent": 2,
  *       "entry": "jobs/encode-episode.ts"
  *     }
  *   }
  * }
  * ```
+ *
+ * `maxConcurrent` (#3823, K-86) is how many of the job's passes run at once in one scope; five when it
+ * names none.
  *
  * The job is still the module's (`jobs` on its registration, started with `ctx.jobs.start`); this only
  * says that its passes run in the named runtime, from `entry`, whose default export is

@@ -477,6 +477,13 @@ describe('injectedConnector (Track D, #3476)', () => {
     const c = defineConnectors({ [P]: injectedConnector({ label: 'docbox', description: 'A document box.', fields, ...probes }) });
     expect(() => c.declarations()).toThrow(/'password' declares no injectAs/);
   });
+
+  it('carries an oauth declaration into the manifest (#4806)', () => {
+    const oauth = { authorizeUrl: 'https://hub.example/authorize', tokenUrl: 'https://hub.example/token', scopes: ['repo'], accessField: 'accessToken' };
+    const accessToken = { key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' as const } };
+    const c = defineConnectors({ [P]: injectedConnector({ label: 'hub', description: 'A hub.', fields: [accessToken], oauth, ...probes }) });
+    expect(c.declarations()[0]).toMatchObject({ credential: 'injected', oauth });
+  });
 });
 
 describe('declareConnectorEvents', () => {
@@ -635,43 +642,76 @@ describe('presign (#4315)', () => {
   });
 });
 
+describe('webhook (#4806)', () => {
+  const webhookFields = [
+    { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['api.docbox.example'] } },
+    { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+  ];
+  const delivery = { id: 'd-1', scheme: 'github', receivedAt: '2026-12-24T12:00:00.000Z', headers: { 'x-github-event': 'push' }, body: '{"ref":"main"}' };
+  const webhookReq = { role: 'webhook', provider: P, connection: { ...connection, secret: { password: 'p', signingSecret: 'whsec' } }, bindings: [binding], state: [], delivery };
+
+  it('declares the scheme and the secret field, and hands the verified delivery to handle without the signing secret', async () => {
+    let seen: unknown;
+    const c = def({
+      fields: webhookFields,
+      webhook: {
+        scheme: 'github',
+        secretField: 'signingSecret',
+        handle: async (ctx, d) => {
+          seen = { secret: ctx.secret, bindings: ctx.bindings, body: d.body };
+          return { scopes: [{ scopeId: SCOPE, land: [{ ref: JSON.parse(d.body).ref }] }] };
+        },
+      },
+    });
+    expect(defineConnectors({ [P]: c }).declarations()[0]).toMatchObject({ webhook: { scheme: 'github', secretField: 'signingSecret' } });
+    const { run, calls } = harness(c);
+    expect(await run(webhookReq)).toEqual({ ok: true, result: { scopes: [{ scopeId: SCOPE, land: [{ ref: 'main' }], state: [] }], more: false }, state: [], uses: [] });
+    expect(seen).toEqual({ secret: { password: 'p' }, bindings: [{ scopeId: SCOPE, operation: 'docs/land', options: { folder: 'inbox' } }], body: '{"ref":"main"}' });
+    expect(calls).toEqual([]); // the platform lands, not the connector
+  });
+
+  it('refuses a delivery that writes connector state: the sweep keeps the cursors', async () => {
+    const { run } = harness(
+      def({ fields: webhookFields, webhook: { scheme: 'github', secretField: 'signingSecret', handle: async (ctx) => (await ctx.state.put('cursor', 1), { scopes: [] }) } }),
+    );
+    expect(await run(webhookReq)).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/writes no connector state/) });
+  });
+});
+
 describe('upload (#4315)', () => {
   const MiB = 1024 * 1024;
   const limits = { singlePutMaxBytes: 5 * 1024 * MiB, partMinBytes: 5 * MiB, partMaxBytes: 5 * 1024 * MiB, maxParts: 10_000, maxObjectBytes: 5 * 1024 * 1024 * MiB, uniformParts: true };
-  const presign = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
-  const steps = (over: Record<string, unknown> = {}) => ({
-    limits,
-    conditionalCreate: true,
-    start: async () => ({ ok: true, uploadId: 'u1' }) as never,
-    parts: async () => ({ ok: true, parts: [] }) as never,
-    status: async () => ({ ok: true, single: null }) as never,
-    complete: async () => ({ ok: false, refused: 'incomplete' }) as never,
-    abort: async () => ({ ok: true }) as never,
-    ...over,
-  });
+  const signing = { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', region: 'region' };
+  const unsigned = { scheme: 's3-sigv4' as const, urlStyle: 'path' as const, sign: async () => ({ ok: false, refused: 'unsupported' }) as never, sample: async () => null };
+  const presign = { ...unsigned, signing };
+  const fields = [
+    { key: 'readKey', label: 'Read key', secret: true, sentTo: { hosts: [] } },
+    { key: 'accessKeyId', label: 'Access key id', secret: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' as const } },
+    { key: 'secretKey', label: 'Secret key', secret: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' as const } },
+    { key: 'region', label: 'Region', secret: false },
+  ];
+  const upload = { limits, conditionalCreate: true };
   const start = { op: 'start', key: 'inbox/a.mov', size: 40 * MiB, contentType: 'video/mp4', plan: { kind: 'multipart', partSize: 16 * MiB, partCount: 3 } };
-  const uploadReq = (request: unknown = start) => ({ role: 'upload', provider: P, connection, scopeId: SCOPE, binding, request, state: [] });
 
-  it('declares the limits only when the connector uploads, and refuses an upload with no presign to sign it', () => {
-    expect(defineConnectors({ [P]: def({ presign, upload: steps() }) }).declarations()[0]).toMatchObject({ upload: { limits, conditionalCreate: true } });
-    expect(defineConnectors({ [P]: def({ presign }) }).declarations()[0]).not.toHaveProperty('upload');
-    expect(() => defineConnectors({ [P]: def({ upload: steps() }) })).toThrow(/defines upload but no presign/);
+  it('declares the limits and the presign scheme\'s signing fields, and refuses an upload with no key to sign it', () => {
+    expect(defineConnectors({ [P]: def({ fields, presign, upload }) }).declarations()[0]).toMatchObject({ presign: { signing }, upload: { limits, conditionalCreate: true } });
+    expect(defineConnectors({ [P]: def({ presign: unsigned }) }).declarations()[0]).not.toHaveProperty('upload');
+    expect(() => defineConnectors({ [P]: def({ fields, upload }) })).toThrow(/defines upload but no presign/);
+    expect(() => defineConnectors({ [P]: def({ fields, presign: unsigned, upload }) })).toThrow(/presign names no signing key/);
   });
 
-  it('hands each step the connection, its secret, the scope and fetch, and the request without its op', async () => {
-    let seen: Record<string, unknown> | undefined;
-    const { run } = harness(def({ presign, upload: steps({ start: async (ctx: object, r: unknown) => ((seen = { ...ctx, request: r }), { ok: true, uploadId: 'u1' }) }) }));
-    expect(await run(uploadReq())).toMatchObject({ ok: true, result: { ok: true, uploadId: 'u1' } });
-    expect(Object.keys(seen!).sort()).toEqual(['connection', 'fetch', 'request', 'scope', 'secret']);
-    const { op: _op, ...request } = start;
-    expect(seen).toMatchObject({ scope: { tenantId: TENANT, scopeId: SCOPE, operation: 'docs/land' }, request });
+  it('refuses upload code beside the signing fields: the platform signs and makes every step (§18)', () => {
+    expect(() => defineConnectors({ [P]: def({ fields, presign, upload: { ...upload, start: async () => ({ ok: true, uploadId: 'u1' }) } as never }) })).toThrow(
+      /defines upload code \(start\); an upload is signed by the platform/,
+    );
   });
 
-  it("refuses a connector that answers no uploads, and an answer outside the step's shape", async () => {
-    expect(await harness(def({ presign })).run(uploadReq())).toMatchObject({ ok: false, refused: true, error: expect.stringMatching(/answers no uploads/) });
-    const answering = (answer: unknown) => harness(def({ presign, upload: steps({ start: async () => answer }) })).run(uploadReq());
-    expect(await answering({ ok: true, uploadId: 'u1', key: 'elsewhere' })).toMatchObject({ ok: false });
-    expect(await answering({ ok: true, parts: [] })).toMatchObject({ ok: false });
-    expect(await answering({ ok: false, refused: 'exists' })).toMatchObject({ ok: true, result: { ok: false, refused: 'exists' } });
+  it('answers no upload call: no connector code makes one', async () => {
+    const { run } = harness(def({ fields, presign, upload }));
+    expect(await run({ role: 'upload', provider: P, connection, scopeId: SCOPE, binding, request: start, state: [] })).toMatchObject({
+      ok: false,
+      refused: true,
+      error: expect.stringMatching(/signed and made by the platform/),
+    });
   });
 });

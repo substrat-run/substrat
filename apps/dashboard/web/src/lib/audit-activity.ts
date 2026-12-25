@@ -23,7 +23,7 @@ const PAST: Record<string, string> = {
   prune: 'pruned', publish: 'published', put: 'put', reap: 'reaped', reassert: 'reasserted', reconcile: 'reconciled', record: 'recorded',
   rebuild: 'rebuilt', redrain: 'redrained', redrive: 'redrove', register: 'registered', reject: 'rejected', remove: 'removed', roll: 'rolled',
   request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', resume: 'resumed', revoke: 'revoked', rewind: 'rewound',
-  send: 'sent', select: 'selected', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
+  send: 'sent', select: 'selected', set: 'set', share: 'shared', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
   unassign: 'unassigned', unbind: 'unbound', unlink: 'unlinked', unprune: 'unpruned', unsuspend: 'unsuspended', update: 'updated', upload: 'uploaded',
   walk: 'walked', withdraw: 'withdrew',
 };
@@ -137,13 +137,28 @@ const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<Audit
   SCOPE_PERMISSION_ACTIONS.has(e.action) && e.after && typeof e.after === 'object' && 'phase' in e.after
     ? String(e.after.phase) : null;
 
+/**
+ * #4315: a binding change that set a connected folder's mode, read or read-write, is recorded under
+ * `bindConnectionScope` with `mode` beside it, and is no bind: its own words, or null for any other entry.
+ */
+export function folderModeWords(e: Pick<AuditEntry, 'action'> & Partial<Pick<AuditEntry, 'after'>>): string | null {
+  if (e.action !== 'bindConnectionScope' || !e.after || typeof e.after !== 'object' || !('mode' in e.after)) return null;
+  return e.after.mode === 'read-write' ? 'set a connected folder to read and upload' : 'set a connected folder to read only';
+}
+
+/** What an entry did, in words: {@link folderModeWords} where it applies, else the action's own. */
+export function entryWords(e: Pick<AuditEntry, 'action'> & Partial<Pick<AuditEntry, 'after'>>): string {
+  return folderModeWords(e) ?? actionWords(e.action);
+}
+
 export function entrySentence(e: Pick<AuditEntry, 'action' | 'scopeId'> & Partial<Pick<AuditEntry, 'after'>>, appName: (scopeId: string) => string | null): string {
   const app = e.scopeId ? appName(e.scopeId) : null;
-  const phase = scopePermissionPhase(e);
+  const mode = folderModeWords(e);
+  const phase = mode !== null && e.after && typeof e.after === 'object' && 'phase' in e.after ? String(e.after.phase) : scopePermissionPhase(e);
   if (e.action === 'issueProjectClone' && phase === 'intent') return 'requested read access to clone the source';
   const prefix = phase === 'intent' ? 'requested: ' : phase === 'unknown' ? 'outcome unknown: ' : phase === 'refused' ? 'refused: ' : phase === 'failed' ? 'failed: ' : '';
   const joint = WRITTEN_SENTENCES.get(e.action)?.app ?? 'on';
-  return `${prefix}${actionWords(e.action)}${app ? ` ${joint} ${app}` : ''}`;
+  return `${prefix}${mode ?? actionWords(e.action)}${app ? ` ${joint} ${app}` : ''}`;
 }
 
 /** The Overview's link into one entry: the app narrowing it was already linked with, plus the entry. */

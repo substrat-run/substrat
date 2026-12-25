@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import {
   childScopesContractSuite,
+  connectionsEndingContractSuite,
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
@@ -33,6 +34,21 @@ scopeTypesContractSuite('adapter-cloudflare', async () => {
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
     checker: UNSAFE_allowAllChecker,
     permissions: SCOPE_TYPE_PERMISSIONS,
+  });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return { host, cleanup: async () => host.close() };
+});
+
+// #4315 (§5.8): a revoke, a team's delete and an app's archive (its children with it) first run the work done
+// as the connection, in the worker and never inside the ControlPlaneDO's unit; a refused change runs none.
+connectionsEndingContractSuite('adapter-cloudflare', async (options) => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE_TYPES_SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+    permissions: SCOPE_TYPE_PERMISSIONS,
+    ...options,
   });
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return { host, cleanup: async () => host.close() };

@@ -123,6 +123,14 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     const problem = await response.json().catch(() => null) as { detail?: string } | null;
     throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the workspace');
   };
+  /** A tenant's own studio workspace (#4379): listed, or deleted once the builder finds the tenant reaped. */
+  const tenantWorkspace = async (method: 'GET' | 'DELETE', tenantId: string): Promise<Response> => {
+    const response = await request(tenantId, 'tenant-workspace', { method, signal: AbortSignal.timeout(30_000) });
+    if (response.ok) return response;
+    // A 404 is a builder from before this route, which holds the workspace all the same: a failure to repeat.
+    const problem = await response.json().catch(() => null) as { detail?: string } | null;
+    throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the tenant\u2019s workspace');
+  };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
     try {
       return await sent;
@@ -254,6 +262,17 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       assertIdle: (tenantId, scopeId) => workspace('GET', tenantId, scopeId),
       remove: (tenantId, scopeId) => workspace('DELETE', tenantId, scopeId),
     },
+    // Nothing was ever built through a service this control plane was not given, so it keeps no workspace.
+    ...(service && token
+      ? {
+          tenantWorkspace: {
+            contents: async (tenantId: string) => (await tenantWorkspace('GET', tenantId)).json(),
+            remove: async (tenantId: string) => {
+              await tenantWorkspace('DELETE', tenantId);
+            },
+          },
+        }
+      : {}),
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);
       if (!response.ok) {

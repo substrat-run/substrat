@@ -1,5 +1,89 @@
 # @substrat-run/builder
 
+## 0.21.1
+
+### Patch Changes
+
+- Updated dependencies [cafab59]
+- Updated dependencies [4f607f4]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [55f2c9c]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/adapter-cloudflare@0.293.0
+  - @substrat-run/contracts@0.284.0
+  - @substrat-run/cli@0.107.0
+  - @substrat-run/control-plane-api@0.293.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.69
+  - @substrat-run/model-providers@0.9.4
+  - @substrat-run/builder-generator@0.12.105
+
+## 0.21.0
+
+### Minor Changes
+
+- 97e5d08: #4379: once a tenant is reaped, its own studio workspace is deleted too: every project's hosted repositories, sandboxes, chats and build records, with each project's conversation record deleted 30 days later. Never while the tenant is still deleting and can be restored. The builder checks with the control plane that the tenant is reaped and refuses anything else, refuses while a turn or a build runs, and the control plane retries until it is done; a team's own GitHub repository is never deleted. Staff can list what would go first with `GET /tenants/:tenantId/studio-workspace`.
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [de00898]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [770c5eb]
+- Updated dependencies [45c1d9e]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+  - @substrat-run/adapter-cloudflare@0.292.0
+  - @substrat-run/control-plane-api@0.292.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.68
+  - @substrat-run/cli@0.106.3
+  - @substrat-run/model-providers@0.9.3
+  - @substrat-run/builder-generator@0.12.104
+
+## 0.20.18
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [ad3e82a]
+- Updated dependencies [4523e1f]
+- Updated dependencies [13bfc7b]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [8f77b0f]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+- Updated dependencies [c20c8fc]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/control-plane-api@0.291.0
+  - @substrat-run/kernel@0.291.0
+  - @substrat-run/adapter-cloudflare@0.291.0
+  - @substrat-run/cli@0.106.2
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.67
+  - @substrat-run/model-providers@0.9.2
+  - @substrat-run/builder-generator@0.12.103
+
 ## 0.20.17
 
 ### Patch Changes

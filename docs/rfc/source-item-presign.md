@@ -1577,3 +1577,218 @@ takes the whole `s3-sigv4` scheme:
    signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
    whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
    gets no uploads until the platform speaks its protocol.
+
+## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
+
+Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment, so nothing is signed
+or sent. No new binding, entrypoint or deploy step.
+
+- **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
+  (`sigv4.ts`), pure functions over Web Crypto. They are held to AWS's published test suite, as
+  `awslabs/aws-c-auth` carries it (`tests/aws-signing-test-suite/v4`), at every stage (canonical request,
+  string to sign, signature) for both the header and the query form: vanilla, unnormalised spaces,
+  UTF-8, unreserved characters, a session token, encoded query order, a form body and trimmed header
+  values. They are also held to the two S3 examples in AWS's SigV4 documentation (a ranged `GET`
+  signed in headers, and a presigned `GET`). A path is encoded once, segment by segment, as S3 wants it.
+  A session token is signed inside the query. The payload is `UNSIGNED-PAYLOAD` on a link. Keys with
+  spaces, non-ASCII letters, `+` and `%` are signed path-style and virtual-hosted, and every one is
+  judged by `judgeSourceUploadLink`. Header values collapse runs of spaces, not tabs; nothing signed
+  today carries a tab.
+- **The five calls made by the platform** (step 2): `platformS3UploadCalls` in control-plane-api
+  (`source-upload-s3.ts`) has the same `call({ op })` the connector's hooks had, so `relaySourceUpload`
+  did not change. `start` is CreateMultipartUpload (a single `PUT` needs no call); `parts` presigns
+  each link; `status` is a `HEAD` or ListParts, paged up to the 10 000 parts an upload may have;
+  `complete` is CompleteMultipartUpload, then a `HEAD` for the resolved item; `abort` is
+  AbortMultipartUpload. The XML is parsed strictly (`s3-xml.ts`: no DOCTYPE, comment, CDATA or
+  processing instruction, a depth and an element cap). A CompleteMultipartUpload that answers 200 with
+  an `<Error>` body is read by its `Code`.
+- **One path to a typed host.** Each call is signed in its headers and sent by `sendToTypedHost`
+  (`typed-host-fetch.ts`), from the control plane's own `fetch`. The header check (§4.9) now sends by
+  the same function, so the platform reaches a connection's storage one way. It holds D-98's rule on
+  every request: exactly the typed host, or `<bucket>.<typed host>` in virtual-hosted style, on `https`
+  port 443, a public name that is not the platform's (`typedHostRefusal`). It follows no redirect: a
+  3xx reads as a provider that did not answer. One deadline (10 seconds for an upload call) covers the
+  send and the read of the answer, and is raced by the platform itself, so a `fetch` that ignores the
+  abort signal still answers `unreachable` on time. At most 1 MiB of answer is read.
+- **A declaration instead of code** (step 3): a connector names its key's fields on its presign
+  scheme, `presign.signing` (`accessKeyId`, `secretAccessKey`, an optional `sessionToken`, `region`). The
+  key fields are secret and declare `injectAs: { as: 'sigv4' }`, so `credentialForCode` keeps them from
+  every hook, as it does any injected field. A sigv4 field is sent nowhere (`sentTo` names no host), and
+  no header injection or resolution ever hands it out: `injectionSchemeOf` answers none for it.
+- **The method is bound.** The platform builds the canonical request, so a part or single-upload link
+  is signed for `PUT` and nothing else. The test server refuses the same link sent as `GET` or
+  `DELETE`, or with another length or type.
+
+**Decided while building:**
+- **No egress hop for these calls.** D-46 governs the requests of a hosted vertical's code, which pass
+  the dispatch egress seam; these calls are the platform's own, made from the control plane, as the
+  header check's already were. D-98 asks for the typed host to be judged when it is saved and on every
+  request, by one rule; `sendToTypedHost` applies that rule (`typedHostRefusal`) at each send. What a
+  hop through the egress worker would have added is a count on the `connection` meter, which the header
+  check never had either. So no entrypoint, binding or deploy step was added, and the upload relay's only
+  gate stays its switch.
+- **The key fields sit on the presign scheme**, not on `upload`. Reads can then move to the platform's
+  signer later with no second field. Today only uploads use them, and an `upload` without them is
+  refused by `defineConnectors` and at push.
+- **No upload code at all.** `defineConnectors` refuses an `upload` that carries hooks, and a push
+  refuses an `upload` without `presign.signing`. The refusal says that a provider that does not speak S3
+  gets no uploads yet. The connector's `role: 'upload'` call is refused too.
+- **A connector's own key is still required for read links.** A field with any `injectAs` is withheld
+  from the connector's code, so a sigv4 field does not count as the key a connector signs read links
+  with: a connector whose only secrets are platform-signed is refused at push if it declares `presign`.
+- **The region is a plain field**, not a secret, and empty signs for `us-east-1`.
+- **A conditional conflict is `exists`.** CompleteMultipartUpload answers 409
+  `ConditionalRequestConflict` when another conditional write to the same key runs at the same time.
+  Another writer has the key, so the completion is answered as a name taken.
+- **A completion whose 200 body is cut short reads as `unreachable`**, although the object may now
+  exist. A retry is then answered 404 (`incomplete`), the session stays open until the clean-up ends
+  it, and the folder's next sync lands the file as it lands any file. Nothing is overwritten.
+- **A failure is recorded by class only.** A server's error text can echo a key, so neither the
+  connection's uses nor a problem body carries it. A sweep test runs a whole upload through the relay
+  and finds the secret in no log line, problem, use, settle event, landed row, state, link or request,
+  except as HMAC input.
+
+**Not built, and what holds meanwhile:** reads stay with the connector. A connector whose uploads the
+platform signs still holds a second key in its own code: it signs its read links with it, and its
+sweep, `presign-sample` and `process` list and read the bucket with it. **Moving the read links** to the
+platform's signer needs no change to the signer (it takes a `GET`, and a read link adds only its
+response overrides to the query), but it removes only the read-link signing from the connector's code.
+The key stays until the platform also makes the listing (ListObjectsV2) and the reads (`GET`) for the
+sweep, the sample and `process`. On S3, a `HEAD` of an absent key answers 403 to a key that may not list
+the bucket, which reads here as a refused credential at every start: the upload key needs
+`s3:ListBucket` on the prefix beside the write actions, which the upload documentation states.
+
+**For the owner to decide:** whether the read links move to the platform's signer (a small step, which
+leaves the connector's key in place), and whether the platform later makes the listing and the reads
+too (which would let a connector hold no key at all); and whether a provider that does not speak S3
+ever gets uploads (for now, it is refused at push).
+
+## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+
+- **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
+  /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
+  an app off a connection. The control plane serves them only where `SOURCE_ITEM_UPLOAD=on`; elsewhere
+  they answer 404, as before the door existed, and the dashboard shows no choice.
+- **One stored value, the one §16 made:** `vc:mode:<scopeId>`, with the binding's `boundAt`. No new
+  key, column or table. The binding, its mode and the `upload` declaration are read through the same
+  `verticalConnectorUploader` the relay reads them through, so the door and an upload cannot disagree.
+- **Refused for a provider that cannot upload**: a connector with no `upload`, no key fields for the
+  platform to sign with (`presign.signing`, §18), no typed host, or a provider that is no vertical connector answers `source_presign_unsupported`; a folder the connection
+  does not bind, or a connection that is not live, `source_disconnected`. The read refuses the same,
+  so the page offers no choice the change would refuse.
+- **Audited** as a binding change: `recordConnectionBindingChange` with a new optional `mode` field,
+  intent then outcome, naming the person whose check passed (`requestedBy`). A change to the mode the
+  folder already has writes and records nothing.
+- **The dashboard**: the connection's page shows, for a folder whose storage takes uploads, *Read
+  files only* or *Read files and upload new ones*, through the shared `RadioGroup`. On a server
+  without conditional writes it states the window §5.4 leaves, in plain words. The change is gated by
+  `dashboard:manage-integrations`, the key that already gates taking an app off a connection; no
+  permission key is added.
+
+**The seam for §12 step 13, and the order.** A switch to `read` writes `read` and records the change
+first, then calls `SourceBindingModeOptions.abortOpenUploads(connection, scopeId)`. Once `read` is
+written every upload step but an abort is refused, and an abort skips the mode (§17), so the abort after
+it still reaches every upload recorded before, and no start can slip in between the abort's listing and
+the write. (A revoke aborts first because its credential is about to go; a switch to `read` keeps the
+credential, so §5.8's "abort first" applies to a revoke and an unbind, not to this.) The abort PR
+implements the seam (§20: abort every recorded open upload of that binding and settle each one the
+provider aborted `aborted`; one it refused keeps its record, made due, for the connection's alarm to
+retry; it never throws) and passes it where the control plane builds the door's options (`sourceBindingModes` in
+`apps/control-plane/src/worker.ts`). A throw from it is logged and the switch still answers. Until it is
+passed, a folder switched to `read` keeps its open uploads until their expiry, when the connection's
+alarm aborts them (§17), and no step but an abort is served for them meanwhile.
+
+**What the page says.** It names the folder uploads go to (`bucket/prefix` of the binding's root). On a
+server without conditional writes it says that another upload, from this app or from anywhere else,
+saving the same name between the platform's last check and the completion replaces the earlier file:
+the relay holds no claim on a name between a start and its completion, so two uploads through the
+platform can meet there too, not only a writer outside it. Switching back to read only asks first.
+
+**The audit row.** A change is recorded under `bindConnectionScope` with `mode` and `requestedBy`, which
+every call must give. The dashboard's audit view reads such a row as "set a connected folder to read
+only" or "to read and upload", never as a bind; the console's admin log shows its `after` whole.
+
+**A connection shared with the app is widened by its holder alone** (the owner's decision, 2026-12-25,
+on the review of #5275). For a tenant connection shared with the scope under D-99, only the person who
+connected it may set `read-write`, as only they may share it: the door asks `isConnectionHolder`, the
+check `shareConnectionScope` makes, beside `sharedWithScope`, so holding the scope's integrations key is
+not enough to make a colleague's account a writer to their storage. Anyone holding that key may still set
+`read`, since that only narrows. The read answers `holderOnly` and, for the person it is shown to,
+`mayAllowUploads`, so everyone else sees the choice and why. No key, column or stored field is added:
+the share list and the connection's `createdBy` are what D-99 already keeps. A tenant connection that is
+not on a share list (an `every-install` landing) and a scope's own connection keep the scope's key as
+the rule. (§20 changes that for the landing: only a scope's own connection keeps it.)
+
+**Not built here:** the abort itself (step 13), the caps and the MCP mark on uploads, the upload
+documentation (step 14), and platform signing (§11 Q2).
+
+## 20. What the abort-on-revoke PR made (§12 step 13)
+
+Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
+`SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
+
+- **One hook on both hosts, `beforeConnectionsEnd`** (kernel `connections-ending.ts`, a host option on
+  `SqliteScopeHost` and `CloudflareScopeHost`). A host runs it, outside any storage transaction and in
+  the worker rather than the directory's Durable Object, before:
+  - **a revoke** (`HostAdmin.revokeConnection`, the one revoke every door calls), with the connection;
+  - **a team turning `deleting`** (`setTenantStatus`), with every connection of the team. This is the
+    team's reap in practice: from `deleting` on, a team opens no connection (#5272), so by the reap
+    itself no abort could be made, and the reap's own revokes find only what was left;
+  - **an app's archive** (`archiveScope`, the uninstall), once for that scope and once for each child
+    archived with it (#2995), all at once, so an uninstall covers what it archives.
+
+  A team's delete and an archive run it only for a change the directory will admit: the refusals the
+  write makes (an unknown or reaped team, a team that still manages others; an unknown scope, one not
+  in a state it can be archived from) are judged read-only first and judged again by the write, so a
+  refused change ends nothing. It waits at most `BEFORE_CONNECTIONS_END_MS` (15 s), swallows a throw,
+  and the change goes ahead whatever happened.
+- **The work, `endSourceUploads`** (control-plane-api): the recorded open uploads (`vc:upload:`) of the
+  ending connections, narrowed to the scope where one is named. At most `SOURCE_UPLOAD_END_ABORTS` (20)
+  provider calls, made at once, none waited for past `SOURCE_UPLOAD_END_MS` (5 s); the settlements are
+  bounded by the same time again. An aborted upload, and a single `PUT` (which has nothing to abort), is
+  settled `aborted` and its record deleted. One not aborted (a refusal, no answer in time, or past the
+  call cap) is settled `source_disconnected`, its record deleted, and counted as left to the customer's
+  lifecycle rule (`left`, logged as `source-upload-end`). Only recorded uploads are touched, and no
+  object is deleted.
+- **What it costs a revoke.** Nothing where no upload is recorded: one read of the connection's records.
+  With a provider that hangs, a revoke takes effect at most 10 s later (5 s for the aborts, 5 s for the
+  settlements), and never more than the host's 15 s for any hook. The revoke is never undone, so a
+  leaked credential stops working at most that long after the revoke is asked for.
+- **A start in flight.** An upload whose start records itself after a revoke's hook listed the records
+  is aborted by nobody: the revoke then deletes its record with the credential, and the customer's
+  lifecycle rule is what removes its parts. The window is one start's provider round trip.
+- **Unbind** (`unbindVerticalBinding`, behind both the binder's and the inspector's unbind): the scope's
+  open uploads are ended first, while the binding the abort is made through is still there, where the
+  control plane passes `settleSourceUpload` (only with the switch on).
+- **The switch to `read`** calls `endSourceUploads` with `keep: true`: a failed abort keeps its record,
+  made due at once, and the next alarm's clean-up retries it, since the credential and the binding stay.
+  Its order is the other way round from the rest: the tenant's door (§19) writes `read` first and then
+  calls the abort (its `abortOpenUploads` seam), so no upload can start between the abort's listing and
+  the write. That is safe because nothing here needs `read-write`: the abort skips the mode, as the
+  person's abort and the clean-up do. The control plane fills that seam at `sourceBindingModes`, as the
+  platform's service actor, with the same settlement a revoke uses.
+  Revoke, unbind, a team's delete and an app's archive keep aborting first, since each removes what the
+  abort is made with.
+
+**Decided while building:**
+- **No new outcome.** An upload the platform could not abort is settled `source_disconnected`, a reason
+  every deployment's settle wire already reads; a new outcome would be refused by an older app's strict
+  parse. The count is in the log line, not the row.
+- **A revoke or an unbind does not keep a failed abort for later.** After a revoke the credential is
+  gone, and after an unbind there is no binding to call through, so the clean-up could only fail again
+  forever. Only the switch to `read` keeps one.
+- **The hook is generic** (`ConnectionsEnding`: a tenant, and a connection or a scope), so the kernel knows
+  nothing of uploads, and the one revoke function stays the only revoke.
+- **A tenant connection landed in every install is widened by its holder alone too** (the strict reading,
+  decided on the review of #5275; the owner may change it). §19 asked `isConnectionHolder` only for a
+  connection on the scope's share list, so a colleague holding an install's integrations key could make a
+  team connection that an `every-install` landing bound there a writer to its holder's storage. The door
+  now asks it for every connection that is not the scope's own (`ownerScopeId` other than the scope):
+  the share list and the landing alike, and any later way a team connection reaches an install. A scope's
+  own connection keeps the scope's key as the rule. Nothing is stored for it.
+- **The expiry clean-up stops asking after `SOURCE_UPLOAD_GONE_ATTEMPTS` (3) alarms** for an upload whose
+  binding or scope stays gone (an unbind or an archive whose abort did not get through): it is then
+  settled `source_disconnected` and left, so no record is retried for ever. A provider that is only down
+  is still retried until the credential goes.

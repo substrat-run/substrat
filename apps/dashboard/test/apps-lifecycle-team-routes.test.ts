@@ -524,6 +524,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       'PUT /apps/{scopeId}/environments/{name}/settings/{key} dashboard/set-app-environment-setting',
       // #3221: an app's payment account; its gate and attribution are held in choose-connection-door.test.ts.
       'PUT /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/chosen dashboard/choose-app-connection',
+      // #4315: its gate and attribution are held in choose-connection-door.test.ts.
+      'PUT /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode dashboard/set-app-connection-upload-mode',
       'PUT /apps/{scopeId}/outside-clients dashboard/set-app-outside-clients',
       'PUT /apps/{scopeId}/peers/binding dashboard/set-app-peer-binding',
     ]);

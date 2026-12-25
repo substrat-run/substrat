@@ -76,6 +76,7 @@ import {
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,
+  assertScriptNamesFree,
   verticalOwnerNow,
   listMeterDayRows,
   listMeterDayTakeRows,
@@ -235,6 +236,8 @@ import {
   readWireDownChannel,
   type WireDownChannelRecord,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   forgetVerticalWireAuth,
   writeDeploymentWireAuth,
   type DeploymentWireAuthFilter,
@@ -252,6 +255,10 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -306,6 +313,11 @@ import {
   resolveVerticalInstanceFrom,
   LEGACY_SCOPE_ROWS_BACKFILL,
   loadDirectoryDump,
+  HELD_CONNECTION_REVOCATIONS_SQL,
+  reapplyConnectionRevocations,
+  REAP_CONNECTIONS_PER_UNIT,
+  reapConnectionsLeftRefusal,
+  type HeldConnectionRevocation,
   storesFencedRefusal,
   type ImpersonationRow,
   redactSubjectDirectoryText,
@@ -2405,6 +2417,8 @@ export const REPLIED_METHODS = [
   'updateVerticalTenantProvisioner',
   'updateVerticalEmailSender',
   'updateVerticalTraceSampling',
+  // Refuses a slug whose script names another slug holds or held, with conflict.
+  'insertVertical',
   'deleteVertical',
   'admitVersion',
   'rejectVersion',
@@ -2605,11 +2619,6 @@ function decodeDirectoryDumpCursor(cursor: string): DirectoryDumpCursor {
   return c as DirectoryDumpCursor;
 }
 
-/** K-63: whether the directory enforces the people binding (`PEOPLE_MASTER_BINDING=enforce`). Anything else is off. */
-export function peopleMasterEnforcedIn(env: unknown): boolean {
-  return env !== null && typeof env === 'object' && Reflect.get(env, 'PEOPLE_MASTER_BINDING') === 'enforce';
-}
-
 /**
  * How long after the write an install's reconcile is due on its tenant's alarm (K-69): past the bind,
  * provision or switch call that made it due, which writes its own receipt last, and past the wake of an
@@ -2808,7 +2817,6 @@ export class ControlPlaneDO extends DurableObject {
     this.sql = ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
-    this.peopleMasterEnforced = peopleMasterEnforcedIn(env);
     this.installRouteReadModel(routeKvWriterOf(Reflect.get(env as object, 'ROUTES')));
     this.directoryMirror = directoryMirrorFor(env, durableMirrorSender(env), {
       sql: this.sql,
@@ -2856,13 +2864,6 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   // -- K-68 step 3b: the dual-write to the split's objects (directory-mirror.ts) -----
-
-  /**
-   * K-63: `PEOPLE_MASTER_BINDING=enforce`. An install's peer call to its people master is answered only
-   * through the install the tenant bound as its master (`peer_bindings.people`), here and in the routing
-   * read model. Off (the default) answers as before.
-   */
-  private readonly peopleMasterEnforced: boolean;
 
   /** Set where `DIRECTORY_MIRROR` is on and the two object namespaces are bound; null otherwise. */
   private readonly directoryMirror: DirectoryMirror | null;
@@ -3511,13 +3512,12 @@ export class ControlPlaneDO extends DurableObject {
       return;
     }
     const publisher = new RouteReadModelPublisher(this.sql, kv, (hostname) => this.routeSourceElsewhere(hostname), {
-      peopleMaster: this.peopleMasterEnforced,
       // K-68 step 3f: the peer re-evaluation reads each changed app's install index too, beside the copy.
       ...(installIndexWalksOn(this.env) ? { installTenants: (vertical: string) => this.installTenantsOfIndex(vertical) } : {}),
     });
     this.ctx.storage.transactionSync(() => {
       if (publisher.install()) publisher.markAll();
-      // K-63: the peer answers KV holds follow the people binding's position, which a deploy may have moved.
+      // K-63: peer answers KV holds from before the people binding was the only way are computed again, once.
       publisher.applyPeopleMasterPosition();
     });
     this.routePublisher = publisher;
@@ -4525,6 +4525,9 @@ export class ControlPlaneDO extends DurableObject {
       }
       // #1713: the epoch this directory was in, read before the drops take it.
       const epochBefore = this.lifecycleEpoch();
+      // #4828 (1): the revocations this directory holds, read before the drops take them, and applied
+      // again once the dump has landed: a copy older than a revoke never brings it back.
+      const revocations = this.sql.exec(HELD_CONNECTION_REVOCATIONS_SQL).toArray() as unknown as HeldConnectionRevocation[];
       this.sql.exec('PRAGMA defer_foreign_keys = ON');
       // The runtime's own tables stay: dropping one is refused (SQLITE_AUTH), as `exportDump` says.
       // The routing read model's ledger survives too (#3395): it says what KV holds, which the
@@ -4560,6 +4563,7 @@ export class ControlPlaneDO extends DurableObject {
           for (const row of rows) this.sql.exec(sql, ...(row as unknown[]));
         },
       });
+      reapplyConnectionRevocations((sql, ...params) => this.sql.exec(sql, ...params).rowsWritten, revocations);
       // #1713: a restore is a new history. Its lifecycle counters went back with it, so it
       // mints an epoch newer than the one this store was in — and than any minted on a store it
       // no longer remembers (a fresh directory restored from a copy), since an epoch is a time.
@@ -5062,7 +5066,9 @@ export class ControlPlaneDO extends DurableObject {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
-        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }]);
+        // #4379: the removal of its studio workspace with it, in one handoff, so a tenant reap is never
+        // armed without it. It waits for the reap, and a deployment with no studio drops it.
+        if (dueAt !== undefined) this.armTenantDueWork(tenantId, [{ kind: 'tenant', unit: tenantId, dueAt }, { kind: 'studio', unit: tenantId, dueAt }]);
       }
       return before;
     };
@@ -5220,10 +5226,30 @@ export class ControlPlaneDO extends DurableObject {
 
   private reapTenantHere(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string {
     const before = this.judgeTenantReap(tenantId, deletingBy);
+    // The team's live connections, revoked through the ordinary revoke's own unit, a bounded number a
+    // call (`REAP_CONNECTIONS_PER_UNIT`); the ids revoked are named in this call's audit row.
+    let revoked: string[] = [];
+    let more = false;
     // KEPT as the tombstone: the `tenants` row itself and `_substrat_admin_log` (the
     // compliance witness — never swept). Scope rows were already reaped individually.
     // One unit with the flip and `audit`, whose `before` is the status read here.
     this.writeAndAudit(() => {
+      const live = (this.sql.exec(
+        'SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id LIMIT ?',
+        tenantId,
+        REAP_CONNECTIONS_PER_UNIT + 1,
+      ).toArray() as { id: string }[]).map((r) => r.id);
+      more = live.length > REAP_CONNECTIONS_PER_UNIT;
+      revoked = live.slice(0, REAP_CONNECTIONS_PER_UNIT);
+      const at = new Date().toISOString();
+      for (const id of revoked) revokeConnectionIn({ sql: this.sql }, id, at, true);
+      // The sealing keys of every revoked connection of the team go with it (a revoke alone keeps them).
+      this.sql.exec(
+        'DELETE FROM _substrat_connection_keys WHERE connection_id IN (SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NOT NULL)',
+        tenantId,
+      );
+      // Some still live: these commit, the reap is refused below, and the next one goes on.
+      if (more) return revoked.length > 0;
       for (const table of [
         '_substrat_identities', // PII: external subjects/emails bound to principals
         '_substrat_identity_pools', // the tenant's IdP topology declarations
@@ -5245,6 +5271,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
         '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
         '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+        '_substrat_connect_links', // a vertical's mailed connect links not yet spent
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
@@ -5264,7 +5291,12 @@ export class ControlPlaneDO extends DurableObject {
       }
       bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713
       return reaped;
-    }, audit && { ...audit, before: { status: before.status } });
+    }, audit && (() => ({
+      ...audit,
+      before: { status: before.status },
+      after: { ...(more ? { status: before.status } : (audit.after as object | null)), ...(revoked.length > 0 ? { connectionsRevoked: revoked } : {}) },
+    })));
+    if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
     return before.status;
   }
 
@@ -5466,6 +5498,12 @@ export class ControlPlaneDO extends DurableObject {
     if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then(later);
     return later(this.sql.exec('SELECT background_paused_until, serving_held_until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as
       { background_paused_until: string | null; serving_held_until: string | null } | undefined);
+  }
+
+  /** A tenant's status on its own row (`HostAdmin.tenantStatusOf`), its object's where the row is cut over; null for none. */
+  tenantStatusOf(tenantId: string): string | null | Promise<string | null> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.status ?? null);
+    return (this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined)?.status ?? null;
   }
 
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
@@ -5698,6 +5736,31 @@ export class ControlPlaneDO extends DurableObject {
 
   releaseStoreDriverHold(input: { driver: string; holder: string }): void {
     releaseStoreDriverHoldIn(this.kernelSql, input);
+  }
+
+  /** D-70, option 1: the store-script retention's quiet record of a script (`store_script_quiet`). */
+  storeScriptQuiet(input: { scriptName: string }): StoreScriptQuietRecord | null {
+    return storeScriptQuietIn(this.kernelSql, input.scriptName);
+  }
+
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): StoreScriptQuietRecord {
+    return this.ctx.storage.transactionSync(() => noteStoreScriptQuietIn(this.kernelSql, { ...input, at: new Date().toISOString() }));
+  }
+
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): void {
+    clearStoreScriptQuietIn(this.kernelSql, input);
+  }
+
+  /** The retention deleted the script: its record goes, with the delete's admin row in the same unit. */
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntryInput): void {
+    this.writeAndAudit(() => {
+      clearStoreScriptQuietIn(this.kernelSql, { scriptName: input.scriptName });
+      return true;
+    }, () => ({
+      ...audit,
+      before: { quietSince: input.quietSince },
+      after: { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical },
+    }));
   }
 
   beginStoreDriverRollout(input: {
@@ -5974,6 +6037,11 @@ export class ControlPlaneDO extends DurableObject {
    * install (its feed is late) and can hold one the copy has moved, removed or deleted (its row stale),
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
+   *
+   * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * here to decide that no install of an app is left, and deletes the app's store script on that answer.
+   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
+   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
    */
   private fromInstallIndex<T>(
     what: string,
@@ -7037,9 +7105,11 @@ export class ControlPlaneDO extends DurableObject {
     opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
-      ...(this.peopleMasterEnforced ? { peopleMaster: true } : {}),
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
+      // D-89 with D-83: an environment's contract call goes through its app's binding only while
+      // environments are bound for contracts at all, the one switch every derived binding reads.
+      environmentBindings: this.environmentBindingsHeld(),
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
       ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
     });
@@ -7534,6 +7604,8 @@ export class ControlPlaneDO extends DurableObject {
     audit?: AdminEntryInput, builtForScope?: string | null): void {
     // #2501: the slug's ownership period opens with its row, in the same transaction.
     this.writeAndAudit(() => {
+      // Each script name belongs to one slug for good, judged beside the insert.
+      assertScriptNamesFree(doRedactionSql(this.sql), slug);
       const changed = this.sql.exec(
         'INSERT INTO verticals (slug, name, source, owner_tenant, env_spec, install_spec, listed, built_for_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         slug, name, source, ownerTenant, envSpec, installSpec, listed, builtForScope ?? null, createdAt,
@@ -7978,6 +8050,15 @@ export class ControlPlaneDO extends DurableObject {
    */
   listWireAuth(filter: DeploymentWireAuthFilter): DeploymentWireAuth[] {
     return deploymentWireAuthOf(this.kernelSql, filter);
+  }
+
+  /**
+   * K-64 (#4187): the platform host build the last upload of one script recorded, with the app it was
+   * for; undefined for a script with no record. The router reads it, by the script a dispatch named, to
+   * decide whether a store proof's confirmation came from platform code. Read-only, one row by key.
+   */
+  deploymentPlatformHost(deploymentRef: string): DeploymentPlatformHost | undefined {
+    return deploymentPlatformHostOf(this.kernelSql, deploymentRef);
   }
 
   /** Point a scope's routing at the serving script its data now lives in (#286). False when a
@@ -10160,14 +10241,24 @@ export class ControlPlaneDO extends DurableObject {
     externalAccountRef?: string,
     ownerScopeId?: string,
   ): LiveConnectionRow | undefined | Promise<LiveConnectionRow | undefined> {
-    if (this.connectionsCutOver(tenantId)) {
-      return this.connectionRead<LiveConnectionRow | null>(tenantId, {
-        kind: 'liveConnection', vertical, provider,
-        ...(externalAccountRef === undefined ? {} : { externalAccountRef }),
-        ...(ownerScopeId === undefined ? {} : { ownerScopeId }),
-      }).then((r) => r ?? undefined);
+    const read = (): LiveConnectionRow | undefined | Promise<LiveConnectionRow | undefined> => {
+      if (this.connectionsCutOver(tenantId)) {
+        return this.connectionRead<LiveConnectionRow | null>(tenantId, {
+          kind: 'liveConnection', vertical, provider,
+          ...(externalAccountRef === undefined ? {} : { externalAccountRef }),
+          ...(ownerScopeId === undefined ? {} : { ownerScopeId }),
+        }).then((r) => r ?? undefined);
+      }
+      return readLiveConnectionIn(this.sql, tenantId, vertical, provider, externalAccountRef, ownerScopeId);
+    };
+    // A team that is not active opens no connection: a suspended one's are kept for its return. Its status
+    // is its object's where the row is cut over (K-68), this copy's otherwise.
+    const notActive = (status: string | undefined) => status !== undefined && status !== 'active';
+    if (this.tenantRowCutOver(tenantId)) {
+      return this.tenantRowRead(tenantId).then((row) => (notActive(row?.status) ? undefined : read()));
     }
-    return readLiveConnectionIn(this.sql, tenantId, vertical, provider, externalAccountRef, ownerScopeId);
+    const status = (this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined)?.status;
+    return notActive(status) ? undefined : read();
   }
 
   updateConnectionSecret(

@@ -349,6 +349,9 @@ export type RetireScopesResult = Out<'retireScopes'>;
 /** K-65 (#3539 part 3): what an app is told about its vertical's releases — an update within its major, a newer major. */
 export type AppReleaseNotice = Out<'getAppReleaseNotice'>;
 
+/** D-84 (#3614): the install review of the newer major an app may move to, or null. */
+export type AppMoveReview = NonNullable<Out<'getAppMoveReview'>['review']>;
+
 /** One snapshot (test copy) of an app's data — a fork's directory row. */
 export type SnapshotRow = Out<'listAppSnapshots'>[number];
 
@@ -688,6 +691,25 @@ export interface ConnectionActivityView {
    * appears here and nowhere else.
    */
   sweepRuns: SweepRunView[];
+  /**
+   * #4315: the bound folder's mode, read only or read and upload, where its storage takes uploads and
+   * the platform has uploads on. Null or absent otherwise, and the page offers no choice.
+   * `conditionalCreate: false` is a server that cannot refuse an overwrite by itself.
+   */
+  uploads?: UploadModeView | null;
+}
+
+/** #4315: one bound folder's mode, as the connection's page shows and changes it. */
+export interface UploadModeView {
+  mode: 'read' | 'read-write';
+  conditionalCreate: boolean;
+  /** The folder uploads go to, `bucket/prefix`. */
+  folder: string;
+  /** The account is the team's, shared with the app or landed in it, not the app's own (D-99): only the person who connected it may allow uploads. */
+  holderOnly: boolean;
+  /** Whether the person looking may choose read and upload. Anyone may go back to read only. */
+  mayAllowUploads: boolean;
+  setAt: string | null;
 }
 
 /** One declared schedule's health on an app (#1232) — the worker's derived verdict, rendered verbatim. */

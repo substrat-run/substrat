@@ -261,15 +261,30 @@ later claim wrote, seal one, or move the route:
    finished first) is not loaded, and the next attempt finds the seal.
    The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
    the empty target from the source's before its load.
-5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
-   and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
-   batch, and the move copies again; any other mismatch fails the move, the source untouched.
+   The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
+   dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
+   back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
+   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
+   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
+   boundary like a load step, the target held to the load from page to page. A text write on the source
+   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   move's load queued a run per attachment, which the check refused, and an attempt that copied again
+   loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
+   second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
+5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
+   things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
+   delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
+   after the final batch reaches no later batch: a difference in either copies again.
    Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
    plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed
    (`takeScopeWorkState`). The target replaces whatever an earlier stay left it, and arms a wake. It
    goes before the seal, so a run that stops after the seal leaves a facet that knows what it owes.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
-   and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
+   and the final batch's write revision, and on the copy mark and the lifecycle the check read (so a
+   delivery between the check and the seal refuses it too, and the move copies again), with a `to`
+   naming the class (`scope-class:supervised`), never
    a script. A write that landed after the final batch moves the revision, the wipe is refused and
    the source keeps that write as a kept copy: its marker is released and the move starts again at 4,
    whose load replaces what the target holds. Nothing routes to the target until a wipe succeeds.
@@ -411,10 +426,23 @@ that reaches the source past the door (a caller addressing the object form direc
 still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
 again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
-move holds the same way; a rollback holds nothing (its source is a facet behind its supervisor). Shown in
-local workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
+move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
+(`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
+pass (under a moved hint, and without one: the object form answers "moved" and the call is made at the
+supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
+made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
+the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
+held call then runs in the object form. Before this the way back held nothing, and in TEST a
+rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
+or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
+three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
+workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
 attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
-stage, its next wake finishing and a rollback after; and the source reset with a write held.
+stage, its next wake finishing and a rollback after; and the source reset with a write held. And for the way
+back (`busy-rollback.test.ts`), through the host's own rollback, a write with a moved hint and one without:
+the second attempt seals, the route is back before the hold ends, and the held write runs once, in the object
+form; and a hold the rollback never releases lets a held write in no sooner than its bound.
 
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a

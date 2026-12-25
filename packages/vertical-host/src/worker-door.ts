@@ -169,7 +169,7 @@ import { mountDownloadLinkRedeem } from './download-link.js';
 import { problemResponse } from './errors.js';
 import { mcpChannelOf, mcpScopeOptions, type McpChannel } from './mcp.js';
 import { carriesAct } from './mcp-guard.js';
-import { peerClient } from './peer-client.js';
+import { peerClient, peerTargetLabel, type PeerTarget } from './peer-client.js';
 import type { MembersHook, PlatformSurfaceDeps, SeedWorldHook } from './index.js';
 
 export { IdentityDO };
@@ -794,15 +794,17 @@ export interface WorkerDoor<E extends object> {
   settings(env: E, node: DoorNode): Promise<InstanceAuth['settings']>;
   /**
    * Call another app of the tenant AS the signed-in person (#3161): a peer call carrying a
-   * delegated token for `vertical`, obtained at the issuer from the session's kept refresh token
-   * (`refreshTokens`). `scope` asks for fewer of the target's keys than were granted. `scopeId` names
+   * delegated token for `target`, obtained at the issuer from the session's kept refresh token
+   * (`refreshTokens`). `target` is an app's slug, or `{ contract }` for a contract this app uses
+   * (D-89): the call then reaches the install this one is bound to for it, `operation` names one of
+   * the contract's members, and the app this install was bound to is never named in its code. `scope` asks for fewer of the target's keys than were granted. `scopeId` names
    * the scope of the target the call means (D-96, `PeerInvokeOptions.scopeId`). 401 for
    * nobody, or a session that keeps no refresh token (sign in again); 403 when the issuer or the
    * target refuses; 503 when the issuer cannot be reached.
    */
   peerAs<O = unknown>(
     c: Context<{ Bindings: E }>,
-    vertical: string,
+    target: PeerTarget,
     operation: string,
     input?: unknown,
     options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
@@ -915,10 +917,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * changes only when the app's sign-in is reconfigured. A failure is not kept, and throws.
    */
   const clientIds = new Map<string, { clientId: string | null; until: number }>();
-  const peerClientIdOf = async (tenantId: TenantId, vertical: string, scopeId?: ScopeId): Promise<string | null> => {
+  const peerClientIdOf = async (tenantId: TenantId, vertical: PeerTarget, scopeId?: ScopeId): Promise<string | null> => {
     // By scope when one is named (D-96): two scopes of one app may sign people in at two clients.
     const named = scopeId === undefined ? undefined : { scopeId };
-    const key = `${tenantId}/${vertical}/${scopeId ?? ''}`;
+    // A contract's key is its own (an app's slug never starts with `@`), and so is the client it reaches.
+    const key = `${tenantId}/${peerTargetLabel(vertical)}/${scopeId ?? ''}`;
     const held = clientIds.get(key);
     if (held && held.until > Date.now()) return held.clientId;
     const { clientId } = peerClientAnswer.parse(await peerClient(vertical).invoke(PEER_CLIENT_OPERATION, undefined, named));
@@ -1861,7 +1864,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
 
     async peerAs<O>(
       c: Context<{ Bindings: E }>,
-      vertical: string,
+      vertical: PeerTarget,
       operation: string,
       input?: unknown,
       options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
@@ -1873,7 +1876,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       const own = clientOf(instance);
       if (!own) throw substratError('forbidden', 'this app signs nobody in at an issuer, so it cannot act for a person');
       const audience = await peerClientIdOf(node.tenantId, vertical, options?.scopeId);
-      if (audience === null) throw substratError('forbidden', `'${vertical}' takes no calls for a person`);
+      if (audience === null) throw substratError('forbidden', `'${peerTargetLabel(vertical)}' takes no calls for a person`);
       let token: string;
       try {
         ({ token } = await delegatedToken(

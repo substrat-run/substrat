@@ -145,6 +145,7 @@ import {
   roleDefinition,
   scope as scopeSchema,
   tenant as tenantSchema,
+  tenantStatus,
   tenantId as tenantIdSchema,
   tenantRole,
   type WrittenAdminAction,
@@ -187,6 +188,7 @@ import {
   memberChangeAudit,
   peerBindingAudit,
   connectionBindingAudit,
+  connectionShareAudit,
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
@@ -274,6 +276,9 @@ import {
   type VerticalVersion,
   type ResolvedIdentity,
   type QueryScopeInput,
+  type BoundQueryScopeInput,
+  type ScopeQueryParams,
+  scopeQueryParams,
   type ReadScopeTableInput,
   type RoleAssignment,
   type RoleDefinition,
@@ -384,6 +389,7 @@ import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
+  jobKeySeats,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   containerPassRegistration,
@@ -397,6 +403,8 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { withStoreAppHold } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -839,6 +847,7 @@ import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
   StoreDriverHoldMode,
+  StoreScriptQuietRecord,
   StoreDriverRebuildFailure,
   StoreDriverRebuildRecord,
   StoreDriverReleaseRecord,
@@ -1030,6 +1039,7 @@ export interface ControlPlaneStub {
   setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
   backgroundHoldOf(tenantId: string): Promise<string | null>;
+  tenantStatusOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1089,6 +1099,10 @@ export interface ControlPlaneStub {
   storeDriverRolloutWalked(input: { driver: string; seq: number; limit: number }): Promise<{ verticals: StoreDriverRolloutTarget[]; walked: number }>;
   holdStoreDriver(input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number }): Promise<boolean>;
   releaseStoreDriverHold(input: { driver: string; holder: string }): Promise<void>;
+  storeScriptQuiet(input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): Promise<void>;
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntry): Promise<void>;
   beginStoreDriverRollout(input: {
     driver: string;
     sha256: string;
@@ -2473,6 +2487,8 @@ interface ScopeStubRpc {
   /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
   jobPassOpen(open: JobPassOpen): Promise<boolean>;
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
+  /** #3823: a job's passes running now, other than one run's — a container pass's slot. */
+  jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
   jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
@@ -3022,7 +3038,7 @@ interface ScopeStubRpc {
   migrationBookmarksIfHeld(): Promise<{ bookmark: string; takenAt: string; pending: string[] }[] | null>;
   introspectTablesIfHeld(): Promise<ScopeTable[] | null>;
   introspectTableIfHeld(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null>;
-  introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null>;
+  introspectQueryIfHeld(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null>;
   undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null>;
   redrainCountIfHeld(drainedBefore: string): Promise<number | null>;
   /** #1705 PR 3: the replay lever, on the scope's queue, in one transaction. */
@@ -3572,6 +3588,15 @@ export interface CloudflareScopeHostOptions {
    * Default `SCHEDULE_CLAIM_MS`; a test passes a short one.
    */
   scheduleClaimMs?: number;
+  /**
+   * #4315 (source-item-presign.md §5.8): work done as a connection just before it ends: before a revoke,
+   * before the team turns `deleting`, and before a scope is archived (an app's uninstall). Run outside
+   * any transaction and bounded (`beforeConnectionsEnd`): it never holds up or undoes the change. The
+   * control plane passes the abort of the open uploads it started; absent, nothing runs.
+   */
+  beforeConnectionsEnd?: BeforeConnectionsEnd;
+  /** How long a change waits for `beforeConnectionsEnd`. Default `BEFORE_CONNECTIONS_END_MS`; a test passes a short one. */
+  beforeConnectionsEndMs?: number;
   /**
    * K-82: the scope class this host reaches declares its scopes' roles their own
    * (`defineScopeDO`'s `ownRoles`), so a membership executor may be mounted on this host at
@@ -4355,6 +4380,7 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly cpLess: boolean;
   /** `CloudflareScopeHostOptions.scheduleClaimMs`. */
   private readonly scheduleClaimMs: number;
+  private readonly connectionsEnding: { hook: BeforeConnectionsEnd | undefined; ms: number };
   /** Project + evaluate permissions scope-locally (scope-local-permissions.md). */
   private readonly scopeLocalPermissions: boolean;
   /** `projectsVerticals`, or undefined for every scope. */
@@ -4385,6 +4411,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
   private readonly moduleSystemKeys = new Map<string, readonly string[]>();
+  /** #3823: the keys each module's declared jobs hold (`jobSystemKeysOf`), which every drive seats (`jobKeySeats`). */
+  private readonly moduleJobKeys = new Map<string, readonly string[]>();
   /** D-94: each registered module's `offers`, as declared, for `answerPlatformContractLocal`. */
   private readonly moduleOffers: { id: string; offers: readonly OfferSpec[] }[] = [];
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
@@ -4545,6 +4573,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.scopeStoreLifecycle = scopeStoreLifecycleOf(this.scopeStoreRunners);
     this.cpLess = !options.controlPlane;
     this.scheduleClaimMs = options.scheduleClaimMs ?? SCHEDULE_CLAIM_MS;
+    this.connectionsEnding = { hook: options.beforeConnectionsEnd, ms: options.beforeConnectionsEndMs ?? BEFORE_CONNECTIONS_END_MS };
     this.cp = options.controlPlane
       ? (options.controlPlane.get(options.controlPlane.idFromName('control-plane')) as unknown as ControlPlaneStub)
       : nullControlPlane();
@@ -5048,6 +5077,8 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
       openPass: (open) => stub.jobPassOpen(open),
       listPasses: (page) => stub.jobPassList(page),
+      // #3823: the job's passes running now, by the scope object's clock.
+      livePasses: (moduleId, job, exceptRunId) => stub.jobLivePasses(moduleId, job, exceptRunId),
       recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
@@ -5164,6 +5195,19 @@ export class CloudflareScopeHost implements ScopeHost {
     // The recheck likewise, in the same request, once per change of extractor set: what an
     // older set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
     await stub.attachmentTextBackfillStart(attachmentExtractorSetKey(this.attachmentExtractors));
+    // #3823: the keys the scope's modules' jobs declare, seated before any pass runs, in one unit with
+    // the provision's statement: a scope provisioned before its module had the job holds them now, a
+    // revoked key stays revoked and a switched-off module gets none (`jobKeySeats`).
+    if (this.moduleJobKeys.size > 0) {
+      const scopeType = this.scopeTypePlan.declared ? await this.scopeTypeAt(scopeId) : HOME_SCOPE_TYPE;
+      const seats = jobKeySeats(
+        [...this.moduleJobKeys]
+          .filter(([id]) => scopeTypeRuns(this.scopeTypePlan, scopeType, id))
+          .map(([id, jobKeys]) => ({ id, jobKeys })),
+        scopeId,
+      );
+      if (seats.length > 0) await stub.seatTuples(seats);
+    }
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(tenantId, scopeId),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({ queueBatch: (after) => stub.attachmentTextBackfillBatch(after) }),
@@ -5196,6 +5240,8 @@ export class CloudflareScopeHost implements ScopeHost {
           tenantId,
           scopeId,
           record: this.jobStore(tenantId, scopeId),
+          // #3823: the job's slots in this scope.
+          slots: this.jobStore(tenantId, scopeId),
           door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -5500,8 +5546,14 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** The SQL console's CP-less path (#219): guarded as the table page is (#2563). */
-  async introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
-    return unwrapReply(heldOrRefused(scopeId, await this.scopeStub(scopeId).introspectQueryIfHeld(input.sql)));
+  async introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<ScopeQueryResult> {
+    // #4737: bound values ride only when there are some, so a scope object from before them is asked as before.
+    const stub = this.scopeStub(scopeId);
+    const reply =
+      input.params === undefined || input.params.length === 0
+        ? await stub.introspectQueryIfHeld(input.sql)
+        : await stub.introspectQueryIfHeld(input.sql, scopeQueryParams.parse(input.params));
+    return unwrapReply(heldOrRefused(scopeId, reply));
   }
 
   /**
@@ -6676,6 +6728,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
     const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
     if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
+    const jobKeys = jobSystemKeysOf(registration.jobs);
+    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
     if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
     for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     noteReservedKeys(this.reservedKeys, manifest);
@@ -6736,8 +6790,13 @@ export class CloudflareScopeHost implements ScopeHost {
 
   // -- scope lifecycle ------------------------------------------------------
 
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // and clears its quiet records, so the store-script retention never deletes a script between a
+  // scope coming or going and its own next look (`withStoreAppHold`). For a cut-over tenant the row
+  // lands in the tenant's own object and reaches the directory's copy only after the drain; the window
+  // this restarts is what covers that gap, since no delete follows a fresh quiet record.
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
-    await this.provisionScopeCreating(actor, input);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.provisionScopeCreating(actor, input));
   }
 
   /** `provisionScope`, answering whether this call created the directory row (#2555: an import's teardown). */
@@ -7522,7 +7581,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
   ): Promise<void> {
-    await this.importScopeFrom(actor, input, dump, true);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -7607,6 +7666,18 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async restoreScope(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    dump: ScopeDumpInput,
+    opts?: { sourceScopeId?: ScopeId },
+  ): Promise<StoreErasureReplay | void> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
+  }
+
+  private async restoreScopeHeld(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -7718,6 +7789,17 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     opts?: { kind?: string; expiresAt?: string },
   ): Promise<ScopeId> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.snapshotScopeHeld(actor, tenantId, scopeId, opts));
+  }
+
+  private async snapshotScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts?: { kind?: string; expiresAt?: string },
+  ): Promise<ScopeId> {
     const source = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
     const dump = await this.admin.exportScope(actor, tenantId, scopeId);
@@ -7746,6 +7828,11 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  }
+
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -9303,7 +9390,7 @@ export class CloudflareScopeHost implements ScopeHost {
         else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
         if (tick.dueAlarm && !gate.byCadence) byDate = gate.dueAt!;
@@ -9316,7 +9403,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
       if (now < dueAt - slack && !(alarm && schedule.purge)) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       // Due. Callers that overlap on this scope (a pass, its own alarm, a manual call) each read the
@@ -9328,7 +9415,7 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       try {
@@ -9366,7 +9453,7 @@ export class CloudflareScopeHost implements ScopeHost {
             if (pass.byAlarm) {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }
             if (pass.deferred) {
@@ -11494,7 +11581,7 @@ export class CloudflareScopeHost implements ScopeHost {
           }
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
-        await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
+        await this.directory('insertVertical', parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
           this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {
@@ -12463,6 +12550,10 @@ export class CloudflareScopeHost implements ScopeHost {
         );
       },
       setTenantStatus: async (actor, tenantId, status: TenantStatus) => {
+        // #4315 (§5.8): a team turning `deleting` opens no connection from then on, so what can only be
+        // done as its connections is done first, in this worker, before the directory's write, and only
+        // for a delete the directory will admit.
+        if (status === 'deleting' && (await this.deletingAdmitted(tenantId))) await this.beforeConnectionsEnd({ tenantId });
         // The DO fills the row's `before` with the status it read in the write's unit.
         await this.directory('setTenantStatus', tenantId, status,
           this.adminEntry(actor, 'setTenantStatus', { tenantId }, null, { status }));
@@ -12505,6 +12596,10 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       backgroundHoldOf: async (_actor, tenantId) => this.cp.backgroundHoldOf(tenantId),
+      tenantStatusOf: async (_actor, tenantId) => {
+        const status = await this.cp.tenantStatusOf(tenantId);
+        return status === null ? null : tenantStatus.parse(status);
+      },
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -12657,6 +12752,15 @@ export class CloudflareScopeHost implements ScopeHost {
       holdStoreDriver: async (_actor, input) => this.directory('holdStoreDriver', input),
       releaseStoreDriverHold: async (_actor, input) => {
         await this.cp.releaseStoreDriverHold(input);
+      },
+      // D-70, option 1: the store-script retention's quiet records, bookkeeping as a hold is; the delete is audited.
+      storeScriptQuiet: async (_actor, input) => this.cp.storeScriptQuiet(input),
+      noteStoreScriptQuiet: async (_actor, input) => this.cp.noteStoreScriptQuiet(input),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        await this.cp.clearStoreScriptQuiet(input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        await this.cp.recordStoreScriptDeleted(input, this.adminEntry(actor, 'deleteStoreScript', { tenantId: null }, null, null));
       },
       beginStoreDriverRollout: async (actor, input) => {
         const row = await this.directory('beginStoreDriverRolloutAndAudit', { ...input, actor, at: new Date().toISOString() },
@@ -13190,6 +13294,14 @@ export class CloudflareScopeHost implements ScopeHost {
         // none. A child already archived stays as it is. Each is then delivered its lifecycle, as a
         // single archive is, so a child's own deployment stops serving it too.
         const from: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
+        // #4315 (§5.8): first what the team's connections can only do for the scope and the children archived
+        // with it, while they are served, and only for an archive the directory will admit: the refusals of
+        // `archiveScopeFamilyOrRefusal` (an unknown scope, one not in `from`) are judged here read-only first.
+        const archiving = await this.cp.getScopeRecord(tenantId, scopeId);
+        if (archiving && archiving.tenant_id === tenantId && (from as string[]).includes(archiving.status)) {
+          const children = await this.cp.childScopeIds(tenantId, scopeId, from);
+          await Promise.all([scopeId, ...children].map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+        }
         const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
@@ -13275,14 +13387,18 @@ export class CloudflareScopeHost implements ScopeHost {
             `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
-        // Past every refusal, and before the flip: nothing visits a reaped scope again.
-        if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
-        await this.wipeScopeStores(tenantId, scopeId);
-        await this.scopeStub(scopeId).destroyStorage();
-        // The recoverable copy the caller stored first (#493), named in the audit entry so
-        // the trail answers "was there a backup" without correlating two timestamps.
-        await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
-          backupRef: opts?.backupRef ?? null,
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // store-script retention's quiet window.
+        await withStoreAppHold(this.admin, actor, [rec.vertical], async () => {
+          // Past every refusal, and before the flip: nothing visits a reaped scope again.
+          if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
+          await this.wipeScopeStores(tenantId, scopeId);
+          await this.scopeStub(scopeId).destroyStorage();
+          // The recoverable copy the caller stored first (#493), named in the audit entry so
+          // the trail answers "was there a backup" without correlating two timestamps.
+          await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
+            backupRef: opts?.backupRef ?? null,
+          });
         });
       },
       // -- subject erasure (#37) ----------------------------------------------
@@ -13863,8 +13979,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
 
       revokeConnection: async (actor, id: ConnectionId, of?: ConnectionOfTenant, opts?: { revokedBy?: string }) => {
-        const row = await this.cp.readConnection(id, of?.tenantId);
-        if (!row) throw new Error(`connection not found: ${id}`);
+        const first = await this.cp.readConnection(id, of?.tenantId);
+        if (!first) throw new Error(`connection not found: ${id}`);
+        // #4315 (§5.8): first what can only be done as the connection, while its credential is stored,
+        // in this worker and never inside the directory's unit. A revoked one has nothing left to end.
+        if (!first.revoked_at) await this.beforeConnectionsEnd({ tenantId: first.tenant_id as TenantId, connectionId: id });
+        const row = (await this.cp.readConnection(id, of?.tenantId)) ?? first;
         const now = new Date().toISOString();
         const changed = await this.directory('revokeConnectionAndAudit', id, now,
           this.adminEntry(actor, 'revokeConnection', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
@@ -14135,6 +14255,10 @@ export class CloudflareScopeHost implements ScopeHost {
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
         await this.recordAdmin(actor, 'bindConnectionScope', { tenantId, scopeId }, null, after);
+      },
+      recordConnectionShareChange: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
+        await this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
@@ -15205,6 +15329,27 @@ export class CloudflareScopeHost implements ScopeHost {
     };
   }
 
+  /**
+   * #4315 (§5.8): whether the directory will admit `tenantId`'s move into `deleting`, judged read-only:
+   * the tenant is there and neither deleting nor reaped, and manages no tenant that is not deleted. The
+   * directory judges the same again in its write; this only keeps a refused delete from ending anything.
+   */
+  private async deletingAdmitted(tenantId: TenantId): Promise<boolean> {
+    const tenant = await this.cp.getTenant(tenantId);
+    if (!tenant || tenant.status === 'deleting' || tenant.status === 'reaped') return false;
+    try {
+      refuseWhileManaging(await this.cp.listTenants({ provisionedByTenant: tenantId }), 'deleted');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** #4315 (§5.8): the host's `beforeConnectionsEnd`, bounded, never throwing. */
+  private beforeConnectionsEnd(ending: ConnectionsEnding): Promise<void> {
+    return beforeConnectionsEnd(this.connectionsEnding.hook, ending, this, this.connectionsEnding.ms);
+  }
+
   private async recordAccess(
     actor: PlatformActorId,
     method: AccessLogMethod,
@@ -15564,7 +15709,9 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async rollbackScopeFromFacetLocal(
     scopeId: ScopeId,
-    opts: { tenantId?: TenantId; maxBytes?: number; loadPieceRows?: number } = {},
+    /** `holdCallsMs`: how long a try that copied again holds the scope's calls at the supervisor's door, to
+     *  the route moved back (default `FACET_MOVE_CALL_HOLD_MS`, 0: never), as a move into a facet holds them. */
+    opts: { tenantId?: TenantId; maxBytes?: number; loadPieceRows?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
@@ -15587,12 +15734,23 @@ export class CloudflareScopeHost implements ScopeHost {
             );
           }
         }
+        // The route moves back inside the hold, so a call it held runs in the object form, not in the sealed facet.
+        let routedBack = false;
+        const routeBack = async (): Promise<void> => {
+          const routed = await to.setScopeClassHere('object', fence);
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+          routedBack = true;
+        };
         const sealed = await copyAndSeal({
           scopeId,
           tenantId,
           from: from as unknown as FacetMoveSide,
           to: to as unknown as FacetMoveSide,
           toClass: 'object',
+          // A busy scope: from this try's first copy again, the calls the route sends the facet wait at the
+          // supervisor's door, from the last page to the route moved back.
+          holdCallsMs: opts.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
+          afterSeal: routeBack,
           beforeAttempt,
           fence,
           beforeLoad: () => this.fenceOrphanSweep(scopeId, tenantId),
@@ -15605,8 +15763,8 @@ export class CloudflareScopeHost implements ScopeHost {
           ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
           ...(opts.loadPieceRows !== undefined ? { loadPieceRows: opts.loadPieceRows } : {}),
         });
-        const routed = await to.setScopeClassHere('object', fence);
-        if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+        // A facet this rollback had sealed already (a retry after the answer was lost) has its route left to move.
+        if (!routedBack) await routeBack();
         return { class: 'object' as const, ...sealed };
       });
     } catch (err) {

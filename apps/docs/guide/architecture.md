@@ -136,8 +136,10 @@ bundles:
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
   checked against that key as the caller, so the run commits with the operation or not at all. A job
-  can be started only in a scope whose type runs its module. The host drives the run's passes under
-  a lease. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
+  can be started only in a scope whose type runs its module. A job may name the job that continues
+  it (`then`): a run that ends done starts the next one's run for the same instance, with its result
+  as the payload, in the write that ended it. The host drives the run's passes under a lease, and
+  seats the keys a job declares before its first pass. A scope sweeper drives them only when it is wired by hand with its `runJobs` option on;
   the sweeper the platform supplies leaves that option off. When the due-by-event switch above is
   on and a sweeper is bound, a Durable Object scope's own alarm drives them too (K-69). The run's
   end is a `job.run-ended` event. A pass that needs more than a worker runs in a container the
@@ -248,18 +250,14 @@ That lands in the CRM's `PERMISSIONS.md`, so widening what another app may do is
 permission diff rather than a quiet edit.
 
 The **caller** declares the apps it calls, in its `package.json` — the same place
-`outbound` names the third-party hosts it may reach:
-
-```json
-{ "substrat": { "slug": "acme/board-room", "calls": ["acme/crm"] } }
-```
-
-The same can be written as a **dependency**, one entry per app this one depends on. `substrat push`
-reads it as the `calls` entry above, so the two spellings push the same thing and may stand together:
+`outbound` names the third-party hosts it may reach. It writes one **dependency** per app it depends on:
 
 ```json
 { "substrat": { "slug": "acme/board-room", "dependencies": [{ "app": "acme/crm" }] } }
 ```
+
+The older spelling, `"calls": ["acme/crm"]`, is still accepted and pushes the same thing until its
+refusal date (March 2027); `substrat push` warns on it and prints the dependency that replaces it.
 
 An entry may also take the app's people from that app (`"people": { "ttlSeconds": 60 }`, see
 [Identity](/concepts/identity)). Each app is named once, and at most one entry takes the people.
@@ -308,7 +306,7 @@ not reactivate that choice until the admin binds it again.
 | What you see | What happened |
 |---|---|
 | `this app declares it calls X, and you do not run one` | The tenant has no instance of the target. Not an error — the ordinary state of a fresh install. |
-| `403` naming `substrat.calls` | The caller did not declare this target. Add it and push. |
+| `403` naming `substrat.dependencies` | The caller did not declare this target. Add it and push. |
 | `403` naming the peer's slug | The target's `peers` does not name this caller, or names it without the operation. |
 | `403` "switched off" | A tenant pulled the kill switch on this peer. Only restoring it gives access back. |
 | `409` "runs N instances … bind the instance first" | The tenant runs two live instances of the target. Choose one on the calling app's page. |
@@ -406,7 +404,7 @@ try {
 ```
 
 The broker belongs only in a Node harness or test. It verifies the caller's live primary
-scope and uses the target's real peer door; it does not exercise hosted `substrat.calls`
+scope and uses the target's real peer door; it does not exercise hosted `substrat.dependencies`
 enforcement, egress, or service bindings. Never import it into module or Worker code.
 
 ### Seeing and changing access
@@ -433,7 +431,7 @@ apps with the peer routes and declarations from this release. Use the existing p
 secret configuration. A missing `PEER_CALLS` binding fails closed with a refusal naming the
 binding and config file; it never falls through to an outbound fetch. An old target without
 the status/switch routes requires a redeploy. These are deployment steps, not actions an app
-author performs by adding `substrat.calls`.
+author performs by adding a `substrat.dependencies` entry.
 
 ## Composition: star topology
 

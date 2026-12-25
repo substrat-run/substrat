@@ -49,6 +49,17 @@ describe('peerClient (#1706)', () => {
     });
   });
 
+  it('a target naming a contract posts the contract and the member, and no app (D-89)', async () => {
+    const fetchImpl = ok([]);
+    const client = peerClient({ contract: '@notes/notepad@1' }, { fetch: fetchImpl as unknown as typeof fetch });
+    await client.invoke('list', {});
+    expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
+      contract: '@notes/notepad@1',
+      operation: 'list',
+      input: {},
+    });
+  });
+
   it('sends an idempotency key when given one, and omits both optionals otherwise', async () => {
     const fetchImpl = ok(null);
     const client = peerClient('acme/crm', { fetch: fetchImpl as unknown as typeof fetch });

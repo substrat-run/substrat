@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-const published = (facts: { bound_host?: true; one_owner?: true } = {}) => ({
+const published = (facts: { bound_host?: true; one_owner?: true; operations?: Record<string, string> } = {}) => ({
   v: 1, peer: true, caller_tenant_slug: null, ...facts,
   target: { scope_id: TARGET_SCOPE, tenant_id: TENANT, vertical: 'acme/crm',
     dispatch: { kind: 'version', ref: 'crm-01jz', outbound_json: '[]', calls_json: null } },
@@ -62,6 +62,8 @@ interface DirectoryShape {
   /** D-96: the registry says one owner holds the caller's app and the target's. */
   oneOwner?: true;
   boundHost?: true;
+  /** D-89: the members the target offers, for a call naming a contract. */
+  operations?: Record<string, string>;
 }
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
@@ -110,6 +112,7 @@ function directory(shape: DirectoryShape = {}) {
           ...(shape.asks ? { asks: 'person' } : {}),
           ...(shape.oneOwner ? { oneOwner: true } : {}),
           ...(shape.boundHost ? { boundHost: true } : {}),
+          ...(shape.operations ? { operations: shape.operations } : {}),
         };
       },
     }),
@@ -883,5 +886,53 @@ describe('peer response validation', () => {
   it('accepts an explicit null result', async () => {
     const app = entrypoint({ CONTROL_PLANE: directory(), DISPATCH: dispatch(200, { result: null }) as unknown as Env['DISPATCH'] });
     expect(await app.invoke(caller(), request())).toEqual({ ok: true, result: null });
+  });
+});
+
+describe('a call naming a contract (D-89)', () => {
+  const CONTRACT = '@acme/crm/notes@1';
+  const byContract = (over: Record<string, unknown> = {}) => ({ contract: CONTRACT, operation: 'list', ...over });
+
+  it('asks the directory for the contract, needs no calls entry, and runs the operation the target offers the member through', async () => {
+    const d = dispatch();
+    const cp = directory({ targetVertical: 'acme/crm', operations: { list: 'crm/list-notes' } });
+    const outcome = await entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never }).invoke(caller({ calls: [] }), byContract());
+    expect(outcome).toMatchObject({ ok: true });
+    expect(cp.asked()[0]).toMatchObject({ vertical: CONTRACT });
+    expect(await d.seen()[0]!.request!.json()).toMatchObject({ scopeId: TARGET_SCOPE, operation: 'crm/list-notes' });
+  });
+
+  it('refuses a member the target does not offer, and one named only on the prototype, dispatching nothing', async () => {
+    for (const member of ['delete', 'constructor']) {
+      const d = dispatch();
+      const outcome = await entrypoint({ CONTROL_PLANE: directory({ targetVertical: 'acme/crm', operations: { list: 'crm/list-notes' } }), DISPATCH: d as never })
+        .invoke(caller({ calls: [] }), byContract({ operation: member }));
+      expect(outcome).toMatchObject({ ok: false, code: 'not_found' });
+      expect(d.seen()).toEqual([]);
+    }
+  });
+
+  it('a contract bound to no install is refused in words that say so', async () => {
+    const outcome = await entrypoint({ CONTROL_PLANE: directory({ outcome: 'not-installed' }), DISPATCH: dispatch() as never })
+      .invoke(caller({ calls: [] }), byContract());
+    expect(outcome).toMatchObject({ ok: false, code: 'not_found', message: expect.stringContaining(`use of ${CONTRACT} is bound to no install`) });
+  });
+
+  it('a person’s call reads the members from the published entry, as it reads its target', async () => {
+    const d = dispatch();
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ROUTES: routes({ operations: { list: 'crm/list-notes' } }) })
+      .invoke(caller({ calls: [] }), byContract({ onBehalf: { token: 't' } }));
+    expect(outcome).toMatchObject({ ok: true });
+    expect(await d.seen()[0]!.request!.json()).toMatchObject({ operation: 'crm/list-notes', onBehalf: { token: 't' } });
+  });
+
+  it('passes the platform’s client question through unmapped, and a call by name still needs its calls entry', async () => {
+    const d = dispatch(200, { result: { clientId: 'notes-client' } });
+    const outcome = await entrypoint({ CONTROL_PLANE: directory({ targetVertical: 'acme/crm', operations: {} }), DISPATCH: d as never })
+      .invoke(caller({ calls: [] }), byContract({ operation: 'substrat.peer-client' }));
+    expect(outcome).toMatchObject({ ok: true });
+    expect(await d.seen()[0]!.request!.json()).toMatchObject({ operation: 'substrat.peer-client' });
+    const byName = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: dispatch() as never }).invoke(caller({ calls: [] }), request());
+    expect(byName).toMatchObject({ ok: false, code: 'forbidden' });
   });
 });

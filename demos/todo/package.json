@@ -51,11 +51,6 @@
     "sendsEmail": true,
     "permissions": "src/provision.ts",
     "conformance": "test/conformance.ts",
-    "dependencies": [
-      {
-        "app": "notes"
-      }
-    ],
     "client": {
       "model": "spec/model.ts",
       "entities": "todoEntities",

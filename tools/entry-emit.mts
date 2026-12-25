@@ -116,6 +116,21 @@ function specifierFor(out: string, file: string): string {
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
+/**
+ * The contracts a vertical's `model.json` uses as the person (D-89 part C), or the reason it cannot be
+ * read, so a refusal names that and not a missing dependency.
+ */
+function personContracts(dir: string): string[] | { problem: string } {
+  const file = join(dir, 'model.json');
+  if (!existsSync(file)) return [];
+  try {
+    const model = JSON.parse(readFileSync(file, 'utf8')) as { uses?: Record<string, { as?: string }> };
+    return Object.entries(model.uses ?? {}).filter(([, use]) => use?.as === 'person').map(([contract]) => contract);
+  } catch (e) {
+    return { problem: `${file} is not valid JSON: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 async function load(rel: string, dir: string, field: string, file: string): Promise<Record<string, unknown>> {
   if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
     cannot(`${rel}: ${field} names ${file}; name a .ts file inside the vertical`);
@@ -309,11 +324,11 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       cannot(
-        `${rel}: substrat.entry.people takes its master from substrat.people, which declares none.\n` +
-          '  Remedy: declare substrat.people: { "master": "<slug>" }, the app this one takes its people from.',
+        `${rel}: substrat.entry.people takes its master from the people of a substrat.dependencies entry, which none declares.\n` +
+          '  Remedy: add "people": {} to the substrat.dependencies entry naming the app this one takes its people from: [{ "app": "<slug>", "people": {} }].',
       );
     }
-    if (!calls.includes(master)) cannot(`${rel}: substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
+    if (!calls.includes(master)) cannot(`${rel}: substrat.dependencies takes its people from '${master}', which no entry names; asking it is a peer call`);
     if (typeof provision.rolesFromMaster !== 'function') {
       cannot(`${rel}: substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this vertical's own`);
     }
@@ -331,7 +346,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     };
   } else if (declaredPeople !== undefined) {
     cannot(
-      `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
+      `${rel}: a substrat.dependencies entry takes this app's people from another app, but substrat.entry does not.\n` +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
     );
   }
@@ -354,11 +369,11 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       .some((m) => (m.manifest?.offers ?? []).some((o) => o.permissions.length > 0));
   const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
-    cannot(`${rel}: ${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call`);
+    cannot(`${rel}: ${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.dependencies does not name it: asking which client it is is a peer call`);
   }
   // #4532 (D-96): an app that owns its people takes a call made to its MCP endpoint for one of them from an
   // app its modules delegate to on the `mcp` channel (absent channels are `mcp` alone). The door asks that
-  // app which client it is, which is a peer call, so it must be in substrat.calls.
+  // app which client it is, which is a peer call, so it must be in substrat.dependencies.
   const onMcp = people !== undefined
     ? []
     : (provision.MODULES as { manifest?: { delegations?: { actor?: string; channels?: string[] }[] } }[])
@@ -367,12 +382,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   const mcpDelegated = onMcp.length > 0;
   const mcpUnasked = onMcp.map((d) => d.actor!).find((actor) => !calls.includes(actor));
   if (mcpUnasked !== undefined) {
-    cannot(`${rel}: ${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.calls does not name it: asking which client it is is a peer call`);
+    cannot(`${rel}: ${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.dependencies does not name it: asking which client it is is a peer call`);
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) cannot(`${rel}: substrat.entry.refreshTokens is true or absent`);
-    if (calls.length === 0) {
-      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.calls names no app`);
+    // D-89 part C: a contract the model uses as the person is called as them, through the install it is bound to.
+    const person = calls.length === 0 ? personContracts(dir) : [];
+    if (!Array.isArray(person)) cannot(`${rel}: substrat.entry.refreshTokens: ${person.problem}`);
+    else if (calls.length === 0 && person.length === 0) {
+      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract as the person`);
     }
   }
 

@@ -84,8 +84,6 @@ const PEOPLE_MASTER_SOURCE = 'people-master-binding';
 
 /** What the directory's own switches make of an entry. Each is the CONTROL PLANE's, never a router's. */
 export interface RouteReadModelRules {
-  /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
-  readonly peopleMaster?: boolean;
   /**
    * K-68 step 3f, `DIRECTORY_INSTALL_INDEX_WALKS=on`: the tenants with an active install of an app, or one
    * being added, as the app's install index holds them (`AppInstallIndexDO.installTenants`). Set, a version
@@ -175,8 +173,8 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
  * slug the pinned spellings read), its peer bindings, and its scopes' hostnames (residency). The
  * one input outside a tenant row is a legacy target's own version; its trigger finds the tenants
  * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds, with one
- * exception: under `PEOPLE_MASTER_BINDING=enforce` (K-63) the answer depends on the CALLER's people
- * master, read from the version its script runs, so a caller on its app's serving script has that
+ * exception: the answer depends on the CALLER's people master (K-63: a call to an unbound one is
+ * refused), read from the version its script runs, so a caller on its app's serving script has that
  * version as an input too, and a promote or an earlier major's write re-marks its tenant's answers
  * (`rrm_peer_verticals_serving_au`).
  */
@@ -685,6 +683,7 @@ export function peerCallEntryOf(
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     ...(row.oneOwner ? { one_owner: true as const } : {}),
     ...(row.boundHost ? { bound_host: true as const } : {}),
+    ...(row.operations !== undefined ? { operations: row.operations } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -894,7 +893,6 @@ export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteRe
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
       publishWriteFacts: true,
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
-      ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
   }
   if (key.startsWith('v:')) {
@@ -994,30 +992,26 @@ export class RouteReadModelPublisher {
   }
 
   /**
-   * K-63: a published peer entry was computed under the people-binding position it was published at. When
-   * the position moved since (a deploy switched `PEOPLE_MASTER_BINDING`), every published or queued peer
-   * answer is computed again, so a router answering from KV refuses an unbound master as the directory
-   * does, and stops refusing once switched back. The first position recorded re-marks nothing unless it
-   * enforces: before it, no entry was computed under any rule. True when it re-marked.
+   * K-63: a published peer entry was computed under the people-binding position it was published at. The
+   * position is `enforce` and nothing else since the switch that chose it went: a directory that last
+   * recorded `off`, or none, computes every published or queued peer answer again, once, so a router
+   * answering from KV refuses an unbound master as the directory does. True when it re-marked.
    */
   applyPeopleMasterPosition(): boolean {
-    const want = this.rules.peopleMaster === true ? 'enforce' : 'off';
+    const want = 'enforce';
     const held = (this.sql.exec('SELECT after FROM route_read_model_cursor WHERE source = ?', PEOPLE_MASTER_SOURCE).toArray()[0] as
       | { after: string }
       | undefined)?.after;
     if (held === want) return false;
-    const remark = held !== undefined || want === 'enforce';
-    if (remark) {
-      this.sql.exec(append(
-        `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
-         UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
-      ));
-    }
+    this.sql.exec(append(
+      `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
+       UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
+    ));
     this.sql.exec(
       `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
       PEOPLE_MASTER_SOURCE, want,
     );
-    return remark;
+    return true;
   }
 
   /**

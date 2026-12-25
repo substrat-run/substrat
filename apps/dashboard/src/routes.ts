@@ -187,6 +187,17 @@ const integrationActivity = connectionActivity.extend({
   /** #2343: the addresses a send test may go from; empty for a provider that sends no mail. */
   mailSenders: z.array(z.string()),
   connection: integrationConnection,
+  /**
+   * #4315 (§11 Q3, Q4): the bound folder's mode, for a connection whose storage takes uploads, where
+   * the platform has uploads on. Null or absent otherwise, and the page offers no choice.
+   * `conditionalCreate: false` is a server that cannot refuse an overwrite by itself.
+   */
+  // The mode is the plane's vocabulary, so a string here (#2401, VERSION SKEW).
+  uploads: z.object({
+    mode: z.string(), conditionalCreate: z.boolean(), folder: z.string(),
+    // D-99: a connection shared with the app is widened by its holder alone.
+    holderOnly: z.boolean(), mayAllowUploads: z.boolean(), setAt: z.string().nullable(),
+  }).nullable().optional(),
   sweepRuns: z.array(integrationSweepRun),
   intents: z.array(z.object({
     id: z.string(), status: z.string(), attempts: z.number(), lastError: z.string().nullable(),
@@ -551,7 +562,7 @@ export const catalogRow = z.object({
   envSpec: z.array(envSpecRow).optional(),
   provides: z.array(z.string()).optional(),
   requires: z.array(z.string()).optional(),
-  /** D-84: the newest push declared a plugin; behind `PLUGIN_CATALOG_HOST_FILTER` it is listed only where an install offers its contracts. */
+  /** D-84: the newest push declared a plugin; it is listed only where an install offers its contracts. */
   plugin: z.boolean().optional(),
 });
 
@@ -1027,6 +1038,38 @@ export const appReleaseNoticeView = z.object({
   // #3374 (c): the version the app runs stops being served at `retiresAt` (K-58 step 7). Null when
   // it has no date, and from a plane that predates it.
   retirement: noticeVersion.extend({ retiresAt: z.string() }).nullable(),
+});
+
+/**
+ * D-84 (#3614): the install review of the version a move between majors goes to, shown again before
+ * the team moves (plugin-listing.md §6). A reading of the plane's review, not the review: the
+ * permission half as roles with their keys, what the install grants its admin, the hosts and
+ * connectors it declares and the apps it names, and the review's digest. Null when there is no newer
+ * major, or the review the plane holds is not of that version.
+ */
+export const appMoveReviewView = z.object({
+  review: z
+    .object({
+      versionId: z.string(), version: z.string(), major: z.number().nullable(), digest: z.string(),
+      // Every permission key the version declares, with its description and whether it is held by the system.
+      permissionDefs: z.array(z.object({ key: z.string(), description: z.string(), system: z.boolean() })),
+      roles: z.array(z.object({ key: z.string(), permissions: z.array(z.string()) })),
+      // The registry beyond its roles: entity-grant shapes, exports, imports, delegations, connection
+      // landings, connectors' grants, stores, scope types, issuer scopes, each row as one line.
+      registry: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
+      ownerGrants: z.array(z.string()),
+      outbound: z.array(z.string()),
+      connectors: z.array(z.string()),
+      publicReadMaxBytes: z.number().nullable(),
+      apps: z.array(z.string()),
+      dependencies: z.array(z.string()),
+      contracts: z.array(z.object({ name: z.string(), rows: z.array(z.string()) })),
+      // null: the plane holds no migration set for it, which is not the same as none.
+      migrations: z.number().nullable(),
+      // The manifest fields the plane could not read: absent from this view, never "declares none".
+      unreadable: z.array(z.string()),
+    })
+    .nullable(),
 });
 
 /** The running version and an available update's, each with one document the plane holds for it. */
@@ -1710,9 +1753,19 @@ export const dashboardRoutes = defineRoutes({
     output: appReleaseNoticeView,
     http: { method: 'GET', path: '/apps/{scopeId}/release-notice' },
   },
+  'dashboard/get-app-move-review': {
+    summary: 'The install review of the newer major this app may move to, shown again before the move',
+    input: z.object({ scopeId: z.string().min(1) }),
+    output: appMoveReviewView,
+    http: { method: 'GET', path: '/apps/{scopeId}/move-review' },
+  },
   'dashboard/move-installed-app-major': {
     summary: 'Move this app to the newest major of its vertical, copying its data there (a snapshot is kept on the old one)',
-    input: z.object({ scopeId: z.string().min(1), major: z.number().int().nonnegative(), acknowledge: bindAcknowledgement.optional() }),
+    // The review the team was shown: the move binds that version and no other (D-84, #3614).
+    input: z.object({
+      scopeId: z.string().min(1), major: z.number().int().nonnegative(), acknowledge: bindAcknowledgement.optional(),
+      review: z.object({ versionId: z.string().min(1), digest: z.string().min(1) }),
+    }),
     output: z.object({ major: z.number(), version: z.string().nullable(), snapshot: z.string().nullable(), alreadyOnMajor: z.boolean() }),
     http: { method: 'POST', path: '/apps/{scopeId}/move-major' },
   },
@@ -1998,6 +2051,15 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1) }),
     output: z.object({ removed: z.string() }),
     http: { method: 'DELETE', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/binding' },
+  },
+  'dashboard/set-app-connection-upload-mode': {
+    summary: "Choose whether this app may only read the connection's bound folder, or may also upload to it",
+    input: z.object({ scopeId: z.string().min(1), provider: z.string().min(1), connectionId: z.string().min(1), mode: z.enum(['read', 'read-write']) }),
+    output: z.object({
+      mode: z.string(), conditionalCreate: z.boolean(), folder: z.string(), holderOnly: z.boolean(), mayAllowUploads: z.boolean(),
+      setAt: z.string().nullable(), changed: z.boolean(),
+    }),
+    http: { method: 'PUT', path: '/apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode' },
   },
   'dashboard/verify-app-integration': {
     summary: 'Verify the current connection against its provider',
