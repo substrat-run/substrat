@@ -858,6 +858,17 @@ export {
   type SourceUploadCleanUpDeps,
   type SourceUploadRelayOptions,
 } from './source-upload-relay.js';
+// #4315 §17: the platform signs an upload and makes its provider calls itself.
+export {
+  SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES,
+  SOURCE_UPLOAD_S3_TIMEOUT_MS,
+  platformS3Host,
+  platformS3UploadCalls,
+  type PlatformS3Options,
+  type PlatformS3Target,
+  type PlatformS3Use,
+} from './source-upload-s3.js';
+export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
 export {
   checkSourceReadHeaders,
   runSourceHeaderCheck,

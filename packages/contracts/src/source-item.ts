@@ -160,15 +160,36 @@ export function resolvedInsideRoot(root: FileSourceRoot, resolved: ResolvedItem,
 
 // ─── The connector's role (§4.4) ─────────────────────────────────────────────────────────────────
 
+const signingField = z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier');
+
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §18): the fields of the scheme's key, for the
+ * platform's own signer. The connector names which of its fields hold the access key id, the secret, an
+ * optional session token and the region; the three key fields declare `injectAs: { as: 'sigv4' }`, so no
+ * hook is ever handed them, and the region is a plain field (an empty one signs for
+ * {@link SOURCE_SIGNING_DEFAULT_REGION}, which most S3-compatible servers expect). Today the platform
+ * signs uploads with it; it sits on the scheme, not on `upload`, so reads can move to the same signer
+ * with no second field.
+ */
+export const sourcePresignSigning = z
+  .object({ accessKeyId: signingField, secretAccessKey: signingField, sessionToken: signingField.optional(), region: signingField })
+  .strict();
+export type SourcePresignSigning = z.infer<typeof sourcePresignSigning>;
+
+/** The region an empty region field signs for. */
+export const SOURCE_SIGNING_DEFAULT_REGION = 'us-east-1';
+
 /**
  * How a connector's links are signed, so the platform knows how to parse one (§4.4, §4.6). In v1 the
  * only scheme is S3's SigV4 query signing; a connector declaring another gets no link until its check
- * exists. `urlStyle` fixes the one host rule the link is judged by.
+ * exists. `urlStyle` fixes the one host rule the link is judged by. `signing` names the key's fields for
+ * the platform's signer ({@link sourcePresignSigning}); an upload needs it.
  */
 export const sourcePresignDeclaration = z
   .object({
     scheme: z.literal('s3-sigv4'),
     urlStyle: z.enum(['path', 'virtual-hosted']),
+    signing: sourcePresignSigning.optional(),
   })
   .strict();
 export type SourcePresignDeclaration = z.infer<typeof sourcePresignDeclaration>;

@@ -8,7 +8,7 @@ import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
 import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
-import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
+import { connectorFieldInjection, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
 import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
@@ -68,7 +68,7 @@ export const verticalConnectorField = z
     placeholder: z.string().max(120).optional(),
     optional: z.literal(true).optional(),
     sentTo: credentialBinding.optional(),
-    injectAs: credentialInjectionScheme.optional(),
+    injectAs: connectorFieldInjection.optional(),
     reaches: z.literal(true).optional(),
   })
   .strict();
@@ -80,7 +80,8 @@ export type VerticalConnectorField = z.infer<typeof verticalConnectorField>;
  * version stored before the push check holds.
  */
 export function injectionSchemeOf(field: Pick<VerticalConnectorField, 'secret' | 'sentTo' | 'injectAs'>): CredentialInjectionScheme | null {
-  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs ? field.injectAs : null;
+  // #4315: a key the platform signs with is never injected into a request.
+  return field.secret && field.sentTo && field.sentTo.hosts.length > 0 && field.injectAs && field.injectAs.as !== 'sigv4' ? field.injectAs : null;
 }
 
 /**
@@ -128,8 +129,8 @@ export const verticalConnectorDeclaration = z
     presign: sourcePresignDeclaration.optional(),
     // #4315 §4.11: the code answers a `process` call for one item of a binding, for the tasks named here.
     process: sourceProcessDeclaration.optional(),
-    // #4315 (§5.1, §5.2): the code answers the upload calls, within these provider limits. Signed by
-    // the `presign` scheme and judged by its rules, so it is refused without `presign`.
+    // #4315 (§5.1, §5.2, §18): uploads within these provider limits, signed and made by the platform with
+    // the `presign` scheme's key fields (`presign.signing`) and judged by its rules, so refused without `presign`.
     upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
@@ -149,7 +150,7 @@ export const verticalConnectorDeclaration = z
       if (d.credential !== 'injected') refuse("a connector whose consent round the platform runs holds no credential (credential: 'injected')", ['credential']);
       const access = d.fields.find((f) => f.key === d.oauth!.accessField);
       if (!access) refuse(`oauth.accessField '${d.oauth.accessField}' names no field`, ['oauth', 'accessField']);
-      else if (!access.secret || !access.injectAs || !access.sentTo || access.sentTo.hosts.length === 0) {
+      else if (injectionSchemeOf(access) === null) {
         refuse(`oauth.accessField '${access.key}' is the access token, so it is secret, names the hosts it is sent to and declares injectAs`, ['oauth', 'accessField']);
       }
       // The round fills the access field alone, so any other field a person would have to type is refused.
@@ -174,6 +175,29 @@ export const verticalConnectorDeclaration = z
     if (d.upload && !d.presign) {
       ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
     }
+    // #4315 §18: the key fields of the presign scheme, for the platform's signer, each kept from the code;
+    // and no such field without them.
+    const signing = d.presign?.signing;
+    const signedBy = new Set(signing ? [signing.accessKeyId, signing.secretAccessKey, ...(signing.sessionToken !== undefined ? [signing.sessionToken] : [])] : []);
+    if (signing) {
+      const refuse = (message: string, at: string) => ctx.addIssue({ code: 'custom', path: ['presign', 'signing', at], message });
+      const named = Object.entries(signing) as [string, string][];
+      if (new Set(named.map(([, k]) => k)).size !== named.length) refuse('each part of the signing key is a field of its own', 'region');
+      for (const [part, key] of named) {
+        const field = d.fields.find((f) => f.key === key);
+        if (!field) refuse(`presign.signing.${part} names '${key}', which is no field of this connector`, part);
+        else if (part === 'region') {
+          if (field.secret) refuse(`'${key}' holds the region, which is not secret`, part);
+        } else if (!field.secret || field.injectAs?.as !== 'sigv4') {
+          refuse(`'${key}' is part of the key the platform signs with, so it is secret and declares injectAs: { as: 'sigv4' }`, part);
+        }
+      }
+    }
+    for (const [i, f] of d.fields.entries()) {
+      if (f.injectAs?.as === 'sigv4' && !signedBy.has(f.key)) {
+        ctx.addIssue({ code: 'custom', path: ['fields', i, 'injectAs'], message: `'${f.key}' is signed with by the platform (sigv4), and presign.signing names no such part` });
+      }
+    }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
         // #4806: the webhook secret reaches no code at all, so it is no credential the code holds.
@@ -195,8 +219,10 @@ export const verticalConnectorDeclaration = z
     if (typed.length > 1) {
       ctx.addIssue({ code: 'custom', path: ['fields', typed[1]!.i, 'reaches'], message: `a connector reaches one typed address, and ${typed.map(({ f }) => `'${f.key}'`).join(' and ')} both declare it` });
     }
-    // #4315: a link is signed with the credential, so a connector whose code holds none cannot sign one.
-    if (d.presign && (d.credential === 'injected' || !d.fields.some((f) => f.secret && injectionSchemeOf(f) === null))) {
+    // #4315: a read link is signed by the connector's code with the credential, so a connector whose code
+    // holds none cannot sign one. A field with any `injectAs` (a header, or `sigv4` for the platform's
+    // signer) is withheld from the code (`credentialForCode`), so it is no key the code holds.
+    if (d.presign && (d.credential === 'injected' || !d.fields.some((f) => f.secret && !f.injectAs))) {
       ctx.addIssue({ code: 'custom', path: ['presign'], message: 'a connector that signs read links holds the secret it signs with, and this one is handed none' });
     }
     // #4315 §4.11: a `process` call reads an item under a binding's folder, so the connector binds one.

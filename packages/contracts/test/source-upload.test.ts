@@ -29,6 +29,10 @@ import {
   sourceWriteDeclaration,
   sourceWriteDeclarationOffences,
   verticalConnectorDeclaration,
+  credentialBindingProblems,
+  injectionSchemeOf,
+  pushedConnectorProblems,
+  credentialForCode,
   type ProviderUploadLimits,
   type SourceUploadLinkExpectation,
 } from '../src/index.js';
@@ -89,6 +93,52 @@ describe('the connector declaration', () => {
 
   it('refuses upload with contradictory limits', () => {
     expect(verticalConnectorDeclaration.safeParse({ ...DECL, presign, upload: { limits: { ...AWS, partMinBytes: 6 * GiB }, conditionalCreate: true } }).success).toBe(false);
+  });
+  // §17 step 3 (§18): the key the platform signs uploads with, on the presign scheme, kept from the code.
+  const signed = { as: 'sigv4' } as const;
+  const nowhere = { hosts: [] };
+  const signing = { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', sessionToken: 'token', region: 'region' };
+  const SIGNED = {
+    ...DECL,
+    presign: { ...presign, signing },
+    fields: [
+      { key: 'readKey', label: 'Read key', secret: true, sentTo: nowhere },
+      { key: 'accessKeyId', label: 'Access key id', secret: true, sentTo: nowhere, injectAs: signed },
+      { key: 'secretKey', label: 'Secret key', secret: true, sentTo: nowhere, injectAs: signed },
+      { key: 'token', label: 'Session token', secret: true, optional: true as const, sentTo: nowhere, injectAs: signed },
+      { key: 'region', label: 'Region', secret: false },
+    ],
+    upload: { limits: AWS, conditionalCreate: true },
+  };
+
+  it('admits presign.signing over sigv4 fields, which no code is handed and the fence never injects', () => {
+    const d = verticalConnectorDeclaration.parse(SIGNED);
+    expect(credentialForCode(d, { readKey: 'r', accessKeyId: 'a', secretKey: 's', token: 't', region: 'eu' })).toEqual({ readKey: 'r', region: 'eu' });
+    expect(d.fields.map((f) => injectionSchemeOf(f))).toEqual([null, null, null, null, null]);
+    expect(credentialBindingProblems('acme.files', d.fields, [])).toEqual([]);
+    expect(pushedConnectorProblems({ connectors: [d], registry: { permissions: [], connectors: [{ provider: 'acme.files', grants: [] }] } })).toEqual([]);
+  });
+
+  it.each<[string, (d: typeof SIGNED) => unknown, RegExp]>([
+    ['a part naming no field', (d) => ({ ...d, presign: { ...d.presign, signing: { ...signing, sessionToken: 'nope' } } }), /names 'nope', which is no field/],
+    ['a key field without the sigv4 mark', (d) => ({ ...d, fields: d.fields.map((f) => (f.key === 'secretKey' ? { ...f, injectAs: undefined } : f)) }), /declares injectAs: \{ as: 'sigv4' \}/],
+    ['a secret region', (d) => ({ ...d, fields: d.fields.map((f) => (f.key === 'region' ? { ...f, secret: true, sentTo: nowhere } : f)) }), /holds the region, which is not secret/],
+    ['one field for two parts', (d) => ({ ...d, presign: { ...d.presign, signing: { ...signing, accessKeyId: 'secretKey' } } }), /a field of its own/],
+    ['a sigv4 field nothing signs with', (d) => ({ ...d, presign: { ...d.presign, signing: { accessKeyId: 'accessKeyId', secretAccessKey: 'secretKey', region: 'region' } } }), /names no such part/],
+    // Reads are still signed by the connector's code, which is handed no sigv4 field (`credentialForCode`).
+    ['read links with only platform-signed secrets', (d) => ({ ...d, fields: d.fields.filter((f) => f.key !== 'readKey') }), /signs read links holds the secret it signs with/],
+  ])('refuses %s', (_name, patch, message) => {
+    expect(() => verticalConnectorDeclaration.parse(patch(SIGNED))).toThrow(message);
+  });
+
+  it('refuses at push a sigv4 field sent somewhere, and an upload with no signing (upload code, or a provider that does not speak S3)', () => {
+    expect(credentialBindingProblems('acme.files', [{ key: 'secretKey', secret: true, sentTo: { hosts: ['s3.example.net'] }, injectAs: signed }], ['s3.example.net'])).toEqual([
+      expect.stringMatching(/so it is sent nowhere/),
+    ]);
+    const unsigned = verticalConnectorDeclaration.parse({ ...DECL, fields: [{ ...DECL.fields[0]!, sentTo: nowhere }], presign, upload: { limits: AWS, conditionalCreate: true } });
+    expect(pushedConnectorProblems({ connectors: [unsigned], registry: { permissions: [], connectors: [{ provider: 'acme.files', grants: [] }] } })).toEqual([
+      expect.stringMatching(/an upload is signed by the platform.*does not speak S3 gets no uploads yet/),
+    ]);
   });
 });
 

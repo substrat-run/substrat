@@ -30,10 +30,8 @@ import {
   connectorConnectionSweepResult,
   connectorSweepResult,
   sourcePresignAnswer,
-  sourceUploadAnswerOf,
   type ProviderUploadLimits,
-  type SourceUploadAnswer,
-  type SourceUploadCall,
+  type SourcePresignSigning,
   sourcePresignSampleAnswer,
   sourceProcessAnswer,
   type SourcePresignAnswer,
@@ -133,10 +131,10 @@ export interface ConnectorDefinition {
    */
   process?: SourceProcessDefinition;
   /**
-   * #4315: the steps of an upload straight to the customer's storage (§5.1), each made by the platform
-   * as the connection after it redeemed a person's proof. Declared beside `presign`, which signs the
-   * links: the platform plans within `limits`, builds every key itself, and judges every link and
-   * every resolution before anyone sees it. `conditionalCreate` says the provider honours
+   * #4315: uploads straight to the customer's storage (§5.1), each step made and signed by the platform
+   * as the connection after it redeemed a person's proof, with the key fields `presign.signing` names (§18).
+   * Declared beside `presign`, whose scheme the links follow: the platform plans within `limits`, builds
+   * every key itself, and judges every link and every resolution before anyone sees it. `conditionalCreate` says the provider honours
    * `If-None-Match: *` on PutObject and CompleteMultipartUpload; `false` leaves a window, which the
    * connection's page states.
    */
@@ -184,6 +182,12 @@ export interface SourcePresignDefinition {
   scheme: 's3-sigv4';
   /** How the link names the bucket: in the path, or as the host's first label. The platform judges the link by it. */
   urlStyle: 'path' | 'virtual-hosted';
+  /**
+   * #4315 §18: which credential fields are the scheme's key, for the platform's own signer. The key
+   * fields declare `injectAs: { as: 'sigv4' }`, so no hook is handed them. Today the platform signs
+   * uploads with it, and `upload` needs it; read links are still signed by `sign`.
+   */
+  signing?: SourcePresignSigning;
   sign(ctx: SourcePresignContext, request: SourcePresignRequest): Promise<SourcePresignAnswer>;
   /**
    * The id of one file under the binding's root, or `null` when it holds none: the platform's header
@@ -205,29 +209,21 @@ export interface SourceProcessDefinition {
   run(ctx: SourceProcessContext, request: SourceProcessRequest): Promise<SourceProcessAnswer>;
 }
 
-/** #4315: what an upload step is handed: the connection, its credential, the scope and `fetch`, and no landing or invoke. */
-export type SourceUploadContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
-
-type UploadStep<Op extends SourceUploadCall['op']> = (
-  ctx: SourceUploadContext,
-  request: Omit<Extract<SourceUploadCall, { op: Op }>, 'op'>,
-) => Promise<SourceUploadAnswer<Op>>;
-
-/** #4315: how a connector uploads to its provider: its declared limits, and one hook per S3 step (§5.1). */
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §17): how a connector takes uploads to its provider.
+ * It is a declaration and no code: the platform signs every link and makes every provider call itself,
+ * as the connection, with the key fields `presign.signing` names, which declare `injectAs: { as: 'sigv4' }` and
+ * so reach no hook. A connector that would answer upload steps in its own code is refused: a forged or
+ * leaked write link would plant a file in the customer's storage, and only the platform's signer binds
+ * each link to one key, one method and one length.
+ */
 export interface SourceUploadDefinition {
   limits: ProviderUploadLimits;
   conditionalCreate: boolean;
-  /** CreateMultipartUpload; answer `uploadId: null` for a single `PUT`, which starts nothing at the provider. */
-  start: UploadStep<'start'>;
-  /** Sign one link per part (a single `PUT` is part 1), with the headers the request names signed. */
-  parts: UploadStep<'parts'>;
-  /** ListParts; a `HEAD` of the key when `uploadId` is null, answering `single: null` when nothing is there. */
-  status: UploadStep<'status'>;
-  /** CompleteMultipartUpload with exactly these parts, sending `If-None-Match: *` when `ifNoneMatch`. */
-  complete: UploadStep<'complete'>;
-  /** AbortMultipartUpload. An upload already gone answers `ok`. */
-  abort: UploadStep<'abort'>;
 }
+
+/** The hooks an upload had before the platform signed it (§17); any of them on a definition is refused. */
+const UPLOAD_HOOKS = ['start', 'parts', 'status', 'complete', 'abort'] as const;
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
 export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'secret'>;
@@ -330,6 +326,16 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (def.upload && !def.presign) {
       throw new Error(`defineConnectors: ${provider} defines upload but no presign — its links are signed by the presign scheme`);
     }
+    // #4315 §18: the platform signs uploads, with the presign scheme's key fields; a connector supplies no upload code.
+    const hooks = def.upload ? UPLOAD_HOOKS.filter((h) => h in (def.upload as object)) : [];
+    if (hooks.length > 0) {
+      throw new Error(
+        `defineConnectors: ${provider} defines upload code (${hooks.join(', ')}); an upload is signed by the platform, so name the key's fields in presign.signing and drop the code`,
+      );
+    }
+    if (def.upload && !def.presign?.signing) {
+      throw new Error(`defineConnectors: ${provider} defines upload, and presign names no signing key: the platform signs every upload with the key fields presign.signing names`);
+    }
   }
   const table = new Map(Object.entries(defs));
   return {
@@ -354,7 +360,7 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
           // #4315: present only when the connector signs read links.
-          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle } } : {}),
+          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle, ...(d.presign.signing ? { signing: d.presign.signing } : {}) } } : {}),
           // #4806: present only when the platform connects it by OAuth.
           ...(d.oauth ? { oauth: d.oauth } : {}),
           // #4315 §4.11: present only when the connector processes items.
@@ -591,20 +597,8 @@ async function runRole(
     );
     return sourcePresignAnswer.parse(signed);
   }
-  // #4315: one step of an upload, made as the connection. The hook is handed `fetch` and nothing that
-  // lands or invokes; its answer is held to the step's schema, and the platform judges it again.
-  if (req.role === 'upload') {
-    if (!def.upload) throw new ConnectorRefusal(`${req.provider}: this connector answers no uploads`);
-    const ctx: SourceUploadContext = {
-      connection,
-      secret,
-      fetch,
-      scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
-    };
-    const { op, ...request } = req.request;
-    const step = def.upload[op] as (ctx: SourceUploadContext, request: unknown) => Promise<unknown>;
-    return sourceUploadAnswerOf(op, await step.call(def.upload, ctx, request));
-  }
+  // #4315 §17: the platform makes every upload call itself; no connector code answers one.
+  if (req.role === 'upload') throw new ConnectorRefusal(`${req.provider}: an upload is signed and made by the platform, never by a connector`);
   // #4315 §4.9: one file for the header check. It may list the folder, so it has `fetch`; it lands nothing.
   if (req.role === 'presign-sample') {
     if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
