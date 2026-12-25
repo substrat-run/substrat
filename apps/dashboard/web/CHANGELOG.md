@@ -1,5 +1,15 @@
 # @substrat-run/dashboard-web
 
+## 0.23.51
+
+### Patch Changes
+
+- 6eb82da: An app's Settings tab lists the outside apps that may call its API for a person who signs in, edited by whoever may change the app's sign-in settings. The dashboard registers the app's API at its team auth-server beside its MCP endpoint, and delivers the list there, only when that auth-server says it enforces the list and the person's consent; an older one gets the MCP endpoint alone, and the list applies once it is updated. A configure through the control plane now answers what the instance says it enforces (`enforces`), and a configure with no entries only asks.
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
 ## 0.23.50
 
 ### Patch Changes
