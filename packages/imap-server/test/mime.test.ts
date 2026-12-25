@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyStructure, envelope, parseMessage, sectionOf, MAX_PARTS } from '../src/index.js';
+import { bodyStructure, envelope, parseMessage, sectionOf, MAX_PARTS, MAX_ADDRESSES, MAX_HEADERS, MAX_HEADER_VALUE, MAX_PARAMS, type MimePart, type ParseMeter } from '../src/index.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -126,5 +126,61 @@ describe('parseMessage', () => {
     for (let i = 0; i < 40; i++) deep = `Content-Type: multipart/mixed; boundary=b${i}\n\n--b${i}\n${deep}--b${i}--\n`;
     const walk = (p: { children: unknown[] }, d = 0): number => (p.children.length ? walk(p.children[0] as { children: unknown[] }, d + 1) : d);
     expect(walk(parseMessage(crlf(deep)))).toBeLessThanOrEqual(20);
+  });
+
+  it('has no more parts than MAX_PARTS, an embedded message included', () => {
+    const kids = '--b\n\nx\n'.repeat(MAX_PARTS - 2) + '--b\nContent-Type: message/rfc822\n\nSubject: in\n\nbody\n';
+    const m = parseMessage(crlf(`Content-Type: multipart/mixed; boundary=b\n\n${kids}--b--\n`));
+    const count = (p: MimePart): number => 1 + p.children.reduce((n, c) => n + count(c), 0);
+    expect(count(m)).toBeLessThanOrEqual(MAX_PARTS);
+  });
+
+  it('puts no NUL inside a literal, and keeps a sender-chosen parameter name from being a property', () => {
+    const m = parseMessage(new Uint8Array([...crlf('Subject: a'), 0, 0xe5, ...crlf('b\nContent-Type: text/plain; __proto__=x; charset=y\n\nz')]));
+    expect(envelope(m)).toContain('{4}\r\na \xe5b');
+    expect(m.params.charset).toBe('y');
+    expect(Object.getPrototypeOf(m.params)).toBeNull();
+    expect(Object.keys(m.params)).toEqual(['__proto__', 'charset']);
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+});
+
+describe('parseMessage costs what the message weighs, not its parts times its size', () => {
+  const meter = (raw: Uint8Array): ParseMeter => {
+    const m: ParseMeter = { parts: 0, scanned: 0, delimiters: 0 };
+    parseMessage(raw, m);
+    return m;
+  };
+
+  it('scans a message of many parts with no blank line a few times, not once per part', () => {
+    const raw = crlf('Content-Type: multipart/mixed; boundary=b\n\n' + ('--b\nX-Filler: ' + 'y'.repeat(2000) + '\n').repeat(1500) + '--b--\n');
+    expect(meter(raw).scanned).toBeLessThanOrEqual(4 * raw.byteLength);
+  });
+
+  it('scans a message of delimiter lines alone a few times too', () => {
+    const raw = crlf('Content-Type: multipart/mixed; boundary=b\n\n' + '--b\n'.repeat(200000));
+    expect(meter(raw).scanned).toBeLessThanOrEqual(4 * raw.byteLength);
+  });
+
+  it('stops collecting delimiters once there are more than the parts it will build', () => {
+    const raw = crlf('Content-Type: multipart/mixed; boundary=b\n\n' + '--b\n'.repeat(200000));
+    expect(meter(raw).delimiters).toBeLessThanOrEqual(MAX_PARTS + 1);
+  });
+
+  it('builds a bounded number of headers, header text and addresses from one huge message', () => {
+    const many = parseMessage(crlf('X-A: 1\n'.repeat(100000) + '\nbody'));
+    expect(many.headers.length).toBeLessThanOrEqual(MAX_HEADERS);
+    const to = parseMessage(crlf('To: ' + 'a@b, '.repeat(800000) + '\n\nbody'));
+    expect(to.headers[0]!.value.length).toBeLessThanOrEqual(MAX_HEADER_VALUE);
+    expect((envelope(to).match(/\(NIL NIL "a" "b"\)/g) ?? []).length).toBeLessThanOrEqual(MAX_ADDRESSES);
+    const params = parseMessage(crlf('Content-Type: text/plain' + '; p=1'.repeat(100000) + '\n\nbody'));
+    expect(Object.keys(params.params).length).toBeLessThanOrEqual(MAX_PARAMS);
+  });
+
+  it('still answers HEADER from the bytes when the header block is larger than it parses', () => {
+    const raw = crlf('To: ' + 'a@b, '.repeat(200000) + '\nSubject: late\n\nbody');
+    const m = parseMessage(raw);
+    expect(sectionOf(raw, m, 'HEADER')!.byteLength).toBe(raw.byteLength - 4);
+    expect(sectionOf(raw, m, 'TEXT')!.byteLength).toBe(4);
   });
 });
