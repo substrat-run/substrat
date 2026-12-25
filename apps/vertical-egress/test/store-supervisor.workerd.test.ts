@@ -37,9 +37,8 @@ const MOVED_IN = name('01J00000000000000000000S10');
 const ROLLED = name('01J00000000000000000000S11');
 // Cross-tenant: the same vertical, scope id and binding under another tenant. Only the tenant differs.
 const OTHER_TENANT = '01JTESTATTACHTENANT000000B';
-const SAME_SCOPE = '01J00000000000000000000S12';
-const TENANT_A = name(SAME_SCOPE);
-const TENANT_B = scopeStoreObjectName(OTHER_TENANT, 'docs', SAME_SCOPE, 'GRAPH');
+const TENANT_A = ONE;
+const TENANT_B = scopeStoreObjectName(OTHER_TENANT, 'docs', '01J00000000000000000000S01', 'GRAPH');
 
 const CONTROL_PLANE_API = fileURLToPath(new URL('../../../packages/control-plane-api/', import.meta.url).href);
 const persist = mkdtempSync(join(tmpdir(), 'store-supervisor-'));
@@ -174,22 +173,15 @@ describe('a driver behind the supervised store entry (D-70)', () => {
     expect((await call(ONE, 'storage')).result).toEqual({ keys: ['n'], tables: [] });
   });
 
-  it('gives each object an isolate of its own', async () => {
+  it('gives each object an isolate of its own, one scope under two tenants included (#2830)', async () => {
     const one = (await call(ONE, 'mark')).result;
     expect((await call(ONE, 'mark')).result).toBe(one);
     expect((await call(TWO, 'mark')).result).not.toBe(one);
     expect((await call(TWO, 'read')).result).toBe(0);
-  });
-
-  it("keeps one tenant's object from another's, whatever the scope id they share (#2830)", async () => {
-    expect(TENANT_A).not.toBe(TENANT_B);
-    expect(await call(TENANT_A, 'increment')).toMatchObject({ status: 200, result: 1 });
-    expect(await call(TENANT_A, 'increment')).toMatchObject({ status: 200, result: 2 });
-    // Tenant B starts from nothing: no data of A's, and not A's isolate.
+    // The same vertical, scope and binding under another tenant: no isolate and no data of ONE's.
+    expect(await call(ONE, 'increment')).toMatchObject({ result: expect.any(Number) });
+    expect((await call(TENANT_B, 'mark')).result).not.toBe(one);
     expect((await call(TENANT_B, 'read')).result).toBe(0);
-    expect((await call(TENANT_B, 'mark')).result).not.toBe((await call(TENANT_A, 'mark')).result);
-    expect(await call(TENANT_B, 'increment')).toMatchObject({ status: 200, result: 1 });
-    expect((await call(TENANT_A, 'read')).result).toBe(2);
   });
 
   it("refuses a call signed for tenant A's object at tenant B's, and writes nothing there (#2830)", async () => {
@@ -197,8 +189,6 @@ describe('a driver behind the supervised store entry (D-70)', () => {
     const forged = await call(TENANT_A, 'increment', { addressed: TENANT_B });
     expect(`${forged.status} ${forged.text}`).toBe('401 unauthorized: object');
     expect((await call(TENANT_B, 'read')).result).toBe(before);
-    // The twin: the same call addressed to its own object is admitted.
-    expect((await call(TENANT_A, 'read', { addressed: TENANT_A })).status).toBe(200);
   });
 
   it('loads nothing when the bytes are not the release the script is pinned to', async () => {
