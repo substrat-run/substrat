@@ -23,6 +23,8 @@ export interface QueueOptions {
   maxOpenBytes?: number;
   /** Options every upload starts from; an `add` may override them. */
   defaults?: UploadOptions;
+  /** The most the clean-up of a refused session may hold its place for, 10 s by default. */
+  abortTimeoutMs?: number;
   /** The upload to run. `uploadSourceFile`; replaced only by a test. */
   upload?: typeof uploadSourceFile;
 }
@@ -51,6 +53,8 @@ class Item implements QueuedUpload {
   readonly stop = new AbortController();
   /** Held back until some other upload ends, after the platform refused a start for its caps. */
   waitForEnd = false;
+  /** Ended `refused`, its session being aborted: its place stays taken until that settles (or its bound passes). */
+  releasing = false;
   resolve!: (r: UploadResult) => void;
   reject!: (e: SourceUploadError) => void;
   constructor(
@@ -86,12 +90,14 @@ export class SourceUploadQueue {
   private readonly maxOpenBytes: number;
   private readonly defaults: UploadOptions;
   private readonly upload: typeof uploadSourceFile;
+  private readonly abortTimeoutMs: number;
 
   constructor(options: QueueOptions = {}) {
     this.maxOpen = Math.max(1, Math.min(options.maxOpen ?? SOURCE_UPLOAD_CLIENT_LIMITS.openPerPerson, SOURCE_UPLOAD_CLIENT_LIMITS.openPerPerson));
     this.maxOpenBytes = Math.min(options.maxOpenBytes ?? SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson, SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson);
     this.defaults = options.defaults ?? {};
     this.upload = options.upload ?? uploadSourceFile;
+    this.abortTimeoutMs = options.abortTimeoutMs ?? 10_000;
   }
 
   /** Every file added, in order, finished ones included. */
@@ -100,11 +106,11 @@ export class SourceUploadQueue {
   }
   /** Uploads started and not yet ended. */
   get open(): number {
-    return this.items.filter((i) => i.state === 'uploading').length;
+    return this.items.filter((i) => i.state === 'uploading' || i.releasing).length;
   }
   /** Declared bytes of those. */
   get openBytes(): number {
-    return this.items.filter((i) => i.state === 'uploading').reduce((n, i) => n + i.total, 0);
+    return this.items.filter((i) => i.state === 'uploading' || i.releasing).reduce((n, i) => n + i.total, 0);
   }
 
   /** Called whenever any file's state or progress changes. Returns what stops it. */
@@ -115,10 +121,19 @@ export class SourceUploadQueue {
 
   /** Put a file in the queue. `steps` are this file's own: each may name the folder it goes to. */
   add(file: Blob & { name?: string; lastModified?: number }, steps: SourceUploadSteps, options: UploadOptions = {}): QueuedUpload {
-    const item = new Item(file, steps, { ...this.defaults, ...options }, () => this.changed());
+    // A cancelled file may have been the one holding the rest back, so a cancel while queued runs the scheduler.
+    const item = new Item(file, steps, { ...this.defaults, ...options }, () => this.pump());
     this.items.push(item);
-    // The file's own signal cancels it while it waits, not only when its turn comes.
-    const own = options.signal;
+    // A file larger than the queue's byte cap could never fit, not even alone: it is refused, and the rest go on.
+    if (item.total > this.maxOpenBytes) {
+      item.state = 'failed';
+      item.error = new SourceUploadError('too-large', `the file is larger than the ${this.maxOpenBytes} bytes this queue holds open`, { reason: 'source_upload_too_large' });
+      item.reject(item.error);
+      this.changed();
+      return item;
+    }
+    // The signal the file runs with (its own, or the queue's default) cancels it while it waits, not only when its turn comes.
+    const own = item.options.signal;
     if (own) {
       if (own.aborted) item.cancel();
       else {
@@ -144,7 +159,14 @@ export class SourceUploadQueue {
   }
 
   private changed(): void {
-    for (const l of [...this.listeners]) l();
+    for (const l of [...this.listeners]) {
+      // One subscriber's failure must not stop an upload from starting, the scheduler, or the other subscribers.
+      try {
+        l();
+      } catch {
+        // Not the queue's to handle.
+      }
+    }
   }
 
   private pump(): void {
@@ -153,7 +175,8 @@ export class SourceUploadQueue {
       const next = this.items.find((i) => i.state === 'queued');
       if (!next) break;
       if (this.open >= this.maxOpen) break;
-      if (this.open > 0 && (next.waitForEnd || this.openBytes + next.total > this.maxOpenBytes)) break;
+      if (this.openBytes + next.total > this.maxOpenBytes) break;
+      if (this.open > 0 && next.waitForEnd) break;
       if (next.waitForEnd) next.waitForEnd = false;
       void this.run(next);
     }
@@ -195,7 +218,15 @@ export class SourceUploadQueue {
         item.state = error.kind === 'cancelled' ? 'cancelled' : 'failed';
         item.reject(error);
         if (error.kind === 'refused' && error.sessionId !== undefined && !error.resumable) {
-          void abortSourceUpload(item.steps, error.sessionId).catch(() => undefined);
+          // The platform counts the session until it is aborted: keep the place taken until that settles, bounded.
+          item.releasing = true;
+          void abortSourceUpload(item.steps, error.sessionId, { timeoutMs: this.abortTimeoutMs })
+            .catch(() => undefined)
+            .finally(() => {
+              item.releasing = false;
+              for (const i of this.items) i.waitForEnd = false;
+              this.pump();
+            });
         }
       }
     } finally {

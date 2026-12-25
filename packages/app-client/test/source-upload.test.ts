@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SourceUploadError, SourceUploadStepError, abortSourceUpload, sourceUploadFingerprint, uploadSourceFile, type UploadOptions } from '../src/source-upload.js';
 import { bytesOf, fakeUpload, fileOf } from './fake-upload.js';
 
@@ -429,6 +429,30 @@ describe('the platform\u2019s refusals', () => {
     };
     await run(down, fileOf(8));
     expect(down.calls.complete).toBe(2);
+  });
+});
+
+describe('a clean-up that never settles', () => {
+  it('does not hold a cancelled upload open past its bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeUpload({ partSize: 4 });
+      fake.steps.abort = () => new Promise<void>(() => undefined);
+      const cancel = new AbortController();
+      fake.hooks.stored = (part) => {
+        if (part === 1) cancel.abort();
+      };
+      const settled = failure(run(fake, fileOf(12), { concurrency: 1, signal: cancel.signal, abortTimeoutMs: 2000 }));
+      await vi.advanceTimersByTimeAsync(1999);
+      let done = false;
+      void settled.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await settled).toMatchObject({ kind: 'cancelled' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
