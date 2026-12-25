@@ -273,13 +273,18 @@ later claim wrote, seal one, or move the route:
    second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
    and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
-   batch, and the move copies again; any other mismatch fails the move, the source untouched.
+   batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
+   things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
+   delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
+   after the final batch reaches no later batch: a difference in either copies again.
    Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
    plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed
    (`takeScopeWorkState`). The target replaces whatever an earlier stay left it, and arms a wake. It
    goes before the seal, so a run that stops after the seal leaves a facet that knows what it owes.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
-   and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
+   and the final batch's write revision, and on the copy mark and the lifecycle the check read (so a
+   delivery between the check and the seal refuses it too, and the move copies again), with a `to`
+   naming the class (`scope-class:supervised`), never
    a script. A write that landed after the final batch moves the revision, the wipe is refused and
    the source keeps that write as a kept copy: its marker is released and the move starts again at 4,
    whose load replaces what the target holds. Nothing routes to the target until a wipe succeeds.
