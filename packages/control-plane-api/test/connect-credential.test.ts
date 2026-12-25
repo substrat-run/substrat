@@ -316,7 +316,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     expect((await intent(id)).status).toBe(status);
   });
 
-  it('asks for no access token on a connector its consent round connects that also takes a webhook (#5269)', async () => {
+  it('asks only for the signing secret on a connector its consent round connects that also takes a webhook (#5269)', async () => {
     const id = await ask({ provider: 'acme.hub' });
     const declaration = verticalConnectorDeclaration.parse({
       provider: 'acme.hub',
@@ -325,6 +325,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
       fields: [
         { key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' } },
         { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+        { key: 'org', label: 'Organisation', secret: false, optional: true },
       ],
       grants: [],
       events: [],

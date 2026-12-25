@@ -453,11 +453,11 @@ export const connectors = defineConnectors({
   app is both signed into and calls back. The field `webhook.secretField` names is the one field besides
   `accessField` that may be required, and it keeps every rule of §6.5. The connection is written one half
   at a time by the upsert relay: the round writes the access token and the `_oauth_*` keys and keeps the
-  signing secret of the connection it renews; a person types the signing secret (the platform's form asks
-  for no token) and keeps the round's keys. Each half is read only from the connection being renewed,
-  never from the other write's input and never from another connection; a typed credential naming a key
-  of the round's half is refused (400), and one naming no account while the app already has a connection
-  is refused (409) rather than made into a second. A round-made connection holds no signing secret until
+  signing secret of the connection it renews; a person types the signing secret for a named account (the
+  platform's form asks for it alone) and keeps the round's keys. Each half is read only from the same
+  account's connection, never from the other write's input, never from another connection, and never from
+  a row no account owns that a round adopts; a typed credential naming a key of the round's half is
+  refused (400), and one naming no account is refused (409). A round-made connection holds no signing secret until
   one is typed, and its webhook is refused as any unverified call is. The secret is held per connection,
   as §6.5 holds it.
 

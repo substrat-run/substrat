@@ -273,10 +273,11 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
     }
     const found = await deps.declarationOf(provider, { tenantId, vertical: rec.vertical });
     if ('refused' in found) return refuse('connect_refused', 409, found.refused, provider, returnTo, subjectRef);
-    // #5269: a connector connected by its consent round that also takes a webhook asks a person for no token:
-    // the round alone writes it, and the relay refuses one typed here.
+    // #5269: a connector connected by its consent round that also takes a webhook asks a person for its
+    // signing secret alone: the round writes the token (the relay refuses one typed here), and keeps only
+    // the signing secret when it renews the connection.
     const { oauth, webhook } = found.declaration;
-    const typed = oauth && webhook ? found.declaration.fields.filter((f) => f.key !== oauth.accessField) : found.declaration.fields;
+    const typed = oauth && webhook ? found.declaration.fields.filter((f) => f.key === webhook.secretField) : found.declaration.fields;
     // Only the form's half of a declared field: where it may be sent is the declaration's business.
     fields = typed.map((f) => ({
       key: f.key,

@@ -492,11 +492,14 @@ export async function relayConnectionUpsert(
   // `previous`, is what refuses a key for another account (Stripe's does). No account's connection
   // is made beside it, because with both live a read that names no account would find two. It
   // stops applying once that connection is disconnected; the next paste makes a keyed one.
+  // #5269: whether the row this upsert renews was adopted here, holding no account of its own.
+  let adoptedUnkeyed = false;
   if (keyed && live.length === 0) {
     const unkeyed = held.filter((c) => c.externalAccountRef === null);
     if (unkeyed.length > 0) {
       live = unkeyed;
       accountRef = undefined;
+      adoptedUnkeyed = true;
     }
   }
 
@@ -543,15 +546,21 @@ export async function relayConnectionUpsert(
   // and never from another connection. A first write holds only its own half.
   let joined: Record<string, string> = input.secret;
   if (split) {
-    if (!options.oauthRound && live.length === 0 && held.length > 0) {
+    // A typed signing secret names the account it is for, so it lands on that account's connection and
+    // never on a row no account owns, which a later round for any account could adopt.
+    if (!options.oauthRound && accountRef === undefined) {
       throw new ConnectionRelayError(
-        `'${input.provider}' already has a connection here; name its account (externalAccountRef) to set its '${split.typed}', ` +
-          'so the secret is kept beside the token its consent round wrote',
+        `name the account (externalAccountRef) this '${split.typed}' is for: on '${input.provider}' it is kept beside ` +
+          "the token of that account's consent round",
         409,
       );
     }
+    // Kept only from a connection of the same account: a row adopted with no account of its own may have
+    // been another account's, so a round renewing one keeps nothing of it.
     const previous =
-      live.length === 1 ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined))?.secret : undefined;
+      live.length === 1 && !adoptedUnkeyed
+        ? (await host.admin.openConnection(input.tenantId, vertical, input.provider, accountRef, owner ?? undefined))?.secret
+        : undefined;
     const pick = (from: Readonly<Record<string, unknown>> | undefined, keys: readonly string[]) =>
       Object.fromEntries(keys.flatMap((k) => (typeof from?.[k] === 'string' ? [[k, from[k] as string]] : [])));
     // The round: its token keys, and the signing secret kept. A person: what they typed (the token keys

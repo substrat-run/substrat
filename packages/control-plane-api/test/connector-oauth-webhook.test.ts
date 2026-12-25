@@ -7,6 +7,7 @@ import { assertAllowed, ulid, undeclaredOperations, webCryptoSecretBox, type Mod
 import {
   CONNECTOR_OAUTH_ACCESS_EXPIRES_KEY,
   CONNECTOR_OAUTH_REFRESH_KEY,
+  connectionId as connectionIdOf,
   moduleManifest,
   permissionKey,
   platformActorId,
@@ -204,11 +205,18 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
     expect(await secretOf('user-42')).toEqual({ accessToken: 'access-2', [CONNECTOR_OAUTH_REFRESH_KEY]: 'refresh-2', signingSecret: SECRET });
   });
 
-  it('keeps a secret typed before the first round, on the connection that round renews', async () => {
-    await paste({ signingSecret: SECRET });
+  it("keeps a secret typed for an account before that account's first round, on the connection the round renews", async () => {
+    await paste({ signingSecret: SECRET }, 'user-42');
     await round({ access_token: 'access-1' });
     expect(await rows()).toHaveLength(1);
-    expect(await secretOf()).toEqual({ accessToken: 'access-1', signingSecret: SECRET });
+    expect(await secretOf('user-42')).toEqual({ accessToken: 'access-1', signingSecret: SECRET });
+  });
+
+  it('keeps nothing of a row no account owns when a round adopts it, so no later round of another account inherits it', async () => {
+    await host.admin.createConnection(staff, { id: connectionIdOf.parse(ulid()), tenantId: t, vertical: SLUG, provider: PROVIDER, label: 'Hub', scopes: [], secret: { signingSecret: SECRET } });
+    await round({ access_token: 'access-1' });
+    expect(await rows()).toHaveLength(1);
+    expect(await secretOf()).toEqual({ accessToken: 'access-1' });
   });
 
   it("never carries one connection's signing secret to a round for another account, nor accepts its webhook there", async () => {
@@ -231,11 +239,22 @@ describe('a connector declaring both oauth and webhook (#5269)', () => {
     expect(await secretOf('user-42')).toEqual(before);
   });
 
-  it('refuses a typed signing secret naming no account while a connection exists, rather than making a second one', async () => {
+  it('refuses a typed signing secret naming no account, with or without a connection, and makes no row', async () => {
+    const refusal = { status: 409, message: expect.stringMatching(/externalAccountRef/) };
+    const first = await paste({ signingSecret: SECRET }).catch((e: unknown) => e);
+    expect(first).toBeInstanceOf(ConnectionRelayError);
+    expect(first).toMatchObject(refusal);
     await round({ access_token: 'access-1' });
-    const refused = await paste({ signingSecret: SECRET }).catch((e: unknown) => e);
-    expect(refused).toBeInstanceOf(ConnectionRelayError);
-    expect(refused).toMatchObject({ status: 409, message: expect.stringMatching(/externalAccountRef/) });
+    expect(await paste({ signingSecret: SECRET }).catch((e: unknown) => e)).toMatchObject(refusal);
     expect(await rows()).toHaveLength(1);
+  });
+
+  it("makes a connection of its own for a typed secret naming another account, leaving the first account's as it was", async () => {
+    await round({ access_token: 'access-1' });
+    const before = await secretOf('user-42');
+    await paste({ signingSecret: 'whsec-other' }, 'user-77');
+    expect(await rows()).toHaveLength(2);
+    expect(await secretOf('user-77')).toEqual({ signingSecret: 'whsec-other' });
+    expect(await secretOf('user-42')).toEqual(before);
   });
 });
