@@ -2077,6 +2077,7 @@ export {
 export {
   VERTICAL_OWNERS_BACKFILL,
   VERTICAL_OWNERS_DDL,
+  assertScriptNamesFree,
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,

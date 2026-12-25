@@ -686,6 +686,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertRowOffset',
   // #3434: a target's attachment gate, one rule both adapters register and remove by.
   'assertSameAttachmentGate',
+  'assertScriptNamesFree',
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
