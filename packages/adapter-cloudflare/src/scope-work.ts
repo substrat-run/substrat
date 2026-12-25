@@ -66,7 +66,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  */
 export const SCOPE_WORK_ORIGINS = {
   operation: ['invoke', 'readTogether', 'processRunStatus', 'appProcessRunStatus'],
-  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'sourceReadRedeemReply', 'sourceReadSettleReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
+  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'sourceReadRedeemReply', 'sourceReadSettleReply', 'sourceUploadRedeemReply', 'sourceUploadSettleReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
   migration: ['migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'appliedMigrations', 'appliedMigrationsIfHeld'],
@@ -92,7 +92,7 @@ export const SCOPE_WORK_ORIGINS = {
   sweep: [
     'enqueueSweepRuns', 'sweepFenceFacts', 'orphanAttachmentsReply', 'orphanSweepLicenceReply', 'jobRunStartOrJoin',
     'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim', 'jobRunMiss',
-    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobPassEgress',
+    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassEgress',
     'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'recordScheduleRun',
     'systemScheduleState', 'switchSystemSchedules', 'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin',
     'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',

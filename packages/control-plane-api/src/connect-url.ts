@@ -4,6 +4,7 @@ import {
   codeForRefusalStatus,
   connectUrlRelayRequest,
   instant,
+  isVerticalConnectorProvider,
   type ConnectUrlRelayResult,
   type ErrorCode,
   type PlatformActorId,
@@ -82,6 +83,15 @@ export interface ConnectUrlRelayOptions {
    * caller was established as the scope it names. `scopeOwnable` says a provider's connector opens
    * a scope's own connection. `readLandings` reads a version's declared landings.
    */
+  /**
+   * #4806: the round of an app-defined provider whose app's serving version declares `oauth`: the
+   * platform's own start on the control plane's origin (`startUrl`, absolute), shared by every such
+   * provider. Absent (the switch off), such a provider has no round, as before.
+   */
+  appOAuth?: {
+    startUrl: string;
+    declares(provider: string, context: { tenantId: TenantId; vertical: string }): Promise<boolean>;
+  };
   scopeOwned?: {
     proven: boolean;
     scopeOwnable: (provider: string) => boolean;
@@ -206,7 +216,8 @@ export async function mintConnectRound(
       503,
     );
   }
-  const flow = options.flows[input.provider];
+  const flow: ConnectFlowSpec | undefined =
+    options.flows[input.provider] ?? (options.appOAuth && isVerticalConnectorProvider(input.provider) ? { startPath: options.appOAuth.startUrl } : undefined);
   if (!flow) {
     throw new ConnectUrlRelayError(
       `provider '${input.provider}' has no platform-hosted consent round — its credential is ` +
@@ -221,6 +232,10 @@ export async function mintConnectRound(
   const rec = await host.admin.getScopeRecord(actor, input.tenantId, input.scopeId);
   if (!rec?.vertical) {
     throw new ConnectUrlRelayError('scope has no app bound', 404);
+  }
+  // #4806: an app-defined provider has a round only while the app's serving version declares one.
+  if (!options.flows[input.provider] && !(await options.appOAuth!.declares(input.provider, { tenantId: input.tenantId, vertical: rec.vertical }))) {
+    throw new ConnectUrlRelayError(`'${input.provider}' declares no OAuth consent round in the app's serving version — its credential is typed into the platform's form instead`, 404);
   }
   // #2005: no URL is minted for a preview or a fork — the round would end in a write to the
   // tenant's connection, which the store refuses for such a scope anyway (connection-relay.ts).

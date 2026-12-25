@@ -70,7 +70,7 @@ different places, which is why “I declared the other app” is only part of th
 
 <CommunicationFlow kind="peer" />
 
-First, the **caller** declares `substrat.calls: ['acme/crm']` in its package manifest.
+First, the **caller** declares `substrat.dependencies: [{ "app": "acme/crm" }]` in its package manifest.
 This says where its host code intends to call. It grants nothing in the CRM.
 
 Second, the **platform** identifies the caller from the dispatch and resolves a CRM
@@ -278,7 +278,7 @@ plugin's scope.
 **The revocation bound is a number, and only a plugin can shorten it.** A block or a role change in the first app reaches the
 plugin within the kept answer's lifetime, which is 300 seconds unless the plugin asks for less.
 It can only ask for less. The plugin declares how long it keeps an answer in its `package.json`
-(`substrat.people.ttlSeconds`), and `substrat push` refuses anything above 300. The door keeps an
+(`people.ttlSeconds` in its `substrat.dependencies` entry for that app), and `substrat push` refuses anything above 300. The door keeps an
 answer for what its own wiring says, which repeats the declared value, and clamps that to the same
 ceiling. A shorter time buys a faster revocation with more
 calls. No event delivery is involved, so no paused or skipped edge can lose a
@@ -314,8 +314,11 @@ The mechanism is an OAuth token exchange (RFC 8693) in five steps:
 2. **It exchanges that token at the issuer**, naming the plugin's client as the audience. It
    gets back a token whose subject is the person, whose audience is the plugin, whose actor is
    the first app, and which lives at most five minutes. A banned person is refused here.
-3. **It calls over the peer transport** with that token attached: `door.peerAs(c, 'notes',
-   'notes/add-note', { text })`.
+3. **It calls over the peer transport** with that token attached, naming the contract it uses
+   and one of its members rather than the plugin: `door.peerAs(c, { contract: '@notes/notepad@1' },
+   'add', { text })`. The platform reaches the install the first app's install is bound to for
+   that contract, and runs the operation that install offers the member through. Only this
+   synchronous call can name a contract: a queued call still names an app.
 4. **The plugin verifies the token itself**, asks the install that made the call who the person
    is through the person contract, and runs the operation as them. The roles that answer maps to
    hold for this one call and are seated nowhere. The plugin keeps each install's answer for that

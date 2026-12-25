@@ -1051,6 +1051,22 @@ cannot be sharded. That argues for the marker, not against the DO.
 directory metadata and never tenant business data. The exposure being closed is the
 directory — adding logging must not be the moment that limit quietly widens.
 
+**A read an app serves to staff (#4737).** An app can declare reads that only staff use, by name
+(`staffReads` on `mountPlatformSurface`). Staff ask for one, for one scope, at
+`GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Builder and tenant credentials
+cannot. The control plane checks the (tenant, scope) pair (K-3). It then asks the deployment at
+the one route that takes a name (`/internal/staff-read/<name>`), so a name cannot lead to any other
+`/internal/*` route. It sends the platform's credential and nothing of the staff member's. The call
+is limited to 30 s and the answer to 1 MiB. An answer that contains the platform's credential is
+held back. Before the deployment is asked, the read writes an `appStaffRead` row in this log, with
+the read's name, the app and the query (`outcome: asked`). If that row cannot be written, the app
+is not asked. A second row records the outcome: `answered` with the count, or `failed` with the
+status. The lake keeps the name, the app, the outcome and the status. The read itself is handed no
+`env` and no host, only the scope's read-only console (`introspectScopeQuery`), so nothing the
+platform hands it can write. The console's hidden-data refusal applies too (`hiddenQueryRefusal`),
+and a value staff gave is bound to a placeholder (`scopeQueryParams`, at most 100), never written
+into the statement.
+
 ### 4.7 The router and the hostname map (K-26)
 
 > **Target architecture — the target replaces two things here.** The router reads routes from an
@@ -1696,6 +1712,15 @@ restore → keep serving), which is what turns this from a claim into a procedur
      `SESSION_SECRET` — none live in the directory, so a recovery into a fresh worker re-puts
      them (`scripts/secrets.mjs`). A restored directory in front of a worker missing
      `PLATFORM_SECRET` looks healthy and provisions nothing.
+   - **A connection revoked after the copy stays revoked** (#4828). The restore reads the
+     revocations the directory holds (`_substrat_connections.revoked_at`, the tombstone a revoke
+     keeps) before it drops anything, and applies each again once the copy has loaded, in the
+     same transaction and at the time of the revoke: the row is tombstoned, its sealed secret and
+     connector state deleted, its grant records tombstoned (`reapplyConnectionRevocations`). So a
+     copy older than a revoke never hands back the credential. What it cannot see is a revoke the
+     directory being restored over no longer holds: restoring into an empty directory, or over one
+     that was itself restored from an older copy, loses the revocations made after the copy, as it
+     loses every other write after it.
    - **Sealed rows need their key.** Anything a deployment stored through a `SecretBox` (the
      `_substrat_connection_secrets` shape) restores as ciphertext, readable only with the same
      key that sealed it — so key rotation and directory restore have to be reasoned about

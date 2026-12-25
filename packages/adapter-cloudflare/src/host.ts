@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -187,6 +187,7 @@ import {
   memberChangeAudit,
   peerBindingAudit,
   connectionBindingAudit,
+  connectionShareAudit,
   copyMarkAudit,
   orphanSweepAudit,
   studioRecordBackfillAudit,
@@ -274,6 +275,9 @@ import {
   type VerticalVersion,
   type ResolvedIdentity,
   type QueryScopeInput,
+  type BoundQueryScopeInput,
+  type ScopeQueryParams,
+  scopeQueryParams,
   type ReadScopeTableInput,
   type RoleAssignment,
   type RoleDefinition,
@@ -384,6 +388,7 @@ import { normalizeHostname, toRouteTarget } from './route-resolver.js';
 import {
   prePromoteSnapshotExpiresAt,
   jobSystemKeysOf,
+  jobKeySeats,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
   containerPassRegistration,
@@ -397,7 +402,8 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
-import { sourceReadRefused } from '@substrat-run/kernel';
+import { withStoreAppHold } from '@substrat-run/kernel';
+import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
 import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
@@ -471,6 +477,7 @@ import {
   HOME_SCOPE_TYPE,
   ownerRoleOfScopeType,
   scopeTypeRoleRefusal,
+  roleNotOnScopeType,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -838,6 +845,7 @@ import type { PlatformRequestSettle, ShapeCursor } from '@substrat-run/kernel';
 import type {
   StoreDriverApprovalRecord,
   StoreDriverHoldMode,
+  StoreScriptQuietRecord,
   StoreDriverRebuildFailure,
   StoreDriverRebuildRecord,
   StoreDriverReleaseRecord,
@@ -1088,6 +1096,10 @@ export interface ControlPlaneStub {
   storeDriverRolloutWalked(input: { driver: string; seq: number; limit: number }): Promise<{ verticals: StoreDriverRolloutTarget[]; walked: number }>;
   holdStoreDriver(input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number }): Promise<boolean>;
   releaseStoreDriverHold(input: { driver: string; holder: string }): Promise<void>;
+  storeScriptQuiet(input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): Promise<void>;
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntry): Promise<void>;
   beginStoreDriverRollout(input: {
     driver: string;
     sha256: string;
@@ -2472,6 +2484,8 @@ interface ScopeStubRpc {
   /** D-85: the pass record — opened by the scope's own switch, and read a page at a time. */
   jobPassOpen(open: JobPassOpen): Promise<boolean>;
   jobPassList(page: JobPassPage): Promise<JobPassRow[]>;
+  /** #3823: a job's passes running now, other than one run's — a container pass's slot. */
+  jobLivePasses(moduleId: string, job: string, exceptRunId: string): Promise<number>;
   /** D-85, K-70: one egress request on an open pass record, as the pass box reports it; the scope's switch decides. */
   jobPassEgress(runId: string, owner: string, host: string, bytes: number, requests?: number): Promise<boolean>;
   jobStepRecord(
@@ -2646,6 +2660,10 @@ interface ScopeStubRpc {
   sourceReadRedeemReply(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<DoReply<SourceReadRedeemed>>;
   /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
   sourceReadSettleReply(input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
+  /** #4315: redeem a source upload proof once, the minter's key checked again; refused `forbidden` otherwise. */
+  sourceUploadRedeemReply(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<DoReply<SourceUploadRedeemed>>;
+  /** #4315: move an upload session on once; false when its state does not admit the move. */
+  sourceUploadSettleReply(input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<DoReply<boolean>>;
   attachmentListReply(
     entity: EntityRef,
     principal: PrincipalId,
@@ -3017,7 +3035,7 @@ interface ScopeStubRpc {
   migrationBookmarksIfHeld(): Promise<{ bookmark: string; takenAt: string; pending: string[] }[] | null>;
   introspectTablesIfHeld(): Promise<ScopeTable[] | null>;
   introspectTableIfHeld(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null>;
-  introspectQueryIfHeld(sql: string): Promise<DoReply<ScopeQueryResult> | null>;
+  introspectQueryIfHeld(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null>;
   undrainedEventsReadIfHeld(limit: number, offset?: number): Promise<UndrainedRead | null>;
   redrainCountIfHeld(drainedBefore: string): Promise<number | null>;
   /** #1705 PR 3: the replay lever, on the scope's queue, in one transaction. */
@@ -4380,6 +4398,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly moduleSchedules = new Map<string, ScheduleSpec[]>();
   /** #3752: the keys each module's declared jobs hold as its system principal (`jobSystemKeysOf`). */
   private readonly moduleSystemKeys = new Map<string, readonly string[]>();
+  /** #3823: the keys each module's declared jobs hold (`jobSystemKeysOf`), which every drive seats (`jobKeySeats`). */
+  private readonly moduleJobKeys = new Map<string, readonly string[]>();
   /** D-94: each registered module's `offers`, as declared, for `answerPlatformContractLocal`. */
   private readonly moduleOffers: { id: string; offers: readonly OfferSpec[] }[] = [];
   /** #1706: every registered module's `peers`, as declared — read as one union per peer. */
@@ -5043,6 +5063,8 @@ export class CloudflareScopeHost implements ScopeHost {
       // D-85: the scope object decides by its own switch (`SUBSTRAT_PASS_RECORDS`) whether to write one.
       openPass: (open) => stub.jobPassOpen(open),
       listPasses: (page) => stub.jobPassList(page),
+      // #3823: the job's passes running now, by the scope object's clock.
+      livePasses: (moduleId, job, exceptRunId) => stub.jobLivePasses(moduleId, job, exceptRunId),
       recordPassEgress: (runId, owner, host, bytes, requests) => stub.jobPassEgress(runId, owner, host, bytes, requests),
     };
   }
@@ -5159,6 +5181,19 @@ export class CloudflareScopeHost implements ScopeHost {
     // The recheck likewise, in the same request, once per change of extractor set: what an
     // older set recorded `unsupported` and this one reads is queued again (`startAttachmentTextRecheck`).
     await stub.attachmentTextBackfillStart(attachmentExtractorSetKey(this.attachmentExtractors));
+    // #3823: the keys the scope's modules' jobs declare, seated before any pass runs, in one unit with
+    // the provision's statement: a scope provisioned before its module had the job holds them now, a
+    // revoked key stays revoked and a switched-off module gets none (`jobKeySeats`).
+    if (this.moduleJobKeys.size > 0) {
+      const scopeType = this.scopeTypePlan.declared ? await this.scopeTypeAt(scopeId) : HOME_SCOPE_TYPE;
+      const seats = jobKeySeats(
+        [...this.moduleJobKeys]
+          .filter(([id]) => scopeTypeRuns(this.scopeTypePlan, scopeType, id))
+          .map(([id, jobKeys]) => ({ id, jobKeys })),
+        scopeId,
+      );
+      if (seats.length > 0) await stub.seatTuples(seats);
+    }
     const kernelJobs = {
       [ATTACHMENT_TEXT_JOB]: this.attachmentTextHandler(tenantId, scopeId),
       [ATTACHMENT_TEXT_BACKFILL_JOB]: attachmentTextBackfillJob({ queueBatch: (after) => stub.attachmentTextBackfillBatch(after) }),
@@ -5191,6 +5226,8 @@ export class CloudflareScopeHost implements ScopeHost {
           tenantId,
           scopeId,
           record: this.jobStore(tenantId, scopeId),
+          // #3823: the job's slots in this scope.
+          slots: this.jobStore(tenantId, scopeId),
           door: async (ticket) => this.containerPassDoorDeps(tenantId, scopeId, ticket),
         }) ??
         this.jobs.get(`${run.module_id}/${run.job}`),
@@ -5495,8 +5532,14 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** The SQL console's CP-less path (#219): guarded as the table page is (#2563). */
-  async introspectScopeQuery(scopeId: ScopeId, input: QueryScopeInput): Promise<ScopeQueryResult> {
-    return unwrapReply(heldOrRefused(scopeId, await this.scopeStub(scopeId).introspectQueryIfHeld(input.sql)));
+  async introspectScopeQuery(scopeId: ScopeId, input: BoundQueryScopeInput): Promise<ScopeQueryResult> {
+    // #4737: bound values ride only when there are some, so a scope object from before them is asked as before.
+    const stub = this.scopeStub(scopeId);
+    const reply =
+      input.params === undefined || input.params.length === 0
+        ? await stub.introspectQueryIfHeld(input.sql)
+        : await stub.introspectQueryIfHeld(input.sql, scopeQueryParams.parse(input.params));
+    return unwrapReply(heldOrRefused(scopeId, reply));
   }
 
   /**
@@ -6671,6 +6714,8 @@ export class CloudflareScopeHost implements ScopeHost {
     // platform itself calls check. Its system principal holds both, seated with its schedules' keys.
     const systemKeys = [...new Set([...jobSystemKeysOf(registration.jobs), ...platformCalledOfferKeysOf(manifest.offers)])];
     if (systemKeys.length > 0) this.moduleSystemKeys.set(manifest.id, systemKeys);
+    const jobKeys = jobSystemKeysOf(registration.jobs);
+    if (jobKeys.length > 0) this.moduleJobKeys.set(manifest.id, jobKeys);
     if (manifest.offers?.length) this.moduleOffers.push({ id: manifest.id, offers: manifest.offers });
     for (const name of registration.operations?.queries ?? []) this.queries.add(name);
     noteReservedKeys(this.reservedKeys, manifest);
@@ -6731,8 +6776,13 @@ export class CloudflareScopeHost implements ScopeHost {
 
   // -- scope lifecycle ------------------------------------------------------
 
+  // D-101: every write that creates or ends a scope of an app runs under that app's shared store hold
+  // and clears its quiet records, so the store-script retention never deletes a script between a
+  // scope coming or going and its own next look (`withStoreAppHold`). For a cut-over tenant the row
+  // lands in the tenant's own object and reaches the directory's copy only after the drain; the window
+  // this restarts is what covers that gap, since no delete follows a fresh quiet record.
   async provisionScope(actor: PlatformActorId, input: ProvisionScopeInput): Promise<void> {
-    await this.provisionScopeCreating(actor, input);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.provisionScopeCreating(actor, input));
   }
 
   /** `provisionScope`, answering whether this call created the directory row (#2555: an import's teardown). */
@@ -6946,6 +6996,19 @@ export class CloudflareScopeHost implements ScopeHost {
     return requested === undefined && this.scopeTypePlan.declared
       ? stub.scopeTypeHere()
       : unwrapReply(await stub.fixScopeTypeReply(requested, scopeId));
+  }
+
+  /**
+   * #4137: a scope-role door's refusal as its throw. The scope answers the refusal as text, so the one
+   * that is `scopeTypeRoleRefusal`'s is told apart here by asking it again for this scope, which costs
+   * a read only on the way to a refusal. Said as itself (`roleNotOnScopeType`), so a platform
+   * reconciling the scope ends the attempt rather than retrying a seat no retry can make.
+   */
+  private async roleSeatRefused(scopeId: ScopeId, roleKey: string, refusal: string) {
+    if (this.scopeTypePlan.declared && scopeTypeRoleRefusal(this.scopeTypePlan, await this.scopeTypeAt(scopeId), roleKey) === refusal) {
+      return roleNotOnScopeType(refusal);
+    }
+    return substratError('forbidden', refusal);
   }
 
   // Per-tenant relational stores (#301, PR-2 — the live D1 path). The coordinator holds
@@ -7504,7 +7567,7 @@ export class CloudflareScopeHost implements ScopeHost {
     input: ProvisionScopeInput,
     dump: ScopeDumpInput,
   ): Promise<void> {
-    await this.importScopeFrom(actor, input, dump, true);
+    await withStoreAppHold(this.admin, actor, [input.vertical], () => this.importScopeFrom(actor, input, dump, true));
   }
 
   /**
@@ -7589,6 +7652,18 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async restoreScope(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    dump: ScopeDumpInput,
+    opts?: { sourceScopeId?: ScopeId },
+  ): Promise<StoreErasureReplay | void> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.restoreScopeHeld(actor, tenantId, scopeId, dump, opts));
+  }
+
+  private async restoreScopeHeld(
     actor: PlatformActorId,
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -7700,6 +7775,17 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     opts?: { kind?: string; expiresAt?: string },
   ): Promise<ScopeId> {
+    // Read for the store hold only, so unaudited: the held body reads and audits it as before.
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    return withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.snapshotScopeHeld(actor, tenantId, scopeId, opts));
+  }
+
+  private async snapshotScopeHeld(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    opts?: { kind?: string; expiresAt?: string },
+  ): Promise<ScopeId> {
     const source = await this.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!source) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
     const dump = await this.admin.exportScope(actor, tenantId, scopeId);
@@ -7728,6 +7814,11 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   async deleteSnapshot(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
+    const rec = await this.cp.getScopeRecord(tenantId, scopeId);
+    await withStoreAppHold(this.admin, actor, [rec?.vertical], () => this.deleteSnapshotHeld(actor, tenantId, scopeId));
+  }
+
+  private async deleteSnapshotHeld(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     // The refusal that keeps this narrow: only a throwaway PREVIEW may be hard-deleted —
     // a FORK (`forkedFrom` set) or a clean-room preview (`kind === 'preview'`, source-less,
     // #509 ask (b)). A PRIMARY scope keeps the platform's tombstone-only rule (archive it).
@@ -9285,7 +9376,7 @@ export class CloudflareScopeHost implements ScopeHost {
         else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
-          report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+          // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
         if (tick.dueAlarm && !gate.byCadence) byDate = gate.dueAt!;
@@ -9298,7 +9389,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // #3540: the scope's alarm found the purge due by its rows, so the cadence does not gate it.
       if (now < dueAt - slack && !(alarm && schedule.purge)) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       // Due. Callers that overlap on this scope (a pass, its own alarm, a manual call) each read the
@@ -9310,7 +9401,7 @@ export class CloudflareScopeHost implements ScopeHost {
       if (claim === null || (held !== null && held.lastRunAt !== last)) {
         if (held !== null) await this.releaseScheduleRun(stub, schedule.operation, held.token);
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        // Not due, or being run by another caller: nothing ran, and no row says so.
         continue;
       }
       try {
@@ -9348,7 +9439,7 @@ export class CloudflareScopeHost implements ScopeHost {
             if (pass.byAlarm) {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }
             if (pass.deferred) {
@@ -10697,7 +10788,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
           const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
-          if (refusal) throw substratError('forbidden', refusal);
+          if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
           await this.writeScopeTuple(scopeId, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null, { ...this.roleWriter('assignRole', actor), tenantId });
           await this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment);
           return;
@@ -10716,7 +10807,7 @@ export class CloudflareScopeHost implements ScopeHost {
           outcome: (refusal) => ({ phase: refusal ? 'refused' : 'applied', details: { changed: !refusal } }),
           logError: (message, fields) => console.error(message, fields),
         });
-        if (refusal) throw substratError('forbidden', refusal);
+        if (refusal) throw await this.roleSeatRefused(scopeId, assignment.roleKey, refusal);
       },
       seatScopeRoleUnlessRemoved: async (actor, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
         const { tenantId, scopeId } = assignment.node;
@@ -11476,7 +11567,7 @@ export class CloudflareScopeHost implements ScopeHost {
           }
           throw substratError('conflict', `app '${parsed.slug}' is already registered as ${existing.source}`);
         }
-        await this.cp.insertVertical(parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
+        await this.directory('insertVertical', parsed.slug, parsed.name, parsed.source, parsed.ownerTenant, envSpecJson, installSpecJson, parsed.listed ? 1 : 0, verticalOwnerNow(),
           this.adminEntry(actor, 'registerVertical', { tenantId: null }, null, parsed), parsed.builtForScope ?? null);
       },
       listVerticals: async (actor, page) => {
@@ -12640,6 +12731,15 @@ export class CloudflareScopeHost implements ScopeHost {
       releaseStoreDriverHold: async (_actor, input) => {
         await this.cp.releaseStoreDriverHold(input);
       },
+      // D-70, option 1: the store-script retention's quiet records, bookkeeping as a hold is; the delete is audited.
+      storeScriptQuiet: async (_actor, input) => this.cp.storeScriptQuiet(input),
+      noteStoreScriptQuiet: async (_actor, input) => this.cp.noteStoreScriptQuiet(input),
+      clearStoreScriptQuiet: async (_actor, input) => {
+        await this.cp.clearStoreScriptQuiet(input);
+      },
+      recordStoreScriptDeleted: async (actor, input) => {
+        await this.cp.recordStoreScriptDeleted(input, this.adminEntry(actor, 'deleteStoreScript', { tenantId: null }, null, null));
+      },
       beginStoreDriverRollout: async (actor, input) => {
         const row = await this.directory('beginStoreDriverRolloutAndAudit', { ...input, actor, at: new Date().toISOString() },
           this.adminEntry(actor, input.action === 'rollback' ? 'rollBackStoreDriver' : 'rollOutStoreDriver', { tenantId: null }, null, null));
@@ -13257,14 +13357,18 @@ export class CloudflareScopeHost implements ScopeHost {
             `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
-        // Past every refusal, and before the flip: nothing visits a reaped scope again.
-        if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
-        await this.wipeScopeStores(tenantId, scopeId);
-        await this.scopeStub(scopeId).destroyStorage();
-        // The recoverable copy the caller stored first (#493), named in the audit entry so
-        // the trail answers "was there a backup" without correlating two timestamps.
-        await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
-          backupRef: opts?.backupRef ?? null,
+        // D-101: a reap ends a scope of its app, so it runs under the app's store hold and restarts the
+        // store-script retention's quiet window.
+        await withStoreAppHold(this.admin, actor, [rec.vertical], async () => {
+          // Past every refusal, and before the flip: nothing visits a reaped scope again.
+          if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
+          await this.wipeScopeStores(tenantId, scopeId);
+          await this.scopeStub(scopeId).destroyStorage();
+          // The recoverable copy the caller stored first (#493), named in the audit entry so
+          // the trail answers "was there a backup" without correlating two timestamps.
+          await transitionScope(actor, 'reapScope', tenantId, scopeId, ['archived'], 'reaped', {
+            backupRef: opts?.backupRef ?? null,
+          });
         });
       },
       // -- subject erasure (#37) ----------------------------------------------
@@ -14117,6 +14221,10 @@ export class CloudflareScopeHost implements ScopeHost {
       recordConnectionBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = connectionBindingAudit.parse(entry);
         await this.recordAdmin(actor, 'bindConnectionScope', { tenantId, scopeId }, null, after);
+      },
+      recordConnectionShareChange: async (actor, entry) => {
+        const { tenantId, scopeId, ...after } = connectionShareAudit.parse(entry);
+        await this.recordAdmin(actor, 'shareConnectionScope', { tenantId, scopeId }, null, after);
       },
       recordPeerBindingChange: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = peerBindingAudit.parse(entry);
@@ -16831,6 +16939,26 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * #4315: redeem a source upload proof in `scopeId` for the platform (`redeemSourceUpload`), which the
+   * deployment's `/internal/source-upload/redeem` answers. Refused `forbidden` with
+   * `source_upload_refused` unless the proof is live, unspent, matches, and its minter still holds the
+   * declared write key.
+   */
+  async sourceUploadRedeemLocal(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed> {
+    try {
+      await this.assertLive(input.tenantId, scopeId, 'sourceUploadRedeem');
+    } catch {
+      throw sourceUploadRefused();
+    }
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadRedeemReply(scopeId, input));
+  }
+
+  /** #4315: move an upload session in `scopeId` on once (`settleSourceUpload`). */
+  async sourceUploadSettleLocal(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean> {
+    return unwrapReply(await this.scopeStub(scopeId).sourceUploadSettleReply(input));
+  }
+
+  /**
    * #2447: refuse a role set a CP-less provision or restore defines on `scopeId` for `tenantId`
    * (`reservedRoleSetRefusal`), against this host's reservations joined with the scope class's,
    * and the roles the scope stores for the tenant now with their seats there. Answers the reserved
@@ -17089,7 +17217,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // reads it for the tenant the scope's receipt names (`reservedRoleRefusalHere` says what happens
     // without one). The person's door also refuses any reserved key and a system-held role (#2447).
     const refusal = await this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null, this.roleWriter('assignScopeRole')));
   }
 
@@ -17102,7 +17230,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     if (!(await stub.isCopy())) throw substratError('conflict', `scope ${scopeId} is not a copy; its service accounts are seated by its provision`);
     const refusal = await stub.reservedRoleRefusalHere(roleKey, 'platform');
-    if (refusal) throw substratError('forbidden', refusal);
+    if (refusal) throw await this.roleSeatRefused(scopeId, roleKey, refusal);
     await stub.seatTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null);
   }
 

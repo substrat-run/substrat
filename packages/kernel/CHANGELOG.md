@@ -1,5 +1,66 @@
 # @substrat-run/kernel
 
+## 0.292.0
+
+### Minor Changes
+
+- 2e9f3c8: A container job declares `maxConcurrent` (1 to 50, five when it names none): a pass with no free slot in its scope waits without an attempt. Every job drive seats the job keys its modules declare before a pass runs, so a scope that gained a job on a promote no longer refuses its passes until it is reconciled (#3823, K-86).
+- 86114f7: An entity can need a second key (K-85). `ctx.requireKey(entity, key)` marks it, and `ctx.releaseKey(entity, key)` takes the mark away; only a caller holding the key on the entity may do either. A check of any key on the entity, or on anything beneath it, then also needs the marked key on the marked entity, and a refusal names that key (`requires` on the decision). `ctx.relink` refuses to move anything off a marked part for a caller who does not hold the mark's key, whatever the operation checked. `ctx.page`, `ctx.search`, the scope-wide history walks, the attachment routes and search, and live reads leave out what is beneath a mark the caller does not pass, and `ctx.grantedEntities` answers `incomplete` with the reason `requirement` instead of `all`. An entity with no mark above it, and a scope with none, behave as before. `entityRequirementContractSuite` holds both adapters to it.
+- 8d3530d: Staff can call a read an app declares it serves to staff (#4737). An app names each one in `staffReads` on `mountPlatformSurface`. A read gets no `env` and no host, only the scope's read-only console (`sql`), so it cannot write through what it is handed. `sql` refuses what the console hides (`hiddenQueryRefusal`) and takes bound values (`scopeQueryParams`, on both hosts' `introspectScopeQuery`), so a value staff gave is never read as SQL. It is served at `GET /internal/staff-read/<name>` and listed at `GET /internal/staff-reads`. The control plane serves it at `GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Only staff may call it. The control plane checks that the scope belongs to the tenant, and asks only at that one route, so no other `/internal/*` route can be reached through it. It bounds the time to 30 s and the answer to 1 MiB, holds back any answer that contains the platform credential, and writes an `appStaffRead` access-log row naming the staff member before the app is asked, then a second row with the outcome (`VerticalClient.staffRead`, contracts' `staffReadName` and bounds).
+
+### Patch Changes
+
+- b50cd80: Registering an app refuses a slug whose Cloudflare script names another slug, registered now or before, already derives, so every script name belongs to one app.
+- a14fd1a: A scope's move into a facet, and back, carries its attachment text instead of queueing extraction again, so a scope holding attachments moves on its first try and stays searchable; the backfill queues again a row an earlier move left pending with no run.
+- 4aa2521: A directory restore keeps every connection revocation the directory holds: a connection revoked after the copy was taken stays revoked, with no credential, connector state or live grant (#4828). The scope-host suite holds it, and its twin, on both adapters.
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [79daa62]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+
+## 0.291.0
+
+### Minor Changes
+
+- 4523e1f: A tenant's connection can be shared with named scopes of its app (#4823, D-99): `PUT /tenants/:tenantId/connections/:id/shares/:scopeId` (only by the person who connected it), `DELETE` to take a scope off, `GET …/shares` to read the list, and `shareConnectionScope`, `unshareConnectionScope` and `listConnectionShares` on the client. A scope on the list binds the connection through its own on-request landing with its own options, as it binds a connection of its own, and the bindings read with `connections: true` answers it under `shared`, label and status only. A scope off the list is answered as if the connection did not exist. Taking a scope off ends its use at once: its landing key and binding are taken back there, and what it landed stays. Each change is a `shareConnectionScope` audit row (`HostAdmin.recordConnectionShareChange`). Nothing is shared by default, and an every-install landing is unchanged.
+- e8a1f15: A schedule that was not due leaves no sweep-run row. A pass that ran nothing and failed nothing queued one `skipped` row per schedule per scope, and the directory stored each with its indexes. Only a run, a failure, a schedule switched off or held (now with its reason in the row), a bound connector with no sweeper and a freshness verdict that never landed are recorded now, plus one `skipped` schedule row about every ten minutes per scope so the dashboard still sees its sweeper (`schedulePulseDue`). The control plane drops a reason-less `skipped` schedule row from an older package, keeping that pulse. A scope's schedule-state row is written only when its time, status or call changed.
+- 4454e00: The first half of uploads straight to the customer's own storage (#4315), with nothing that calls them yet. An app declares `sourceWrites` and opens an upload session in an operation with `ctx.sourceItems.mintUpload`, then proves each later step with `ctx.sourceItems.continueUpload`; both hosts record it in two new spine tables, `_substrat_source_uploads` (one audit row per upload, kept 90 days, never a name or a key) and `_substrat_source_upload_proofs`. Contracts add the provider's upload limits and the `upload` connector declaration, the 16 MiB single-`PUT`-or-parts plan, the key the platform builds and the `rename` rule's name, the single-`PUT` and part link checks, the upload refusal reasons, and a connected folder's mode (`read` unless the tenant chooses `read-write`). `PERMISSIONS.md` shows an app's source uploads.
+- 01e4e7e: K-64 (#4187): a deployment's capability record names the platform host build its upload carried (`platformHost`), the directory answers it by script (`deploymentPlatformHostOf`, `createDeploymentHostReader`), and the router reads it to decide whether a store proof's confirmation came from platform code, for the apps `STORE_PROOF_ATTESTED` names (off by default).
+
+### Patch Changes
+
+- a5ad15a: K-63: a call to an app's people master reaches only the install the tenant bound as its master. The `PEOPLE_MASTER_BINDING` switch and the answer by name it fell back to are removed: the directory, the routing read model and the drain refuse an unbound master (`master-unbound`) on every host, and a directory's peer answers published before this are computed again once. A promote now binds the people master as the install step does, whatever `PEOPLE_BINDING_BACKFILL` says; that switch gates only the staff backfill's writes.
+- 035cd88: A release of a listed plugin that grows what the install review shows is ranked major, so a promote within its major is refused and the admin sees the widening at the move to a new major (D-84, #3615; owner question Q5 stays open and this is its recommendation). `pluginWidening` compares the manifest fields the review is computed from (`INSTALL_REVIEW_SOURCES`, which `InstallReviewFacts` is held to by its type) rather than a list of its own, so a standing grant added to a connector, a dropped `credential: 'injected'`, a public read, a registry export or an issuer scope each count. `classify` takes the version's stored manifest beside the three artifacts (`Artifacts.manifest`); a caller that holds none ranks as before, and an app is judged when either side's model says `plugin: true`. A base version that recorded a manifest but no artifacts (pushed before they were kept, or while private) has its manifest compared with the head's on its own instead of not being judged at all; a base with neither is refused as not judgeable when the head is a plugin. A plugin that drops a declared `outbound` list (an empty one included) is ranked major too, since an undeclared list leaves egress unenforced; and a head with no readable manifest over a plugin base that recorded no artifacts is refused rather than passed.
+- ac5928e: Source uploads (#4315), behind the switch that is off: redemption refuses a later step proved by anyone but the person who started the upload (an abort excepted), and `mintUpload` refuses a name whose renamed form would pass 255 bytes under the `rename` rule, before any session exists. `substrat push` refuses a `sourceReads` or `sourceWrites` entry naming a key no module declares, or a provider declared twice.
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+
+## 0.290.0
+
+### Minor Changes
+
+- 653ae21: A person's stub now carries an optional `attachments()`: the files surface for the person the stub already acts as, so files need no bare `principal` argument. `ScopeHost.attachments(principal, …)` is deprecated in favour of it and still works unchanged.
+
+### Patch Changes
+
+- d837ebc: #4137: seating a role at a scope whose type does not declare it is refused with `reason: role_not_on_scope_type` (`ROLE_NOT_ON_SCOPE_TYPE`, `roleNotOnScopeType` in the kernel), on both hosts. `/internal/reconcile` answers name the version the deployment runs (`x-substrat-running-version`, from `SUBSTRAT_VERSION_ID`). A `provision-reconcile` intent refused for that reason by a deployment stating it runs the due version now ends on its first attempt instead of retrying a hundred times; its error quotes the app's refusal as one capped line. A refusal from a deployment on another version, or one that names none, is retried as before. A reconcile run from the tenant's alarm stops for the same reason instead of backing off. Any other refusal still retries. The failed intent records `{ outcome: 'cannot-reconcile', versionId, reason }`, so the scope does not ask again on that version; the next promote asks afresh.
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
 ## 0.289.0
 
 ### Minor Changes

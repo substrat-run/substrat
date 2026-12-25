@@ -1,7 +1,7 @@
 ---
 status: building
 layer: plan
-description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. The owner answered its five questions on 2026-12-24; the read half is built behind a switch that is off (#4315)."
+description: "Scoped, synchronous presigned reads and uploads for file-source items whose bytes stay at the customer's storage (#4315). An app's operation checks its own key and mints a single-use proof; host code redeems it through the platform, which resolves the binding from its own record, runs the connector as the connection, judges the resolved item and the link itself against the bound folder, caps each link's life and settles one audit row. GET for one item; uploads as a single PUT or a multipart upload with resume, no silent overwrite, limits bound into each link, abandoned parts aborted, and the finished file landed once. Server-side work on an item runs as a call made for the connection. Reads are built first. The owner answered its five questions on 2026-12-24; the read half is built behind a switch that is off, and the upload contracts and the scope's upload session are built with nothing calling them (#4315)."
 ---
 
 # RFC: presigned reads and uploads for file-source items whose bytes stay at the source
@@ -889,16 +889,19 @@ needs its own key and an `If-Match` on the etag the person last saw.
   `name (xxxxxxxx).ext`, where the eight characters come from the session id. It `HEAD`s that name too.
 
 **`If-None-Match: *` is sent where S3 honours it, and nowhere else:**
-- on a single `PUT`, signed into its link;
+- on a single `PUT`, signed into its link. A single `PUT` is planned only on a server with conditional
+  writes; on one without, every upload is planned as parts (§17);
 - on CompleteMultipartUpload, which the platform makes.
 
 UploadPart takes no conditional. Signing one into part links would do nothing at best, and at worst
 break every multipart upload on a server that answers 501 to an unsupported conditional.
 
 **What the provider enforces.** With `conditionalCreate: true` (AWS S3 is), the provider refuses an
-overwrite atomically. A connector that declares `false` gets a second `HEAD` just before completing.
-That narrows the race to writers outside the platform but does not close it, and the connection's page
-says so (§11 Q3).
+overwrite atomically. A connector that declares `false` gets every upload as parts, a small file as one
+part, and a second `HEAD` just before completing. Nothing reaches the key until the completion, so the
+window left is the time between that `HEAD` and the provider applying CompleteMultipartUpload: one round
+trip. A file written at the name in that window, by a writer outside the platform or by a second upload
+completing at the same moment, is overwritten. The connection's page says so (§11 Q3).
 
 **A conflict at completion keeps the parts.** The session stays open until it expires, so the person can
 abandon it.
@@ -1429,3 +1432,233 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
 operation `mcp: false` and its `sourceReads`; the control plane carries typed hosts; the header check has
 passed against the first install's storage; and a trial in TEST has opened a file in a browser, refused a
 cross-site open, and landed text through `process`.
+
+## 16. What the fourth build PR made (upload contracts and the scope's session, §12 steps 8 and 9)
+
+Part of #4315. **Built**, with nothing in the platform calling it yet: no connector role, relay path or
+route reaches an upload, so uploads stay off in every environment, as §11 Q2 requires until the
+platform signs.
+
+- **Contracts** (`source-upload.ts`): `providerUploadLimits`, refused at push when it contradicts itself
+  (a smallest part over the largest, a part or a single `PUT` over the largest object); the `upload`
+  member of a connector's declaration (`limits`, `conditionalCreate`), refused without `presign`;
+  `planSourceUpload` (one `PUT` up to 16 MiB, else equal parts of 16 MiB raised to the provider's
+  smallest part and then to the smallest size that fits its part count; 50 GiB and the declaration's
+  ceiling refuse first); the key the platform builds from grammar segments and the `rename` rule's
+  name; `judgeSourceUploadLink` for a single `PUT` and a part, on the read's SigV4 core
+  (`judgeSigV4Link`, which the read check now calls too); the headers a client must send; the upload
+  reasons and outcomes; `sourceWrites` on the manifest; the redemption and settlement wires.
+- **The binding's mode** (§5.3, §11 Q4): `read` unless the tenant chose `read-write`, kept at
+  `vc:mode:<scopeId>` beside the binding, with the `boundAt` of the binding it was chosen for.
+- **Kernel and both hosts:** `ctx.sourceItems.mintUpload` and `continueUpload`; the
+  `_substrat_source_uploads` session table (the one audit row of an upload) and
+  `_substrat_source_upload_proofs` (a single-use proof per call); redemption (spent at once, the
+  proof minter's key checked again; a start also matched on its directory, name, size, type and
+  conflict rule) and settlement (`started`, `activity`, `ended`, each once); the per-person caps of 5
+  open uploads and 100 GiB declared, per scope; 90-day pruning at mint. One contract suite runs on
+  SQLite and on the Durable Object.
+- **`PERMISSIONS.md`:** a section for `sourceWrites`, shown only when an app declares one.
+
+**Decided while building:**
+- **The mode is not a field of the binding.** The binding travels on every connector call, and an older
+  app's host parses that wire strictly, so a `mode` there would refuse every sweep of a folder set to
+  `read-write`. Keyed to the binding's `boundAt`, a choice never carries over to a folder bound again.
+- **`x-id` on an upload link** is admitted only as `PutObject` on a single `PUT` and `UploadPart` on a
+  part, as `GetObject` is on a read; every other SDK extra is refused.
+- **A signed header's value is not in a link**, so the check judges the signed set, and the platform
+  hands the client the values it chose (`sourceUploadLinkHeaders`); a link signed over other values
+  fails at the provider's own signature check.
+- **A refused redemption of a start ends its session** (`source_upload_refused`); a refused later step
+  leaves an open session open, since only the platform can abort the provider's upload.
+- **An unknown session id** is refused `source_upload_refused`, and an ended or expired one
+  `source_upload_expired`.
+
+**Not built, and what holds meanwhile:** the upload roles on `ConnectorDefinition` and the call
+contract, the relay paths, landing on completion and clean-up at expiry (§12 steps 10 to 12, the next
+PR); the tenant's door to choose `read-write` (until it exists, every folder is `read`); the abort on
+revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
+MCP mark; and platform signing, which §11 Q2 requires before uploads reach any customer.
+
+## 17. What the fifth build PR made (the upload roles, the relay, landing and clean-up, §12 steps 10 to 12)
+
+Part of #4315. **Built**, with the switch `SOURCE_ITEM_UPLOAD` unset in every environment, so the
+control plane's `/internal/connections/upload/{step}` answers 404 and nothing is started. Even with the
+switch on, every upload is refused `source_write_refused` until the tenant's door to choose `read-write`
+exists, because every folder reads as `read`.
+
+- **The upload role** (§5.1): a connector declares `upload` beside `presign` (`limits`,
+  `conditionalCreate`, and one hook per step: `start`, `parts`, `status`, `complete`, `abort`), refused
+  by `defineConnectors` without `presign`. The platform calls it as the connection, scoped to the
+  binding, on the strict connector-call wire as `role: 'upload'`. Each hook is handed the connection,
+  its credential, the scope and `fetch`, never a landing or an invoke, and its answer is held to that
+  step's schema (`sourceUploadAnswers`).
+- **The relay paths** (§5.1, §5.11): `relaySourceUpload` in control-plane-api, one function per step
+  behind the read's gate. The order at a start is: redeem; the connection, the declaration and the
+  mode; the plan within the provider's limits and the mint's ceiling; the key built from the stored root;
+  the `HEAD`; the provider's start; then the record `vc:upload:<sessionId>`; then the session row.
+  Host code reaches each step with `uploadSourceItem(step, …)` (vertical-host), and the app's
+  deployment redeems and settles on `/internal/source-upload/{redeem,settle}`.
+- **Every link judged** (§4.6, §5.6) with `judgeSourceUploadLink`, and answered with the headers the
+  browser must send. One link that fails drops the whole answer, and is counted against the connector.
+- **Resume** (§5.5): `status` answers what ListParts says arrived and which parts are missing, and is
+  counted as a resume on the session row.
+- **Completion and landing** (§5.9): from ListParts (or a `HEAD` for a single `PUT`), never from the
+  client's list; client `ETag`s, when given, must match. With `conditionalCreate`, the completion sends
+  `If-None-Match: *`; without it, a second `HEAD` refuses a name taken meanwhile. The resolved item is
+  judged inside the root and landed through the binding's operation as the connection, an upsert with
+  `content: 'at-source'` keyed by the item id relative to the folder, as a sweep of the same key would
+  name it. The session is settled `completed` with the hashes of the etag and the key.
+- **Clean-up at expiry** (§5.8): `cleanUpExpiredSourceUploads`, run from each connection's own alarm
+  (`sweepOwnConnection`'s new `cleanUpUploads`) while the switch is on. An expired multipart upload is
+  aborted and settled `expired`; a single `PUT` whose file is there is settled `landed-by-sync`, and one
+  that wrote nothing `expired`; a failed abort keeps its record, counts it, and is retried at the next
+  alarm. Only recorded uploads are touched, and no object is deleted.
+
+**Decided while building:**
+- **The key and the `uploadId` live only on the platform's record**, `vc:upload:<sessionId>` on the
+  connection, outside `vc:binding:` and `vc:state:`, so no connector call carries it and the scope's
+  audit row still holds neither. A relay request carries neither either: a later step names only its
+  session.
+- **`rename` takes the name when it is free**, and the platform's `name (xxxxxxxx).ext` only when it is
+  taken; a refusal comes only when both are taken.
+- **The links live 300 seconds**, the cap, since a 16 MiB part on a slow connection needs longer than a
+  read's 60.
+- **An abort skips the mode check.** It only ends what the platform started, so a folder switched to
+  `read` can still have its open uploads ended.
+- **A refused later step leaves the session open**, its record kept for the alarm. Only a start's
+  refusal, a completion resolved outside the folder, and a landing that failed end a session early;
+  the last leaves the file where it is for the next sync to land.
+- **Turning the switch off stops the clean-up too.** Open uploads are then left to the customer's
+  lifecycle rule; the switch is meant to be turned off only once none are open.
+- **On a server without conditional writes, there is no single `PUT`.** Every upload is planned as
+  parts, a small file (or an empty one) as one part, which S3 takes as a last part of any size. A single
+  `PUT` writes the key itself, from whenever the browser sends it, so a `HEAD` before completing could
+  only see an overwrite afterwards, never refuse it. A multipart upload writes nothing at the key until
+  the completion the platform makes right after its last `HEAD`, so the window left on such a server is
+  that one round trip (§5.4), and no `PUT` carries a header the server might answer 501 to. A single
+  `PUT` always signs `If-None-Match: *`; the `parts` call still says so (`ifNoneMatch`), so one planned
+  before a redeploy that dropped conditional writes fails loudly rather than overwrite.
+- **A renamed name is held to 255 bytes at mint.** The tag is always eight characters, so under
+  `rename` the name it would be renamed to is judged with the name, before any session exists. The key's
+  1024 bytes still cannot be judged until the folder's prefix is read, at the start.
+- **Redemption compares the proof's minter with the session's.** A later step proved by anyone but the
+  person who started the upload is refused and spends nothing, an abort excepted. The continue verb
+  already refused to mint such a proof; this holds the same line where the proof is spent.
+- **`substrat push` holds `sourceReads` and `sourceWrites` together**: a key no module declares, or a
+  provider declared twice, is refused before anything uploads.
+- **The method is not yet bound to a link.** A presigned SigV4 URL does not say which method it was
+  signed for: the method is part of the signature, which only the server can check. So until the
+  platform signs, the relay judges a link's key, query, signed headers and life, and trusts the
+  connector to have signed `PUT` (as it trusts a read link to be a `GET`). The method is bound when the
+  platform's own signer builds the canonical request (step 1 of the proposal below): it signs `PUT` for
+  a part or a single upload, and nothing else.
+
+**Not built, and what holds meanwhile:** the tenant's door to choose `read-write`, with the window a
+server without conditional writes leaves stated on the connection's page (§11 Q3, Q4); the abort on
+revoke, unbind and the switch to `read` (step 13); the documentation (step 14); per-install caps; the
+MCP mark; and platform signing, proposed below.
+
+**What platform signing needs (a proposal, not built; §11 Q2).** Signing alone is not enough: SigV4
+signs every request with the secret, so the five calls an upload makes besides its part links (`HEAD`,
+CreateMultipartUpload, ListParts, CompleteMultipartUpload, AbortMultipartUpload) need the secret too,
+and the platform's credential injection, which sets a header, cannot compute a signature. So the platform
+takes the whole `s3-sigv4` scheme:
+
+1. **A SigV4 signer in the platform**, a pure function over Web Crypto, held to AWS's published test
+   vectors, used for the part and `PUT` links and for the five calls.
+2. **The five calls made by the platform**, as the connection, through the egress hop (D-46), to the
+   connection's typed host only (D-98), with the same answers the connector's hooks give today, so the
+   relay does not change.
+3. **A declaration instead of code:** the connector declares which credential fields are the access key
+   id, the secret and an optional session token, and the region, each with `injectAs`, so the app's
+   code is never handed the key (`injectedConnector`). Its `upload` hooks are then unused for that
+   provider, and a push refuses `upload` hooks beside a platform-signed scheme.
+4. **For the owner to decide:** whether reads move to the platform's signer at the same time (one
+   signer, and a connector that holds no key at all), or stay with the connector as Q2 allows; and
+   whether a provider that is not S3-compatible keeps the connector's hooks behind its own scheme, or
+   gets no uploads until the platform speaks its protocol.
+
+## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
+
+Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment, so nothing is signed
+or sent. No new binding, entrypoint or deploy step.
+
+- **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
+  (`sigv4.ts`), pure functions over Web Crypto. They are held to AWS's published test suite, as
+  `awslabs/aws-c-auth` carries it (`tests/aws-signing-test-suite/v4`), at every stage (canonical request,
+  string to sign, signature) for both the header and the query form: vanilla, unnormalised spaces,
+  UTF-8, unreserved characters, a session token, encoded query order, a form body and trimmed header
+  values. They are also held to the two S3 examples in AWS's SigV4 documentation (a ranged `GET`
+  signed in headers, and a presigned `GET`). A path is encoded once, segment by segment, as S3 wants it.
+  A session token is signed inside the query. The payload is `UNSIGNED-PAYLOAD` on a link. Keys with
+  spaces, non-ASCII letters, `+` and `%` are signed path-style and virtual-hosted, and every one is
+  judged by `judgeSourceUploadLink`. Header values collapse runs of spaces, not tabs; nothing signed
+  today carries a tab.
+- **The five calls made by the platform** (step 2): `platformS3UploadCalls` in control-plane-api
+  (`source-upload-s3.ts`) has the same `call({ op })` the connector's hooks had, so `relaySourceUpload`
+  did not change. `start` is CreateMultipartUpload (a single `PUT` needs no call); `parts` presigns
+  each link; `status` is a `HEAD` or ListParts, paged up to the 10 000 parts an upload may have;
+  `complete` is CompleteMultipartUpload, then a `HEAD` for the resolved item; `abort` is
+  AbortMultipartUpload. The XML is parsed strictly (`s3-xml.ts`: no DOCTYPE, comment, CDATA or
+  processing instruction, a depth and an element cap). A CompleteMultipartUpload that answers 200 with
+  an `<Error>` body is read by its `Code`.
+- **One path to a typed host.** Each call is signed in its headers and sent by `sendToTypedHost`
+  (`typed-host-fetch.ts`), from the control plane's own `fetch`. The header check (§4.9) now sends by
+  the same function, so the platform reaches a connection's storage one way. It holds D-98's rule on
+  every request: exactly the typed host, or `<bucket>.<typed host>` in virtual-hosted style, on `https`
+  port 443, a public name that is not the platform's (`typedHostRefusal`). It follows no redirect: a
+  3xx reads as a provider that did not answer. One deadline (10 seconds for an upload call) covers the
+  send and the read of the answer, and is raced by the platform itself, so a `fetch` that ignores the
+  abort signal still answers `unreachable` on time. At most 1 MiB of answer is read.
+- **A declaration instead of code** (step 3): a connector names its key's fields on its presign
+  scheme, `presign.signing` (`accessKeyId`, `secretAccessKey`, an optional `sessionToken`, `region`). The
+  key fields are secret and declare `injectAs: { as: 'sigv4' }`, so `credentialForCode` keeps them from
+  every hook, as it does any injected field. A sigv4 field is sent nowhere (`sentTo` names no host), and
+  no header injection or resolution ever hands it out: `injectionSchemeOf` answers none for it.
+- **The method is bound.** The platform builds the canonical request, so a part or single-upload link
+  is signed for `PUT` and nothing else. The test server refuses the same link sent as `GET` or
+  `DELETE`, or with another length or type.
+
+**Decided while building:**
+- **No egress hop for these calls.** D-46 governs the requests of a hosted vertical's code, which pass
+  the dispatch egress seam; these calls are the platform's own, made from the control plane, as the
+  header check's already were. D-98 asks for the typed host to be judged when it is saved and on every
+  request, by one rule; `sendToTypedHost` applies that rule (`typedHostRefusal`) at each send. What a
+  hop through the egress worker would have added is a count on the `connection` meter, which the header
+  check never had either. So no entrypoint, binding or deploy step was added, and the upload relay's only
+  gate stays its switch.
+- **The key fields sit on the presign scheme**, not on `upload`. Reads can then move to the platform's
+  signer later with no second field. Today only uploads use them, and an `upload` without them is
+  refused by `defineConnectors` and at push.
+- **No upload code at all.** `defineConnectors` refuses an `upload` that carries hooks, and a push
+  refuses an `upload` without `presign.signing`. The refusal says that a provider that does not speak S3
+  gets no uploads yet. The connector's `role: 'upload'` call is refused too.
+- **A connector's own key is still required for read links.** A field with any `injectAs` is withheld
+  from the connector's code, so a sigv4 field does not count as the key a connector signs read links
+  with: a connector whose only secrets are platform-signed is refused at push if it declares `presign`.
+- **The region is a plain field**, not a secret, and empty signs for `us-east-1`.
+- **A conditional conflict is `exists`.** CompleteMultipartUpload answers 409
+  `ConditionalRequestConflict` when another conditional write to the same key runs at the same time.
+  Another writer has the key, so the completion is answered as a name taken.
+- **A completion whose 200 body is cut short reads as `unreachable`**, although the object may now
+  exist. A retry is then answered 404 (`incomplete`), the session stays open until the clean-up ends
+  it, and the folder's next sync lands the file as it lands any file. Nothing is overwritten.
+- **A failure is recorded by class only.** A server's error text can echo a key, so neither the
+  connection's uses nor a problem body carries it. A sweep test runs a whole upload through the relay
+  and finds the secret in no log line, problem, use, settle event, landed row, state, link or request,
+  except as HMAC input.
+
+**Not built, and what holds meanwhile:** reads stay with the connector. A connector whose uploads the
+platform signs still holds a second key in its own code: it signs its read links with it, and its
+sweep, `presign-sample` and `process` list and read the bucket with it. **Moving the read links** to the
+platform's signer needs no change to the signer (it takes a `GET`, and a read link adds only its
+response overrides to the query), but it removes only the read-link signing from the connector's code.
+The key stays until the platform also makes the listing (ListObjectsV2) and the reads (`GET`) for the
+sweep, the sample and `process`. On S3, a `HEAD` of an absent key answers 403 to a key that may not list
+the bucket, which reads here as a refused credential at every start: the upload key needs
+`s3:ListBucket` on the prefix beside the write actions, which the upload documentation states.
+
+**For the owner to decide:** whether the read links move to the platform's signer (a small step, which
+leaves the connector's key in place), and whether the platform later makes the listing and the reads
+too (which would let a connector hold no key at all); and whether a provider that does not speak S3
+ever gets uploads (for now, it is refused at push).

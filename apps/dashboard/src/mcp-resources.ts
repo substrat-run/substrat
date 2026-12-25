@@ -1,5 +1,6 @@
-import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId as scopeIdSchema, type ScopeId } from '@substrat-run/contracts';
-import type { TenantNarrowedControlPlane } from './authority.js';
+import { MCP_RESOURCES_CONFIG_PREFIX, OUTSIDE_API_ENFORCED, OUTSIDE_CLIENTS_CONFIG_PREFIX, apiResourceOf, mcpResourceOf, scopeId as scopeIdSchema, type ScopeId } from '@substrat-run/contracts';
+import { outsideClientsEntry } from './outside-clients.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from './authority.js';
 import { sharedIssuerEntry } from './auth-wiring.js';
 import type { DashboardAppRow } from './module.js';
 
@@ -49,18 +50,52 @@ import type { DashboardAppRow } from './module.js';
  * register, and its clients still meet `invalid_target`.
  */
 
-type ResourceControlPlane = Pick<TenantNarrowedControlPlane, 'listHostnames' | 'configureInstance'>;
+/**
+ * The two calls this module makes. `configureInstance` answers what the instance enforces, or
+ * nothing from a control plane that predates the answer (and from a test's fake).
+ */
+type ResourceControlPlane = Pick<TenantNarrowedControlPlane, 'listHostnames'> & {
+  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>): Promise<{ enforces?: readonly string[] } | void>;
+};
 
 /**
- * The resources an app IS: one MCP endpoint per hostname it actively answers on (the
- * default mint, every surface, every live custom domain). The identifier is the URL a client
- * reached, so each hostname is its own resource. Sorted, so the same bindings always
- * produce the same delivery.
+ * The resources an app IS: per hostname it actively answers on (the default mint, every
+ * surface, every live custom domain), its MCP endpoint, and its API (#4395, `apiResourceOf`)
+ * when `api` is set. The identifier is the URL a client reached, so each hostname is its own
+ * resource. Sorted, so the same bindings always produce the same delivery.
+ *
+ * The API's resource is held at the auth-server to the tenant's list of outside apps and to the
+ * person's consent (`demos/auth-server/src/outside-clients.ts`): registered with no list, it
+ * mints to nobody. Only an auth-server that says it enforces both is given it
+ * (`issuerEnforcesOutsideApi`).
  */
-export function mcpResourcesFor(hostnames: ReadonlyArray<{ hostname: string; status: string }>): string[] {
-  return [
-    ...new Set(hostnames.filter((h) => h.status === 'active').map((h) => mcpResourceOf(`https://${h.hostname}`))),
-  ].sort();
+export function appResourcesFor(hostnames: ReadonlyArray<{ hostname: string; status: string }>, opts: { api: boolean }): string[] {
+  const origins = hostnames.filter((h) => h.status === 'active').map((h) => `https://${h.hostname}`);
+  return [...new Set(origins.flatMap((origin) => (opts.api ? [mcpResourceOf(origin), apiResourceOf(origin)] : [mcpResourceOf(origin)])))].sort();
+}
+
+/**
+ * Does this team auth-server enforce the outside-app gate whole (#4395)? Asked with an empty
+ * delivery, which writes nothing; an auth-server that does answers `OUTSIDE_API_ENFORCED` in
+ * `enforces`, which every release from the one carrying the consent check at `/token` (#5227) does.
+ *
+ * An app's API resource and its list of outside apps are safe only there. An older auth-server
+ * would take the resource as any other and mint it with no list (before #5216), or with no consent
+ * check at `/token` (#5216 alone). So the release order is not what holds this: the answer is.
+ *
+ * `false` from an auth-server that names nothing, and from a 400 to the empty delivery, which is
+ * how an older auth-server, or an older control plane, refuses it. Any other failure is thrown: an
+ * auth-server that could not be asked is not one that said no, and answering `false` would take an
+ * API resource away from one that holds it.
+ */
+export async function issuerEnforcesOutsideApi(cp: ResourceControlPlane, issuerScopeId: ScopeId): Promise<boolean> {
+  try {
+    const answer = await cp.configureInstance(issuerScopeId, []);
+    return (answer?.enforces ?? []).includes(OUTSIDE_API_ENFORCED);
+  } catch (e) {
+    if (e instanceof ControlPlaneError && e.status === 400) return false;
+    throw e;
+  }
 }
 
 /** A team auth-server as the registration addresses it. */
@@ -162,28 +197,49 @@ function valueOf(resources: readonly string[]): string {
   return resources.length > 0 ? JSON.stringify(resources) : '';
 }
 
+/** What one registration delivered. */
+export interface AppRegistration {
+  resources: string[];
+  /**
+   * Whether the auth-server enforces the outside-app gate, and so was given the app's API resource
+   * and (when passed) its list of outside apps. `false`: the MCP resources alone, and the list
+   * stays in the dashboard until a later registration finds it enforced.
+   */
+  api: boolean;
+}
+
 /**
- * Register an app's MCP endpoints at a team auth-server — its current bindings, as the set.
+ * Register an app's resources at a team auth-server — its current bindings, as the set.
  * Returns what was delivered.
+ *
+ * The API resource and the list go only to an auth-server that says it enforces them
+ * (`issuerEnforcesOutsideApi`), asked first on every registration, so the registration after a
+ * promote delivers them with nobody saving again. Given `outsideClients`, the tenant's list of
+ * outside apps (#4395, `outside-clients.ts`) goes in the same delivery, which the auth-server
+ * applies whole or not at all. Left out, the list the auth-server holds stays as it is: a hostname
+ * change moves the resources, not the list.
  */
 export async function registerAppMcpResources(
   cp: ResourceControlPlane,
-  input: { appScopeId: ScopeId; issuerScopeId: ScopeId },
-): Promise<string[]> {
-  const resources = mcpResourcesFor(await cp.listHostnames(input.appScopeId));
+  input: { appScopeId: ScopeId; issuerScopeId: ScopeId; outsideClients?: readonly string[] },
+): Promise<AppRegistration> {
+  const [hostnames, api] = await Promise.all([cp.listHostnames(input.appScopeId), issuerEnforcesOutsideApi(cp, input.issuerScopeId)]);
+  const resources = appResourcesFor(hostnames, { api });
   await cp.configureInstance(input.issuerScopeId, [
     { key: `${MCP_RESOURCES_CONFIG_PREFIX}${input.appScopeId}`, value: valueOf(resources) },
+    ...(api && input.outsideClients ? [outsideClientsEntry(input.appScopeId, input.outsideClients)] : []),
   ]);
-  return resources;
+  return { resources, api };
 }
 
-/** Un-register every MCP endpoint of an app at a team auth-server. */
+/** Un-register every resource of an app at a team auth-server, and the outside apps it listed there. */
 export async function clearAppMcpResources(
   cp: ResourceControlPlane,
   input: { appScopeId: ScopeId; issuerScopeId: ScopeId },
 ): Promise<void> {
   await cp.configureInstance(input.issuerScopeId, [
     { key: `${MCP_RESOURCES_CONFIG_PREFIX}${input.appScopeId}`, value: '' },
+    { key: `${OUTSIDE_CLIENTS_CONFIG_PREFIX}${input.appScopeId}`, value: '' },
   ]);
 }
 
@@ -194,6 +250,11 @@ export type McpReconcileOutcome =
       /** The issuer it is registered at, or null when its identity names none of the team's. */
       registeredAt: string | null;
       resources: string[];
+      /**
+       * Whether that issuer was given the app's API resource and list (#4395): `false` when it does
+       * not enforce the outside-app gate yet, `null` when nothing was registered.
+       */
+      api: boolean | null;
       clearedAt: string[];
       /** Deliveries that did not land, each on its own. Every other one still went out. */
       failed: Array<{ issuerScopeId: string; reason: string }>;
@@ -211,6 +272,15 @@ export type McpReconcileOutcome =
 /** Did a pass converge everything it touched? A caller that did not must run it again. */
 export function reconcileConverged(outcomes: readonly McpReconcileOutcome[]): boolean {
   return outcomes.every((o) => !('skipped' in o) && o.failed.length === 0 && o.markerFailed === null);
+}
+
+/**
+ * Did a pass leave an app's API resource and list in the dashboard because its issuer does not
+ * enforce the outside-app gate yet (#4395)? Every delivery landed, so it is not to be retried at
+ * once, but the issuer may be promoted at any time, and the pass after that delivers them.
+ */
+export function reconcileAwaitsIssuer(outcomes: readonly McpReconcileOutcome[]): boolean {
+  return outcomes.some((o) => !('skipped' in o) && o.api === false);
 }
 
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -260,6 +330,8 @@ export async function reconcileMcpResources(deps: {
   isIssuer: (app: DashboardAppRow) => boolean;
   /** The issuer the app's stored `substrat:auth` names, or null for none. */
   issuerOf: (appScopeId: string) => Promise<string | null>;
+  /** The app's saved list of outside apps (#4395), delivered with its resources. */
+  outsideClientsOf: (appScopeId: string) => Promise<readonly string[]>;
   controlPlane: ResourceControlPlane;
 }): Promise<McpReconcileOutcome[]> {
   const { issuers, unresolved } = await discoverTeamIssuers(deps.apps, deps.isIssuer, deps.controlPlane);
@@ -277,8 +349,10 @@ export async function reconcileMcpResources(deps: {
     if (app.status !== 'active' || deps.isIssuer(app)) continue;
     const appScopeId = scopeIdSchema.parse(app.app_scope_id);
     let named: string | null;
+    let outsideClients: readonly string[];
     try {
       named = await deps.issuerOf(app.app_scope_id);
+      outsideClients = await deps.outsideClientsOf(app.app_scope_id);
     } catch (e) {
       outcomes.push({ appScopeId: app.app_scope_id, skipped: reasonOf(e) });
       continue;
@@ -293,8 +367,8 @@ export async function reconcileMcpResources(deps: {
       : null;
     const [registered, markerResult, ...cleared] = await Promise.allSettled([
       current
-        ? registerAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: current.scopeId })
-        : Promise.resolve([] as string[]),
+        ? registerAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: current.scopeId, outsideClients })
+        : Promise.resolve(null),
       marker ?? Promise.resolve(),
       ...others.map((i) => clearAppMcpResources(deps.controlPlane, { appScopeId, issuerScopeId: i.scopeId })),
     ]);
@@ -310,7 +384,8 @@ export async function reconcileMcpResources(deps: {
     outcomes.push({
       appScopeId: app.app_scope_id,
       registeredAt: current && registered!.status === 'fulfilled' ? current.scopeId : null,
-      resources: registered!.status === 'fulfilled' ? registered!.value : [],
+      resources: registered!.status === 'fulfilled' ? (registered!.value?.resources ?? []) : [],
+      api: registered!.status === 'fulfilled' ? (registered!.value?.api ?? null) : null,
       clearedAt,
       failed,
       sharedIssuer: marker && markerResult!.status === 'fulfilled' ? current !== undefined : null,
@@ -335,20 +410,32 @@ export async function reconcileMcpResources(deps: {
  * after it succeeds. A pass that threw, or that left a delivery undelivered, is run again
  * by the next load instead of being skipped for the life of the isolate. A pass that is
  * still running is not started twice.
+ *
+ * A pass that converged but answers `'recheck'` (an issuer that does not enforce the outside-app
+ * gate yet, `reconcileAwaitsIssuer`) is run again by the first load `recheckMs` after it, so the
+ * list reaches that issuer once it is promoted, with nobody saving again.
  */
 export class McpReconcileGate {
-  private readonly converged = new Set<string>();
+  /** Per team: when its pass may run again, `Infinity` for never in this isolate. */
+  private readonly settledUntil = new Map<string, number>();
   private readonly running = new Map<string, Promise<void>>();
 
+  constructor(private readonly opts: { recheckMs?: number; now?: () => number } = {}) {}
+
   /** Start the pass for this team unless it converged here already or is running now. */
-  run(tenantId: string, pass: () => Promise<boolean>): Promise<void> | null {
-    if (this.converged.has(tenantId) || this.running.has(tenantId)) return null;
+  run(tenantId: string, pass: () => Promise<boolean | 'recheck'>): Promise<void> | null {
+    const now = this.opts.now ?? Date.now;
+    if ((this.settledUntil.get(tenantId) ?? -Infinity) > now() || this.running.has(tenantId)) return null;
     const started = pass()
       .then((done) => {
-        if (done) this.converged.add(tenantId);
+        if (done === 'recheck') this.settledUntil.set(tenantId, now() + (this.opts.recheckMs ?? RECHECK_MS));
+        else if (done) this.settledUntil.set(tenantId, Infinity);
       })
       .finally(() => this.running.delete(tenantId));
     this.running.set(tenantId, started);
     return started;
   }
 }
+
+/** How long a converged pass that awaits an issuer's promote is left before the next load runs it again. */
+export const RECHECK_MS = 10 * 60_000;

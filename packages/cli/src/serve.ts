@@ -1118,17 +1118,22 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
       served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), usedWith, ...(peopleMaster ? { peopleMaster } : {}), ...(anyOutbound ? {} : { outbound }) });
     }
+    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
+    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      served.map((s) => ({
+        slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret,
+        ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}),
+        ...(s.contracts.offers ? { offers: s.contracts.offers } : {}),
+      })),
       {
         node: LOCAL_NODE,
+        bindings: bindings.to,
         issuer,
         holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on',
         ...(options.recordPeers === true ? { record: peerCallRecorder(join(data, 'peer-recordings'), (line) => process.stdout.write(`${line}\n`)) } : {}),
       },
     );
-    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
-    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;

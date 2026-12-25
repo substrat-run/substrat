@@ -13,6 +13,8 @@ import {
   platformScriptCollision,
   registerVerticalInput,
   ROUTER_SCRIPT_NAMES,
+  scriptFamiliesOverlap,
+  scriptNameTakenRefusal,
   SCOPE_STORE_CANARY,
   scopeStoreCanaryObjectName,
   scopeStoreCanaryScriptName,
@@ -247,5 +249,29 @@ describe('scope-store script names (RFC scope-stores §10.7, L20)', () => {
       expect(verticalScriptStem(slug), slug).toBe(stem);
       expect(platformScriptCollision(slug), slug).toBeNull();
     }
+  });
+});
+
+describe('scriptFamiliesOverlap: two slugs never share a script name', () => {
+  const ulid = '01jabcdefghjkmnpqrstvwxyz0';
+  it.each([
+    ['a-b/c', 'a/b-c', true], // the same stem from two teams
+    ['a-b-c', 'a/b-c', true], // a bare platform slug and a team's
+    ['acme/shop', `acme/shop-${ulid}`, true], // one's stable script is the other's version script
+    ['acme/shop', 'acme/shop-eu', true], // one's stable script is the other's jurisdictional one
+    ['acme/shop', `acme-shop-${ulid}-us`, true],
+    ['acme/shop', 'acme/shop', false], // the same slug is not a clash
+    ['acme/shop', 'acme/shop-admin', false], // a longer name is its own family
+    ['acme/shop', `acme/shop-${ulid}x`, false],
+    ['ticket0', 'ticket0-crm', false],
+  ])('%s vs %s → %s', (a, b, clash) => {
+    expect(scriptFamiliesOverlap(a, b)).toBe(clash);
+    expect(scriptFamiliesOverlap(b, a)).toBe(clash);
+  });
+
+  it('refuses without naming whose app holds the name', () => {
+    expect(scriptNameTakenRefusal('a/b-c')).toBe(
+      "app slug 'a/b-c' is not available: a script name it would deploy under is taken; choose another name",
+    );
   });
 });

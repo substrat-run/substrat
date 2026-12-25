@@ -1011,6 +1011,20 @@ export interface DashboardClient {
   getAppModel(input: { scopeId: string }): Promise<{ running: { versionId: string | null; version: string | null; model: unknown }; update: { versionId: string | null; version: string | null; model: unknown } | null }>;
 
   /**
+   * The install review of the newer major this app may move to, shown again before the move
+   *
+   * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
+   */
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionDefs: { key: string; description: string; system: boolean }[]; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
+
+  /**
+   * The outside apps this team lets reach one of its apps' API (#4395)
+   *
+   * `GET /apps/{scopeId}/outside-clients` — `dashboard/get-app-outside-clients`
+   */
+  getAppOutsideClients(input: { scopeId: string }): Promise<{ clientIds: string[]; updatedAt: string | null }>;
+
+  /**
    * Migration, failure and stale markers over one app's traffic
    *
    * `GET /apps/{scopeId}/overlays` — `dashboard/get-app-overlays`
@@ -1456,7 +1470,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/move-major` — `dashboard/move-installed-app-major`
    */
-  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
+  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean }; review: { versionId: string; digest: string } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
 
   /**
    * Rebind the chosen installs onto another of this team's verticals, stopping at the first refusal
@@ -1776,6 +1790,13 @@ export interface DashboardClient {
   setAppMailIn(input: { scopeId: string; action: "request" | "rotate" | "revoke"; allowlist?: string[] }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null }; forwardingConfirmation?: { code: string; requestedBy: string | null; receivedAt: string } | null } | null }>;
 
   /**
+   * Save the outside apps that may reach one of this team's apps' API, and deliver the list to its auth-server
+   *
+   * `PUT /apps/{scopeId}/outside-clients` — `dashboard/set-app-outside-clients`
+   */
+  setAppOutsideClients(input: { scopeId: string; clientIds: string[] }): Promise<{ clientIds: string[]; updatedAt: string | null; delivered: boolean; note?: string }>;
+
+  /**
    * Choose or clear the instance this app calls for one peer vertical
    *
    * `PUT /apps/{scopeId}/peers/binding` — `dashboard/set-app-peer-binding`
@@ -1979,6 +2000,10 @@ export const reads = {
   getAppMailIn: read("dashboard/get-app-mail-in", "getAppMailIn"),
   /** The entity model of the version this app scope runs, and of an available update */
   getAppModel: read("dashboard/get-app-model", "getAppModel"),
+  /** The install review of the newer major this app may move to, shown again before the move */
+  getAppMoveReview: read("dashboard/get-app-move-review", "getAppMoveReview"),
+  /** The outside apps this team lets reach one of its apps' API (#4395) */
+  getAppOutsideClients: read("dashboard/get-app-outside-clients", "getAppOutsideClients"),
   /** Migration, failure and stale markers over one app's traffic */
   getAppOverlays: read("dashboard/get-app-overlays", "getAppOverlays"),
   /** The permission surface of the version this app runs, and of an available update */
@@ -2332,6 +2357,10 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "GET", undefined, omit(input, ["scopeId"])),
     getAppModel: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/model`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppMoveReview: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/move-review`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppOutsideClients: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/outside-clients`, "GET", undefined, omit(input, ["scopeId"])),
     getAppOverlays: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/overlays`, "GET", undefined, omit(input, ["scopeId"])),
     getAppPermissions: (input: Args) =>
@@ -2550,6 +2579,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "PUT", omit(input, ["scopeId","name","key"]), undefined),
     setAppMailIn: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "POST", omit(input, ["scopeId"]), undefined),
+    setAppOutsideClients: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/outside-clients`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppPeerBinding: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/peers/binding`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppTraceSampling: (input: Args) =>

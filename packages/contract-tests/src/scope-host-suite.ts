@@ -4790,6 +4790,48 @@ export function scopeHostContractSuite(
         expect((await host.admin.auditLog(staff, ownRestores)).length).toBe(restoresInCopy + 1);
       });
 
+      // #4828 (1), the owner's decision: a restore never brings back a connection revoked after the
+      // copy was taken. The tombstone the revoke left in the directory is carried across the replace,
+      // and the revoke applied again to the copy's live row: the secret, the connector state (where
+      // a binder keeps its bindings) and the grant records go with it. Its twin, in the same world: a
+      // connection nobody revoked comes back whole.
+      it('a connection revoked after the copy stays revoked, with no credential, state or grant; one never revoked comes back (#4828)', async () => {
+        // A tenant of its own: later cases count the connections and audit rows of the suite's tenants.
+        const rt = tenantId.parse(ulid());
+        await host.admin.createTenant(staff, { id: rt, slug: `restore-kept-${rt.toLowerCase()}`, name: 'Restore kept' });
+        const vertical = 'restore-kept';
+        const permission = permissionKey.parse('protocol:read');
+        const make = async (provider: string, token: string) => {
+          const id = connectionId.parse(ulid());
+          await host.admin.createConnection(staff, { id, tenantId: rt, vertical, provider, label: provider, secret: { accessToken: token } });
+          await host.admin.putConnectorState(id, 'binding:s', { scopeId: 'bound-scope' });
+          await host.admin.grantToConnection(staff, { connectionId: id, permission, node: { tenantId: rt, scopeId: null }, grantedBy: staff });
+          return id;
+        };
+        const revoked = await make('restore-revoked', 'tok-revoked-before-restore');
+        const kept = await make('restore-kept', 'tok-kept-through-restore');
+        const backup = await host.admin.exportDirectory(staff);
+        await host.admin.revokeConnection(staff, revoked);
+        const revokedAt = (await host.admin.listConnections(staff, { tenantId: rt, vertical, includeRevoked: true })).find((c) => c.id === revoked)?.revokedAt;
+        expect(revokedAt).toBeTruthy();
+
+        await host.admin.restoreDirectory(staff, backup);
+
+        const after = await host.admin.listConnections(staff, { tenantId: rt, vertical, includeRevoked: true });
+        expect(after.find((c) => c.id === revoked)).toMatchObject({ status: 'revoked', revokedAt });
+        expect(await host.admin.openConnection(rt, vertical, 'restore-revoked')).toBeUndefined();
+        expect(await host.admin.listConnectorState(revoked)).toEqual([]);
+        await expect(host.admin.putConnectorState(revoked, 'cursor', 1)).rejects.toThrow(`connection ${revoked} is revoked`);
+        const grants = await host.admin.listConnectionGrants(staff, rt);
+        expect(grants.some((g) => g.connectionId === revoked)).toBe(false);
+
+        expect(after.find((c) => c.id === kept)).toMatchObject({ status: 'active', revokedAt: null });
+        expect((await host.admin.openConnection(rt, vertical, 'restore-kept'))?.secret).toEqual({ accessToken: 'tok-kept-through-restore' });
+        expect(await host.admin.getConnectorState(kept, 'binding:s')).toEqual({ scopeId: 'bound-scope' });
+        expect(grants.some((g) => g.connectionId === kept)).toBe(true);
+        await host.admin.revokeConnection(staff, kept);
+      });
+
       // A directory dump is untrusted input exactly as a scope dump is (#1143), and
       // both adapters refuse it with the same words. The DO path always judged it;
       // the node path ran the DDL through `exec`, appended statements included.
@@ -7449,6 +7491,51 @@ export function scopeHostContractSuite(
       expect(await host.admin.scopeErasureEpoch(staff, t1, s)).toBe(1);
     });
 
+    // L19 (#2285): an erasure and a bind of the same scope race. Whichever lands second loses: a bind
+    // that lands between the erasure's read and its claim refuses the claim (the key kept, the subject
+    // still readable for a retry), and a bind that read the epoch before a claim is refused after it,
+    // so the scope is never left on a version whose stores the erasure did not reach.
+    it('an erasure racing a bind: the second to land is refused, on either side (#2285)', async () => {
+      const slug = `race-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const publish = async () => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`,
+          manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null });
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const [v1, v2, v3] = [await publish(), await publish(), await publish()];
+      const s = scopeId.parse(ulid());
+      const subject = ulid();
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+      const [sealed] = await host.admin.sealSubjectPayloads(staff, t1, s, [{ subjectId: subject, plaintext: 'private' }]);
+      const opened = () => host.admin.openSubjectPayloads(staff, t1, s, [{ subjectId: subject, sealed: sealed! }]);
+      await host.admin.bindScopeVersion(staff, t1, s, v1);
+      /** The fence as the control plane reads it before any store is erased (`api.ts`, subject shred). */
+      const readFence = async () => {
+        const scope = await host.admin.getScopeRecord(staff, t1, s);
+        return { versionId: scope?.verticalVersionId ?? null, servingRef: scope?.servingRef ?? null,
+          epoch: await host.admin.scopeErasureEpoch(staff, t1, s), copyCount: 0 };
+      };
+
+      // The bind lands first: the erasure read v1, the scope now runs v2. Neither arm's claim holds.
+      const stale = await readFence();
+      await host.admin.bindScopeVersion(staff, t1, s, v2, { expectedErasureEpoch: stale.epoch });
+      await expectRefusal(host.admin.finalizeSubjectShred(staff, t1, s, subject, redacted, stale), 'precondition_failed');
+      await expectRefusal(host.admin.shredSubject(staff, t1, s, subject, stale), 'precondition_failed');
+      expect(await opened()).toEqual(['private']);
+      expect(await host.admin.scopeErasureEpoch(staff, t1, s)).toBe(stale.epoch);
+
+      // The erasure lands first: a bind that read the epoch beside it is refused, and leaves no binding.
+      const fresh = await readFence();
+      expect((await host.admin.finalizeSubjectShred(staff, t1, s, subject, redacted, fresh)).keyDestroyed).toBe(true);
+      await expectRefusal(host.admin.bindScopeVersion(staff, t1, s, v3, { expectedErasureEpoch: fresh.epoch }), 'precondition_failed');
+      expect((await host.admin.getScopeRecord(staff, t1, s))?.verticalVersionId).toBe(v2);
+      // Nothing the bind did brings the subject back: the key is gone, and stays gone.
+      expect(await opened()).toEqual([null]);
+    });
+
     // L19 under K-65 (#3539): a release into an earlier major moves that major's entry alone, and
     // its installs run the released version from that moment. The claim fences the entry the scope's
     // script is served from, so a release that lands mid-erasure is seen, as a newest promote is.
@@ -8097,6 +8184,28 @@ export function scopeHostContractSuite(
       await host.admin.deleteVertical(staff, 'deletable');
 
       await expectRefusal(host.admin.deleteVertical(staff, 'no-such-vertical'), 'not_found');
+    });
+
+    it('gives each script name to one slug for good, deleted apps included', async () => {
+      // `acme-co/shop` and `acme/co-shop` both deploy as `acme-co-shop`; the second is refused in
+      // words that name neither the slug holding the name nor its owner.
+      await host.admin.registerVertical(staff, { slug: 'acme-co/shop', name: 'Shop', source: 'cli', ownerTenant: t1 });
+      const taken = host.admin.registerVertical(staff, { slug: 'acme/co-shop', name: 'Shop', source: 'cli', ownerTenant: t2 });
+      await expectRefusal(taken, 'conflict');
+      const said = await taken.catch((e: unknown) => String(e));
+      expect(said).toContain("app slug 'acme/co-shop' is not available");
+      expect(said).not.toContain('acme-co/shop');
+      expect(said).not.toContain(t1);
+      // One's stable script is the other's jurisdictional script.
+      await expectRefusal(host.admin.registerVertical(staff, { slug: 'acme-co/shop-eu', name: 'Shop', source: 'cli', ownerTenant: t1 }), 'conflict');
+
+      // A deleted app's scripts can outlive its row, so the name stays its slug's.
+      await host.admin.deleteVertical(staff, 'acme-co/shop');
+      await expectRefusal(host.admin.registerVertical(staff, { slug: 'acme/co-shop', name: 'Shop', source: 'cli', ownerTenant: t2 }), 'conflict');
+      expect((await host.admin.listVerticals(staff)).some((v) => v.slug === 'acme/co-shop')).toBe(false);
+      // The slug itself may come back.
+      await host.admin.registerVertical(staff, { slug: 'acme-co/shop', name: 'Shop', source: 'cli', ownerTenant: t1 });
+      await host.admin.deleteVertical(staff, 'acme-co/shop');
     });
 
     it('refuses the serving-state read and write for a vertical that does not exist', async () => {

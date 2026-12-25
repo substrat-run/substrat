@@ -333,7 +333,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'serviceAccounts', 'carryServiceAccounts', 'seedWorld', 'personas', 'reconcileInstance', 'seatEnvironment',
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
-      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
+      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
       'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listRoleSeats', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
@@ -367,6 +367,9 @@ describe('every call a client makes, resolved for a scope', () => {
     rollbackScopeFromFacet: [T, S],
     sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
     sourceReadSettle: [{ scopeId: S, readId: X, outcome: 'issued', linkExpiresAt: at, size: 1 }],
+    sourceUploadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsu_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, sessionId: Y, step: 'status' }],
+    sourceUploadSettle: [{ scopeId: S, sessionId: Y, event: { kind: 'ended', outcome: 'aborted' } }],
+    staffRead: [{ tenantId: T, scopeId: S, name: 'agent-feedback', query: { since: '2026-12-01' } }],
   };
   /** The methods that send nothing of their own: each is reached through the ones above. */
   const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',

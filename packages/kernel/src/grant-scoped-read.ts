@@ -13,7 +13,11 @@ export type GrantedEntityIdsMayRepeatPage = { kind: 'ids'; ids: string[]; nextCu
 
 export type GrantedEntitiesPage =
   | { kind: 'all' }
-  | { kind: 'incomplete'; reason: 'capability' | 'checker' }
+  /**
+   * `requirement` (K-85): the key is held node-wide, but the caller is fenced from a marked entity
+   * of this scope, so "every entity" would be wrong. Walk with a per-row `ctx.check`.
+   */
+  | { kind: 'incomplete'; reason: 'capability' | 'checker' | 'requirement' }
   | GrantedEntityIdsMayRepeatPage;
 
 export interface GrantWalkRow {

@@ -10,7 +10,8 @@ import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { buildAuth, type Auth } from '../src/auth.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { RegisterClientFn } from '../src/preview-clients.js';
-import { ensureMachineClient, removeMachineClient } from '../src/app-machine-clients.js';
+import { ensureMachineClient, isPausedMachineClient, pauseMachineClient, removeMachineClient } from '../src/app-machine-clients.js';
+import { machineCaller } from '../src/machine-caller.js';
 
 /**
  * An app's machine client at this issuer (#3134), on the real Better Auth over better-sqlite3:
@@ -215,5 +216,61 @@ describe("an app's machine client (#3134)", () => {
     expect(second.clientId).not.toBe(first.clientId);
     expect(second.clientSecret).toEqual(expect.any(String));
     expect(recorded()).toEqual([{ app_scope_id: DESK, client_id: second.clientId }]);
+  });
+});
+
+describe("an app's machine client while the app is suspended (#3134)", () => {
+  const pause = (paused: boolean, app = DESK) =>
+    transaction(() => pauseMachineClient(sql, { tenantId: TENANT, scopeId: ISSUER_SCOPE, appScopeId: app, paused } as never));
+  /** The machine APIs' bearer check, for a token the client was issued: what it reads is the client's row. */
+  const caller = (clientId: string) =>
+    machineCaller({ sql, verify: async () => ({ azp: clientId, sub: clientId, scope: 'read:users' }), machineScopes: () => ceiling }, 'issued');
+
+  it('gets no token and is refused with the token it holds, then comes back with the same id and secret', async () => {
+    const desk = await ensure(DESK, ['read:users']);
+    const board = await ensure(BOARD, ['read:users'], { clientName: 'Board' });
+    db.prepare(`INSERT INTO oauth_access_token (id, token, client_id, scopes, created_at, expires_at) VALUES ('t1', 't1', ?, '[]', 1, 2)`).run(desk.clientId);
+
+    expect(pause(true)).toEqual({ clientId: desk.clientId });
+    expect((await token(desk.clientId, desk.clientSecret!)).status).not.toBe(200);
+    expect(await caller(desk.clientId)).toEqual({ refused: expect.stringMatching(/disabled/) });
+    expect(db.prepare('SELECT id FROM oauth_access_token').all()).toEqual([]);
+    // Another app's client is untouched.
+    expect((await token(board.clientId, board.clientSecret!)).status).toBe(200);
+    // The console cannot turn it on behind the platform's back.
+    expect(isPausedMachineClient(sql, desk.clientId)).toBe(true);
+
+    // A repeated pause keeps what the first one saved, so the resume still turns it on.
+    pause(true);
+    expect(pause(false)).toEqual({ clientId: desk.clientId });
+    expect(pause(false)).toEqual({ clientId: desk.clientId });
+    expect(isPausedMachineClient(sql, desk.clientId)).toBe(false);
+    expect((await token(desk.clientId, desk.clientSecret!)).status).toBe(200);
+    expect(await caller(desk.clientId)).toEqual({ clientId: desk.clientId, scopes: ['read:users'] });
+    expect(clientIds().sort()).toEqual([desk.clientId, board.clientId].sort());
+  });
+
+  it('a resume leaves a client an operator had disabled off, and an ensure while paused does not turn it on', async () => {
+    const desk = await ensure(DESK, ['read:users']);
+    db.prepare('UPDATE oauth_client SET disabled = 1 WHERE client_id = ?').run(desk.clientId);
+    pause(false);
+    expect(clientRow(desk.clientId)).toMatchObject({ disabled: 1 });
+    pause(true);
+    pause(false);
+    expect(clientRow(desk.clientId)).toMatchObject({ disabled: 1 });
+
+    db.prepare('UPDATE oauth_client SET disabled = 0 WHERE client_id = ?').run(desk.clientId);
+    pause(true);
+    await ensure(DESK, ['read:users']);
+    expect(clientRow(desk.clientId)).toMatchObject({ disabled: 1 });
+  });
+
+  it('is nothing for an app with no client here, and the pause goes with the client', async () => {
+    expect(pause(true)).toEqual({ clientId: null });
+    expect(pause(false)).toEqual({ clientId: null });
+    await ensure(DESK, ['read:users']);
+    pause(true);
+    expect(remove(DESK)).toEqual({ removed: expect.any(String) });
+    expect(recorded()).toEqual([]);
   });
 });

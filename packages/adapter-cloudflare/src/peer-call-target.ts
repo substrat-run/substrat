@@ -19,7 +19,7 @@ import {
   type PeerTenant,
   type SwitchSql,
 } from '@substrat-run/kernel';
-import { appDependenciesOf, type ConnectionReach, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
+import { appDependenciesOf, contractBindingFor, contractTargetOf, type ContractBindingPick, type ConnectionReach, type ScopeId, type ScopeStatus, type TenantId } from '@substrat-run/contracts';
 
 /**
  * The directory's answer to "may this caller place a peer call to `vertical`, and to which
@@ -64,8 +64,7 @@ export interface PeerCallTargetRow {
   };
   /**
    * `master-unbound` (K-63): the target is the caller's people master, and the tenant did not bind it as
-   * one (`peer_bindings.people`). Answered only by a directory switched to enforce it
-   * (`PEOPLE_MASTER_BINDING=enforce`), and never published. A router from before reads it as no target, a refusal.
+   * one (`peer_bindings.people`). Never published. A router from before reads it as no target, a refusal.
    */
   outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   /** How many live instances, when `ambiguous`. Zero otherwise. */
@@ -102,6 +101,33 @@ export interface PeerCallTargetRow {
   oneOwner?: true;
   /** D-96: the resolved plugin's people binding names the calling install, as read by the publisher. */
   boundHost?: true;
+  /**
+   * D-89: for a call naming a contract, each member of it the resolved target's running version offers,
+   * with the operation it offers it through. Absent for a call naming an app. The router maps the
+   * call's member with it, so the caller names neither the app nor its operations.
+   */
+  operations?: Record<string, string>;
+  /** D-89: on an `ambiguous` answer to a call naming a contract, the installs it is bound to, each named. Never published. */
+  boundTo?: string[];
+}
+
+/**
+ * The members of `contract` an offer list (a stored model's `offers`, as JSON text) maps to operations.
+ * Read loosely: a push held the model to its schema before it was stored, and a member that is not the
+ * shape is left out rather than failing the read.
+ */
+export function offeredOperationsOf(offersJson: string | null, contract: string): Record<string, string> {
+  const operations: Record<string, string> = {};
+  if (!offersJson) return operations;
+  try {
+    const offer = (JSON.parse(offersJson) as Record<string, { operations?: Record<string, { operation?: unknown }> }> | null)?.[contract];
+    for (const [member, entry] of Object.entries(offer?.operations ?? {})) {
+      if (typeof entry?.operation === 'string') operations[member] = entry.operation;
+    }
+  } catch {
+    // unparseable: no member is offered
+  }
+  return operations;
 }
 
 /**
@@ -126,8 +152,8 @@ const readSql = (sql: SqlStorage): SwitchSql => ({
 
 /**
  * K-63: the app the caller's running version takes its people from, or null. Read from the version its
- * script runs, as its `calls` are (an earlier major's, on one). Only a directory enforcing the people
- * binding reads it, so the answer of one that does not costs no read.
+ * script runs, as its `calls` are (an earlier major's, on one). Read for every caller answered in its own
+ * tenant outside a named environment.
  */
 function callerPeopleMaster(sql: SqlStorage, callerScopeId: string): string | null {
   const row = sql
@@ -160,7 +186,7 @@ type CallerBinding = HeldPeerBinding & { contracts: string | null; people?: numb
 
 /**
  * K-63: the app the caller takes its people from, as its master's name reaches it in `tenant`
- * (`peopleMasterAppIn`), or null for none. Read only by a directory enforcing the people binding.
+ * (`peopleMasterAppIn`), or null for none.
  */
 function callerMasterApp(sql: SqlStorage, tenant: PeerTenant, callerScopeId: string, bindings: readonly CallerBinding[]) {
   const master = callerPeopleMaster(sql, callerScopeId);
@@ -208,18 +234,41 @@ const PINNED_HOSTNAME = (scope: string) =>
 
 /**
  * Everything the router needs to place ONE peer call (#1706), in two SQL reads, because this sits
- * on a request path. The caller's bindings and the tenant's slug join the caller read, so even an unbound
+ * on a request path, plus K-63's: one for the caller's people master, and one for that master's installs
+ * when the caller's version names one (`callerMasterApp`). The caller's bindings and the tenant's slug join the caller read, so even an unbound
  * singleton adds no round trip. The caller's record is what decides whether it may call at all —
  * live, primary, and the vertical it claims — and it is read HERE rather than inferred from
  * routing, so this path does not inherit #1713. The target side applies the kernel's one rule
  * (`resolvePeerInstanceFrom`), the same rule the pure host and the local broker apply.
  */
+/**
+ * The peer bindings a named environment's app holds through its installs (live, primary): what a
+ * contract call from one of its environments goes through (D-89, D-83). The install each names is the
+ * install's, never the environment's, so it is left out: the pair rule resolves the target by app.
+ */
+function installBindingsOfApp(sql: SqlStorage, tenantId: string, vertical: string): { vertical: string; contracts: string[]; invalidated: boolean }[] {
+  return (sql
+    .exec(
+      `SELECT b.vertical, b.invalidated, b.contracts, s.kind, s.forked_from
+         FROM peer_bindings b JOIN scopes s ON s.scope_id = b.caller_scope_id AND s.tenant_id = b.tenant_id
+        WHERE b.tenant_id = ? AND s.vertical = ? AND s.status = 'active'`,
+      tenantId, vertical,
+    )
+    .toArray() as unknown as { vertical: string; invalidated: number; contracts: string | null; kind: string | null; forked_from: string | null }[])
+    .filter(isPrimaryScopeRow)
+    .map((r) => ({ vertical: r.vertical, contracts: contractListOf(r.contracts), invalidated: Number(r.invalidated) === 1 }));
+}
+
 export function readPeerCallTarget(
   sql: SqlStorage,
   tenantId: string,
   callerScopeId: string,
   callerVertical: string,
-  vertical: string,
+  /**
+   * The target as the call names it: an app's slug, or a contract (D-89), which stands for the app
+   * the caller's install is bound to for it and reaches nothing when it is bound to none.
+   */
+  targetName: string,
   /**
    * D-83 (#3530 step 5): answer a named environment's caller with its pair. Only a router that
    * dispatches such a pair as a scope that is no install asks for it; without it, an environment's
@@ -245,14 +294,14 @@ export function readPeerCallTarget(
      * naming exactly it reaches it as a person question (`asks`) when nothing else lets the caller name it.
      */
     serving?: string;
-    /**
-     * K-63: refuse an install's call to its people master unless the tenant bound that master as one
-     * (`master-unbound`). The directory's `PEOPLE_MASTER_BINDING=enforce`, never a router's choice: the
-     * read model publishes under it too, so a router answering from KV meets the same rule.
-     */
-    peopleMaster?: boolean;
     /** D-96: extra write facts for the peer read model, computed off the person call's path. */
     publishWriteFacts?: boolean;
+    /**
+     * D-89 with D-83: a named environment's call naming a contract goes through the binding its app's
+     * install holds for it, and then reaches that app's pair. Only while the directory binds environments
+     * for contracts (`environmentBindingsHeld`); otherwise such a call reaches nothing.
+     */
+    environmentBindings?: boolean;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -281,6 +330,24 @@ export function readPeerCallTarget(
     | undefined;
   // No caller row is refused below ('unknown'); its candidates are then read exactly.
   const tenant: PeerTenant = { id: tenantId as TenantId, slug: caller?.peer_tenant_slug ?? null };
+  const bindings = JSON.parse(caller?.bindings_json ?? '[]') as CallerBinding[];
+  // D-89: a contract stands for the app the caller's install is bound to for it (`contractBindingFor`, the
+  // rule every resolver shares), and for nothing else: with no such binding the contract's own spelling is
+  // read as the app, which no install has. A named environment's scope holds no rows of its own: its
+  // bindings are derived from its app's installs (`scopeContractBindingsIn`), so it reads theirs and the
+  // pair rule below then reaches that app's pair, never its install.
+  const contract = contractTargetOf(targetName);
+  const environmentCaller = contract !== null && opts?.environments === true && caller !== undefined &&
+    caller.tenant_id === tenantId && !isPrimaryScopeRow(caller);
+  const contractPick: ContractBindingPick | null = contract === null
+    ? null
+    : contractBindingFor(
+        environmentCaller
+          ? (opts?.environmentBindings === true && caller?.vertical ? installBindingsOfApp(sql, tenantId, caller.vertical) : [])
+          : bindings.map((b) => ({ vertical: b.vertical, targetScopeId: b.targetScopeId, contracts: contractListOf(b.contracts), invalidated: b.invalidated })),
+        contract,
+      );
+  const vertical = contractPick?.outcome === 'bound' || contractPick?.outcome === 'invalidated' ? contractPick.vertical : targetName;
   const candidates = sql
     .exec(
       `SELECT s.scope_id, s.tenant_id, s.vertical, s.status, s.kind, s.forked_from,
@@ -294,6 +361,10 @@ export function readPeerCallTarget(
               CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
                    THEN json_extract(sv.manifest_json, '$.calls')
                    ELSE json_extract(vv.manifest_json, '$.calls') END AS calls_json,
+              -- D-89: what a call naming a contract maps its member through, from the same version.
+              CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                   THEN json_extract(sv.manifest_json, '$.model.offers')
+                   ELSE json_extract(vv.manifest_json, '$.model.offers') END AS offers_json,
               s.serving_ref, vv.deployment_ref AS version_ref, s.jurisdiction,
               ${PINNED_HOSTNAME('s.scope_id')} AS has_pinned_hostname,
               vr.owner_tenant
@@ -309,6 +380,7 @@ export function readPeerCallTarget(
     )
     .toArray() as unknown as Array<
       PeerCandidateRow & { serving_ref: string | null; version_ref: string | null; jurisdiction: string | null; has_pinned_hostname: number } &
+      { offers_json: string | null } &
       // D-96: who the registry says owns the candidate's app, beside the caller's.
       { owner_tenant: string | null } &
       // #3625: the parent, type and creation time decide which of several installs is the home scope.
@@ -340,8 +412,8 @@ export function readPeerCallTarget(
     ...(r.scope_type ? { scopeType: r.scope_type } : {}),
     createdAt: r.created_at,
   }));
-  const bindings = JSON.parse(caller?.bindings_json ?? '[]') as CallerBinding[];
-  const master = opts?.peopleMaster === true && perEnvironment === null && caller?.tenant_id === tenantId
+  // K-63: an install's call to its people master reaches only the install the tenant bound as its master.
+  const master = perEnvironment === null && caller?.tenant_id === tenantId
     ? callerMasterApp(sql, tenant, callerScopeId, bindings) : null;
   // Only the declared name and the chosen registration follow the pick. Keep an invalid pick
   // bound but unavailable, even when the other spelling still has a live install.
@@ -369,7 +441,7 @@ export function readPeerCallTarget(
   // K-63: an install's call to its people master is answered only through the install the tenant bound as
   // its master. Every other refusal stands as it is. An environment's caller is answered by its pair, and
   // the install a caller serves (D-96) is asked about a person by the serving rule, so neither is judged here.
-  const masterUnbound = opts?.peopleMaster === true && answered.outcome === 'resolved' && answered.via !== 'serving' &&
+  const masterUnbound = answered.outcome === 'resolved' && answered.via !== 'serving' &&
     perEnvironment === null && caller !== undefined && caller.tenant_id === tenantId &&
     // The app the call reached against the app the master's name reaches: two apps a tenant runs as `crm`
     // and `<tenantSlug>/crm` are two apps, and only the master's is judged.
@@ -378,7 +450,9 @@ export function readPeerCallTarget(
       candidates.find((r) => r.scope_id === answered.instance.scopeId)?.vertical ?? null,
       binding,
     );
-  const resolution = masterUnbound ? { outcome: 'master-unbound' as const } : answered;
+  const resolution = contractPick?.outcome === 'ambiguous'
+    ? { outcome: 'ambiguous' as const, tenantId: tenant.id, vertical: targetName, count: contractPick.bound.length }
+    : masterUnbound ? { outcome: 'master-unbound' as const } : answered;
   // D-83 (#3530): only an environment's caller with no pair, and only for a router that asked.
   // Never for a call that names a scope: a recording is the answer of no scope at all.
   const recorded = opts?.recorded === true && named === undefined && callerEnvironment !== null && perEnvironment?.outcome === 'not-installed'
@@ -440,6 +514,9 @@ export function readPeerCallTarget(
       ...(resolved !== null && oneOwner(caller?.owner_tenant ?? null, resolved.owner_tenant) ? { oneOwner: true as const } : {}),
       ...(boundHost ? { boundHost: true as const } : {}),
       ...(recorded !== null ? { recorded: JSON.stringify(recorded) } : {}),
+      ...(contract !== null && resolved !== null ? { operations: offeredOperationsOf(resolved.offers_json, contract) } : {}),
+      // D-89: the installs a contract is bound to more than once, named in the refusal.
+      ...(contractPick?.outcome === 'ambiguous' ? { boundTo: contractPick.bound.map((b) => `${b.vertical} (install ${b.targetScopeId})`) } : {}),
     },
     source: {
       target: resolved ? { serving_ref: resolved.serving_ref, version_ref: resolved.version_ref } : null,

@@ -75,8 +75,9 @@ const viewOf = (r: SweepRunEntry): ScheduleRunView => ({
 /**
  * Derive every declared schedule's verdict. `runsByOperation` carries the ok+failed
  * rows per operation (newest first, as `/sweep-runs` answers); `lastSweepAt` is the
- * newest row of ANY outcome for the scope — the liveness read, and the only place
- * the flood of `skipped` rows earns its storage.
+ * newest row of ANY outcome for the scope — the liveness read. A schedule that is
+ * not due writes no row, so for an app with nothing due this is the scope's `skipped` pulse
+ * (`schedulePulseDue`, about one row in ten minutes), well inside `SWEEPER_SILENT_AFTER_MS`.
  */
 /** One declared freshness expectation's verdict on an app (#1232). */
 export interface AppFreshnessRow {

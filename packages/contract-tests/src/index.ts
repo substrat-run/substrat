@@ -112,6 +112,8 @@ export {
 } from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
+export { fenceMod, FENCE_MODULE_ID, FENCE_READ, FENCE_SECRET } from './fence-module.js';
+export { entityRequirementContractSuite } from './entity-requirement-suite.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
 export { delegationCeilingMod, DELEGATION_CEILING_MODULE_ID } from './delegation-ceiling-module.js';
 export { asyncLogContractSuite, type AsyncLogFixture } from './async-log-suite.js';
@@ -164,6 +166,8 @@ export { scopeStoreContractSuite } from './scope-store-suite.js';
 export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';
 export { sourceReadContractSuite, type SourceReadFixture } from './source-read-suite.js';
 export { SR_PROVIDER, SR_READ, sourceReadMod } from './source-read-module.js';
+export { sourceUploadContractSuite, type SourceUploadFixture } from './source-upload-suite.js';
+export { SU_PROVIDER, SU_UPLOAD, sourceUploadMod } from './source-upload-module.js';
 export {
   SP_CALL,
   SP_OTHER,
@@ -193,7 +197,7 @@ export {
   processMod,
 } from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
-export { containerPassContractSuite } from './container-pass-suite.js';
+export { containerPassContractSuite, type ContainerPassFixture } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {

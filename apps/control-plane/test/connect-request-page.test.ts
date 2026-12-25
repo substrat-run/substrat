@@ -2,6 +2,7 @@ import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { connectRequestResponse } from '../src/connect-request-page.js';
+import { connectorOAuthClientsOf, connectorOAuthResponse } from '../src/connector-oauth.js';
 import {
   connectCredentialCookieName,
   connectCredentialPostPaired,
@@ -165,5 +166,34 @@ describe('the credential form', () => {
     );
     expect(post.status).toBe(403);
     expect(await post.text()).not.toContain('pasted-value-that-goes-nowhere');
+  });
+});
+
+/** #4806: the consent round of an app-defined connector, behind APP_CONNECTOR_OAUTH, set in no environment. */
+describe('the app-defined connector OAuth round', () => {
+  it('is not served with the switch off', async () => {
+    for (const path of ['/connect-oauth/start?token=t', '/connect-oauth/callback?state=s&code=c']) {
+      const res = await worker.fetch(new Request(`https://cp.test${path}`), env as never);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('location')).toBeNull();
+    }
+  });
+
+  it('answers a browser with a referrer-free, uncached redirect carrying the round cookie, or a page echoing nothing', async () => {
+    const res = connectorOAuthResponse({ kind: 'redirect', location: 'https://hub.example/authorize?state=s', cookie: '__Host-substrat-oa-x=v; Path=/' });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('set-cookie')).toBe('__Host-substrat-oa-x=v; Path=/');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const page = connectorOAuthResponse({ kind: 'page', status: 403, refusal: 'oauth_unpaired' });
+    expect(page.status).toBe(403);
+    expect(await page.text()).toContain('started in another browser');
+  });
+
+  it('registers no client from a registry that does not parse', () => {
+    expect(connectorOAuthClientsOf('{not json')).toEqual({});
+    expect(connectorOAuthClientsOf(JSON.stringify({ 'acme-docs/acme.hub': { clientId: 'c' } }))).toEqual({});
+    const ok = { 'acme-docs/acme.hub': { clientId: 'c', clientSecret: 's', authorizeHost: 'hub.example', tokenHost: 'hub.example' } };
+    expect(connectorOAuthClientsOf(JSON.stringify(ok))).toEqual(ok);
   });
 });

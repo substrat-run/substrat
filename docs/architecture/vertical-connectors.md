@@ -338,6 +338,120 @@ connector stops it at the next call. A connection whose provider the running ver
 declares fails its call with a reason naming that, and its bindings are left in place for a later
 version that declares it again.
 
+### 6.5 Webhook ingress (#4806, D-100)
+
+A connector whose provider calls back declares it, and the platform verifies the call:
+
+```ts
+'acme.hub': {
+  fields: [
+    { key: 'token', label: 'Token', secret: true, sentTo: { hosts: ['api.hub.example'] } },
+    { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+  ],
+  webhook: {
+    scheme: 'github',               // or 'slack-v0'
+    secretField: 'signingSecret',   // secret, required, sent nowhere, never injected
+    async handle(ctx, delivery) { … return { scopes: [{ scopeId, land: [ … ] }] }; },
+  },
+  …
+}
+```
+
+The provider is pointed at `POST /connectors/webhooks/<connectionId>` on the control plane, served only
+while `CONNECTOR_WEBHOOKS=on`, which no environment sets. A call whose declared length is over 1 MiB is
+a 413 before anything else, the same for every id. Otherwise the route finds the connection and the
+serving version's declaration, reads the signing secret from the connection's credential, only then
+reads the body up to 1 MiB (a larger one is answered as an unknown connection is), and verifies the
+call (control-plane-api's `receiveConnectorWebhook`):
+
+| scheme | signature | age | remembered by |
+|---|---|---|---|
+| `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for up to a day |
+| `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
+
+Only `slack-v0` signs a time, so only it has an age bound. Before any of it, each source and each
+connection id is held to a per-minute limit, and an id the directory did not know is answered from
+memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs no body read.
+
+The comparison is Web Crypto's `verify`, in constant time. A delivery is remembered by what is signed,
+never by an unsigned header; one already remembered is answered and runs nothing. The memory is one row
+per connection (`vc:webhook:seen`, at most 500), so it never grows with time, and it is bounded: a
+delivery is forgotten after its window, or sooner once 500 later ones have arrived, and then runs again.
+A landing must be safe to repeat. A body that is not UTF-8, or does not fit what an app is handed, is
+refused before it is remembered, so its retry is judged again. Every refusal of a call that is not
+admitted or does not verify is one 404. Slack's `url_verification` challenge is answered
+here, after the signature, and the app never sees it.
+
+Only after the answer does the platform call the app: one `webhook` call on the probe path, carrying
+the delivery (its id, the scheme's forwarded headers, never the signature, and the raw body), every
+binding on the serving script, and the connection's state read only. A connection with more than 100
+live bindings takes no `webhook` call at all, and a scope that moved to another version while the
+connector answered lands nothing from it. `handle` answers what each scope
+lands, as `sweepConnection` does, and the platform lands it. A delivery writes no state, since
+deliveries run side by side under no lease; the sweep keeps the cursors. The sweep is the floor for
+what a delivery misses only when the connector declares one (`sweep` or `sweepConnection`): a connector
+with a webhook and no sweep has nothing that recovers a missed delivery, so one that must not miss any
+declares a sweep too.
+
+The signing secret is withheld only from a version that declares the webhook. A version of the same
+connector that does not (an install on an earlier major) is handed the field like any other secret field.
+
+### 6.6 A connector the platform connects by OAuth (#4806)
+
+A provider whose credential a person cannot paste (a GitHub App's user token, Slack's user scopes) is
+connected by a consent round the **platform** runs, and its token is renewed by the platform. Behind
+`APP_CONNECTOR_OAUTH` on the control plane, set in no environment.
+
+```ts
+export const connectors = defineConnectors({
+  'acme.hub': injectedConnector({
+    label: 'Hub', description: '…',
+    fields: [{ key: 'accessToken', label: 'Access token', secret: true,
+               sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' } }],
+    oauth: {
+      authorizeUrl: 'https://hub.example/login/oauth/authorize',
+      tokenUrl: 'https://hub.example/login/oauth/access_token',
+      scopes: ['repo'],
+      accessField: 'accessToken',
+    },
+    async probeCandidate(_typed, { fetch }) { … },   // names the account: a person's own
+    async probe(ctx) { … },
+  }),
+});
+```
+
+- **The declaration.** `oauth` needs `credential: 'injected'`, and `accessField` names a secret field
+  with `sentTo` and `injectAs`: the access token is never handed to a hook. Every other field is
+  optional, since the round fills only that one. Endpoints are `https`, with no query; extra authorize
+  parameters may not set one the platform sets.
+- **The round.** Minted as every platform-hosted round is (`mintConnectRound`: the connect-url relay or
+  a written connect request), for a provider whose app's serving version declares `oauth`. The browser
+  goes to the control plane's `/connect-oauth/start`, which re-reads the declaration and the platform's
+  approval, and sends it to the provider with an S256 challenge; the verifier stays in a `__Host-`
+  cookie named for that state. The one `redirect_uri` is `/connect-oauth/callback` on the control
+  plane's public origin, the same for every app-defined provider. The callback verifies the state,
+  requires the cookie, exchanges the code at the declared token endpoint, and stores the credential
+  through the upsert relay's core, keyed on the account the connector's probe names, as the person
+  the state names and for the scope it names (`owner: 'scope'` for a scope's own).
+- **Who the round is bound to.** The state is signed and bound to the browser that started it (the
+  cookie). The start page also checks the signed-in person before the switch goes on.
+- **The client and its approval.** The platform holds the app's OAuth client (`APP_CONNECTOR_OAUTH_CLIENTS`,
+  keyed `<app>/<provider>`), never the app. A registration names the authorize and token hosts it is
+  approved for, and a round or a renewal runs only while the declaration names the same two.
+- **Where the tokens live.** The access token under its field; the refresh token and the access
+  expiry under `_oauth_refresh` and `_oauth_access_expires_at`, keys a field can never take, so
+  `credentialForCode` never hands them to code and the resolver never injects them.
+- **Renewal.** The credential resolver renews a due access token before injecting it
+  (`refreshConnectorOAuth`), one renewal per connection at a time under a compare-and-swap lease
+  (`vc:oauth:refresh`), and writes it back with `updateConnectionSecret`. A token request (a refresh or
+  a code exchange) is given up after 10 s, well inside the 30 s lease, and a refresh re-takes the lease
+  before each write and writes only if it is still its own, so a caller that outlived its lease cannot
+  overwrite a newer token or lapse a live grant. A reconnect stores its credential without the lease, so a refresh also reads the credential again just before it writes and writes only over the one it renewed; a reconnect landing in the few milliseconds between that read and the write is the one case left, and closing it needs a conditional secret write in the directory (a stored version). A renewed token is judged again on a fresh clock before it is injected, and only the provider's exact error code lapses a grant. A due token is never injected. A grant the provider says is gone (`invalid_grant` and its kin) drops the refresh token and
+  records the connection's health as needing a new round; a new round for the same account renews the
+  connection in place. Any other error leaves the credential as it was.
+
+Not built yet: a door for an app's owner to register its client, and a reconnect view in the dashboard.
+
 ## 7. The door and the gates
 
 ### 7.1 Push
@@ -396,9 +510,8 @@ and what the consumer's permission diff shows for writes that arrive from anothe
 
 ## 9. Out of scope
 
-- **OAuth consent rounds.** The platform owns those `redirect_uri`s. A namespaced OAuth provider
-  needs its own client and a token-refresh hook. Pasted credentials first.
-- **Webhook ingress.** Poll first, as connections.md §5 did.
+- **Webhook ingress** was here until D-100 (#4806), which built it behind a switch (§6.5).
+- **OAuth consent rounds** were here until #4806, which built them behind a switch (§6.6).
 - **Mail senders** (#2098) and **certificates.**
 - **Standing-grant healing** (`reconcileConnectionGrants`). A namespaced connection carries its
   grants from the door that created it; healing them is a follow-up.

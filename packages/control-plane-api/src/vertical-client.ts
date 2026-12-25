@@ -27,6 +27,12 @@ import {
   platformRequestId,
   SOURCE_READ_REDEEM_PATH,
   SOURCE_READ_SETTLE_PATH,
+  SOURCE_UPLOAD_REDEEM_PATH,
+  SOURCE_UPLOAD_SETTLE_PATH,
+  sourceUploadRedeemed,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   sourceReadRedeemed,
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
@@ -125,9 +131,12 @@ import {
   removedStudioClient,
   MACHINE_CLIENT_PATH,
   ensuredMachineClient,
+  pausedMachineClient,
   removedMachineClient,
   type MachineClientEnsure,
   type EnsuredMachineClient,
+  type MachineClientPause,
+  type PausedMachineClient,
   type MachineClientRemove,
   type RemovedMachineClient,
   attachmentRecord,
@@ -194,6 +203,11 @@ import {
   CONNECTOR_ATTACHMENT_RECORD_HEADER,
   LOAD_STAMP_HEADER,
   PLATFORM_SECRET_HEADER,
+  STAFF_READ_ANSWER_MAX_BYTES,
+  STAFF_READ_DEADLINE_MS,
+  STAFF_READ_PATH,
+  STAFF_READ_RESERVED_QUERY,
+  staffReadName,
   WRITE_REVISION_HEADER,
   mergeDumpPages,
   scopeDumpChanges,
@@ -208,6 +222,7 @@ import {
 import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -551,6 +566,37 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** #4737: a response body read as text, refused (502) the moment it passes `maxBytes`. */
+async function boundedText(res: Response, maxBytes: number, verb: string): Promise<string> {
+  const tooLarge = () => new ControlPlaneError(502, `the app's answer to ${verb} is larger than ${maxBytes} bytes, so it was withheld`);
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 export interface VerticalClientOptions {
@@ -1051,12 +1097,17 @@ export class VerticalClient {
    *
    * `deadlineMs` bounds the whole exchange and aborts it on expiry (504): a held sign-in delivery
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
+   *
+   * Answers what the instance says it enforces (`enforces`, #4395): a caller delivers what is safe
+   * only where it is enforced (an app's API resource, at a team auth-server) only when the instance
+   * names it. An instance that names nothing, as every older release does, answers `[]`.
    */
-  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<ConfigureAnswer> {
+    const ack = await this.postInternal<{ administratorReady?: boolean; enforces?: unknown }>('/internal/configure', input, 'configure', options.deadlineMs);
     if (input.installerSetup && ack?.administratorReady !== true) {
       throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
     }
+    return { enforces: enforcesOf(ack?.enforces) };
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
@@ -2331,6 +2382,11 @@ export class VerticalClient {
     return this.previewClientCall('POST', MACHINE_CLIENT_PATH, input, ensuredMachineClient, 'machine-client ensure', input.scopeId, 'machine clients (#3134)');
   }
 
+  /** Pause the app's machine client while the app is suspended, or resume it (#3134). */
+  async pauseMachineClient(input: MachineClientPause): Promise<PausedMachineClient> {
+    return this.previewClientCall('PATCH', MACHINE_CLIENT_PATH, input, pausedMachineClient, 'machine-client pause', input.scopeId, 'paused machine clients (#3134)');
+  }
+
   async removeMachineClient(input: MachineClientRemove): Promise<RemovedMachineClient> {
     return this.previewClientCall('DELETE', MACHINE_CLIENT_PATH, input, removedMachineClient, 'machine-client remove', input.scopeId, 'machine clients (#3134)');
   }
@@ -3285,6 +3341,32 @@ export class VerticalClient {
   }
 
   /**
+   * #4315: redeem an upload step's proof in the scope that minted it. `null` when the scope refused it
+   * (403, one refusal whatever was wrong: unknown, spent, expired, altered, another session's, or its
+   * minter lost the key); any other failure throws, so a deployment that cannot answer is never read
+   * as a refused proof.
+   */
+  async sourceUploadRedeem(body: SourceUploadRedeemBody): Promise<SourceUploadRedeemed | null> {
+    const verb = 'source-upload-redeem';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const res = await this.reach(verb, () =>
+      this.options.fetch(`${base}${SOURCE_UPLOAD_REDEEM_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status === 403) return null;
+    if (!res.ok) throw await this.refusal(verb, res);
+    return sourceUploadRedeemed.parse(await res.json());
+  }
+
+  /** #4315: move an upload session on with what the platform did. */
+  async sourceUploadSettle(body: SourceUploadSettleBody): Promise<void> {
+    await this.postInternal<unknown>(SOURCE_UPLOAD_SETTLE_PATH, body, 'source-upload-settle');
+  }
+
+  /**
    * One scope's database size in bytes (#1524), for the on-demand storage reading.
    * Metadata only. A 200 without a number is a wire disagreement and throws, because a
    * missing size read as 0 would sit inside a sum and look like a real, small scope.
@@ -3300,6 +3382,54 @@ export class VerticalClient {
    */
   async attachmentSize(scopeId: ScopeId): Promise<number> {
     return this.internalSize('attachment-size', scopeId);
+  }
+
+  /**
+   * #4737: one read the app declares it serves to staff, for one scope. A GET of the one route that
+   * takes a name (`STAFF_READ_PATH`), so no other `/internal/*` route is reached, carrying the
+   * platform's credential and nothing of the caller's. The request and its whole answer are bounded
+   * (`deadlineMs`, 504 past it), and so is the answer's size (`maxBytes`, 502 over it). An answer that
+   * holds the platform's credential is withheld (502): the app's code wrote it, and staff are never
+   * handed a secret. A refusal says the status and never the app's body, for the same reason.
+   */
+  async staffRead(
+    input: { tenantId: TenantId; scopeId: ScopeId; name: string; query: Readonly<Record<string, string>> },
+    opts: { deadlineMs?: number; maxBytes?: number } = {},
+  ): Promise<unknown> {
+    const name = staffReadName.parse(input.name);
+    const maxBytes = opts.maxBytes ?? STAFF_READ_ANSWER_MAX_BYTES;
+    const q = new URLSearchParams({ tenantId: input.tenantId, scopeId: input.scopeId });
+    for (const [k, v] of Object.entries(input.query)) {
+      if ((STAFF_READ_RESERVED_QUERY as readonly string[]).includes(k)) throw new ControlPlaneError(400, `a staff read's query cannot set ${k}`);
+      q.append(k, v);
+    }
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const verb = `staff read ${name}`;
+    return withDeadline(verb, opts.deadlineMs ?? STAFF_READ_DEADLINE_MS, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${STAFF_READ_PATH}${name}?${q}`, {
+          method: 'GET',
+          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          signal,
+        }),
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        if (res.status === 404) throw new ControlPlaneError(404, `the app serves no staff read named ${name}`);
+        if (res.status === 501) throw new ControlPlaneError(501, `the app's deployment predates staff reads (#4737) — redeploy it`);
+        throw new ControlPlaneError(502, `the app refused ${verb} (${res.status})`);
+      }
+      const text = await boundedText(res, maxBytes, verb);
+      const secret = this.options.platformSecret;
+      if (secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1)))) {
+        throw new ControlPlaneError(502, `the app's answer to ${verb} carried the platform's credential, so it was withheld`);
+      }
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        throw new ControlPlaneError(502, `the app answered ${verb} with something that is not JSON`);
+      }
+    });
   }
 
   /**
@@ -3476,7 +3606,8 @@ export class VerticalClient {
     const text = await res.text().catch(() => undefined);
     // The raw body rides along (#1524), so a caller can tell the vertical's own JSON error
     // envelope from a router's plain-text miss even where the two share a status.
-    const raw = { body: text, statusText: res.statusText };
+    // #4137: and its headers, so a caller can read which version refused (`RUNNING_VERSION_HEADER`).
+    const raw = { body: text, statusText: res.statusText, headers: res.headers };
     try {
       const parsed = JSON.parse(text ?? '') as { error?: unknown };
       if (typeof parsed?.error === 'string' && parsed.error !== '') {

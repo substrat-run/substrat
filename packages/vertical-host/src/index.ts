@@ -68,6 +68,11 @@ import {
   scopeId as scopeIdOf,
   scopeDumpSample,
   tenantId as tenantIdOf,
+  STAFF_READ_PATH,
+  STAFF_READS_LIST_PATH,
+  hiddenQueryRefusal,
+  scopeQueryParams,
+  type ScopeQueryParams,
   principalId as principalIdOf,
   connectionId as connectionIdOf,
   permissionKey as permissionKeyOf,
@@ -239,6 +244,7 @@ import {
   connectorAttachmentMetaRefusal,
   connectorAttachmentSizeRefusal,
   LOAD_STAMP_HEADER,
+  RUNNING_VERSION_HEADER,
   WRITE_REVISION_HEADER,
   entityGrantShape,
   ATTACHMENT_FIELD_MAX,
@@ -316,6 +322,13 @@ import {
   type SourceReadRedeemBody,
   type SourceReadRedeemed,
   type SourceReadSettleBody,
+  SOURCE_UPLOAD_REDEEM_PATH,
+  SOURCE_UPLOAD_SETTLE_PATH,
+  sourceUploadRedeemBody,
+  sourceUploadSettleBody,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
   PLATFORM_CALLED_CONTRACTS,
 } from '@substrat-run/contracts';
 
@@ -564,6 +577,14 @@ export interface VerticalScopeHost {
   sourceReadRedeemLocal?(scopeId: ScopeId, input: SourceReadRedeemBody): Promise<SourceReadRedeemed>;
   /** #4315: settle a redeemed read's audit row once; false when there was nothing to settle. */
   sourceReadSettleLocal?(scopeId: ScopeId, input: Omit<SourceReadSettleBody, 'scopeId'>): Promise<boolean>;
+  /**
+   * #4315: spend an upload step's proof once, the minter's key checked again; throws `forbidden` with
+   * `source_upload_refused`, or `not_found` with `source_upload_expired`, otherwise. Optional: a host
+   * without it answers the route 501, and the platform refuses the upload.
+   */
+  sourceUploadRedeemLocal?(scopeId: ScopeId, input: SourceUploadRedeemBody): Promise<SourceUploadRedeemed>;
+  /** #4315: move an upload session on (`started`, `activity`, `ended`), each once; false when there was nothing to move. */
+  sourceUploadSettleLocal?(scopeId: ScopeId, input: Omit<SourceUploadSettleBody, 'scopeId'>): Promise<boolean>;
   exportScopeLocal(scopeId: ScopeId): Promise<ScopeDumpTable[]>;
   /** #2450: one page of the stamped export, for a scope too large to cross in one call. Optional,
    *  like `exportScopeStampedLocal`: the route answers 501 without it, and the platform then
@@ -731,7 +752,7 @@ export interface VerticalScopeHost {
   ): Promise<unknown>;
   /** #2563: a table of a store the deployment may no longer hold; the carry's tombstone read, by name. */
   readTombstoneTable(scopeId: ScopeId, input: z.infer<typeof readScopeTableInput>): Promise<unknown>;
-  introspectScopeQuery(scopeId: ScopeId, input: { sql: string }): Promise<ScopeQueryResult>;
+  introspectScopeQuery(scopeId: ScopeId, input: { sql: string; params?: ScopeQueryParams }): Promise<ScopeQueryResult>;
   listDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<PermissionDenial[]>;
   summarizeDenialsLocal(scopeId: ScopeId, filter?: DenialFilter): Promise<DenialSummary>;
   /** The operator's capability read (#1686): records, never a secret or a hash. */
@@ -1922,6 +1943,15 @@ export interface PlatformSurfaceDeps<Env> {
   seedWorld?: SeedWorldHook<Env>;
 
   /**
+   * #4737: the reads this app serves to staff, by name (`staffReadName`). The control plane asks
+   * for one at `GET /internal/staff-read/<name>` for one scope, as a staff member, and records the
+   * read in the access log under them; `GET /internal/staff-reads` lists the names. Nothing else
+   * under `/internal/*` is reachable that way, so a read an app does not name here is not a staff
+   * read, whatever route it also serves. Omit ⇒ the app serves none.
+   */
+  staffReads?: Readonly<Record<string, StaffRead>>;
+
+  /**
    * The app's service accounts, for a preview of it (#4322): `/internal/service-accounts` reads the
    * ones recorded for a scope and `/internal/service-accounts/carry` records them in a copy.
    * `workerDoor`'s `platform` supplies it when the worker names its `services`. Omit ⇒ the app has none.
@@ -2013,6 +2043,24 @@ async function signedCallerMismatch(
   const bound = body.onBehalf === undefined ? 'app' : await wirePersonActor(body.onBehalf.token);
   return signed.actor === bound ? null : 'actor';
 }
+
+/**
+ * #4737: one read an app serves to staff. It is handed the scope the control plane checked, the query
+ * staff gave (never `tenantId` or `scopeId`, which are the platform's), and `sql`, the scope's
+ * read-only console (`introspectScopeQuery`): one statement, refused if it writes, alters the schema
+ * or changes the session, with the adapter's own read-only backstop behind it, and refused, as the
+ * console refuses it, if it reads what the console hides (`hiddenQueryRefusal`: the journal's
+ * `payload` and `result`, a copy's working tables). It is handed no `env` and no host, so nothing the
+ * platform hands it can write. A value from `query` goes in `params`, bound to the statement's `?`
+ * placeholders, never written into the statement. The answer is JSON; the control plane withholds one
+ * over 1 MiB, or one that carries the platform's credential.
+ */
+export type StaffRead = (read: {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  query: Record<string, string>;
+  sql: (statement: string, params?: ScopeQueryParams) => Promise<ScopeQueryResult>;
+}) => Promise<unknown>;
 
 /** A deployment's sample world, as `/internal/seed-world` and `/internal/personas` serve it (#3108). */
 export interface SeedWorldHook<Env> {
@@ -2189,6 +2237,29 @@ export function mountPlatformSurface<Env extends object>(
 
   // #3232: how many rows a copy of the scope would move, read before a fork starts, so a fork too
   // costly to copy is refused before it writes anything. `sample=<rows>` counts that sample instead.
+  // #4737: the reads the app declares it serves to staff. Only a declared name, as the record's
+  // own key, is answered; an inherited one (`constructor`) is not a declaration.
+  app.get(STAFF_READS_LIST_PATH, (c) => c.json({ reads: Object.keys(deps.staffReads ?? {}) }));
+  app.get(`${STAFF_READ_PATH}:name`, async (c) => {
+    const name = c.req.param('name');
+    const reads = deps.staffReads ?? {};
+    const read = Object.hasOwn(reads, name) ? reads[name] : undefined;
+    if (!read) return refuse(c, 'not_found', `this app serves no staff read named ${name}`);
+    const { tenantId, scopeId, ...query } = c.req.query();
+    const node = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf }).safeParse({ tenantId, scopeId });
+    if (!node.success) return refuse(c, 'validation_failed', 'a staff read names its tenantId and scopeId');
+    const host = deps.hostFor(c.env);
+    const sql = async (statement: string, params?: ScopeQueryParams) => {
+      const hidden = hiddenQueryRefusal(statement);
+      if (hidden) throw substratError('validation_failed', hidden);
+      return host.introspectScopeQuery(node.data.scopeId, {
+        sql: statement,
+        ...(params === undefined ? {} : { params: scopeQueryParams.parse(params) }),
+      });
+    };
+    return c.json((await read({ ...node.data, query, sql })) ?? null);
+  });
+
   app.get('/internal/copy-estimate', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
     const host = deps.hostFor(c.env);
@@ -2638,6 +2709,24 @@ export function mountPlatformSurface<Env extends object>(
     }
     const { scopeId, ...settle } = sourceReadSettleBody.parse(await c.req.json());
     return c.json({ settled: await host.sourceReadSettleLocal(scopeId, settle) });
+  });
+  // #4315: the same for an upload: each step's proof redeemed in the scope that minted it, and the
+  // session (its one audit row) moved on with what the platform did.
+  app.post(SOURCE_UPLOAD_REDEEM_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceUploadRedeemLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot redeem a source upload (#4315): its scope host predates sourceUploadRedeemLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const body = sourceUploadRedeemBody.parse(await c.req.json());
+    return c.json(await host.sourceUploadRedeemLocal(body.scopeId, body));
+  });
+  app.post(SOURCE_UPLOAD_SETTLE_PATH, async (c) => {
+    const host = deps.hostFor(c.env);
+    if (!host.sourceUploadSettleLocal) {
+      return refuseStatus(c, 501, 'this deployment cannot settle a source upload (#4315): its scope host predates sourceUploadSettleLocal — upgrade the adapter beside vertical-host and redeploy it');
+    }
+    const { scopeId, ...settle } = sourceUploadSettleBody.parse(await c.req.json());
+    return c.json({ settled: await host.sourceUploadSettleLocal(scopeId, settle) });
   });
 
   // #2446: the roles this scope stores for the tenant and the role keys seated there — what this
@@ -4027,6 +4116,13 @@ export function mountPlatformSurface<Env extends object>(
     });
   });
 
+  // #4137: every answer of the reconcile, a refusal included, names the version this deployment runs,
+  // so the platform ends an ask on a refusal only when the code that refused is the code it is due.
+  app.use('/internal/reconcile', async (c, next) => {
+    await next();
+    const running = (c.env as { SUBSTRAT_VERSION_ID?: unknown } | undefined)?.SUBSTRAT_VERSION_ID;
+    if (typeof running === 'string' && running !== '') c.res.headers.set(RUNNING_VERSION_HEADER, running);
+  });
   app.post('/internal/reconcile', async (c) => {
     const body = reconcileBody.parse(await c.req.json());
     const owner = deps.resolveOwner ? await deps.resolveOwner(c.env, { tenantId: body.tenantId, scopeId: body.scopeId }) : null;
@@ -4647,7 +4743,8 @@ export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
 export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
 export type { ConnectLinkListRequest } from './connect-link.js';
-export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, processSourceItem, ConnectionRequestError } from './connections.js';
+export { listBindings, listOwnConnections, syncConnections, requestCheckout, bindConnectionOnEntity, presignSourceItem, processSourceItem, uploadSourceItem, ConnectionRequestError } from './connections.js';
+export type { UploadSourceItemRequest } from './connections.js';
 export type { ConnectionReadAccess, ListBindingsRequest, ListOwnConnectionsRequest, SyncConnectionsRequest, CheckoutRequest, EntityBindRequest, PresignSourceItemRequest, ProcessSourceItemRequest } from './connections.js';
 export * from './source-open.js';
 export * from './mcp.js';

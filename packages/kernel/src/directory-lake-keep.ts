@@ -197,6 +197,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setVersionRetirement: both(['retiresAt'], ['versionId', 'retiresAt']),
   pruneVersionBundle: both(['bundlePrunedAt'], ['versionId', 'deploymentRef', 'bundlePrunedAt']),
   unpruneVersionBundle: both(['versionId', 'bundlePrunedAt'], ['bundlePrunedAt']),
+  deleteStoreScript: both(['quietSince'], ['scriptName', 'driver', 'vertical']),
   promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
@@ -280,6 +281,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ...PHASE, 'connectionId', 'provider', 'operation', 'permission', 'kind', 'form', 'years', 'firstPass', 'writeback.read',
     'writeback.record', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
   ),
+  shareConnectionScope: after('connectionId', 'provider', 'shared', 'unbound', 'requestedBy'),
   mintConnectLink: after('id', 'provider', 'createdBy', 'expiresAt'),
   revokeConnectLink: both(['status'], LINK),
   consumeConnectLink: both(['status'], LINK),
@@ -317,6 +319,8 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // #4737: which declared read of which app; never the query staff typed.
+  appStaffRead: ['read', 'app', 'outcome', 'status'],
   // How long the question was and how many turns; its words are in no row to begin with.
   assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,

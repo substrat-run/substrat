@@ -64,6 +64,7 @@ import { allowed, STUDIO_DENIED, type StudioAccessEnv } from './studio-access.js
 import { studioPlaneClient, teamsFor, type Team } from './teams.js';
 import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
 import { studioAgentName } from './scope-workspace.js';
+import { tenantWorkspace } from './tenant-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -292,6 +293,14 @@ app.all('/internal/*', async (c) => {
 	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);
 	// What this deploy's image holds by content (#4196), so a push sends only the rest.
 	if (c.req.method === 'GET' && path === '/internal/held-files') return heldFilesAnswer(c.env);
+	// #4379: a reaped tenant's own workspace, removed (DELETE) or listed (GET, the dry run). The builder
+	// asks the control plane itself whether the tenant is reaped (tenant-workspace.ts).
+	if ((c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/tenant-workspace') {
+		return tenantWorkspace({
+			tenantStatus: (id) => studioPlaneClient(c.env).studioTenantStatus(id as TenantId),
+			agent: (request) => c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(studioAgentName(request.headers.get('x-substrat-tenant')!))).fetch(request),
+		}, c.req.method, c.req.header('x-substrat-tenant') ?? '');
+	}
 	const tenant = c.req.header('x-substrat-tenant');
 	if (!tenant) return refuse(400, 'tenant context is required');
 	const buildRead = c.req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(path) : null;

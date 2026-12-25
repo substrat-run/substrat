@@ -71,7 +71,7 @@ Styrelserummets server ber CRM:et om `customer/get`. Tre beslut fattas på olika
 
 <CommunicationFlow kind="peer" />
 
-Först deklarerar **anroparen** `substrat.calls: ['acme/crm']` i sitt paketmanifest. Det säger
+Först deklarerar **anroparen** `substrat.dependencies: [{ "app": "acme/crm" }]` i sitt paketmanifest. Det säger
 vart dess värdkod tänker anropa. Det ger ingenting i CRM:et.
 
 För det andra identifierar **plattformen** anroparen utifrån dispatchen och slår upp en
@@ -283,7 +283,7 @@ Inuti operationen är rollerna som dörren placerade vanliga roller i pluginets 
 **Gränsen för återkallelse är ett tal, och bara ett plugin kan korta den.** En blockering eller en
 rolländring i den första appen når pluginet inom det sparade svarets livstid, som är 300 sekunder
 om inte pluginet ber om mindre. Det kan bara be om mindre. Pluginet deklarerar hur länge det
-behåller ett svar i sin `package.json` (`substrat.people.ttlSeconds`), och `substrat push` nekar
+behåller ett svar i sin `package.json` (`people.ttlSeconds` i dess `substrat.dependencies`-post för den appen), och `substrat push` nekar
 allt över 300. Dörren behåller ett svar så länge som dess egen koppling säger, som upprepar det
 deklarerade värdet, och begränsar det till samma tak. En kortare tid köper en snabbare
 återkallelse med fler anrop. Ingen händelseleverans är inblandad, så ingen pausad eller överhoppad
@@ -318,8 +318,12 @@ Mekanismen är ett tokenbyte enligt OAuth (RFC 8693) i fem steg:
 2. **Den byter den token hos utfärdaren** och anger pluginets klient som mottagare. Den får
    tillbaka en token vars subjekt är personen, vars mottagare är pluginet, vars aktör är den första
    appen, och som lever i högst fem minuter. En avstängd person nekas här.
-3. **Den anropar över peer-transporten** med den token bifogad: `door.peerAs(c, 'notes',
-   'notes/add-note', { text })`.
+3. **Den anropar över peer-transporten** med den token bifogad, och namnger kontraktet den
+   använder och en av dess medlemmar i stället för pluginet: `door.peerAs(c, { contract:
+   '@notes/notepad@1' }, 'add', { text })`. Plattformen når den installation som den första appens
+   installation är bunden till för kontraktet, och kör den operation som installationen erbjuder
+   medlemmen genom. Bara detta synkrona anrop kan namnge ett kontrakt: ett köat anrop namnger
+   fortfarande en app.
 4. **Pluginet verifierar token själv**, slår upp personen genom personkontraktet precis som vid
    inloggning, och kör operationen som dem.
 5. **Kärnan håller anropet under ett tak.** Det som delegerades är ett tak som tillämpas på varje

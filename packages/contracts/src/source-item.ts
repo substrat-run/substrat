@@ -20,7 +20,8 @@ import { isKernelNamespace } from './object-ref.js';
  * - {@link sourceReadResponseHeaders}: the type and disposition a link binds, so a third party's
  *   stored page is never served as a page (§4.9).
  *
- * What is NOT here: uploads (§5) are a later build, and are shaped to sit beside these names.
+ * Uploads (§5) sit beside these names in `source-upload.ts`, judged by the same link core
+ * ({@link judgeSigV4Link}).
  */
 
 /** How long a link lives unless asked for less (§4.7). */
@@ -159,15 +160,36 @@ export function resolvedInsideRoot(root: FileSourceRoot, resolved: ResolvedItem,
 
 // ─── The connector's role (§4.4) ─────────────────────────────────────────────────────────────────
 
+const signingField = z.string().max(64).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/, 'a field key is an identifier');
+
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §18): the fields of the scheme's key, for the
+ * platform's own signer. The connector names which of its fields hold the access key id, the secret, an
+ * optional session token and the region; the three key fields declare `injectAs: { as: 'sigv4' }`, so no
+ * hook is ever handed them, and the region is a plain field (an empty one signs for
+ * {@link SOURCE_SIGNING_DEFAULT_REGION}, which most S3-compatible servers expect). Today the platform
+ * signs uploads with it; it sits on the scheme, not on `upload`, so reads can move to the same signer
+ * with no second field.
+ */
+export const sourcePresignSigning = z
+  .object({ accessKeyId: signingField, secretAccessKey: signingField, sessionToken: signingField.optional(), region: signingField })
+  .strict();
+export type SourcePresignSigning = z.infer<typeof sourcePresignSigning>;
+
+/** The region an empty region field signs for. */
+export const SOURCE_SIGNING_DEFAULT_REGION = 'us-east-1';
+
 /**
  * How a connector's links are signed, so the platform knows how to parse one (§4.4, §4.6). In v1 the
  * only scheme is S3's SigV4 query signing; a connector declaring another gets no link until its check
- * exists. `urlStyle` fixes the one host rule the link is judged by.
+ * exists. `urlStyle` fixes the one host rule the link is judged by. `signing` names the key's fields for
+ * the platform's signer ({@link sourcePresignSigning}); an upload needs it.
  */
 export const sourcePresignDeclaration = z
   .object({
     scheme: z.literal('s3-sigv4'),
     urlStyle: z.enum(['path', 'virtual-hosted']),
+    signing: sourcePresignSigning.optional(),
   })
   .strict();
 export type SourcePresignDeclaration = z.infer<typeof sourcePresignDeclaration>;
@@ -453,7 +475,9 @@ const SIGV4_OPTIONAL = ['X-Amz-Security-Token'] as const;
  */
 const READ_X_ID = 'GetObject';
 
-type Judged = { ok: true; expiresAt: string } | { ok: false; why: string };
+/** A judged link: admitted with its end, or refused with which check, never anything of the link. */
+export type SourceLinkJudgement = { ok: true; expiresAt: string } | { ok: false; why: string };
+type Judged = SourceLinkJudgement;
 const no = (why: string): Judged => ({ ok: false, why });
 
 /** One decoding of a URI component, or null when it is malformed. */
@@ -494,6 +518,36 @@ function amzDate(value: string): number | null {
  * `why` names the check, never the link, the host or the key, since it may reach a log.
  */
 export function judgeSourceReadLink(url: string, expect: SourceReadLinkExpectation): Judged {
+  return judgeSigV4Link(url, expect, {
+    kind: 'a read link',
+    extras: { 'response-content-type': expect.respond.contentType, 'response-content-disposition': expect.respond.contentDisposition },
+    xId: READ_X_ID,
+    signedHeaders: 'host',
+  });
+}
+
+/** Where a presigned link must point and how long it may live: the part every kind of link shares. */
+export type SigV4LinkTarget = Omit<SourceReadLinkExpectation, 'respond'>;
+
+/**
+ * What one kind of link carries beyond the SigV4 parameters (§4.6): each extra query parameter with the
+ * one value the platform chose, the only `x-id` the SDK may add, and the exact `X-Amz-SignedHeaders`.
+ */
+export interface SigV4LinkRules {
+  /** Named in a refusal, never anything of the link. */
+  kind: string;
+  extras: Readonly<Record<string, string>>;
+  xId: string;
+  /** SigV4's own spelling: lower case, sorted, `;`-joined. */
+  signedHeaders: string;
+}
+
+/**
+ * The one SigV4 link check every kind of link is judged by (§4.6): read links
+ * ({@link judgeSourceReadLink}), single `PUT`s and parts (`judgeSourceUploadLink`). See
+ * {@link judgeSourceReadLink} for the rules; only `rules` differ between kinds.
+ */
+export function judgeSigV4Link(url: string, expect: SigV4LinkTarget, rules: SigV4LinkRules): Judged {
   const m = /^https:\/\/([^/?#]*)(\/[^?#]*)?(?:\?([^#]*))?$/.exec(url);
   if (!m) return no('not an https link without a fragment');
   const authority = m[1]!;
@@ -526,14 +580,15 @@ export function judgeSourceReadLink(url: string, expect: SourceReadLinkExpectati
     if (params.has(name)) return no('a query parameter named twice');
     params.set(name, value);
   }
-  const allowed = new Set<string>([...SIGV4_REQUIRED, ...SIGV4_OPTIONAL, 'response-content-type', 'response-content-disposition', 'x-id']);
-  for (const name of params.keys()) if (!allowed.has(name)) return no('a query parameter a read link does not carry');
+  const allowed = new Set<string>([...SIGV4_REQUIRED, ...SIGV4_OPTIONAL, ...Object.keys(rules.extras), 'x-id']);
+  for (const name of params.keys()) if (!allowed.has(name)) return no(`a query parameter ${rules.kind} does not carry`);
   for (const name of SIGV4_REQUIRED) if (!params.has(name)) return no('a SigV4 parameter missing');
-  if (params.has('x-id') && params.get('x-id') !== READ_X_ID) return no('an x-id other than a read\'s');
-  if (params.get('response-content-type') !== expect.respond.contentType) return no('a content type other than the chosen one');
-  if (params.get('response-content-disposition') !== expect.respond.contentDisposition) return no('a disposition other than the chosen one');
+  if (params.has('x-id') && params.get('x-id') !== rules.xId) return no(`an x-id other than ${rules.kind}'s`);
+  for (const [name, value] of Object.entries(rules.extras)) {
+    if (params.get(name) !== value) return no(`a ${name} other than the platform's`);
+  }
   if (params.get('X-Amz-Algorithm') !== 'AWS4-HMAC-SHA256') return no('an algorithm other than SigV4\'s');
-  if (params.get('X-Amz-SignedHeaders') !== 'host') return no('signed headers other than host');
+  if (params.get('X-Amz-SignedHeaders') !== rules.signedHeaders) return no(`signed headers other than ${rules.kind}'s`);
   if (!/^[0-9a-f]{64}$/.test(params.get('X-Amz-Signature')!)) return no('a malformed signature');
 
   const date = amzDate(params.get('X-Amz-Date')!);

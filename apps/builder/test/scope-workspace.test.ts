@@ -1,6 +1,6 @@
 import type { ProjectRepository } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
-import { deleteWorkspace, RemovalGate, studioAgentName } from '../src/scope-workspace.js';
+import { deleteWorkspace, RemovalGate, studioAgentName, workspaceContents } from '../src/scope-workspace.js';
 
 describe('which workspace holds a project (D-94)', () => {
 	it('a scope has one of its own, apart from its tenant’s and every other scope’s', () => {
@@ -87,5 +87,17 @@ describe('deleting the workspace of a reaped scope (D-94)', () => {
 		end();
 		await expect(removal).rejects.toThrow(/not deleted/);
 		expect(await gate.build(async () => 'built')).toBe('built');
+	});
+});
+
+describe('what a removal would take, read and nothing else (#4379)', () => {
+	it('names every repository it deletes, and a GitHub repository as kept', () => {
+		expect(workspaceContents([
+			{ id: 'a', slug: 'desk', chats: [{ id: 'c1' }, { id: 'c2' }], repository: { kind: 'artifacts', name: 'project-a' } as ProjectRepository, hostedBefore: { name: 'project-a0' } },
+			{ id: 'b', slug: 'crm', repository: { kind: 'github', owner: 'acme', repo: 'crm', branch: 'main', directory: '.' } },
+		])).toEqual([
+			{ projectId: 'a', slug: 'desk', chats: 2, deleted: ['project-a', 'project-a0', 'snapshots-a'], kept: null },
+			{ projectId: 'b', slug: 'crm', chats: 0, deleted: ['snapshots-b'], kept: 'acme/crm' },
+		]);
 	});
 });
