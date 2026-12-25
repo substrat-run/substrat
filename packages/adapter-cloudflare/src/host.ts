@@ -15668,8 +15668,9 @@ export class CloudflareScopeHost implements ScopeHost {
     } catch (err) {
       // A move that did not finish leaves no copy in the facet: wiped once the claim is released, and
       // only while the object form serves. One that cannot be wiped now stays marked for the next try,
-      // an erasure or a deletion to reach.
-      await from.wipeFacetCopy().catch(() => undefined);
+      // an erasure or a deletion to reach. Through a stub of its own: `from` may be the one that saw the
+      // object reset, and workerd refuses every later call on it.
+      await this.objectFormStub(scopeId).wipeFacetCopy().catch(() => undefined);
       throw err;
     }
   }
@@ -15775,8 +15776,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // A copy left in the object form serves nothing and holds the scope's rows: wiped where it cannot
       // be continued (the rollback gave up, or a side refused it). An error that says nothing about it (a
       // lost connection, an object reset) keeps it and the record of how far it got, for the next
-      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach.
-      if (definiteMoveFailure(err)) await to.wipeObjectCopy().catch(() => undefined);
+      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach. Through
+      // a stub of its own, as the claim's release is: `to` may be the one that saw the object reset.
+      if (definiteMoveFailure(err)) await this.objectFormStub(scopeId).wipeObjectCopy().catch(() => undefined);
       throw err;
     }
   }
@@ -15810,7 +15812,12 @@ export class CloudflareScopeHost implements ScopeHost {
     try {
       return await run(async () => void (await claimNow()), fence);
     } finally {
-      await objectForm.releaseScopeTransition(claim);
+      // Through a stub of its own: one that saw the object reset has every later call refused by workerd
+      // ('Application called abort() to reset Durable Object.'), and the claim would hold every next move
+      // and rollback off for its whole lease. The release names this run's claim, so one another run took
+      // since this lease lapsed stays. One that cannot be made at all leaves the claim to its lease, and
+      // never stands in for the run's own answer or error.
+      await this.objectFormStub(scopeId).releaseScopeTransition(claim).catch(() => undefined);
     }
   }
 
