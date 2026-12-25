@@ -27,8 +27,9 @@ only what it verified, after the provider has been answered.** [vertical-connect
 - **The platform holds the secret.** `secretField` is a credential field that is secret, required, sent
   nowhere (`sentTo: { hosts: [] }`) and never injected. It is withheld from the connector's code on every
   call and from what an install review says the app sees (D-91).
-- **Verified before anything runs.** The body is read up to 1 MiB, after the connection is found, and
-  a larger one is a 413; the signature is compared in constant time (Web Crypto's `verify`); a signed
+- **Verified before anything runs.** A declared length over 1 MiB is a 413 before anything is looked
+  up, the same for every id. The body is read up to 1 MiB, after the connection is found, and a larger
+  one is answered as an unknown connection is; the signature is compared in constant time (Web Crypto's `verify`); a signed
   timestamp more than five minutes off is refused (`slack-v0`, the scheme that signs one); a body that
   is not UTF-8 is refused; a delivery already received is answered and runs nothing. Every refusal of a
   call that is not admitted or does not verify is one uniform 404.
