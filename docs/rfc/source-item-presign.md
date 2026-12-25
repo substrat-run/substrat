@@ -1798,10 +1798,10 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
 Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
 
 - **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
-  from the session rows (ended ones too, which are kept 90 days): 10 a minute and 120 an hour. Per
+  from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
   install (tenant, app) and hour, counted by the control plane before the proof of a **start** is
-  redeemed: 1 200, on the quota object the read caps use. One person's share of that hour across the
-  install's scopes, 120, counted after the redemption, which ends the session. Over any of them the
+  redeemed: 5 000, on the quota object the read caps use. One person's share of that hour across the
+  install's scopes, 1 000, counted after the redemption, which ends the session. Over any of them the
   answer is `rate_limited`. Later steps are never counted, so an upload begun is not cut off.
 - **Bytes are not counted per hour**, because the read caps count none; the existing per-scope limits of
   5 open uploads and 100 GiB declared stay the bound.
@@ -1810,7 +1810,7 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   answer carrying an upload proof is withheld whole, as a read proof's is.
 - **Documentation** (step 14): `apps/docs/concepts/files-at-source.md` gains the CORS rule for
   uploads, the lifecycle rule, what a leaked upload link gives, and the versions (the next release,
-  vertical-host and kernel 0.294.0, contracts 0.285.0: 0.293.0 was released without uploads, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
+  vertical-host and kernel 0.295.0, contracts 0.285.0: 0.293.0 and 0.294.0 were released without them, checked against the pending changesets), the storage key's permissions (`s3:ListBucket` on the prefix among them), and a lifecycle paragraph that names team delete and app uninstall beside revoke, unbind and the switch to `read`.
 - **A ceiling on one session's later steps** (§4.14), with no new column: the per-session ceiling is
   reserved when the proof is written, and complete has one. The proofs already minted for the session
   count (`_substrat_source_upload_proofs`, by session and step), in the transaction that writes the

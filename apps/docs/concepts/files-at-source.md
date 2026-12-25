@@ -141,7 +141,7 @@ A refusal is a problem document whose `reason` names one of these. None names th
 |---|---|---|---|
 | Read links | 120 | 600 | 6 000 |
 | `process` calls | 60 | 300 | 3 000 |
-| Upload starts | 10 | 120 | 1 200 |
+| Upload starts | 60 | 1 000 | 5 000 |
 
 Upload starts have two more limits in a scope, held per person: 5 open uploads, and 100 GiB declared
 across them. Only a start is counted against the hour. One upload has a small ceiling of its own on later steps, answered `rate_limited`: the per-session
@@ -239,7 +239,7 @@ Reads at the source need `@substrat-run/vertical-host` 0.289.0 or later and `@su
 `processSourceItem`, and `audience` on the mint. `@substrat-run/kernel` is released with
 `vertical-host`, at the same version.
 
-Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.294.0 or later, and
+Uploads at the source need `@substrat-run/vertical-host` and `@substrat-run/kernel` 0.295.0 or later, and
 `@substrat-run/contracts` 0.285.0 or later: `sourceWrites`, `mintUpload` and `continueUpload`, and
 `uploadSourceItem`. An older app host answers no upload, and the caps and the MCP mark above are in
 that release too.

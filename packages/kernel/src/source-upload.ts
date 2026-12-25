@@ -76,9 +76,9 @@ declare const crypto: {
 };
 
 /** How many uploads one person may start in a minute, in one scope (§4.14): a burst, as for reads. */
-export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE = 10;
-/** One person's share of an hour of upload starts, in one scope (§4.14): a tenth of the install's line. */
-export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR = 120;
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE = 60;
+/** One person's share of an hour of upload starts, in one scope (§4.14): a fifth of the install's line. */
+export const SOURCE_UPLOAD_STARTS_PER_PERSON_PER_HOUR = 1000;
 
 export const SOURCE_UPLOAD_DDL = `
   CREATE TABLE IF NOT EXISTS _substrat_source_uploads (
