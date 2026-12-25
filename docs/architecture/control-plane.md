@@ -1450,7 +1450,7 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   team is revoked through the ordinary revoke's statements (row tombstoned, sealed credential and
   connector state deleted, grant records tombstoned), the sealing keys of the team's connections are
   deleted, and so are its connect links not yet spent. The reap's audit row names the connections
-  it revoked (`after.connectionsRevoked`). A unit revokes at most `REAP_CONNECTIONS_PER_UNIT`; a
+  it revoked (`after.connectionsRevoked`, absent when there were none). A unit revokes at most `REAP_CONNECTIONS_PER_UNIT`; a
   team with more is refused with the ones revoked committed, and the next reap goes on. A cut-over
   tenant (K-68) is handed back first, and the dual-write carries the same removals to its object.
   As a second line, the connector sweep sweeps no connection of a team that is not `active`, and

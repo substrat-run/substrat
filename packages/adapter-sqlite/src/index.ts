@@ -16781,7 +16781,7 @@ export class SqliteScopeHost implements ScopeHost {
           'reapTenant',
           { tenantId },
           { status: before!.status },
-          { status: more ? before!.status : 'reaped', connectionsRevoked: revoked },
+          { status: more ? before!.status : 'reaped', ...(revoked.length > 0 ? { connectionsRevoked: revoked } : {}) },
         ));
         if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
         // Evict the in-memory role cache for this tenant (the one directory table

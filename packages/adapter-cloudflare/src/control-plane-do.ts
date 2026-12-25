@@ -5290,7 +5290,7 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({
       ...audit,
       before: { status: before.status },
-      after: { ...(more ? { status: before.status } : (audit.after as object | null)), connectionsRevoked: revoked },
+      after: { ...(more ? { status: before.status } : (audit.after as object | null)), ...(revoked.length > 0 ? { connectionsRevoked: revoked } : {}) },
     })));
     if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
     return before.status;
