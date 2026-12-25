@@ -1,0 +1,27 @@
+// THROWAWAY: the trial backend for the TCP bridge (#5228). Deployed only with `--env test`, for a
+// trial, and deleted afterwards (`wrangler delete -c trial-backend/wrangler.jsonc --env test`).
+// The top level is deliberately undeployable: no route, no workers.dev, no bindings.
+// TARGET_URL is passed with `--var` at deploy time; TEST_PASSWORD_SHA256 and
+// BRIDGE_PUBLIC_KEYS are set with `wrangler secret put --env test` from files, never typed.
+{
+	"name": "substrat-tcp-bridge-trial-do-not-deploy",
+	"main": "../dist/trial-backend.js",
+	"compatibility_date": "2026-12-01",
+	"no_bundle": true,
+	"workers_dev": false,
+	"env": {
+		"test": {
+			"name": "substrat-tcp-bridge-trial-test",
+			"workers_dev": true,
+			"preview_urls": false,
+			"vars": { "TEST_USER": "trial@example.test" },
+			"durable_objects": {
+				"bindings": [
+					{ "name": "SESSION", "class_name": "Session" },
+					{ "name": "MAILBOX", "class_name": "Mailbox" }
+				]
+			},
+			"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session", "Mailbox"] }]
+		}
+	}
+}
