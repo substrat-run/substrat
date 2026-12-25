@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseContractName } from './app-contracts.js';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
 
 /**
@@ -72,18 +73,39 @@ export type PeerOnBehalf = z.infer<typeof peerOnBehalf>;
  * tenant, or a child scope under one. The router finds it there or refuses, with one refusal for
  * every reason (`namedScopeRefusedMessage`), and never serves the call from another scope instead.
  * A call without it is resolved as before: the bound install, or the tenant's one.
+ *
+ * The target is `vertical` or `contract`, exactly one.
  */
 export const peerCallRequest = z
   .object({
-    vertical: verticalSlug,
+    vertical: verticalSlug.optional(),
+    /**
+     * The contract the call means, in place of `vertical` (D-89): the target is the install the
+     * caller's own install is bound to for that contract, and `operation` names one of the contract's
+     * members, which the platform maps to the operation the bound install offers it through. The
+     * caller names no app, so a host reaches whichever plugin its install was bound to. Only the
+     * canonical spelling (`@<owner>/<name>@<major>`) is taken, so one contract has one key.
+     */
+    contract: z
+      .string()
+      .refine((text) => parseContractName(text)?.canonical === text, 'a contract is named as @<owner>/<name>@<major>')
+      .optional(),
     scopeId: scopeId.optional(),
     operation: z.string().min(1),
     input: z.unknown().optional(),
     idempotencyKey: z.string().min(1).optional(),
     onBehalf: peerOnBehalf.optional(),
   })
-  .strict();
+  .strict()
+  .refine((r) => (r.vertical === undefined) !== (r.contract === undefined), 'a peer call names one target: vertical or contract');
 export type PeerCallRequest = z.infer<typeof peerCallRequest>;
+
+/**
+ * The canonical contract a peer call's target spells (D-89), or null for an app's slug, which can never
+ * start with `@`. One rule for every reader of a target: the router's resolver, the directory and the
+ * routing read model, whose keys hold the target as the call named it.
+ */
+export const contractTargetOf = (target: string): string | null => (parseContractName(target)?.canonical === target ? target : null);
 
 /**
  * "Which OIDC client are you?" — the one built-in peer operation (#3161). A caller exchanging a

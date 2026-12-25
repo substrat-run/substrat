@@ -174,6 +174,8 @@ export interface PeerCallEntry {
   one_owner?: true;
   /** D-96: the target installation's live people binding named the caller when this entry was published. */
   bound_host?: true;
+  /** D-89: for a key naming a contract, the members the target offers and the operation each runs (`PeerCallTargetRow.operations`). */
+  operations?: Record<string, string>;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -261,6 +263,7 @@ export function assemblePeerCallRow(
     // Only `true` widens a person's call: any other value in an entry is no answer.
     ...(entry.one_owner === true ? { oneOwner: true as const } : {}),
     ...(entry.bound_host === true ? { boundHost: true as const } : {}),
+    ...(entry.operations !== undefined ? { operations: { ...entry.operations } } : {}),
     target: {
       scope_id: entry.target.scope_id,
       tenant_id: entry.target.tenant_id,
@@ -284,7 +287,10 @@ export function isPeerCallEntry(value: unknown): value is PeerCallEntry {
     typeof t.vertical === 'string' &&
     typeof t.dispatch === 'object' && t.dispatch !== null &&
     typeof t.dispatch.ref === 'string' &&
-    (t.dispatch.kind === 'serving' || t.dispatch.kind === 'version')
+    (t.dispatch.kind === 'serving' || t.dispatch.kind === 'version') &&
+    // D-89: a member map this code cannot read is no answer, never a call mapped wrongly.
+    (e.operations === undefined || (typeof e.operations === 'object' && e.operations !== null &&
+      Object.values(e.operations).every((op) => typeof op === 'string')))
   );
 }
 

@@ -28,7 +28,7 @@ import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -105,6 +105,15 @@ interface Pkg {
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
     client?: unknown;
   };
+}
+
+/** The contracts a vertical's `model.json` uses (D-89). One that cannot be read uses none here: `lint:model` and push say why. */
+function usedContracts(dir: string): string[] {
+  try {
+    return Object.keys(readDeclaredModel(dir)?.uses ?? {});
+  } catch {
+    return [];
+  }
 }
 
 /** The part of the vertical's model-emit the CLI calls. Typed here, never imported. */
@@ -441,8 +450,9 @@ export async function emitEntry(
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
-    if (calls.length === 0) {
-      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.dependencies names no app");
+    // D-89: a contract the model uses is reached as the person too, through the install it is bound to.
+    if (calls.length === 0 && usedContracts(dir).length === 0) {
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract");
     }
   }
 

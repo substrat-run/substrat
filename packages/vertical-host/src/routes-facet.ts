@@ -48,6 +48,7 @@ import {
   type RoutesWorldTarget,
 } from './routes-wire.js';
 import type { DoorInviteDesk, DoorStoreCall } from './worker-door.js';
+import type { PeerTarget } from './peer-client.js';
 
 export {
   ROUTES_FACET_DOOR_BINDING,
@@ -127,10 +128,10 @@ export interface RoutesFacetDoor<E extends RoutesFacetEnv> {
   attachments(c: C<E>): Promise<ScopeAttachments>;
   /** One scope-store call as the signed-in caller (K-64), as the platform's door makes it. */
   storeCall(c: C<E>, call: DoorStoreCall): Promise<unknown>;
-  /** Call another app of the tenant as the signed-in person (#3161). */
+  /** Call another app of the tenant, or a contract this app uses (D-89), as the signed-in person (#3161). */
   peerAs<O = unknown>(
     c: C<E>,
-    vertical: string,
+    vertical: PeerTarget,
     operation: string,
     input?: unknown,
     options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },

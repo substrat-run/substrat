@@ -337,3 +337,47 @@ it("the directory confirms a gated call's caller by its own rows: tenant, app, s
   await host.admin.suspendScope(actor, tenant, install);
   expect(await ask(install)).toEqual({ state: 'inactive', primary: false });
 });
+
+it('a call naming a contract reaches the install the caller is bound to for it, with the members its running version offers (D-89)', async () => {
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  const actor = platformActorId.parse(ulid());
+  const tenant = tenantId.parse(ulid());
+  const [caller, home, second] = [scopeId.parse(ulid()), scopeId.parse(ulid()), scopeId.parse(ulid())];
+  const contract = '@acme/crm/notes@1';
+  await host.admin.createTenant(actor, { id: tenant, slug: `peer-${tenant.toLowerCase()}`, name: 'Peer' });
+  await host.admin.registerVertical(actor, { slug: 'acme/crm', name: 'CRM', source: 'cli' });
+  const version = ulid();
+  await host.admin.publishVersion(actor, await heldVersion({
+    id: version, verticalSlug: 'acme/crm', version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p',
+    migrationDigest: 'g', deploymentRef: `crm-${version.toLowerCase()}`,
+    manifestJson: JSON.stringify({
+      version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+      model: { offers: { [contract]: { operations: { list: { operation: 'crm/list-notes', input: { type: 'object' }, output: { type: 'object' } } } } } },
+    }),
+  }));
+  await host.admin.admitVersion(actor, version);
+  for (const [scope, vertical] of [[caller, 'acme/board-room'], [home, 'acme/crm'], [second, 'acme/crm']] as const) {
+    await host.provisionScope(actor, { tenantId: tenant, scopeId: scope, vertical });
+    await host.admin.activateScope(actor, tenant, scope);
+    if (vertical === 'acme/crm') await host.admin.bindScopeVersion(actor, tenant, scope, version);
+  }
+  const dir = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as DurableObjectStub<ControlPlaneDO>;
+  const read = () => dir.peerCallTarget(tenant, caller, 'acme/board-room', contract);
+  // No binding for the contract: nothing is reached, not even the app's home scope a call by name would reach.
+  expect((await read())).toMatchObject({ outcome: 'not-installed', target: null });
+  // A binding made for no contract does not stand for one.
+  await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second);
+  expect((await read())).toMatchObject({ outcome: 'not-installed', target: null });
+  await host.admin.setPeerBinding(actor, tenant, caller, 'acme/crm', second, [contract]);
+  const bound = await read();
+  expect(bound).toMatchObject({ outcome: 'resolved', target: { scope_id: second, vertical: 'acme/crm' }, operations: { list: 'crm/list-notes' } });
+  // The published entry carries the members, so a router reading the model maps them as the directory would.
+  expect(peerCallEntryOf({ tenantId: tenant, callerScopeId: caller, callerVertical: 'acme/board-room', vertical: contract }, {
+    row: bound, source: { target: { serving_ref: null, version_ref: `crm-${version.toLowerCase()}` }, pinned: false },
+  })).toMatchObject({ operations: { list: 'crm/list-notes' } });
+  // A call by name carries no members: only a contract has them.
+  expect(await dir.peerCallTarget(tenant, caller, 'acme/board-room', 'acme/crm')).not.toHaveProperty('operations');
+  await host.admin.suspendScope(actor, tenant, second);
+  expect((await read()).outcome).toBe('bound-unavailable');
+});

@@ -35,6 +35,7 @@
  * without the token, which is never logged or echoed in an error.
  */
 import {
+  contractTargetOf,
   namedScopeRefusedMessage,
   PEER_CLIENT_OPERATION,
   peerCommandRefusedMessage,
@@ -76,7 +77,10 @@ export interface LocalVerticalInvokeOptions extends InvokeOptions {
 export interface LocalVerticalClient {
   /**
    * Invoke `operation` on the instance of vertical `target` in the caller's tenant, as the
-   * caller. Throws `forbidden` when the caller is not a live primary instance or the target's
+   * caller. `target` may name a contract instead (D-89, `@<owner>/<name>@<major>`): the call then
+   * reaches the install this caller is bound to for it (`setBinding` with that contract), and
+   * `operation` names a member of the contract, run as the operation the target offers it through
+   * (its `offers` hook); a contract bound to nothing, or a member it does not offer, is `not_found`. Throws `forbidden` when the caller is not a live primary instance or the target's
    * door refuses it, `not_found` when the target is not installed in the tenant, `conflict`
    * when the tenant runs more than one instance without a choice, or a choice is unavailable.
    *
@@ -102,6 +106,11 @@ export type LocalDelegatedAnswer =
 export interface LocalVerticalTargetHooks {
   /** The target's OIDC client, the answer to `PEER_CLIENT_OPERATION`. Absent answers null. */
   clientId?: string;
+  /**
+   * D-89: the contracts the target offers, as its model emits them (`model.json`'s `offers`): what a
+   * call naming a contract maps its member through. Absent: the target offers no member to such a call.
+   */
+  offers?: Readonly<Record<string, { readonly operations?: Readonly<Record<string, { readonly operation: string }>> }>>;
   /** Who a call carrying `onBehalf` is made for. Absent: the target takes no delegated calls. */
   delegated?: (call: {
     token: string;
@@ -144,8 +153,10 @@ export interface LocalVerticalBroker {
   /**
    * Harness-owned choice across the caller and target hosts' separate directories.
    * Choices are in memory and disappear when this broker is recreated or the process restarts.
+   * `contracts` records the contracts the binding was made for (D-89), as the directory's row does:
+   * absent keeps what the choice already records, and a cleared choice takes them with it.
    */
-  setBinding(from: LocalVerticalCallerRef, target: string, targetScopeId: ScopeId | null): Promise<void>;
+  setBinding(from: LocalVerticalCallerRef, target: string, targetScopeId: ScopeId | null, contracts?: readonly string[]): Promise<void>;
   /**
    * D-90: the platform placing ONE call from `from`'s queue, as the drain does on the hosted path with
    * its signed envelope. Such a call may write, so the hold never refuses it, and the read counts it
@@ -205,7 +216,15 @@ export function createLocalVerticalBroker(
     Object.prototype.hasOwnProperty.call(targets, vertical) ? targets[vertical] : undefined;
   // The broker is one in-process harness spanning hosts; no individual host directory has
   // both endpoints. Production's directory keeps this row durably instead.
-  const bindings = new Map<string, { targetScopeId: ScopeId; invalidated: boolean; archiveRevision: string | null }>();
+  const bindings = new Map<string, { targetScopeId: ScopeId; invalidated: boolean; archiveRevision: string | null; contracts: readonly string[] }>();
+  /** D-89: the app `from`'s choice for `contract` names, as the directory reads its binding rows. */
+  const boundAppFor = (from: LocalVerticalCallerRef, contract: string): string | undefined => {
+    for (const [key, choice] of bindings) {
+      const [tenant, scope, app] = JSON.parse(key) as [string, string, string];
+      if (tenant === from.tenantId && scope === from.scopeId && choice.contracts.includes(contract)) return app;
+    }
+    return undefined;
+  };
   const bindingKey = (from: LocalVerticalCallerRef, target: string) =>
     JSON.stringify([from.tenantId, from.scopeId, target]);
   const archiveRevision = async (host: SqliteScopeHost, tenantId: TenantId, scopeId: ScopeId) =>
@@ -231,8 +250,20 @@ export function createLocalVerticalBroker(
         // 1. The caller, re-read from ITS host's directory on every call (`assertLiveCaller`).
         //    This is the router's per-call gate; nothing downstream re-checks it.
         await assertLiveCaller(hostOf(caller.vertical), caller);
-        // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule.
-        const target_ = verticalSlug.parse(target);
+        // 2. The target, by slug, in the CALLER's tenant only — the kernel's one rule. A contract (D-89)
+        //    stands for the app this caller is bound to for it, and its member for the operation offered.
+        const contract = contractTargetOf(target);
+        const boundApp = contract === null ? target : boundAppFor(caller, contract);
+        if (boundApp === undefined) {
+          throw substratError('not_found', `this install's use of ${contract} is bound to no install in this tenant; it is bound when an app offering it is installed`);
+        }
+        const target_ = verticalSlug.parse(boundApp);
+        if (contract !== null && operation !== PEER_CLIENT_OPERATION) {
+          const offered = hooksOf(target_)?.offers?.[contract]?.operations;
+          const mapped = offered !== undefined && Object.hasOwn(offered, operation) ? offered[operation]?.operation : undefined;
+          if (mapped === undefined) throw substratError('not_found', `'${target_}' offers no member '${operation}' of ${contract}`);
+          operation = mapped;
+        }
         const targetHost = hostOf(target_);
         const scopes = targetHost
           ? await targetHost.admin.listScopes(LOCAL_BROKER_ACTOR, { tenantId: caller.tenantId, vertical: target_ })
@@ -334,7 +365,7 @@ export function createLocalVerticalBroker(
   };
 
   return {
-    async setBinding(from, target, targetScopeId) {
+    async setBinding(from, target, targetScopeId, contracts) {
       const caller = {
         vertical: verticalSlug.parse(from.vertical),
         tenantId: tenantIdOf.parse(from.tenantId),
@@ -358,6 +389,7 @@ export function createLocalVerticalBroker(
         targetScopeId: selected,
         invalidated: false,
         archiveRevision: await archiveRevision(hostOf(target_)!, caller.tenantId, selected),
+        contracts: contracts !== undefined ? [...contracts] : (bindings.get(key)?.contracts ?? []),
       });
     },
     clientFor(from) {

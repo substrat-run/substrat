@@ -116,6 +116,16 @@ function specifierFor(out: string, file: string): string {
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
+/** The contracts a vertical's `model.json` uses (D-89); none when it has no readable one (`lint:model` says why). */
+function usedContracts(dir: string): string[] {
+  try {
+    const model = JSON.parse(readFileSync(join(dir, 'model.json'), 'utf8')) as { uses?: Record<string, unknown> };
+    return Object.keys(model.uses ?? {});
+  } catch {
+    return [];
+  }
+}
+
 async function load(rel: string, dir: string, field: string, file: string): Promise<Record<string, unknown>> {
   if (!/\.ts$/.test(file) || file.startsWith('/') || file.includes('..')) {
     cannot(`${rel}: ${field} names ${file}; name a .ts file inside the vertical`);
@@ -371,8 +381,9 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) cannot(`${rel}: substrat.entry.refreshTokens is true or absent`);
-    if (calls.length === 0) {
-      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.dependencies names no app`);
+    // D-89: a contract the model uses is reached as the person too, through the install it is bound to.
+    if (calls.length === 0 && usedContracts(dir).length === 0) {
+      cannot(`${rel}: substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract`);
     }
   }
 

@@ -38,6 +38,18 @@ describe('peer call on behalf of a person', () => {
   });
 });
 
+describe('peer call naming a contract', () => {
+  it('names exactly one target: an app or a contract in its canonical spelling', () => {
+    const call = { operation: 'list' };
+    expect(peerCallRequest.safeParse({ ...call, contract: '@notes/notepad@1' }).success).toBe(true);
+    expect(peerCallRequest.safeParse({ ...call, contract: '@notes/notepad@1', vertical: 'notes' }).success).toBe(false);
+    expect(peerCallRequest.safeParse(call).success).toBe(false);
+    // A spelling that is not the canonical one is refused, so one contract has one key.
+    expect(peerCallRequest.safeParse({ ...call, contract: 'identity.person@1' }).success).toBe(false);
+    expect(peerCallRequest.safeParse({ ...call, contract: 'notes' }).success).toBe(false);
+  });
+});
+
 describe('manifest delegations', () => {
   const manifest = (delegations: unknown) =>
     moduleManifest.safeParse({
