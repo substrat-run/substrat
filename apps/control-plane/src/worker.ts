@@ -463,6 +463,8 @@ import {
   type TenantDueEvidenceQuery,
 } from '@substrat-run/control-plane-api';
 import { connectionStateOf as connectionStateOfHost } from '@substrat-run/control-plane-api';
+import { readConnectorWebhookBody, receiveConnectorWebhook, WebhookAdmission } from '@substrat-run/control-plane-api';
+import { CONNECTOR_WEBHOOK_ROUTE } from '@substrat-run/contracts';
 import { consumeConnectorScriptNonce, landConnectorScriptLanding } from './connector-scripts.js';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
@@ -2332,6 +2334,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SOURCE_ITEM_PRESIGN?: string;
   /**
+   * #4806: `on` serves `POST /connectors/webhooks/:connectionId`, an app-defined connector's provider
+   * calling back, verified by the platform before the app runs. Set in no environment: until it is, the
+   * route answers 404 and reads nothing.
+   */
+  CONNECTOR_WEBHOOKS?: string;
+  /**
    * #4315: `on` serves `/internal/connections/upload/{start,parts,status,complete,abort}`, an upload
    * straight to a customer's own storage, and the clean-up of expired uploads from each connection's
    * alarm. Set in no environment, and not to be until the platform signs (source-item-presign.md
@@ -3529,6 +3537,12 @@ const PERSONA_ISSUER_ACTOR = platformActorId.parse('01JZ00000000000000000000PN')
 // reads land in the access log and its reaps in the admin log under this id. Shared with the
 // parity reading, which files the batched pass's receipts by it (K-69).
 const SWEEP_ACTOR = PLATFORM_SWEEP_ACTOR;
+/**
+ * #4806: one per isolate, at module scope because the app is built per request. Each source and each
+ * connection id is held to a per-minute limit, and an id the directory did not know is answered from
+ * memory, before anything is read or asked.
+ */
+const WEBHOOK_ADMISSION = new WebhookAdmission();
 // The actor the connection relay effects as (connections.md §3.5.2). Distinct from the
 // sweep so the admin log reads honestly: a `createConnection` under this id was a tenant
 // admin's relayed act (the principal is in the row's `createdBy`/`rotatedBy`), not staff.
@@ -8851,6 +8865,43 @@ export default {
         }
       });
     }
+
+    // #4806: an app-defined connector's provider calling back (vertical-connectors.md §6.5). Behind
+    // CONNECTOR_WEBHOOKS, which no environment sets. Unauthenticated by design: the signature over the
+    // body, with the secret the connection holds and the app never reads, is the authentication. The body
+    // is read only up to its bound; the provider is answered before anything of the app's runs, and the
+    // verified delivery is handed to the app after the answer. Every refusal is one uniform 404, the WHY
+    // in the log. A delivery that fails after the answer is the sweep's to land: push collapses the
+    // sweep's latency, never replaces it.
+    app.post(CONNECTOR_WEBHOOK_ROUTE, async (c) => {
+      if (c.env.CONNECTOR_WEBHOOKS !== 'on') return refuse('not_found', 'not found');
+      if (!WEBHOOK_ADMISSION.admitSource(c.req.header('cf-connecting-ip') ?? 'unknown', Date.now())) return refuseStatus(429, 'too many requests');
+      try {
+        const deps = verticalConnectorDepsFor(c.env, hostFor(c.env), SWEEP_ACTOR);
+        // The body is read by the ingress, after the connection's own limit and the directory: an id it
+        // refuses costs no read.
+        const body = () => readConnectorWebhookBody(c.req.raw);
+        const ingress = await receiveConnectorWebhook(deps, { connectionId: c.req.param('connectionId'), body, headers: c.req.raw.headers, admission: WEBHOOK_ADMISSION });
+        console.log(`[connector-webhook] ${ingress.log}`);
+        if (ingress.run) {
+          c.executionCtx.waitUntil(
+            ingress
+              .run()
+              .then((report) => console.log(JSON.stringify({ connectorWebhook: 'ran', ...report })))
+              .catch((err) => console.error('[connector-webhook] the delivery did not run', err)),
+          );
+        }
+        if (ingress.status === 404) return refuse('not_found', 'not found');
+        if (ingress.status === 413) return refuseStatus(413, 'the body is larger than a webhook may be');
+        if (ingress.status === 429) return refuseStatus(429, 'too many requests');
+        if (ingress.status === 503) return refuseStatus(503, 'busy');
+        return c.json(ingress.body);
+      } catch (err) {
+        // Not verified, or not remembered: 500, so the provider retries; nothing of the app's ran.
+        console.error('[connector-webhook] failed before the answer', err);
+        return refuseStatus(500, 'webhook failed');
+      }
+    });
 
     // #3395: the routing read model's status and backfill, for scripts/route-read-model-backfill.mjs.
     // Staff or the service token. A dry run (the default) writes nothing; `{ "apply": true }` marks
