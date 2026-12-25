@@ -1,9 +1,13 @@
-import { SOURCE_UPLOAD_CLIENT_LIMITS, SourceUploadError, uploadSourceFile, type SourceUploadSteps, type UploadOptions, type UploadResult } from './source-upload-file.js';
+import { SOURCE_UPLOAD_CLIENT_LIMITS, SourceUploadError, abortSourceUpload, uploadSourceFile, type SourceUploadSteps, type UploadOptions, type UploadResult } from './source-upload-file.js';
 
 /**
  * Many files, a few at a time. The platform lets one person hold {@link SOURCE_UPLOAD_CLIENT_LIMITS.openPerPerson}
  * uploads open in a scope and 100 GiB declared across them; a sixth start is refused. The queue keeps
  * under both on its own, and starts the next file when one ends, however it ends.
+ *
+ * A session the platform keeps open after a `refused` upload (a name that is taken, say) counts toward
+ * the five until it ends, so the queue aborts it: only a refusal that cannot be resumed, and the session's
+ * own record is of no use. A `failed` upload keeps its session, for the app to resume or abort.
  *
  * It counts only what it started. Another tab, or a failed upload whose session is still open (it
  * resumes, so it is kept), takes a share the queue cannot see: a start the platform refuses for the
@@ -113,6 +117,19 @@ export class SourceUploadQueue {
   add(file: Blob & { name?: string; lastModified?: number }, steps: SourceUploadSteps, options: UploadOptions = {}): QueuedUpload {
     const item = new Item(file, steps, { ...this.defaults, ...options }, () => this.changed());
     this.items.push(item);
+    // The file's own signal cancels it while it waits, not only when its turn comes.
+    const own = options.signal;
+    if (own) {
+      if (own.aborted) item.cancel();
+      else {
+        const onAbort = () => item.cancel();
+        own.addEventListener('abort', onAbort, { once: true });
+        void item.done.then(
+          () => own.removeEventListener('abort', onAbort),
+          () => own.removeEventListener('abort', onAbort),
+        );
+      }
+    }
     this.pump();
     return item;
   }
@@ -177,6 +194,9 @@ export class SourceUploadQueue {
         item.error = error;
         item.state = error.kind === 'cancelled' ? 'cancelled' : 'failed';
         item.reject(error);
+        if (error.kind === 'refused' && error.sessionId !== undefined && !error.resumable) {
+          void abortSourceUpload(item.steps, error.sessionId).catch(() => undefined);
+        }
       }
     } finally {
       outside?.removeEventListener('abort', onOutside);

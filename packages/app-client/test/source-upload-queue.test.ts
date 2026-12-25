@@ -112,6 +112,34 @@ describe('the queue', () => {
     expect(b.state).toBe('done');
   });
 
+  it('aborts the session of an upload that ended refused and cannot resume, so it stops counting toward the five', async () => {
+    const m = manual();
+    const aborted: string[] = [];
+    const steps = { abort: async (id: string) => void aborted.push(id) } as never;
+    const queue = createSourceUploadQueue({ upload: m.upload });
+    const taken = queue.add(sized(1, 'k'), steps);
+    const dropped = queue.add(sized(1, 'd'), steps);
+    m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+    m.running.get('d')?.reject(new SourceUploadError('failed', 'dropped', { sessionId: 's-d', resumable: true }));
+    await tick();
+    expect([taken.state, dropped.state]).toEqual(['failed', 'failed']);
+    expect(aborted).toEqual(['s-k']);
+  });
+
+  it('cancels a file whose own signal fires while it waits, and one whose signal has fired already', async () => {
+    const m = manual();
+    const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1 });
+    queue.add(sized(1, 'x'), noSteps);
+    const stop = new AbortController();
+    const waiting = queue.add(sized(1, 'w'), noSteps, { signal: stop.signal });
+    stop.abort();
+    expect(waiting.state).toBe('cancelled');
+    const fired = new AbortController();
+    fired.abort();
+    expect(queue.add(sized(1, 'v'), noSteps, { signal: fired.signal }).state).toBe('cancelled');
+    expect(m.started).toEqual(['x']);
+  });
+
   it('tells a subscriber about progress, and forgets ended files on request', async () => {
     const m = manual();
     const queue = createSourceUploadQueue({ upload: m.upload });
