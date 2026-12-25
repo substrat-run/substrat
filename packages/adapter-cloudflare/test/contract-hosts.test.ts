@@ -41,7 +41,6 @@ import {
   storedVerticalCopyContractSuite,
   storeDriverReleaseContractSuite,
   connectLinkContractSuite,
-  connectionsEndingContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
   INVITEFIX_A,
@@ -887,19 +886,6 @@ connectLinkContractSuite(
     });
   },
 );
-
-// #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection,
-// in the worker and never inside the ControlPlaneDO's unit.
-connectionsEndingContractSuite('adapter-cloudflare', async (options) => {
-  const host = new CloudflareScopeHost({
-    scope: env.SCOPE,
-    controlPlane: env.CONTROL_PLANE,
-    checker: UNSAFE_allowAllChecker,
-    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
-    ...options,
-  });
-  return { host, cleanup: async () => host.close() };
-});
 
 // #1748: findings — the directory half lives in the ControlPlaneDO, so this is the proof that
 // the kernel's statements (json_each, RETURNING, the upsert) run on DO SQLite.

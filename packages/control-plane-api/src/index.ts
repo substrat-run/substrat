@@ -842,6 +842,7 @@ export {
   relaySourceUpload,
   SOURCE_UPLOAD_END_ABORTS,
   SOURCE_UPLOAD_END_MS,
+  SOURCE_UPLOAD_GONE_ATTEMPTS,
   sourceUploadRefusal,
   type SourceUploadCleanUp,
   type SourceUploadCleanUpDeps,

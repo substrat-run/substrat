@@ -961,7 +961,7 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
               },
               c,
             );
-            if (report.aborted + report.landedBySync + report.expired + report.failed > 0) console.log('source-upload-clean-up', { connectionId: c.id, ...report });
+            if (report.aborted + report.landedBySync + report.expired + report.failed + report.left > 0) console.log('source-upload-clean-up', { connectionId: c.id, ...report });
           }
         : undefined;
     return sweepOwnConnection({ host, actor: SWEEP_ACTOR, options, settle: () => writes.settle(), ...(cleanUpUploads ? { cleanUpUploads } : {}) }, connection);

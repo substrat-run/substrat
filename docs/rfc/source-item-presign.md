@@ -1590,9 +1590,14 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   - **a team turning `deleting`** (`setTenantStatus`), with every connection of the team. This is the
     team's reap in practice: from `deleting` on, a team opens no connection (#5272), so by the reap
     itself no abort could be made, and the reap's own revokes find only what was left;
-  - **an app's archive** (`archiveScope`, the uninstall), with that scope.
-  It waits at most `BEFORE_CONNECTIONS_END_MS` (15 s), swallows a throw, and the change goes ahead
-  whatever happened: a revoke must take effect at once for a leaked credential.
+  - **an app's archive** (`archiveScope`, the uninstall), once for that scope and once for each child
+    archived with it (#2995), all at once, so an uninstall covers what it archives.
+
+  A team's delete and an archive run it only for a change the directory will admit: the refusals the
+  write makes (an unknown or reaped team, a team that still manages others; an unknown scope, one not
+  in a state it can be archived from) are judged read-only first and judged again by the write, so a
+  refused change ends nothing. It waits at most `BEFORE_CONNECTIONS_END_MS` (15 s), swallows a throw,
+  and the change goes ahead whatever happened.
 - **The work, `endSourceUploads`** (control-plane-api): the recorded open uploads (`vc:upload:`) of the
   ending connections, narrowed to the scope where one is named. At most `SOURCE_UPLOAD_END_ABORTS` (20)
   provider calls, made at once, none waited for past `SOURCE_UPLOAD_END_MS` (5 s); the settlements are
@@ -1601,6 +1606,13 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   call cap) is settled `source_disconnected`, its record deleted, and counted as left to the customer's
   lifecycle rule (`left`, logged as `source-upload-end`). Only recorded uploads are touched, and no
   object is deleted.
+- **What it costs a revoke.** Nothing where no upload is recorded: one read of the connection's records.
+  With a provider that hangs, a revoke takes effect at most 10 s later (5 s for the aborts, 5 s for the
+  settlements), and never more than the host's 15 s for any hook. The revoke is never undone, so a
+  leaked credential stops working at most that long after the revoke is asked for.
+- **A start in flight.** An upload whose start records itself after a revoke's hook listed the records
+  is aborted by nobody: the revoke then deletes its record with the credential, and the customer's
+  lifecycle rule is what removes its parts. The window is one start's provider round trip.
 - **Unbind** (`unbindVerticalBinding`, behind both the binder's and the inspector's unbind): the scope's
   open uploads are ended first, while the binding the abort is made through is still there, where the
   control plane passes `settleSourceUpload` (only with the switch on).
@@ -1609,7 +1621,8 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   Its order is the other way round from the rest: the tenant's door (§19) writes `read` first and then
   calls the abort (its `abortOpenUploads` seam), so no upload can start between the abort's listing and
   the write. That is safe because nothing here needs `read-write`: the abort skips the mode, as the
-  person's abort and the clean-up do. The control plane fills that seam once the door is on `main`.
+  person's abort and the clean-up do. The control plane fills that seam (`sourceBindingModes`) once the
+  door is on `main`.
   Revoke, unbind, a team's delete and an app's archive keep aborting first, since each removes what the
   abort is made with.
 
@@ -1622,6 +1635,7 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
   forever. Only the switch to `read` keeps one.
 - **The hook is generic** (`ConnectionsEnding`: a tenant, and a connection or a scope), so the kernel knows
   nothing of uploads, and the one revoke function stays the only revoke.
-- **A child scope archived with its parent** is not handed to the hook: only the scope named. Its
-  uploads, if any, are left to the customer's lifecycle rule, and their records to the connection's
-  revoke.
+- **The expiry clean-up stops asking after `SOURCE_UPLOAD_GONE_ATTEMPTS` (3) alarms** for an upload whose
+  binding or scope stays gone (an unbind or an archive whose abort did not get through): it is then
+  settled `source_disconnected` and left, so no record is retried for ever. A provider that is only down
+  is still retried until the credential goes.

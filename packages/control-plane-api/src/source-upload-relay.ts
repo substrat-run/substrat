@@ -465,6 +465,13 @@ export interface SourceUploadCleanUpDeps {
   now(): number;
 }
 
+/**
+ * How many alarms in a row may find an expired upload's binding or scope gone before the clean-up stops
+ * asking: the upload is then settled `source_disconnected` and left to the customer's lifecycle rule.
+ * More than one, since a deployment that cannot be resolved for a moment reads the same way.
+ */
+export const SOURCE_UPLOAD_GONE_ATTEMPTS = 3;
+
 export interface SourceUploadCleanUp {
   /** Multipart uploads aborted, their sessions settled `expired`. */
   aborted: number;
@@ -474,6 +481,12 @@ export interface SourceUploadCleanUp {
   expired: number;
   /** Aborts that failed: each keeps its record, and is retried at the next alarm. */
   failed: number;
+  /**
+   * Uploads whose binding or scope stayed gone for {@link SOURCE_UPLOAD_GONE_ATTEMPTS} alarms (an unbind or
+   * an archive whose abort did not get through): settled `source_disconnected`, the record deleted, left to
+   * the customer's lifecycle rule.
+   */
+  left: number;
 }
 
 /**
@@ -483,7 +496,7 @@ export interface SourceUploadCleanUp {
  * ever deleted. A failed abort keeps its record and counts, for the next alarm to retry.
  */
 export async function cleanUpExpiredSourceUploads(deps: SourceUploadCleanUpDeps, connection: Connection): Promise<SourceUploadCleanUp> {
-  const out: SourceUploadCleanUp = { aborted: 0, landedBySync: 0, expired: 0, failed: 0 };
+  const out: SourceUploadCleanUp = { aborted: 0, landedBySync: 0, expired: 0, failed: 0, left: 0 };
   const rows = await deps.host.admin.listConnectorState(connection.id, SOURCE_UPLOAD_RECORD_PREFIX, { tenantId: connection.tenantId });
   const now = deps.now();
   for (const row of rows) {
@@ -494,14 +507,18 @@ export async function cleanUpExpiredSourceUploads(deps: SourceUploadCleanUpDeps,
       out.failed += 1;
       await writeRecord(deps.host, connection, { ...record, aborts: record.aborts + 1 }, record.sessionId);
     };
-    let outcome: 'expired' | 'landed-by-sync';
+    let outcome: 'expired' | 'landed-by-sync' | typeof SOURCE_READ_REASON.disconnected;
     try {
       const prepared = await deps.uploader(connection, record.scopeId);
-      if (!prepared.ok) {
+      if (!prepared.ok && (prepared.why !== 'disconnected' || record.aborts + 1 < SOURCE_UPLOAD_GONE_ATTEMPTS)) {
         await failed();
         continue;
       }
-      if (record.uploadId !== null) {
+      if (!prepared.ok) {
+        // The binding or the scope has stayed gone: nothing can abort through it any more.
+        outcome = SOURCE_READ_REASON.disconnected;
+        out.left += 1;
+      } else if (record.uploadId !== null) {
         const asked = await prepared.call({ op: 'abort', key: record.key, uploadId: record.uploadId });
         if (!asked.ok || !asked.answer.ok) {
           await failed();

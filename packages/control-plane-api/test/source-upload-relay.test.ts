@@ -15,7 +15,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
-import { cleanUpExpiredSourceUploads, endSourceUploads, relaySourceUpload, type SourceUploadEndDeps, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
+import { cleanUpExpiredSourceUploads, endSourceUploads, SOURCE_UPLOAD_GONE_ATTEMPTS, relaySourceUpload, type SourceUploadEndDeps, type SourceUploadPrepared, type SourceUploadRelayOptions } from '../src/index.js';
 
 /**
  * #4315 (§5.1–§5.11, §12 steps 10–12): the upload relay's checks, one case per refusal it answers, with
@@ -508,9 +508,9 @@ describe('cleanUpExpiredSourceUploads (§5.8, §12 step 12)', () => {
     const w = world();
     await w.start({ size: 40 * MiB });
     w.s3.uploads.set('theirs', { key: 'team/clips/their.mov', parts: new Map() });
-    expect(await w.cleanUp()).toEqual({ aborted: 0, landedBySync: 0, expired: 0, failed: 0 });
+    expect(await w.cleanUp()).toEqual({ aborted: 0, landedBySync: 0, expired: 0, failed: 0, left: 0 });
     w.advance(25 * 3600_000);
-    expect(await w.cleanUp()).toEqual({ aborted: 1, landedBySync: 0, expired: 0, failed: 0 });
+    expect(await w.cleanUp()).toEqual({ aborted: 1, landedBySync: 0, expired: 0, failed: 0, left: 0 });
     expect([...w.s3.uploads.keys()]).toEqual(['theirs']);
     expect(ended(w)).toEqual([{ kind: 'ended', outcome: 'expired' }]);
     expect(w.record()).toBeUndefined();
@@ -525,6 +525,18 @@ describe('cleanUpExpiredSourceUploads (§5.8, §12 step 12)', () => {
     delete w.s3.opts.fail;
     expect((await w.cleanUp()).aborted).toBe(1);
     expect(w.record()).toBeUndefined();
+  });
+
+  it('an upload whose binding or scope stays gone is retried a bounded number of alarms, then settled source_disconnected and left', async () => {
+    const w = world();
+    await w.start({ size: 40 * MiB });
+    const gone = world({ prepared: 'disconnected' });
+    gone.state.set(sourceUploadRecordKey(SESSION), w.record());
+    gone.advance(25 * 3600_000);
+    for (let i = 1; i < SOURCE_UPLOAD_GONE_ATTEMPTS; i++) expect((await gone.cleanUp()).failed).toBe(1);
+    expect(await gone.cleanUp()).toEqual({ aborted: 0, landedBySync: 0, expired: 0, failed: 0, left: 1 });
+    expect(ended(gone)).toEqual([{ kind: 'ended', outcome: 'source_disconnected' }]);
+    expect(gone.record()).toBeUndefined();
   });
 
   it('a single PUT never completed: landed-by-sync when its file is there, expired when it is not; neither deletes anything', async () => {

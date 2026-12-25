@@ -15657,10 +15657,16 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'createTenant', { tenantId: parsed.id }, null, readTenant(parsed.id)));
       },
       setTenantStatus: async (actor: PlatformActorId, tenantId: TenantId, status: TenantStatus) => {
-        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const current = readTenant(tenantId);
+        if (!current) throw substratError('not_found', `unknown tenant: ${tenantId}`);
         // #4315 (§5.8): a team turning `deleting` opens no connection from then on, so what can only be
-        // done as its connections is done first.
-        if (status === 'deleting' && readTenant(tenantId)?.status !== 'deleting') await this.beforeConnectionsEnd({ tenantId });
+        // done as its connections is done first, and only for a delete that will happen: the write's own
+        // refusals of this move are judged here first, read-only, and judged again in its transaction.
+        if (status === 'deleting' && current.status !== 'deleting') {
+          if (current.status === 'reaped') throw substratError('conflict', `tenant ${tenantId} is reaped and cannot change status`);
+          refuseWhileManaging(readManaged(tenantId), 'deleted');
+          await this.beforeConnectionsEnd({ tenantId });
+        }
         // `reaped` is terminal and destroys data — it is unreachable here and only
         // ever set by reapTenant, so a plain status flip cannot forge a tombstone
         // over live data (§4.8, the tenant analogue of reapScope's archived-only gate).
@@ -16297,8 +16303,15 @@ export class SqliteScopeHost implements ScopeHost {
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
         //
-        // #4315 (§5.8): first what the team's connections can only do for the scope while it is served.
-        await this.beforeConnectionsEnd({ tenantId, scopeId });
+        // #4315 (§5.8): first what the team's connections can only do for the scope and the children archived
+        // with it, while they are served, and only for an archive that will happen: the transition's
+        // refusals (an unknown scope, one not in the states it leaves) are judged here read-only first.
+        const archivable: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
+        const archiving = this.directory.prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?').get(scopeId) as { tenant_id: string; status: string } | undefined;
+        if (archiving && archiving.tenant_id === tenantId && (archivable as string[]).includes(archiving.status)) {
+          const family = [scopeId, ...this.childScopesOf(tenantId, scopeId, archivable)];
+          await Promise.all(family.map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s })));
+        }
         //
         // #2995: lifecycle follows the link. The scope's children are archived with it, in the same
         // directory transaction, each with its own audit row naming the parent; a refused parent

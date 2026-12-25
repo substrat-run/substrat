@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { connectionId, platformActorId, scopeId, tenantId, type ConnectionId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type BeforeConnectionsEnd, type ConnectionsEnding, type ScopeHost } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
+import { SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_READ_NOTE, SCOPE_TYPE_RECORD_ROLE } from './scope-types-module.js';
 
 /** What the suite hands the host it asks for: the hook, and how long a change waits for it. */
 export interface ConnectionsEndingHostOptions {
@@ -13,7 +14,9 @@ export interface ConnectionsEndingHostOptions {
  * #4315 (source-item-presign.md §5.8): a revoke, a team's delete and a scope's archive first run the
  * host's `beforeConnectionsEnd`, while the connection's credential is still stored and the team still
  * opens it — the platform aborts the open uploads it started there, and abort needs the credential that
- * a revoke deletes. A hook that throws or hangs never holds up or undoes the change.
+ * a revoke deletes. A hook that throws or hangs never holds up or undoes the change, and a change the
+ * directory refuses runs none. The host registers `SCOPE_TYPE_MODULES` under `SCOPE_TYPE_PERMISSIONS`,
+ * so an archive can hold a child (#2995).
  */
 export function connectionsEndingContractSuite(
   adapterName: string,
@@ -95,15 +98,43 @@ export function connectionsEndingContractSuite(
       expect((await host.admin.getTenant(staff, t))?.status).toBe('deleting');
     });
 
-    it("an app's archive runs it for that scope while the scope is served, then archives it", async () => {
+    it('a delete or an archive the directory refuses runs nothing: the uploads stay for a team that carries on', async () => {
       const { t } = await team();
+      const managed = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: managed, slug: `ce-${managed.slice(-10).toLowerCase()}`, name: 'Managed', provisionedByTenant: t });
+      await expect(host.admin.setTenantStatus(staff, t, 'deleting')).rejects.toThrow(/manages/);
       const s = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+      await host.admin.archiveScope(staff, t, s);
+      seen.length = 0;
+      await expect(host.admin.archiveScope(staff, t, s)).rejects.toThrow();
+      await expect(host.admin.archiveScope(staff, t, scopeId.parse(ulid()))).rejects.toThrow();
+      expect(seen).toEqual([]);
+      expect((await host.admin.getTenant(staff, t))?.status).toBe('active');
+    });
+
+    it("an app's archive runs it for that scope and each child archived with it, while they are served, then archives them", async () => {
+      const { t } = await team();
+      // A home scope with a `record` child (#2995), set up as the child-scopes suite sets one up.
+      for (const key of ['scope-types', 'scope-type-clinic', 'scope-type-record']) await host.admin.grantEntitlement(staff, t, key);
+      for (const key of [SCOPE_TYPE_CLINIC_ROLE, SCOPE_TYPE_RECORD_ROLE]) {
+        await host.admin.defineRole(staff, t, { key, permissions: [SCOPE_TYPE_READ_NOTE], source: 'vertical' });
+      }
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'scope-types' });
+      await host.admin.activateScope(staff, t, s); // a child is provisioned under an active scope only
+      const child = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: child, vertical: 'scope-types', scopeType: 'record', parentScopeId: s });
       seen.length = 0;
       await host.admin.archiveScope(staff, t, s);
-      // Still served when the hook ran: not yet archived (a bare provision leaves it `provisioning`).
-      expect(seen).toEqual([{ ending: { tenantId: t, scopeId: s }, credential: true, tenantStatus: 'active', scopeStatus: 'provisioning' }]);
+      // The scope and the child archived with it, each still served when the hook ran: not yet archived
+      // (a bare provision leaves the child `provisioning`).
+      expect(seen.sort((x, y) => (x.ending.scopeId === s ? -1 : y.ending.scopeId === s ? 1 : 0))).toEqual([
+        { ending: { tenantId: t, scopeId: s }, credential: true, tenantStatus: 'active', scopeStatus: 'active' },
+        { ending: { tenantId: t, scopeId: child }, credential: true, tenantStatus: 'active', scopeStatus: 'provisioning' },
+      ]);
       expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('archived');
+      expect((await host.admin.getScopeRecord(staff, t, child))?.status).toBe('archived');
     });
   });
 }

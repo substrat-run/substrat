@@ -306,7 +306,8 @@ connectLinkContractSuite(
 // #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection.
 connectionsEndingContractSuite('adapter-sqlite', async (options) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-connections-ending-'));
-  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return {
     host,
     cleanup: async () => {

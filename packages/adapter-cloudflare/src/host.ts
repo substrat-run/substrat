@@ -401,7 +401,7 @@ import {
   environmentPinRefusal,
   environmentReapRefusal,
 } from '@substrat-run/kernel';
-import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
+import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -12486,8 +12486,9 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       setTenantStatus: async (actor, tenantId, status: TenantStatus) => {
         // #4315 (§5.8): a team turning `deleting` opens no connection from then on, so what can only be
-        // done as its connections is done first, in this worker, before the directory's write.
-        if (status === 'deleting' && (await this.cp.getTenant(tenantId))?.status !== 'deleting') await this.beforeConnectionsEnd({ tenantId });
+        // done as its connections is done first, in this worker, before the directory's write, and only
+        // for a delete the directory will admit.
+        if (status === 'deleting' && (await this.deletingAdmitted(tenantId))) await this.beforeConnectionsEnd({ tenantId });
         // The DO fills the row's `before` with the status it read in the write's unit.
         await this.directory('setTenantStatus', tenantId, status,
           this.adminEntry(actor, 'setTenantStatus', { tenantId }, null, { status }));
@@ -13214,9 +13215,15 @@ export class CloudflareScopeHost implements ScopeHost {
         // directory unit, each with its own audit row naming the parent; a refused parent archives
         // none. A child already archived stays as it is. Each is then delivered its lifecycle, as a
         // single archive is, so a child's own deployment stops serving it too.
-        // #4315 (§5.8): first what the team's connections can only do for the scope while it is served.
-        await this.beforeConnectionsEnd({ tenantId, scopeId });
         const from: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
+        // #4315 (§5.8): first what the team's connections can only do for the scope and the children archived
+        // with it, while they are served, and only for an archive the directory will admit: the refusals of
+        // `archiveScopeFamilyOrRefusal` (an unknown scope, one not in `from`) are judged here read-only first.
+        const archiving = await this.cp.getScopeRecord(tenantId, scopeId);
+        if (archiving && archiving.tenant_id === tenantId && (from as string[]).includes(archiving.status)) {
+          const children = await this.cp.childScopeIds(tenantId, scopeId, from);
+          await Promise.all([scopeId, ...children].map((s) => this.beforeConnectionsEnd({ tenantId, scopeId: s as ScopeId })));
+        }
         const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
@@ -15238,6 +15245,22 @@ export class CloudflareScopeHost implements ScopeHost {
       insert: (row: { keyId: string; ciphertext: string; createdAt: string }) => this.cp.insertSecretBoxCanary(row),
       oldestWrapped: () => this.cp.oldestWrappedSecret(),
     };
+  }
+
+  /**
+   * #4315 (§5.8): whether the directory will admit `tenantId`'s move into `deleting`, judged read-only:
+   * the tenant is there and neither deleting nor reaped, and manages no tenant that is not deleted. The
+   * directory judges the same again in its write; this only keeps a refused delete from ending anything.
+   */
+  private async deletingAdmitted(tenantId: TenantId): Promise<boolean> {
+    const tenant = await this.cp.getTenant(tenantId);
+    if (!tenant || tenant.status === 'deleting' || tenant.status === 'reaped') return false;
+    try {
+      refuseWhileManaging(await this.cp.listTenants({ provisionedByTenant: tenantId }), 'deleted');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** #4315 (§5.8): the host's `beforeConnectionsEnd`, bounded, never throwing. */
