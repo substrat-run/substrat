@@ -862,8 +862,6 @@ export {
 export type { OwnerStore, TableChange, TableStatement, TableStep } from './table-ownership.js';
 export { blankSqlComments, executableSqlStatements, splitSqlStatements } from './sql-statements.js';
 export { fencedTables } from './migration-fence.js';
-export { externalContentOf, unreadableIndexes, unreadableIndexLogLine, VIRTUAL_TABLE_SHADOW_SUFFIXES } from './unreadable-index.js';
-export type { UnreadableIndex } from './unreadable-index.js';
 export { MIGRATION_REPLAY_API, replayMigrations } from './migration-replay.js';
 export { countDumpRows, planDumpSample, sampleFilters, sampleGraph } from './dump-sample.js';
 export type { SampleGraph, SampleReader, SampleTable } from './dump-sample.js';

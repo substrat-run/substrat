@@ -62,7 +62,6 @@ import {
   type ScopeDumpPageTable,
   type ScopeDumpSample,
   type ScopeCopyEstimate,
-  type UnreadableIndexRecord,
   SCOPE_DUMP_PAGE_MAX_BYTES,
   type ScopeQueryResult,
   type ScopeTable,
@@ -248,9 +247,6 @@ import {
   sampleFilters,
   sampleGraph,
   rowCountTable,
-  unreadableIndexes,
-  unreadableIndexLogLine,
-  type UnreadableIndex,
   searchIndexPlans,
   NotListable,
   listIndexPlans,
@@ -12802,54 +12798,16 @@ function scopeClass(
       const names = this.tableNames();
       const known = new Set(names);
       const count = (sql: string) => Number((this.sql.exec(sql).toArray()[0] as { c: number }).c);
-      // A text index whose content table is gone fails every read of it; it is named, and counted by
-      // the documents it indexed, instead of failing the listing of every other table.
-      const unreadable = new Map(this.unreadableNow().unreadable.map((u) => [u.name, u]));
-      return names.map((name) => {
-        const broken = unreadable.get(name);
-        if (broken) {
-          const docsize = `${name}_docsize`;
-          return { name, rowCount: known.has(docsize) ? count(`SELECT COUNT(*) AS c FROM "${docsize}"`) : 0, system: isSystemTable(name), unreadable: broken.error };
-        }
-        return {
-          name,
-          rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
-          system: isSystemTable(name),
-          // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`).
-          // Scope health reads it for `_substrat_roles`, where a dropped role is kept revoked.
-          ...(doBuiltColumnsOf(this.sql, name)?.includes('revoked_at')
-            ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) }
-            : {}),
-        };
-      });
-    }
-
-    /** Each text index this instance already logged as left out, so a scope read again says it once. */
-    private readonly unreadableLogged = new Set<string>();
-
-    /**
-     * The text indexes here that read their rows from a table they cannot read, and every table a
-     * walk leaves out with them (`unreadableIndexes`), each logged once per instance. A row read,
-     * read to its end, not a count: a dump reads rows.
-     */
-    private unreadableNow(): { unreadable: UnreadableIndex[]; leaveOut: Set<string> } {
-      const tables = this.sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'table'`).toArray() as unknown as { name: string; sql: string | null }[];
-      const found = unreadableIndexes(tables, (name) => this.sql.exec(`SELECT * FROM ${quoteIdent(name)} LIMIT 1`).toArray());
-      for (const index of found.unreadable) {
-        if (this.unreadableLogged.has(index.name)) continue;
-        this.unreadableLogged.add(index.name);
-        console.warn(unreadableIndexLogLine(index));
-      }
-      return found;
-    }
-
-    /**
-     * The text indexes a dump of this store leaves out, unreadable (`dumpTableDefs`): what
-     * `exportDump`'s caller names beside the tables, since that reply is the tables alone. The
-     * platform's own search index is never carried, so it is never named here.
-     */
-    unreadableIndexesHere(): UnreadableIndexRecord[] {
-      return this.unreadableNow().unreadable.filter(({ name }) => !isSearchIndexTable(name));
+      return names.map((name) => ({
+        name,
+        rowCount: count(`SELECT COUNT(*) AS c FROM "${rowCountTable(name, known)}"`),
+        system: isSystemTable(name),
+        // #2531: rows whose `revoked_at` is null, for any table with that column (`ScopeTable.liveRowCount`).
+        // Scope health reads it for `_substrat_roles`, where a dropped role is kept revoked.
+        ...(doBuiltColumnsOf(this.sql, name)?.includes('revoked_at')
+          ? { liveRowCount: count(`SELECT COUNT(*) AS c FROM "${name}" WHERE revoked_at IS NULL`) }
+          : {}),
+      }));
     }
 
     /** A bounded page of one table. Unknown table names throw — never queried blind. Kept for a
@@ -13009,10 +12967,6 @@ function scopeClass(
      * and so are a capture's (#2450) and the wire nonce store (RFC wire-signing §4): a load builds it empty.
      */
     private dumpTableDefs(): { name: string; sql: string }[] {
-      // An app's own text index whose content table is gone, with its shadow tables: its rows are that
-      // table's, so leaving it out loses nothing, and every other table is still read in full. Any
-      // other table that cannot be read fails the read of it, as before.
-      const { leaveOut } = this.unreadableNow();
       return (
         this.sql
           .exec(
@@ -13022,13 +12976,7 @@ function scopeClass(
               ORDER BY name`,
           )
           .toArray() as unknown as { name: string; sql: string }[]
-      ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name) && !leaveOut.has(name.toLowerCase()));
-    }
-
-    /** `unreadableIndexesHere`, as a field of a reply: absent when there are none. */
-    private unreadableField(): { unreadableIndexes?: UnreadableIndexRecord[] } {
-      const unreadable = this.unreadableIndexesHere();
-      return unreadable.length ? { unreadableIndexes: unreadable } : {};
+      ).filter(({ name }) => !isRuntimeTable(name) && !isSearchIndexTable(name) && !isWireNonceTable(name));
     }
 
     /**
@@ -13122,7 +13070,6 @@ function scopeClass(
         tables, next, loadStamp, revision: this.metaValue(WRITE_REVISION_KEY),
         ...(capture !== undefined ? { captured: true as const } : {}),
         ...(sampling ? { sample: sampling.plan } : {}),
-        ...this.unreadableField(),
       };
     }
 
@@ -13156,7 +13103,7 @@ function scopeClass(
           base: (name) => dumpRowFilter(name),
           ...(sampling ? { filters: sampling.filters, sample: sampling.plan } : {}),
         });
-        return { ...counted, ...(sampling ? { sample: sampling.plan } : {}), ...this.unreadableField() };
+        return { ...counted, ...(sampling ? { sample: sampling.plan } : {}) };
       });
     }
 
@@ -13625,7 +13572,7 @@ function scopeClass(
      * so the stamp handed out is present exactly while nothing has been loaded here since. One
      * synchronous method, so no load can land between the dump and the stamp.
      */
-    exportDumpStamped(): { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] } {
+    exportDumpStamped(): { tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null } {
       let stamp = this.loadStamp();
       // A wiped copy takes no write, a stamp included; the carry refuses its tombstone anyway.
       if (!stamp && !this.carriedAwayCopy) {
@@ -13633,7 +13580,7 @@ function scopeClass(
         this.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, LOAD_STAMP_KEY, stamp);
       }
       // Read after the stamp's own write, so it is the revision the store holds as it is dumped.
-      return { tables: this.exportDump(), loadStamp: stamp, revision: this.metaValue(WRITE_REVISION_KEY), ...this.unreadableField() };
+      return { tables: this.exportDump(), loadStamp: stamp, revision: this.metaValue(WRITE_REVISION_KEY) };
     }
 
     /**

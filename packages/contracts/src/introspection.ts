@@ -36,26 +36,8 @@ export const scopeTable = z.object({
    * live role count there.
    */
   liveRowCount: z.number().int().nonnegative().optional(),
-  /**
-   * Set on a text index that reads its rows from another table (`content='<table>'`) and cannot
-   * read them, most often because that table is gone: what SQLite answered. Its `rowCount` is then
-   * the documents it indexed, or 0 when it keeps no count. Absent for every readable table.
-   */
-  unreadable: z.string().min(1).optional(),
 });
 export type ScopeTable = z.infer<typeof scopeTable>;
-
-/**
- * A text index a dump, a dump page or a copy's estimate left out because it could not be read:
- * an index whose rows live in `contentTable`, which is the data, so leaving it out loses no row.
- * A table that holds rows of its own is never left out this way: it fails the read instead.
- */
-export const unreadableIndex = z.object({
-  name: z.string().min(1),
-  contentTable: z.string().min(1),
-  error: z.string(),
-});
-export type UnreadableIndexRecord = z.infer<typeof unreadableIndex>;
 
 /**
  * A bounded page of rows from one table. `columns` is the column order; each row in
@@ -418,8 +400,6 @@ export const scopeDumpPage = z.object({
    * host that predates samples, leaves it out, and a reader that asked for one refuses such a page.
    */
   sample: scopeDumpSample.optional(),
-  /** The text indexes this page's tables leave out, unreadable (absent when none, and from an older host). */
-  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 
 /**
@@ -431,8 +411,6 @@ export const scopeCopyEstimate = z.object({
   rows: z.number().int().nonnegative(),
   tables: z.array(z.object({ name: z.string().min(1), rows: z.number().int().nonnegative(), estimated: z.literal(true).optional() })),
   sample: scopeDumpSample.optional(),
-  /** The text indexes the copy would leave out, unreadable (absent when none). */
-  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 export type ScopeCopyEstimate = z.infer<typeof scopeCopyEstimate>;
 export type ScopeDumpPage = z.infer<typeof scopeDumpPage>;
@@ -523,8 +501,6 @@ export const scopeDump = z.object({
    * scope stores still loads, as a scope that had none.
    */
   stores: z.array(scopeStoreDump).default([]),
-  /** The text indexes this dump leaves out, unreadable (absent when none, and from an older host). */
-  unreadableIndexes: z.array(unreadableIndex).optional(),
 });
 /** A dump a caller reads back. `stores` is always present; the schema fills `[]`. */
 export type ScopeDump = z.output<typeof scopeDump>;

@@ -295,7 +295,6 @@ import {
   type ScopeDumpPageTable,
   type ScopeDumpSample,
   type ScopeCopyEstimate,
-  type UnreadableIndexRecord,
   type ScopeLineage,
   subjectShredReceipt,
   subjectAccessReceipt,
@@ -2901,9 +2900,7 @@ interface ScopeStubRpc {
     loadStamp?: string | null,
   ): Promise<{ discarded: true } | { refused: 'changed' | 'not-kept' }>;
   /** #1722: `exportDump` and the store's load stamp, read in one call. */
-  exportDumpStamped(): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] }>;
-  /** The text indexes a dump of this store leaves out, unreadable: what `exportDump`'s caller names beside its tables. */
-  unreadableIndexesHere(): Promise<UnreadableIndexRecord[]>;
+  exportDumpStamped(): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null }>;
   /** #2450: one page of `exportDumpStamped`; the first (`cursor` null) mints the load stamp. */
   exportDumpPage(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpPage>>;
   /** #2450: one batch of what was written since the capture's first page; `final` ends it. */
@@ -6305,7 +6302,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async exportScopeStampedLocal(
     scopeId: ScopeId,
-  ): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null; unreadableIndexes?: UnreadableIndexRecord[] }> {
+  ): Promise<{ tables: ScopeDumpTable[]; loadStamp: string | null; revision: string | null }> {
     return this.scopeStub(scopeId).exportDumpStamped();
   }
 
@@ -13214,13 +13211,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // tenant's database. The DO returns the tables; the coordinator, which knows the
         // scope's identity, stamps the dump.
         await this.scopeRecordForRead(tenantId, scopeId);
-        const stub = this.scopeStub(scopeId);
-        const tables = await stub.exportDump();
-        // A text index the dump left out, unreadable, is named beside the tables it did carry.
-        const unreadable = await stub.unreadableIndexesHere();
+        const tables = await this.scopeStub(scopeId).exportDump();
         await this.recordAccess(actor, 'exportScope', { tenantId, scopeId }, null, tables.length);
         const stores = await this.exportScopeStores(tenantId, scopeId);
-        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores, ...(unreadable.length ? { unreadableIndexes: unreadable } : {}) };
+        return { tenantId, scopeId, capturedAt: new Date().toISOString(), tables, stores };
       },
       exportDirectory: async (actor): Promise<DirectoryDump> => {
         // No K-3 cross-check to make: there is one directory, and it is the thing that

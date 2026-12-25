@@ -100,7 +100,6 @@ import {
   readTogetherContractSuite,
   entityStateContractSuite,
   entityStateMigrationContractSuite,
-  unreadableIndexContractSuite,
   entityTrashContractSuite,
   derivedHandlersContractSuite,
   updatedStampsContractSuite,
@@ -1236,32 +1235,6 @@ entityStateMigrationContractSuite(
       const rt = rebuildRuntime(tenant, scope);
       rt.db.prepare('DELETE FROM _substrat_migrations WHERE module_id = ? AND version = ?').run(moduleId, version);
       rt.appliedMigrations.delete(`${moduleId}@${version}`);
-    },
-  },
-);
-
-// A text index whose content table is gone: the listing, the export, a copy and a restore go on without it.
-let unreadableHost: SqliteScopeHost | undefined;
-unreadableIndexContractSuite(
-  'adapter-sqlite',
-  async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'substrat-unreadable-'));
-    const host = new SqliteScopeHost({ dir });
-    unreadableHost = host;
-    return {
-      host,
-      cleanup: async () => {
-        await host.close();
-        rmSync(dir, { recursive: true, force: true });
-      },
-    };
-  },
-  {
-    sql: async (tenant, scope, sql) => {
-      const stmt = scopeRuntimeOf(unreadableHost, tenant, scope).db.prepare(sql);
-      if (stmt.reader) return stmt.all() as Record<string, unknown>[];
-      stmt.run();
-      return [];
     },
   },
 );
