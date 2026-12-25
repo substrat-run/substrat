@@ -1446,7 +1446,7 @@ import { INERT_SCOPE_REASON, isPrimaryScopeRow, normalizeUploadMediaType, type R
 import { opsFailureReferenceWhere } from '@substrat-run/kernel';
 import {
   COPY_BACKFILL_SCOPE_SQL, COPY_BACKFILL_SQL, COPY_BACKFILL_SUPERSEDE_SQL, COPY_CLAIM_SQL, expiredScopeCopiesQuery, COPY_MOVE_RENEW_SQL, copyMoveRenewParams, PENDING_COPY_KEEP_ALIVE_SQL, pendingCopyKeepAliveParams, copyBackfillParams, copyBackfillRefusal, type CopyBackfillScopeRow, type ErasureEpochStamp, SUBJECT_ERASURE_CLAIM_SQL, subjectErasureClaimParams, type SubjectErasureFence, type ScopeCopyBackfillResult, COPY_MOVE_CONFIRM_SQL, COPY_MOVE_LIVE_PREDICATE, SCOPE_COPY_LEASE_MS,
-  SCOPE_SCRIPT_COPY_COLUMNS, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
+  SCOPE_SCRIPT_COPY_COLUMNS, SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, copyMoveConfirmParams, copyMoveLiveParams, scopeScriptCopyOf,
   type ScopeCopyMoveConfirmation, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
@@ -14800,6 +14800,9 @@ export class SqliteScopeHost implements ScopeHost {
            WHERE tenant_id = ? AND scope_id = ? AND script_ref = ? AND move_id = ? AND state = 'eligible'`,
         ).run(tenantId, scopeId, scriptRef, moveId);
       },
+      // #5265: by script name across every tenant, from the one directory this host has.
+      scriptHolds: async (_actor, input) =>
+        scriptHoldsIn((statement, ...params) => this.directory.prepare(statement).all(...params) as Record<string, unknown>[], input),
       listScopeScriptCopies: async (_actor, filter) => {
         const where: string[] = [];
         const args: (string | number)[] = [];
@@ -19199,6 +19202,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.directory.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS orgs_tenant_slug ON orgs (tenant_id, slug)',
     );
+    // #5265: the deleted-app script guard reads by script name (`scriptHolds`); each names a column added above.
+    for (const statement of SCRIPT_HOLDS_INDEX_DDL) this.directory.exec(statement);
   }
 
   private loadRoles(): void {
