@@ -22,7 +22,7 @@ the client is, and knows no mail protocol. It holds no state, so it runs as a pl
 | `src/host-socket.ts` | The contract in a Worker's `connect()`, as Cloudflare Spectrum or workerd calls it |
 | `scripts/config.ts` | Writes a node's `config.capnp` beside the files it embeds. The tests use the same function |
 | `deploy/tcp-bridge.service` | The systemd unit: own user, memory cap, hardening, drained stop |
-| `deploy/tcp-bridge-firewall.{service,timer}` | Loads the firewall table again if something removed it; the table itself (`tcp-bridge.nft`, the limits before the TLS handshake, RFC §7) is written per node by `scripts/config.ts` |
+| `deploy/tcp-bridge-firewall.{service,timer}` | Restarts the bridge, drained, if its firewall table was removed; the table itself (`tcp-bridge.nft`, the limits before the TLS handshake, RFC §7) is written per node by `scripts/config.ts` |
 | `src/admission.ts` | Who may open a connection: per source (IPv4 address or IPv6 /64), in total, with bounded tables |
 | `trial-backend/` | **Throwaway.** Just enough IMAP (`src/imap.ts`, written against the contract) served both ways: behind the bridge and in `connect()`. It runs only under workerd, in the tests: the package has no way to deploy it |
 | `test/` | Two real workerd processes and real sockets: the contract suite and a real IMAP client over both hosts, and the bridge's own refusals, limits, half-close, stall and drain |
@@ -46,5 +46,8 @@ itself (`signingJwk`), it names the file holding it, `signingJwkPath`, which the
 
 Copy `<dir>` to `/etc/tcp-bridge`, owned `root:tcp-bridge`, the directory mode 750 and its files
 640 (the bridge's user must be able to enter the directory to read them), the workerd binary to
-`/opt/tcp-bridge/workerd`, and the unit with `@ADMIN_PORT@` filled in. The node's signing key is
+`/opt/tcp-bridge/workerd`, and the three units to `/etc/systemd/system`: `tcp-bridge.service`
+with `@ADMIN_PORT@` filled in, `tcp-bridge-firewall.service` and `tcp-bridge-firewall.timer`.
+Without the last two the bridge still loads its firewall rules at start, but nothing restarts it if
+they are later removed. The node's signing key is
 `signing.jwk` in that directory; the app holds only its public half.

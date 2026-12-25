@@ -68,7 +68,9 @@ function assertLoopback(admin: string): void {
  *   (reset beyond).
  *
  * Its own table, replaced whole on each load (atomically, by the delete-then-add idiom); it touches
- * no other table. The unit loads it before the bridge starts and again whenever nftables reloads.
+ * no other table. Replacing it empties the connection counts, so it is loaded only before the bridge
+ * starts, when nothing is open: if the table goes missing, the unit restarts the bridge (drained)
+ * rather than load it beside open connections.
  */
 export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): string {
   const l = { ...DEFAULT_LIMITS, ...partial };
@@ -79,6 +81,9 @@ export function renderFirewall(ports: number[], partial: Partial<Limits> = {}): 
   if (ports.length === 0) throw new Error('no listener ports');
   const total = n(l.total) + Math.ceil(l.total / 10);
   const rate = `limit rate over ${n(l.newPerAddressPerMinute)}/minute burst ${n(l.perAddress)} packets`;
+  // An element is refreshed on each new connection (`update`) and expires only after the bucket
+  // would have refilled, so expiry never hands a source a full burst early.
+  const rateTimeout = Math.ceil((60 * l.perAddress) / l.newPerAddressPerMinute) + 60;
   return `#!/usr/sbin/nft -f
 # Written per node by apps/tcp-bridge/scripts/config.ts beside config.capnp; not checked in.
 # docs/rfc/region-tcp-bridge.md §7.
@@ -87,8 +92,8 @@ table inet tcp_bridge
 delete table inet tcp_bridge
 
 table inet tcp_bridge {
-	set rate4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic, timeout; timeout 2m; }
-	set rate6 { type ipv6_addr; size ${l.sources}; flags dynamic, timeout; timeout 2m; }
+	set rate4 { type ipv4_addr; size ${n(l.sources)}; flags dynamic, timeout; timeout ${rateTimeout}s; }
+	set rate6 { type ipv6_addr; size ${l.sources}; flags dynamic, timeout; timeout ${rateTimeout}s; }
 	set conn4 { type ipv4_addr; size ${l.sources}; flags dynamic; }
 	set conn6 { type ipv6_addr; size ${l.sources}; flags dynamic; }
 
@@ -98,8 +103,8 @@ table inet tcp_bridge {
 	}
 
 	chain new_connection {
-		add @rate4 { ip saddr ${rate} } drop
-		add @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } drop
+		update @rate4 { ip saddr ${rate} } drop
+		update @rate6 { ip6 saddr and ffff:ffff:ffff:ffff:: ${rate} } drop
 		meta l4proto tcp ip saddr != @rate4 reject with tcp reset
 		meta l4proto tcp ip6 saddr and ffff:ffff:ffff:ffff:: != @rate6 reject with tcp reset
 		meta l4proto tcp add @conn4 { ip saddr ct count over ${l.perAddress} } reject with tcp reset

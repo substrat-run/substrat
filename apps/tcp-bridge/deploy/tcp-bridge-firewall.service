@@ -1,10 +1,10 @@
-# Puts the bridge's firewall table back if something removed it, such as an `nft flush ruleset`
-# run by hand (docs/rfc/region-tcp-bridge.md §7). It only loads the file when the table is
-# missing: reloading a present one would reset its per-source counts. Run by
-# tcp-bridge-firewall.timer.
+# Restarts the bridge if its firewall table is gone, such as after an `nft flush ruleset` run by
+# hand (docs/rfc/region-tcp-bridge.md §7). The restart is drained and loads the table before workerd
+# starts, when nothing is open; loading it beside open connections would start its connection
+# counts at zero. A present table is left alone. Run by tcp-bridge-firewall.timer.
 [Unit]
 Description=Check that the TCP bridge's firewall table is loaded
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '/usr/sbin/nft list table inet tcp_bridge >/dev/null 2>&1 || { echo "table inet tcp_bridge was missing: loading it"; exec /usr/sbin/nft -f /etc/tcp-bridge/tcp-bridge.nft; }'
+ExecStart=/bin/sh -c '/usr/sbin/nft list table inet tcp_bridge >/dev/null 2>&1 || { echo "table inet tcp_bridge is missing: restarting the bridge"; exec systemctl --no-block restart tcp-bridge.service; }'

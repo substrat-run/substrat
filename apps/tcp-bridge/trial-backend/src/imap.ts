@@ -145,6 +145,8 @@ export class ImapHandler implements InboundHandler<ImapState> {
     // Outside IDLE nothing can announce the count now; NOOP or the next SELECT will.
     if (!s.idleTag) return;
     const exists = (payload as { exists: number }).exists;
+    // The trial mailbox only grows: a notification queued behind a newer count is stale.
+    if (exists <= s.exists) return;
     c.save({ ...s, exists });
     await c.write(`* ${exists} EXISTS\r\n`);
   }
@@ -178,6 +180,11 @@ export class ImapHandler implements InboundHandler<ImapState> {
           continue;
         }
         this.literal = null;
+        // Every byte arrived: the literal's deadline is met, however long the command then takes.
+        if (this.literalProgress !== null) {
+          c.deadline(null);
+          this.literalProgress = null;
+        }
         await this.command(c, lit.head + rest, done);
         continue;
       }

@@ -42,10 +42,24 @@ describe('admission', () => {
       if (typeof t !== 'string') a.release(t.key);
     }
     expect(a.admit('192.0.2.9', 1_000)).toBe('busy');
-    expect(a.admit('192.0.2.1', 1_000)).not.toBeTypeOf('string'); // a known source still gets in
+    const known = a.admit('192.0.2.1', 1_000); // a known source still gets in
+    if (typeof known === 'string') throw new Error(`refused: ${known}`);
+    a.release(known.key);
     a.sweep(61_001);
     expect(a.tracked).toBe(0);
     expect(a.admit('192.0.2.9', 61_002)).not.toBeTypeOf('string');
+  });
+
+  it('keeps the bucket of a source with a connection open, so it cannot re-enter past the table limit', () => {
+    const a = new Admission({ ...limits, total: 100, perAddress: 100, sources: 3 });
+    expect(a.admit('192.0.2.1', 0)).not.toBeTypeOf('string'); // stays open
+    a.sweep(61_000);
+    for (const ip of ['192.0.2.2', '192.0.2.3', '192.0.2.4']) {
+      const t = a.admit(ip, 61_001);
+      if (typeof t !== 'string') a.release(t.key);
+    }
+    expect(a.admit('192.0.2.1', 61_002)).not.toBeTypeOf('string');
+    expect(a.tracked).toBeLessThanOrEqual(3);
   });
 
   // An office behind one address reconnects all at once when a node drains for a release.

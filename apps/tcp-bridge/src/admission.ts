@@ -66,9 +66,11 @@ export class Admission {
     else this.perKey.delete(key);
   }
 
-  /** Forgets sources whose bucket has refilled: they have not connected for a while. */
+  /** Forgets sources with nothing open whose bucket has refilled: they have not connected for a while. */
   sweep(now: number): void {
-    for (const k of [...this.buckets.keys()]) if (this.refill(k, now).tokens >= this.limits.perAddress) this.buckets.delete(k);
+    // A source with connections open keeps its bucket: dropping it would let it re-enter past `sources`.
+    for (const k of [...this.buckets.keys()])
+      if (!this.perKey.has(k) && this.refill(k, now).tokens >= this.limits.perAddress) this.buckets.delete(k);
   }
 
   private refill(key: string, now: number): { tokens: number; at: number } {

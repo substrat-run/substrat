@@ -195,10 +195,13 @@ bridge never saw either. So the node's firewall holds the limits before workerd 
   as the bridge refuses it `busy`. A rule whose set cannot take an element does not apply, so
   without a check after each insert the per-source limits would fail open.
 
-The rules are their own nftables table. The unit loads them before every start and fails to start
-without them, restarts with nftables and reloads them when nftables reloads (a stock
-`nftables.conf` begins with `flush ruleset`), and `tcp-bridge-firewall.timer` loads them again
-within 30 seconds if anything else removes the table. A test loads the rules into a Linux network
+The rules are their own nftables table. The unit loads them before every start, when nothing is
+open, and fails to start without them. Replacing the table beside open connections would start its
+connection counts at zero, so it is never reloaded in place: the bridge restarts with nftables, and
+when nftables reloads (a stock `nftables.conf` begins with `flush ruleset`) or
+`tcp-bridge-firewall.timer` finds the table gone within 30 seconds, the bridge is restarted,
+drained, and loads it again. A per-source rate element is refreshed on each new connection and
+expires only after its bucket would have refilled. A test loads the rules into a Linux network
 namespace and probes each limit with real connections, including a source forgotten once its
 connections close; the node's own kernel is checked before the port opens (§13).
 
@@ -347,7 +350,7 @@ across renewals brings it under the included amount. Outgoing messages are free.
 
 - A public port 993 in the provider's firewall, a DNS name resolving to both nodes, and a
   public certificate (§3.1), each the owner's decision.
-- On each node, before the port opens: the unit and `tcp-bridge-firewall.timer` installed and
+- On each node, before the port opens: the unit, `tcp-bridge-firewall.service` and its timer installed and
   started, the firewall table seen loaded, a source seen forgotten in `conn4`/`conn6` once its
   connections close on that kernel, and the unit's hardening (`SystemCallFilter`,
   `RestrictAddressFamilies`, the capability set) checked against workerd starting and serving,

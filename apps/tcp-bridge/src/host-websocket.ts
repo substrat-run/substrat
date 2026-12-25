@@ -42,6 +42,8 @@ interface Attachment<S> {
   /** When the handler's `timeout` is due, and when the object's alarm is set for (epoch ms). */
   deadline?: number;
   alarmAt?: number;
+  /** Counts `deadline()` calls, so a `timeout` queued behind a busy handler can tell it went stale. */
+  deadlineGen?: number;
 }
 
 /** What lives only while the object is awake. Gone after a sleep, rebuilt by `memory()`. */
@@ -147,7 +149,9 @@ export class WebSocketHost<S> {
     }
     a.deadline = a.alarmAt = undefined;
     ws.serializeAttachment(a);
-    await this.run(ws, (h, c) => h.timeout(c));
+    const gen = a.deadlineGen;
+    // Queued behind any event in progress: one that set or cleared the deadline meanwhile wins.
+    await this.run(ws, (h, c) => ((ws.deserializeAttachment() as Attachment<S>).deadlineGen === gen ? h.timeout(c) : Promise.resolve()));
   }
 
   /** Tests: forget everything in memory, as an eviction does, whether or not the handler holds. */
@@ -269,6 +273,7 @@ export class WebSocketHost<S> {
         const a = att();
         const now = Date.now();
         a.deadline = ms === null ? undefined : now + ms;
+        a.deadlineGen = (a.deadlineGen ?? 0) + 1;
         // An alarm already due no later than the new deadline will find it; only an earlier one is set.
         if (a.deadline !== undefined && (a.alarmAt === undefined || a.alarmAt < now || a.alarmAt > a.deadline)) {
           a.alarmAt = a.deadline;

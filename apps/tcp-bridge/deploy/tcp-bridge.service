@@ -3,10 +3,11 @@
 # the generated config.capnp declares; the TLS listeners are in that file too.
 #
 # tcp-bridge.nft, written beside config.capnp, holds the limits that apply before the TLS handshake
-# (RFC §7), and the bridge does not run without it: it is loaded before every start (a start fails
-# if it does not load), the bridge restarts with nftables and reloads it when nftables reloads, since
-# a stock nftables.conf begins with `flush ruleset`. tcp-bridge-firewall.timer puts it back if
-# anything else removes it. ExecStop needs curl on the node.
+# (RFC §7), and the bridge does not run without it. It is loaded only before a start (a start fails
+# if it does not load), when nothing is open: replacing it beside open connections would empty its
+# connection counts. So the bridge restarts with nftables, and when nftables reloads (a stock
+# nftables.conf begins with `flush ruleset`) or tcp-bridge-firewall.timer finds the table gone, the
+# bridge is restarted, drained, rather than the table reloaded. ExecStop needs curl on the node.
 [Unit]
 Description=TCP to WebSocket bridge (workerd)
 After=network-online.target nftables.service
@@ -21,7 +22,7 @@ WorkingDirectory=/etc/tcp-bridge
 # `+`: as root, outside the sandbox below, which would refuse nft its netlink socket.
 ExecStartPre=+/usr/sbin/nft -f /etc/tcp-bridge/tcp-bridge.nft
 ExecStart=/opt/tcp-bridge/workerd serve /etc/tcp-bridge/config.capnp
-ExecReload=+/usr/sbin/nft -f /etc/tcp-bridge/tcp-bridge.nft
+ExecReload=+/bin/sh -c '/usr/sbin/nft list table inet tcp_bridge >/dev/null 2>&1 || exec systemctl --no-block restart tcp-bridge.service'
 # A drained stop (RFC §9): refuse new connections, let the app say BYE to open ones, wait up to
 # ten seconds for them to go, then SIGTERM. workerd alone would wait for the last connection.
 # The pattern has no quotes: systemd would unescape them before the shell sees the line.

@@ -69,6 +69,7 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
   let closeReason = 'peer';
   let onClosed: () => void = () => {};
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineGen = 0;
   const whenClosed = new Promise<void>((r) => (onClosed = r));
 
   const shut = (reason: string) => {
@@ -102,8 +103,11 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
     },
     close: shut,
     deadline(ms) {
+      // A timer that fired while the handler was busy queues its `timeout` behind that event; a
+      // deadline set or cleared meanwhile makes it stale, so it checks the generation it was armed in.
+      const gen = ++deadlineGen;
       if (timer !== undefined) clearTimeout(timer);
-      timer = ms === null ? undefined : setTimeout(() => void run(() => handler.timeout(c)), ms);
+      timer = ms === null ? undefined : setTimeout(() => void run(() => (gen === deadlineGen ? handler.timeout(c) : Promise.resolve())), ms);
     },
     hold() {},
     release() {},

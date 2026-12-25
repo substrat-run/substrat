@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { generateNodeKey, writeBridge, type BridgeFiles } from '../scripts/config.js';
+import { generateNodeKey, renderFirewall, writeBridge, type BridgeFiles } from '../scripts/config.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'tcp-bridge-config-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -51,6 +51,12 @@ describe('a node directory', () => {
     expect(rules).toContain('tcp dport { 993, 995 } ct state new');
     expect(rules).toContain('ct count over 7 } reject');
     expect(rules).toContain('meta l4proto tcp ct count over 1100 reject'); // the bridge's 1,000 and a tenth
+  });
+
+  it('keeps a rate element until its bucket would have refilled, refreshed on each new connection', () => {
+    const rules = renderFirewall([993], { perAddress: 200, newPerAddressPerMinute: 1 });
+    expect(rules).toContain('timeout 12060s;'); // 200 minutes to refill, and one more
+    expect(rules).toContain('update @rate4 { ip saddr limit rate over 1/minute burst 200 packets }');
   });
 
   it('makes a node key the app can verify and nobody but its owner can read', () => {
