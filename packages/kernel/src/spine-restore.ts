@@ -247,6 +247,51 @@ function assertWithinColumnCap(
 }
 
 /**
+ * #4828 (1): the connection revocations a directory holds, read by a directory restore inside its
+ * transaction BEFORE it drops anything. A revoke tombstones the connection's row (K-21) and keeps it
+ * as evidence, and that row is the record a restore carries across the replace: a copy taken before
+ * the revoke still holds the connection live, with its sealed secret, its connector state (where a
+ * binder keeps its bindings) and its grant records, and loading it would bring all of them back.
+ */
+export const HELD_CONNECTION_REVOCATIONS_SQL =
+  'SELECT id, revoked_at FROM _substrat_connections WHERE revoked_at IS NOT NULL';
+
+/** One row `HELD_CONNECTION_REVOCATIONS_SQL` reads. */
+export interface HeldConnectionRevocation {
+  id: string;
+  revoked_at: string;
+}
+
+/**
+ * Apply each revocation `HELD_CONNECTION_REVOCATIONS_SQL` read again, after a directory restore has
+ * loaded the dump and inside the same transaction (#4828 (1)): the revoke's own statements
+ * (`revokeConnection` on both adapters), at the time the connection was revoked. A connection the dump
+ * holds live is tombstoned, its secret and connector state deleted and its live grant records
+ * tombstoned. Every statement is a no-op where the dump already agrees, and for a connection the dump
+ * does not hold at all, which a restore therefore cannot bring back. A connection revoked in neither
+ * the directory nor the dump is untouched. Returns how many the dump held live.
+ */
+export function reapplyConnectionRevocations(
+  run: (sql: string, ...params: unknown[]) => number,
+  held: readonly HeldConnectionRevocation[],
+): number {
+  let reapplied = 0;
+  for (const { id, revoked_at: at } of held) {
+    reapplied += run(
+      `UPDATE _substrat_connections SET status = 'revoked', revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+      at,
+      id,
+    ) > 0 ? 1 : 0;
+    run('DELETE FROM _substrat_connection_secrets WHERE connection_id = ?', id);
+    run('DELETE FROM _substrat_connector_state WHERE connection_id = ?', id);
+    for (const table of ['_substrat_connection_grants', '_substrat_connection_entity_grants']) {
+      run(`UPDATE ${table} SET revoked_at = ? WHERE connection_id = ? AND revoked_at IS NULL`, at, id);
+    }
+  }
+  return reapplied;
+}
+
+/**
  * A dumped table's rows as a directory restore reads them (#3494): an array, or a source read
  * lazily that knows how many rows it holds. The paged restore hands the loader the rows it staged,
  * read a batch at a time, so a directory larger than an isolate's memory still loads in one
