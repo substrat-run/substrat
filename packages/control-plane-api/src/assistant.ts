@@ -387,7 +387,7 @@ export const ASSISTANT_READS = {
     FINDING_RETENTION_DAYS,
   ),
   list_sweep_runs: read(
-    'Scheduled sweep runs across the fleet and how each ended, newest first. The outcome "started" marks a run that began, and its result is a record of its own; "skipped" did no work, and is not a success. Narrow by kind, outcome, tenantId, scopeId, app or a time window.',
+    'Scheduled sweep runs across the fleet and how each ended, newest first. The outcome "started" marks a run that began, and its result is a record of its own; "skipped" did no work, and is not a success (a schedule that was simply not due has no row; a skipped schedule row is one switched off or held, or the periodic sign from the scope that the sweeper reached it). Narrow by kind, outcome, tenantId, scopeId, app or a time window.',
     z.object({ kind: sweepRunKind.optional(), outcome: sweepRunOutcome.optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
     (i) => at('/sweep-runs', { ...i, order: 'desc' }),
     pageOf(sweepFields),

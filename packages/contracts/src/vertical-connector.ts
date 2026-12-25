@@ -7,6 +7,7 @@ import { connectionLandingOperation, connectionLandingOptions } from './connecti
 import { domainEvent, eventType } from './events.js';
 import { credentialBinding } from './credential-binding.js';
 import { recordedConnector } from './dev-recording.js';
+import { connectorWebhookDeclaration, connectorWebhookDelivery } from './connector-webhook.js';
 import { credentialInjectionScheme, type CredentialInjectionScheme } from './credential-injection.js';
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
@@ -131,15 +132,33 @@ export const verticalConnectorDeclaration = z
     upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
+    // #4806: the provider calls back, signed by this scheme with the secret in `secretField`, which the
+    // platform verifies and the code never reads. Optional, so a manifest without it reads as before.
+    webhook: connectorWebhookDeclaration.optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.webhook) {
+      const at = d.fields.findIndex((f) => f.key === d.webhook!.secretField);
+      const field = d.fields[at];
+      const refuse = (message: string) => ctx.addIssue({ code: 'custom', path: ['webhook', 'secretField'], message });
+      if (!field) refuse(`the webhook's secretField '${d.webhook.secretField}' names no field of this connector`);
+      else {
+        const key = field.key;
+        if (!field.secret) refuse(`'${key}' holds the webhook's signing secret, so it must be secret`);
+        if (field.optional) refuse(`'${key}' holds the webhook's signing secret, so it cannot be optional`);
+        if (!field.sentTo || field.sentTo.hosts.length > 0) refuse(`'${key}' holds the webhook's signing secret, which the platform alone reads, so it is sent nowhere (sentTo: { hosts: [] })`);
+        if (field.injectAs) refuse(`'${key}' holds the webhook's signing secret, which is never injected`);
+        if (field.reaches) refuse(`'${key}' holds the webhook's signing secret, not an address`);
+      }
+    }
     if (d.upload && !d.presign) {
       ctx.addIssue({ code: 'custom', path: ['upload'], message: 'an upload is signed by the presign scheme: declare presign beside it' });
     }
     if (d.credential === 'injected') {
       for (const [i, f] of d.fields.entries()) {
-        if (f.secret && !f.injectAs) {
+        // #4806: the webhook secret reaches no code at all, so it is no credential the code holds.
+        if (f.secret && !f.injectAs && f.key !== d.webhook?.secretField) {
           ctx.addIssue({
             code: 'custom',
             path: ['fields', i, 'injectAs'],
@@ -212,9 +231,10 @@ export const CONNECTOR_CONNECTION_SWEEP_MAX_LANDS = 500;
 
 /**
  * The roles that serve no scope and change nothing in the vertical: the probe path's (§6.3). `send`
- * is among them (#3377): a message leaves as a connection, from no scope and into none.
+ * is among them (#3377): a message leaves as a connection, from no scope and into none, and so is
+ * `webhook` (#4806): like a whole connection's sweep it answers what each scope lands, for the platform to land.
  */
-export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection', 'activity', 'send'] as const;
+export const CONNECTION_LEVEL_CONNECTOR_ROLES = ['probe-candidate', 'probe', 'sweep-connection', 'activity', 'send', 'webhook'] as const;
 export type ConnectionLevelConnectorRole = (typeof CONNECTION_LEVEL_CONNECTOR_ROLES)[number];
 export function isConnectionLevelConnectorRole(role: string): role is ConnectionLevelConnectorRole {
   return (CONNECTION_LEVEL_CONNECTOR_ROLES as readonly string[]).includes(role);
@@ -411,14 +431,16 @@ export type ConnectorCallConnection = z.infer<typeof connectorCallConnection>;
  * The part of a credential the connector's code is handed, on every call: every field but those the
  * version declares `injectAs` for (D-91), which the platform adds at its exit and app code never reads.
  * Where a version injects any, a key it does not declare is left out too, since nothing says it is not
- * the injected secret under an earlier name.
+ * the injected secret under an earlier name. The field a version's webhook verifies with (#4806) is left
+ * out the same way, and so are undeclared keys beside it.
  */
 export function credentialForCode(
-  declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'injectAs'>[] },
+  declaration: { readonly fields: readonly Pick<VerticalConnectorField, 'key' | 'injectAs'>[]; readonly webhook?: { readonly secretField: string } },
   values: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  if (!injectsAnyField(declaration)) return { ...values };
-  const handed = new Set(declaration.fields.filter((f) => !f.injectAs).map((f) => f.key));
+  if (!injectsAnyField(declaration) && !declaration.webhook) return { ...values };
+  // #4806: the webhook's signing secret is the platform's to read, never the code's.
+  const handed = new Set(declaration.fields.filter((f) => !f.injectAs && f.key !== declaration.webhook?.secretField).map((f) => f.key));
   return Object.fromEntries(Object.entries(values).filter(([key]) => handed.has(key)));
 }
 
@@ -439,8 +461,11 @@ export function typedHostFieldOf<F extends Pick<VerticalConnectorField, 'reaches
 export const REACHES_TYPED_HOST_NOTE = 'may call the server whose address the person connecting types in';
 
 /** The credentials a connector's app sees: its secret fields that are not injected. What an install review names. */
-export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'secret' | 'injectAs'>>(declaration: { readonly fields: readonly F[] }): F[] {
-  return declaration.fields.filter((f) => f.secret && !f.injectAs);
+export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'key' | 'secret' | 'injectAs'>>(declaration: {
+  readonly fields: readonly F[];
+  readonly webhook?: { readonly secretField: string };
+}): F[] {
+  return declaration.fields.filter((f) => f.secret && !f.injectAs && f.key !== declaration.webhook?.secretField);
 }
 
 /**
@@ -448,7 +473,7 @@ export function credentialsTheAppSees<F extends Pick<VerticalConnectorField, 'se
  * handed. Decided per call, from that call's own declaration, since one connection's bindings may run
  * different versions.
  */
-export function callConnectionFor(declaration: Pick<VerticalConnectorDeclaration, 'fields'>, opened: ConnectorCallConnection): ConnectorCallConnection {
+export function callConnectionFor(declaration: Pick<VerticalConnectorDeclaration, 'fields' | 'webhook'>, opened: ConnectorCallConnection): ConnectorCallConnection {
   return { ...opened, secret: credentialForCode(declaration, opened.secret) };
 }
 
@@ -679,8 +704,34 @@ function connectionIsForProvider(parsed: unknown, ctx: z.RefinementCtx): void {
   }
 }
 
+const verticalCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {});
+
+/**
+ * #4806: one verified webhook delivery, handed to the app after the platform answered the provider.
+ * Connection-level, like `sweep-connection`: it carries every binding on the serving script and the
+ * connection's state, read only, and answers `connectorConnectionSweepResult`, whose inputs the
+ * platform lands in each scope. It answers no state writes: deliveries run side by side, under no
+ * lease, so a cursor stays the sweep's. A vertical's role only; a first-party connector verifies its
+ * own provider's callbacks in the control plane.
+ */
+export const connectorWebhookCall = z
+  .object({
+    role: z.literal('webhook'),
+    provider: verticalConnectorProvider,
+    connection: connectorCallConnection,
+    bindings: z
+      .array(verticalConnectorBinding)
+      .max(CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS)
+      .refine((bs) => new Set(bs.map((b) => b.scopeId)).size === bs.length, { message: 'a webhook call names a scope once' }),
+    state: connectorCallState,
+    delivery: connectorWebhookDelivery,
+  })
+  .strict();
+
 /** The platform's call into a vertical's worker (§6.3), one per role. */
-export const connectorCallRequest = connectorCallRequestOf(verticalConnectorProvider, {}, {}, {}, recordedConnectionExtra, {}, {});
+export const connectorCallRequest = z
+  .discriminatedUnion('role', [...verticalCallRequest.options, connectorWebhookCall])
+  .superRefine(connectionIsForProvider);
 export type ConnectorCallRequest = z.infer<typeof connectorCallRequest>;
 
 /** The sealed cells one first-party dispatch may carry opened (`connectorCallOpened`). */

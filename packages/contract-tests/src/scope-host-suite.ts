@@ -7449,6 +7449,51 @@ export function scopeHostContractSuite(
       expect(await host.admin.scopeErasureEpoch(staff, t1, s)).toBe(1);
     });
 
+    // L19 (#2285): an erasure and a bind of the same scope race. Whichever lands second loses: a bind
+    // that lands between the erasure's read and its claim refuses the claim (the key kept, the subject
+    // still readable for a retry), and a bind that read the epoch before a claim is refused after it,
+    // so the scope is never left on a version whose stores the erasure did not reach.
+    it('an erasure racing a bind: the second to land is refused, on either side (#2285)', async () => {
+      const slug = `race-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli' });
+      const publish = async () => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`,
+          manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null });
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      const [v1, v2, v3] = [await publish(), await publish(), await publish()];
+      const s = scopeId.parse(ulid());
+      const subject = ulid();
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: slug });
+      const [sealed] = await host.admin.sealSubjectPayloads(staff, t1, s, [{ subjectId: subject, plaintext: 'private' }]);
+      const opened = () => host.admin.openSubjectPayloads(staff, t1, s, [{ subjectId: subject, sealed: sealed! }]);
+      await host.admin.bindScopeVersion(staff, t1, s, v1);
+      /** The fence as the control plane reads it before any store is erased (`api.ts`, subject shred). */
+      const readFence = async () => {
+        const scope = await host.admin.getScopeRecord(staff, t1, s);
+        return { versionId: scope?.verticalVersionId ?? null, servingRef: scope?.servingRef ?? null,
+          epoch: await host.admin.scopeErasureEpoch(staff, t1, s), copyCount: 0 };
+      };
+
+      // The bind lands first: the erasure read v1, the scope now runs v2. Neither arm's claim holds.
+      const stale = await readFence();
+      await host.admin.bindScopeVersion(staff, t1, s, v2, { expectedErasureEpoch: stale.epoch });
+      await expectRefusal(host.admin.finalizeSubjectShred(staff, t1, s, subject, redacted, stale), 'precondition_failed');
+      await expectRefusal(host.admin.shredSubject(staff, t1, s, subject, stale), 'precondition_failed');
+      expect(await opened()).toEqual(['private']);
+      expect(await host.admin.scopeErasureEpoch(staff, t1, s)).toBe(stale.epoch);
+
+      // The erasure lands first: a bind that read the epoch beside it is refused, and leaves no binding.
+      const fresh = await readFence();
+      expect((await host.admin.finalizeSubjectShred(staff, t1, s, subject, redacted, fresh)).keyDestroyed).toBe(true);
+      await expectRefusal(host.admin.bindScopeVersion(staff, t1, s, v3, { expectedErasureEpoch: fresh.epoch }), 'precondition_failed');
+      expect((await host.admin.getScopeRecord(staff, t1, s))?.verticalVersionId).toBe(v2);
+      // Nothing the bind did brings the subject back: the key is gone, and stays gone.
+      expect(await opened()).toEqual([null]);
+    });
+
     // L19 under K-65 (#3539): a release into an earlier major moves that major's entry alone, and
     // its installs run the released version from that moment. The claim fences the entry the scope's
     // script is served from, so a release that lands mid-erasure is seen, as a newest promote is.

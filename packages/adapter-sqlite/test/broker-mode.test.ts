@@ -9,9 +9,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
+import { describe, expect, it } from 'vitest';
+import { isUndecodablePlatformRequest, MAX_PENDING_PLATFORM_REQUESTS, platformActorId, principalId, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { brokerModeContractSuite, contractTestBareOps, type DriveHandler } from '@substrat-run/contract-tests';
-import { brokerName, liveIntentReceiver, webCryptoSecretBox } from '@substrat-run/kernel';
+import { brokerName, liveIntentReceiver, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '../src/index.js';
 
 brokerModeContractSuite('adapter-sqlite', async () => {
@@ -78,4 +79,38 @@ brokerModeContractSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+/**
+ * B18's other half on the pure host: a host given no `intentCaps` is an app the control plane's
+ * `VERTICAL_INTENT_CAPS_BROKER` does not name. Its scope, live for production's broker, keeps the
+ * cap of 32 exactly as it always read (the shared suite runs with the switch on throughout).
+ */
+describe('a live scope whose app the intent-caps switch does not name (B18)', () => {
+  it('refuses past the cap, with the message it always had', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-caps-kept-'));
+    const broker = new InProcessDeliveryBroker({ file: join(dir, 'broker.sqlite') });
+    const host = new SqliteScopeHost({ dir, deliveryBroker: () => broker, deliveryHandoff: 'by-mode' });
+    try {
+      for (const [name, handler] of Object.entries(contractTestBareOps)) host.defineOperation(name, handler);
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `kept-${t.slice(-6).toLowerCase()}`, name: 'Kept' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'broker-vertical' });
+      await host.admin.activateScope(staff, t, s);
+      await host.applyDeliveryMode(t, s, 'live');
+      const scope = await host.getScope(principalId.parse(ulid()), t, s);
+      const raise = () => scope.invoke<string>('platform/request', { kind: 'provision-sibling', payload: { slug: 'cafe' } });
+      for (let i = 0; i < MAX_PENDING_PLATFORM_REQUESTS; i++) await raise();
+      await expect(raise).rejects.toThrow(`too many pending platform requests (${MAX_PENDING_PLATFORM_REQUESTS}); retry once some have drained`);
+      expect((await host.listPlatformRequests(t, s)).filter((r) => !isUndecodablePlatformRequest(r) && r.status === 'pending')).toHaveLength(
+        MAX_PENDING_PLATFORM_REQUESTS,
+      );
+    } finally {
+      await host.close();
+      broker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

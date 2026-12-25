@@ -1353,7 +1353,7 @@ export const INDEX_VALUE_EXPORTS = [
   'peerVerticalSpellings',
   'pendingCopyKeepAliveParams',
   // K-63: the people-master record on a peer binding, written by both adapters' `setPeerBinding`, and the
-  // rule an enforcing directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
+  // rule the directory refuses an unbound master's call by (adapter-cloudflare's `readPeerCallTarget`).
   'peopleColumnAfter',
   'peopleMasterAppIn',
   'peopleMasterUnbound',

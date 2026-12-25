@@ -256,12 +256,12 @@ describe('substrat entry (#3525)', () => {
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from substrat\.people, which declares none/],
+    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from the people of a substrat\.dependencies entry, which none declares/],
     // Only the old spelling can say it: a dependency's people are its app's, so that app is always called.
-    ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which substrat\.calls does not name/],
+    ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which no entry names/],
     ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],
     ['no resolve operation', (s) => (s.entry.people = {}), /names the master's resolve operation/],
-    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /substrat\.calls names no app/],
+    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /substrat\.dependencies names no app/],
   ])('people (#3161): refuses %s', async (_label, patch, refusal) => {
     declarePeople(patch);
     await expect(emitEntry(root)).rejects.toThrow(refusal);
@@ -277,7 +277,7 @@ describe('substrat entry (#3525)', () => {
   it.each<[string, string[], string[], RegExp | true | undefined]>([
     ['on the peer channel, in substrat.dependencies', ['peer'], ['notes'], true],
     ['on the mcp channel only', ['mcp'], ['notes'], undefined],
-    ['on the peer channel, not in substrat.dependencies', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
+    ['on the peer channel, not in substrat.dependencies', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.dependencies does not name it/],
   ])('a delegation %s (D-96)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.dependencies = calls.map((app) => ({ app }));
@@ -296,7 +296,7 @@ describe('substrat entry (#3525)', () => {
     ['on the mcp channel, in substrat.dependencies', ['mcp'], ['notes'], true],
     ['naming no channel, which is mcp alone', undefined, ['notes'], true],
     ['on the peer channel only', ['peer'], ['notes'], undefined],
-    ['on the mcp channel, not in substrat.dependencies', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.calls does not name it/],
+    ['on the mcp channel, not in substrat.dependencies', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.dependencies does not name it/],
   ])('a delegation %s hands the door mcpDelegations (#4532)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     pkg.substrat.dependencies = calls.map((app) => ({ app }));
