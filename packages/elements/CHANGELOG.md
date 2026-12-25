@@ -1,5 +1,24 @@
 # @substrat-run/elements
 
+## 0.14.0
+
+### Minor Changes
+
+- 2469f6a: `<sub-entity-form>`: a form for one entity from a list of fields, with the server's refusals on the fields they name and the 412 round trip (part of #4637).
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+
 ## 0.13.0
 
 ### Minor Changes

@@ -728,6 +728,9 @@ export type DeclaredSurface = AppHostnamesView['surfaces'][number];
 /** The stored identity choice; `auth: null` means the vertical's builtin sign-in. The clientSecret is write-only, never echoed. */
 export type AppAuthView = Out<'getAppAuth'>;
 
+/** The outside apps a team lets reach one of its apps' API (#4395): CIMD addresses or registered client ids. */
+export type OutsideClientsView = Out<'getAppOutsideClients'>;
+
 /** A DNS record the tenant must publish for a custom domain (§4.7). `type` is the plane's: known are hostname and txt; a newer plane may name another (#2401). */
 export type DnsRecord = NonNullable<Out<'addDomain'>['validationRecords']>[number];
 

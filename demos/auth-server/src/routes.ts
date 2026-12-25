@@ -43,6 +43,7 @@ import {
   managedClientEnsure,
   managedClientPause,
   managedClientRemove,
+  OUTSIDE_API_ENFORCED,
   STUDIO_CLIENT_PATH,
   studioClientEnsure,
   studioClientRemove,
@@ -179,8 +180,17 @@ const provisionInstanceBody = z.object({
 const configureInstanceBody = z.object({
   installerSetup: installerSetup.optional(),
   scopeId,
-  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
-});
+  // Empty is a question rather than a delivery: it writes nothing, and the answer still says what
+  // this issuer enforces (`enforces` below). Never with an installer's proof, which comes with settings.
+  entries: z.array(z.object({ key: z.string().min(1), value: z.string() })),
+}).refine((b) => b.entries.length > 0 || !b.installerSetup, { message: 'an installer setup carries settings', path: ['entries'] });
+
+/**
+ * What this issuer enforces, in every `/internal/configure` answer. The platform reads it before it
+ * delivers anything that is safe only where it is enforced: an app's API resource and its list of
+ * outside apps go only to an issuer naming `OUTSIDE_API_ENFORCED` (#4395), which is this release on.
+ */
+const ENFORCES = [OUTSIDE_API_ENFORCED] as const;
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -517,6 +527,7 @@ app.post('/internal/reconcile', async (c) => {
 app.post('/internal/configure', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = configureInstanceBody.parse(await c.req.json());
+  if (body.entries.length === 0) return c.json({ applied: 0, enforces: ENFORCES });
   checkSetup(body.scopeId, body.entries, body.installerSetup);
   const issuer = stubFor(c.env, body.scopeId);
   const proof = body.installerSetup;
@@ -526,7 +537,7 @@ app.post('/internal/configure', async (c) => {
   // than the one held (`@substrat-run/contracts`, social-relay.ts; #3275).
   if (outcome?.socialRelayRefused) return problemResponse(c, substratError('conflict', outcome.socialRelayRefused));
   const administratorReady = proof ? !(await issuer.issuerState()).needsSetup : undefined;
-  return c.json({ applied: body.entries.length, administratorReady });
+  return c.json({ applied: body.entries.length, administratorReady, enforces: ENFORCES });
 });
 
 /**
