@@ -42,11 +42,18 @@
  * error, its failures, when it is tried again) and the walk moves on. Once every owner has been
  * reached, the ones still unfilled are retried, `retryMs` apart, until each is filled.
  *
- * **A run is the tables it fills.** A run's signature is the tables it fills, the time each was
- * switched on in the mirror (`directory_mirror_tables.since`), and the directory's last restore. When
- * any of them changes (a table added to either switch, the mirror switched off and on, a restore), the
- * next pass starts a new run and every owner is filled again: rows written while a table was not
- * mirrored reached no object.
+ * **A run is the tables it fills; an owner is filled with the ones it lacks.** A run's signature is the
+ * tables it fills, the time each was switched on in the mirror (`directory_mirror_tables.since`), and the
+ * directory's last restore. When any of them changes (a table added to either switch, the mirror switched
+ * off and on, a restore), the next pass starts a new run, which walks every owner again: rows written
+ * while a table was not mirrored reached no object. Each owner keeps the table fills its object holds,
+ * one per (table, since, restore), recorded when its fill in a run ends, so a run sends an owner only the
+ * tables whose fill it does not hold: a table added refills that table alone, one switched off and on
+ * again (a new `since`) refills itself, and a restore (which moves every fill) refills everything. An
+ * owner part-way through a run the signature moved under starts its fill again at the first table it
+ * lacks; what it finished in earlier runs is kept. `fillAgain` (its object restored or rewound) clears
+ * what it holds. An owner counts as filled for the comparison and the cut-over only once it holds every
+ * table fill of the run (`ownerFilledByBackfill`).
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import {
@@ -88,7 +95,8 @@ export const BACKFILL_DDL = [
      started_at  TEXT NOT NULL,
      finished_at TEXT
    )`,
-  // One row per owner the run reached: where its fill stands. Grows with tenants, never with time.
+  // One row per owner the run reached: where its fill stands, and the table fills its object holds
+  // (`tables_filled`, `tableFillsOf`), which outlive the run. Grows with tenants, never with time.
   `CREATE TABLE IF NOT EXISTS ${FILL} (
      owner      TEXT PRIMARY KEY,
      run        INTEGER NOT NULL,
@@ -101,9 +109,68 @@ export const BACKFILL_DDL = [
      error      TEXT,
      retry_at   TEXT,
      started_at TEXT NOT NULL,
-     filled_at  TEXT
+     filled_at  TEXT,
+     tables_filled TEXT
    )`,
 ];
+
+/**
+ * One table's fill, as a run's signature names it: the table, when the mirror switched it on, and the
+ * directory's last restore. An owner holding it has every row of the table the mirror did not carry.
+ * A new `since` (the table switched off and on, or first added) or a restore is another fill.
+ */
+const tableFillsOf = (signature: string): string[] => {
+  const { tables, restored } = JSON.parse(signature) as { tables: [string, string][]; restored: string | null };
+  return tables.map(([table, since]) => JSON.stringify([table, since, restored]));
+};
+
+/**
+ * Create the backfill's tables, in the caller's transaction. A directory whose fill was recorded before
+ * each owner kept its own table fills (`tables_filled`) takes over the owners its held run recorded
+ * filled, as holding that run's tables: their objects acknowledged every page. Any other owner holds
+ * nothing and is filled whole.
+ */
+export function installBackfillStore(sql: SqlStorage): void {
+  for (const stmt of BACKFILL_DDL) sql.exec(stmt);
+  const columns = (sql.exec(`SELECT name FROM pragma_table_info('${FILL}')`).toArray() as { name: string }[]).map((c) => c.name);
+  if (columns.includes('tables_filled')) return;
+  sql.exec(`ALTER TABLE ${FILL} ADD COLUMN tables_filled TEXT`);
+  const held = sql.exec(`SELECT run, signature FROM ${RUN} WHERE id = 1`).toArray()[0] as { run: number; signature: string } | undefined;
+  if (held) sql.exec(`UPDATE ${FILL} SET tables_filled = ? WHERE run = ? AND filled_at IS NOT NULL`, JSON.stringify(tableFillsOf(held.signature)), held.run);
+}
+
+/**
+ * Whether the backfill has filled this owner, for every table its run fills (null when the backfill was
+ * never on). Judged against `signature`, the run the backfill would start now (`DirectoryBackfill.filled`),
+ * or else the run it holds. An owner being filled in the run is not, even when it held the other tables
+ * already. A tenant lacking a table fill, because the run has not reached it or it was created after the
+ * walk passed, is filled when it was created after every mirrored table was switched on: the dual-write
+ * captured each row it has, so no row of it predates the mirror and nothing is left to fill. Without this,
+ * a tenant created after a run finished could never be cut over until something started a new run.
+ */
+export function ownerFilledByBackfill(sql: SqlStorage, owner: string, signature?: string): boolean | null {
+  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${FILL}'`).toArray().length > 0;
+  if (!has) return null;
+  const run = sql.exec(`SELECT run, signature FROM ${RUN} WHERE id = 1`).toArray()[0] as { run: number; signature: string } | undefined;
+  const row = sql.exec(`SELECT run, filled_at, tables_filled FROM ${FILL} WHERE owner = ?`, owner).toArray()[0] as
+    | { run: number; filled_at: string | null; tables_filled: string | null }
+    | undefined;
+  if (run && row) {
+    if (row.run === run.run && row.filled_at === null) return false;
+    const held = new Set(JSON.parse(row.tables_filled ?? '[]') as string[]);
+    if (tableFillsOf(signature ?? run.signature).every((f) => held.has(f))) return true;
+  }
+  return owner.startsWith(tenantPrefix) && createdAfterMirror(sql, owner.slice(tenantPrefix.length));
+}
+
+/** The tenant's row was written after the last mirrored table was switched on (strictly: a write in the same millisecond may predate it). */
+function createdAfterMirror(sql: SqlStorage, tenantId: string): boolean {
+  const at = sql.exec(
+    `SELECT t.created_at AS created, (SELECT MAX(since) FROM directory_mirror_tables) AS since FROM tenants t WHERE t.tenant_id = ?`,
+    tenantId,
+  ).toArray()[0] as { created: string | null; since: string | null } | undefined;
+  return !!at?.created && !!at.since && at.created > at.since;
+}
 
 /** The budget of one page and one pass, and the pacing between them. */
 export interface BackfillLimits {
@@ -203,6 +270,8 @@ interface FillRow {
   retry_at: string | null;
   started_at: string;
   filled_at: string | null;
+  /** The table fills (`tableFillsOf`) the owner's object holds; null for none. */
+  tables_filled: string | null;
 }
 
 interface Page {
@@ -351,6 +420,14 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
     return this.runRow();
   }
 
+  /**
+   * Whether this owner is filled for every table the backfill fills now: a table added a moment ago, which
+   * no pass has started a run for yet, is one it lacks. For the comparison (`directoryVerifyFor`).
+   */
+  filled(owner: string): boolean | null {
+    return ownerFilledByBackfill(this.sql, owner, this.target().signature);
+  }
+
   /** A pass is wanted: the switch names a mirrored table, and the run is not done (or has moved). */
   wanted(): boolean {
     const { tables, signature } = this.target();
@@ -374,10 +451,10 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
     // No run yet: the first one walks every owner, this one included, over the tables it is started with.
     if (!run) return this.target().tables;
     this.sql.exec(
-      `INSERT INTO ${FILL} (owner, run, ord, after, rows, pages, parked, failures, error, retry_at, started_at, filled_at)
-         VALUES (?, ?, 0, NULL, 0, 0, 0, 0, NULL, NULL, ?, NULL)
+      `INSERT INTO ${FILL} (owner, run, ord, after, rows, pages, parked, failures, error, retry_at, started_at, filled_at, tables_filled)
+         VALUES (?, ?, 0, NULL, 0, 0, 0, 0, NULL, NULL, ?, NULL, NULL)
          ON CONFLICT (owner) DO UPDATE SET run = excluded.run, ord = 0, after = NULL, rows = 0, pages = 0, parked = 0, failures = 0,
-           error = NULL, retry_at = NULL, started_at = excluded.started_at, filled_at = NULL`,
+           error = NULL, retry_at = NULL, started_at = excluded.started_at, filled_at = NULL, tables_filled = NULL`,
       owner, run.run, this.iso(),
     );
     if (run.phase === 'done') this.sql.exec(`UPDATE ${RUN} SET phase = 'retry', finished_at = NULL WHERE id = 1`);
@@ -387,6 +464,17 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
   /** The tables of the run an owner of `kind` takes, in the run's order. */
   private tablesOf(run: RunRow, kind: DirectoryObjectKind): string[] {
     return (JSON.parse(run.tables) as string[]).filter((t) => mirrorOwnerRowsSql(t, 't', kind) !== null);
+  }
+
+  /**
+   * The tables this run sends the owner, in the run's order: those its kind takes whose fill, as the run
+   * names it, the owner does not hold. Fixed while the owner is filled: what it holds changes only when
+   * its fill ends (`acknowledge`) or starts again (`fillAgain`), each of which resets its cursor.
+   */
+  private ownerTables(run: RunRow, owner: string, fill: Pick<FillRow, 'tables_filled'>): string[] {
+    const held = new Set(JSON.parse(fill.tables_filled ?? '[]') as string[]);
+    const fills = new Map(tableFillsOf(run.signature).map((f) => [(JSON.parse(f) as [string])[0], f]));
+    return this.tablesOf(run, objectKindOfOwner(owner)).filter((t) => !held.has(fills.get(t)!));
   }
 
   private keyColumns(table: string): string[] {
@@ -464,7 +552,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
    * synchronous transaction as the reads, so no directory write falls between them.
    */
   private readPage(run: RunRow, owner: string, fill: FillRow): Page {
-    const tables = this.tablesOf(run, objectKindOfOwner(owner));
+    const tables = this.ownerTables(run, owner, fill);
     const page = readOwnerRows(this.sql, (t) => this.keyColumns(t), tables, owner, { ord: fill.ord, after: fill.after }, {
       rows: this.limits.pageRows, bytes: this.limits.pageBytes, spanTables: true,
     });
@@ -478,8 +566,9 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
     const at = this.iso();
     rows += this.sql.exec(
       `UPDATE ${FILL} SET ord = ?, after = ?, rows = rows + ?, pages = pages + ?, parked = parked + ?, failures = 0, error = NULL, retry_at = NULL,
-         filled_at = ? WHERE owner = ?`,
-      page.ord, page.after, page.changes.length, page.changes.length > 0 ? 1 : 0, parked, page.done ? at : null, owner,
+         filled_at = ?, tables_filled = COALESCE(?, tables_filled) WHERE owner = ?`,
+      page.ord, page.after, page.changes.length, page.changes.length > 0 ? 1 : 0, parked, page.done ? at : null,
+      page.done ? JSON.stringify(tableFillsOf(run.signature)) : null, owner,
     ).rowsWritten;
     if (claims) rows += this.sql.exec(`INSERT OR IGNORE INTO ${MIRROR_CLAIMS_DUE_TABLE} (owner, since) VALUES (?, ?)`, owner, at).rowsWritten;
     if (page.done) rows += this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1 AND run = ?`, run.run).rowsWritten;
@@ -615,7 +704,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
   }
 
   private ownerOf(r: FillRow, run: RunRow): BackfillOwner {
-    const tables = this.tablesOf(run, objectKindOfOwner(r.owner));
+    const tables = this.ownerTables(run, r.owner, r);
     return {
       owner: r.owner, run: Number(r.run), table: r.filled_at === null ? (tables[Number(r.ord)] ?? null) : null, after: r.after,
       rows: Number(r.rows), pages: Number(r.pages), parked: Number(r.parked), failures: Number(r.failures),
@@ -646,9 +735,7 @@ export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | nul
   const backfill = new DirectoryBackfill({
     sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? null, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
   });
-  transaction(() => {
-    for (const stmt of BACKFILL_DDL) sql.exec(stmt);
-  });
+  transaction(() => installBackfillStore(sql));
   mirror.attachBackfill(backfill);
   return backfill;
 }
