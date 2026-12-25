@@ -336,8 +336,9 @@ The App's settings, in one place:
 - **Webhook URL:** `https://<dashboard host>/api/github/webhook`, with the webhook secret above.
 
 An installation approved before a permission was added must be re-approved; the dashboard says so
-when GitHub refuses. Build check runs and building on push stay off until the dashboard's
-`GITHUB_PUSH_BUILDS` var is `on`.
+when GitHub refuses. Two switches, both off by default and independent of each other: the
+dashboard's `GITHUB_PUSH_BUILDS` var set to `on` builds on push and re-runs a failed check, and
+the builder's `GITHUB_CHECK_RUNS` var set to `on` reports a build to GitHub as check runs.
 
 The social relay's GitHub sign-in is a separate **OAuth App**, under `RELAY_GITHUB_*`, with the
 callback `https://<relay host>/github/callback`. Each relay provider is optional.
