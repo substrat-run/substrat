@@ -1,0 +1,71 @@
+/**
+ * The deploy config `substrat serve` derives (`localConfigFor`), written as the Cap'n Proto config
+ * `workerd serve` reads. workerd's own wrangler front end has no Worker Loader binding, and a
+ * supervised scope is loaded through one, so this is the one translation the environment adds:
+ * one worker, its Durable Object classes on the `do-storage` disk service, its vars as text, and
+ * the entry bundled as `tools/bundled-entry.mjs` bundles it for the workerd suites.
+ *
+ * Nothing node-specific is written into it (the data folder, the socket and the cluster address
+ * come from `workerd serve`'s flags), so every instance of a cluster reads the same file.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { bundledEntry } from '../bundled-entry.mjs';
+
+const q = (s) => JSON.stringify(String(s));
+
+/**
+ * @param {Record<string, any>} cfg  `localConfigFor`'s answer
+ * @param {string} dir  where `config.capnp` and the files it embeds are written
+ * @param {{ cluster?: boolean }} [opts]  with `cluster`: a `cluster` block whose bucket and key come from the environment
+ * @returns {Promise<string>} the path of `config.capnp`
+ */
+export async function writeCapnp(cfg, dir, opts = {}) {
+  mkdirSync(dir, { recursive: true });
+  const flags = cfg.compatibility_flags ?? [];
+  writeFileSync(join(dir, 'worker.js'), await bundledEntry(String(cfg.main), { nodeCompat: flags.includes('nodejs_compat') }));
+  const bindings = [];
+  for (const [name, value] of Object.entries(cfg.vars ?? {})) {
+    const file = `var-${name}.txt`;
+    writeFileSync(join(dir, file), String(value));
+    bindings.push(`(name = ${q(name)}, text = embed ${q(file)})`);
+  }
+  for (const b of cfg.durable_objects?.bindings ?? []) {
+    bindings.push(`(name = ${q(b.name)}, durableObjectNamespace = (className = ${q(b.class_name)}))`);
+  }
+  for (const l of cfg.worker_loaders ?? []) bindings.push(`(name = ${q(l.binding)}, workerLoader = ())`);
+  const classes = new Map();
+  for (const m of cfg.migrations ?? []) {
+    for (const c of m.new_sqlite_classes ?? []) classes.set(c, true);
+    for (const c of m.new_classes ?? []) classes.set(c, false);
+  }
+  const text = `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    ( name = "main",
+      worker = (
+        modules = [(name = "worker.js", esModule = embed "worker.js")],
+        compatibilityDate = ${q(cfg.compatibility_date)},
+        compatibilityFlags = [${flags.map(q).join(', ')}],
+        bindings = [
+          ${bindings.join(',\n          ')}
+        ],
+        durableObjectNamespaces = [
+          ${[...classes].map(([c, sql]) => `(className = ${q(c)}, uniqueKey = ${q(`substrat-local-${c}`)}, enableSql = ${sql})`).join(',\n          ')}
+        ],
+        durableObjectStorage = (localDisk = "do-storage"),
+      ) ),
+    ( name = "do-storage", disk = (writable = true) ),
+    # Loopback only: the worker reaches the local issuer and nothing else, never the internet.
+    ( name = "internet", network = (allow = ["local"]) )
+  ],
+  sockets = [ ( name = "http", address = "127.0.0.1:0", http = (), service = "main" ) ]${
+    opts.cluster ? `,\n  cluster = ( address = "127.0.0.1:0" )` : ''
+  }
+);
+`;
+  const file = join(dir, 'config.capnp');
+  writeFileSync(file, text);
+  return file;
+}

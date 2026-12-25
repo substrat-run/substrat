@@ -277,6 +277,8 @@ jobs:
           # judges it by main's. #3274 added a harness entry, passed here, and the auth-server
           # deploy's push refused the same file as R3. The scanner's fixtures run first.
           pnpm test:workspace-cli
+          # The local environment's folder and pid rules: it must not remove a folder it did not make, nor signal a reused pid.
+          pnpm test:local-env
           pnpm lint:workspace-cli
           # A LIKE or GLOB pattern over 50 bytes runs on node, where the limit is 50 000, and
           # fails on a Durable Object, where it is 50 — `LIKE or GLOB pattern too complex`, on
