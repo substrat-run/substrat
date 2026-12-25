@@ -75,7 +75,7 @@ function world(
     redeem: async () => ({ readId: 'R1', mintedBy: 'P1', entity: { entityType: 'file', entityId: 'f1' }, audience: 'process', inline: false, ...over.redeemed }),
     settle: async (_, body) => void settled.push(body),
     processor: async () => prepared,
-    ...(over.capped !== undefined ? { withinInstallCap: async () => !over.capped } : {}),
+    ...(over.capped !== undefined ? { installCap: { hasRoom: async () => !over.capped, count: async () => {} } } : {}),
   };
   const run = (task = 'extract-text') =>
     relaySourceItemProcess(host, actor, { tenantId: TENANT, scopeId: SCOPE, proof: PROOF, connectionId: 'conn-1', itemId: ITEM, task }, options);

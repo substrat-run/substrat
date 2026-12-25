@@ -1393,9 +1393,10 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
 - **The caps** (§4.14). Per person, counted at the mint in the scope for each audience apart, from the
   same rows: 120 read links and 60 `process` calls a minute, and 600 and 300 an hour. The hourly share is
   a tenth of the install's line, so one member cannot close the install's hour for the others; a minute
-  cap alone allowed one person 7 200 links an hour against the install's 6 000. Per install (tenant, app) and hour, counted by the control plane before the
-  proof is redeemed: 6 000 links, 3 000 `process` calls, each a fixed window on the quota object the
-  typed-host count uses. Over a cap the answer is `rate_limited`, and no proof is spent.
+  cap alone allowed one person 7 200 links an hour against the install's 6 000. Per install (tenant, app) and hour, looked at by the control plane before the
+  proof is redeemed and counted once the person's share has admitted the call: 6 000 links, 3 000
+  `process` calls, each a fixed window on the quota object the typed-host count uses. Over a cap the
+  answer is `rate_limited`; over the install's, no proof is spent.
 - **The MCP-surface mark** (§4.2). A mint refuses any call made with a delegation: the MCP surface's
   person exchange, a peer's call, any app or agent acting for the person (`source_link_delegation`).
   An agent using a person's own token reaches the scope as the person, and no mark can tell it apart
@@ -1422,6 +1423,11 @@ Part of #4315, on top of §14, with the switch still off. **Built:**
   install's line alone. A call over it has spent its proof, and the row is settled
   `source_read_refused`, a reason every deployment already reads, while the caller is answered
   `rate_limited`.
+- a call refused for a person is not counted against the install (#4315, after the first build): the
+  install's hour is looked at, without counting, before the redemption, and counted after the person's
+  share, for links, `process` and upload starts alike. Calls in flight together can each find room
+  before any is counted, so the install's hour can pass its line by as many calls as are in flight at
+  once, each counted against its person's share.
 
 **Not built, and what holds meanwhile:**
 - **bytes on the egress worker's `connection` verdict** for metering `process` calls (§4.14): a call's
@@ -1799,9 +1805,10 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
 
 - **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
   from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
-  install (tenant, app) and hour, counted by the control plane before the proof of a **start** is
-  redeemed: 5 000, on the quota object the read caps use. One person's share of that hour across the
-  install's scopes, 1 000, counted after the redemption, which ends the session. Over any of them the
+  install (tenant, app) and hour, looked at by the control plane before the proof of a **start** is
+  redeemed and counted after the person's share: 5 000, on the quota object the read caps use. One
+  person's share of that hour across the install's scopes, 1 000 (a fifth), counted after the
+  redemption; a start it refuses ends the session and is not counted against the install. Over any of them the
   answer is `rate_limited`. Later steps are never counted, so an upload begun is not cut off.
 - **Bytes are not counted per hour**, because the read caps count none; the existing per-scope limits of
   5 open uploads and 100 GiB declared stay the bound.

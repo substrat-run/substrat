@@ -224,7 +224,7 @@ function world(over: WorldOptions = {}) {
     now: () => now,
     linkRefused: (_, why) => void faults.push(why),
     ...(over.caps && {
-      withinInstallCap: async () => (counts.install += 1, over.caps!.install !== false),
+      installCap: { hasRoom: async () => over.caps!.install !== false, count: async () => void (counts.install += 1) },
       withinPersonCap: async () => (counts.person += 1, over.caps!.person !== false),
     }),
   };
@@ -337,13 +337,15 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(w.settled).toEqual([]);
   });
 
-  it('rate_limited: a person over their share of the install has spent the proof, and the start is ended, asking no provider', async () => {
+  it("rate_limited: a person over their share of the install has spent the proof, the start is ended, asking no provider, and the install's hour is not used", async () => {
     const w = world({ caps: { person: false } });
     const e = await w.start().then(() => undefined, (err: unknown) => err);
     expect(errorCodeOf(e)).toBe('rate_limited');
     expect(w.redeems).toHaveLength(1);
     expect(w.s3.calls).toEqual([]);
     expect(ended(w)).toEqual([{ kind: 'ended', outcome: 'source_upload_refused' }]);
+    // A start refused for the person is not counted against the install's hour.
+    expect(w.counts.install).toBe(0);
   });
 
   it('counts a start and nothing after it: a later step of an upload already begun is never refused by a cap', async () => {
