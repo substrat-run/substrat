@@ -10,7 +10,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { scopeIssuerOf } from './studio-sign-in.js';
+import { recordedIssuerOf, scopeIssuerOf } from './studio-sign-in.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import type { VerticalClient } from './vertical-client.js';
 
@@ -227,29 +227,48 @@ export async function mayHoldMachineClient(deps: AppMachineClientDeps, app: Scop
 }
 
 /**
- * The app was suspended, or unsuspended: pause its machine client, or resume it, at the issuer the
- * platform recorded for its sign-in (#3134). Called AFTER the transition, so a suspend never waits on
- * an auth-server; the caller answers a throw as "it happened, repeat to finish the client". The
- * issuer keeps the client, its id and its secret, and gives back on resume what `disabled` was
- * before the pause, so this never deletes, re-registers or turns on a client an operator turned off.
- * Repeating either is a no-op at the issuer.
+ * The app was suspended, or is live again (unsuspended, or restored after an archive while suspended):
+ * pause its machine client, or resume it, at the issuer the platform recorded for its sign-in (#3134).
+ * Called AFTER the transition, so a suspend never waits on an auth-server; the caller answers a throw
+ * as "it happened, repeat to finish the client". The issuer keeps the client, its id and its secret,
+ * and gives back on resume what `disabled` was before the pause, so this never deletes, re-registers
+ * or turns on a client an operator turned off. Repeating either is a no-op at the issuer.
  *
- * Null when the app signs in at no auth-server of its own team, or the platform records no sign-in per
- * scope: then it has no machine client.
+ * Null when the app's recorded sign-in is at no auth-server of its own team, or the platform records no
+ * sign-in per scope: then it has no machine client. An own-team auth-server that is recorded but not
+ * reachable now (it, or the team, is not active) is a 503, never "no client".
  */
 export async function pauseAppMachineClient(
-  deps: AppMachineClientDeps,
+  deps: AppMachineClientDeps & { admin: Pick<ScopeHost['admin'], 'listHostnames'> },
   tenantId: TenantId,
   appScopeId: ScopeId,
   paused: boolean,
 ): Promise<{ issuerScopeId: ScopeId; clientId: string | null } | null> {
+  const { admin, actor } = deps;
+  // "No machine client" is said only of an app whose recorded sign-in is at no auth-server of its own
+  // team, or of a platform that records no sign-in per scope (a settle reads the same record, so it
+  // could not have registered one). The binding is read whatever its state: the router's
+  // `resolveHostname` hides a suspended auth-server or team, which here must be raised, so the caller
+  // answers 502 and the request is repeated, never taken for "no client".
+  if (!admin.scopeSignIn) return null;
+  const app = await admin.getScopeRecord(actor, tenantId, appScopeId);
+  if (!app) throw new ControlPlaneError(404, `no scope ${appScopeId} in tenant ${tenantId}`);
+  const recorded = await recordedIssuerOf(admin, actor, app);
+  if (!recorded) return null;
+  const hostname = new URL(recorded).hostname;
+  const issuerSlugs = (await admin.listVerticals(actor)).filter((v) => v.provides?.includes('oidc-issuer')).map((v) => v.slug);
+  let own: { scopeId: ScopeId } | undefined;
+  for (const verticalSlug of issuerSlugs) {
+    own ??= (await admin.listHostnames(actor, { tenantId, verticalSlug })).find((b) => b.hostname.toLowerCase() === hostname);
+  }
+  if (!own) return null;
   let at;
   try {
     at = await scopeIssuerOf(deps, tenantId, appScopeId, { ownTenantOnly: true, admitSuspended: true });
   } catch (e) {
-    // 404: no auth-server of its own team. 501: a platform that records no sign-in per scope, which
-    // could not have registered a machine client either (a settle reads the same record).
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    if (e instanceof ControlPlaneError && e.status === 404) {
+      throw new ControlPlaneError(503, `the auth-server scope ${own.scopeId} that holds the machine client of scope ${appScopeId} is not reachable now (it, or its team, is not active)`);
+    }
     throw e;
   }
   const { clientId } = await at.client.pauseMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId, paused });

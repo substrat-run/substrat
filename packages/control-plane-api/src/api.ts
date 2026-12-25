@@ -11062,18 +11062,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
       // #3134: an app's machine client is off while the app is suspended, and the same client is on
-      // again when it is unsuspended. After the transition, so a suspend never waits on an
-      // auth-server; a failure is answered, and the same request repeated finishes the client instead
-      // of being refused as no transition. Only an app that may hold one: every other scope keeps the
-      // transition graph's 409 on a repeat.
-      const machineSettled = action === 'suspend' ? 'suspended' : action === 'unsuspend' ? 'active' : null;
+      // again whenever the app is live again: an unsuspend, or the restore of a scope archived while it
+      // was suspended (the console offers Archive on a suspended scope). A resume of a client that was
+      // never paused changes nothing, and one an operator disabled stays off. After the transition, so
+      // a suspend never waits on an auth-server; a failure is answered, and the same request repeated
+      // finishes the client instead of being refused as no transition. Only an app that may hold one:
+      // every other scope keeps the transition graph's 409 on a repeat.
+      const machineSettled = action === 'suspend' ? 'suspended' : action === 'unsuspend' || action === 'unarchive' ? 'active' : null;
       const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
       const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
       if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
       if (machine) {
         try {
-          await pauseAppMachineClient(appMachineClientDeps(c), tenantId, scopeId, machineSettled === 'suspended');
+          await pauseAppMachineClient({ ...appMachineClientDeps(c), admin: c.var.admin }, tenantId, scopeId, machineSettled === 'suspended');
         } catch (e) {
           // Our own words only: neither an issuer's text nor an app's is quoted.
           const reason = e instanceof ControlPlaneError ? `the auth-server answered ${e.status}` : 'the auth-server could not be reached';
