@@ -40,7 +40,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
     environment: true,
     flags: env(
       'json', 'allow-fork', 'allow-unserved-ui', 'allow-unswept-schedules', 'check', 'follow', 'promote',
-      'skip-lint', 'store-drivers', 'name', 'slug', 'version', 'strict', 'require-data-loss-check', 'require-generated-entry',
+      'skip-lint', 'store-drivers', 'name', 'slug', 'version', 'strict', 'require-data-loss-check', 'require-generated-entry', 'async-build',
     ),
   },
   promote: {
@@ -83,7 +83,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
     environment: true,
     flags: env(
       'ack-migrations', 'ack-permissions', 'allow-unserved-ui', 'allow-unswept-schedules', 'empty', 'keep-world',
-      'refresh', 'skip-lint', 'require-data-loss-check', 'max-rows', 'review', 'sample', 'sample-over-cap', 'slug', 'source-scope', 'surface', 'tag',
+      'refresh', 'skip-lint', 'require-data-loss-check', 'async-build', 'max-rows', 'review', 'sample', 'sample-over-cap', 'slug', 'source-scope', 'surface', 'tag',
       'ttl', 'version', 'version-id',
     ),
   },

@@ -183,6 +183,29 @@ describe('a flag a command does not take is refused', () => {
   });
 });
 
+describe('no option the code reads is missing from the table', () => {
+  it('every option read anywhere in src is taken by some command', async () => {
+    const { readdirSync } = await import('node:fs');
+    const taken = new Set(Object.values(COMMANDS).flatMap((c) => c.flags));
+    const read = new Map<string, string>();
+    for (const file of readdirSync(new URL('../src/', import.meta.url)).filter((f) => f.endsWith('.ts') && f !== 'args.ts')) {
+      const text = src(file);
+      const patterns = [
+        /(?:flag|rawFlag|optionValue|requiredOptionValue|repeatedFlag)\('([a-z][a-z0-9-]*)'\)/g,
+        /argv\.includes\('--([a-z][a-z0-9-]*)'\)/g,
+        /(?:_FLAG|Flag|FLAG) = '--([a-z][a-z0-9-]*)'/g,
+        /tok === '--([a-z][a-z0-9-]*)'/g,
+      ];
+      for (const re of patterns) for (const m of text.matchAll(re)) read.set(m[1]!, file);
+    }
+    for (const [name, file] of read) {
+      if (name === 'help') continue;
+      expect(taken.has(name), `--${name} is read in ${file} but no command in COMMANDS takes it`).toBe(true);
+    }
+    expect(read.has('async-build')).toBe(true); // the scan reads push.ts, where the miss was
+  });
+});
+
 describe('normalizeArgv and unknownFlag', () => {
   it('splits --name=value, keeps a value that holds "=", and stops at a bare --', () => {
     expect(normalizeArgv(['hostnames', 'a', '--cp=https://x/api', '--config', 'k=v', '--', '--tenant=t']))
