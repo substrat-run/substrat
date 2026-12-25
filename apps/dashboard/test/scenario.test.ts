@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   SHARED_ISSUER_CONFIG_KEY,
   apiResourceOf,
+  OUTSIDE_API_ENFORCED,
   mcpResourceOf,
   migrationDigestOf,
   platformActorId,
@@ -481,6 +482,9 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
         ],
         configureInstance: async (sid: string, entries: Array<{ key: string; value: string }>) => {
           if (opts.refuseIssuer && sid === issuerScope) throw new Error('issuer unreachable');
+          // The question an issuer is asked before it is given an app's API resource (#4395): this
+          // one enforces the outside-app gate. Asking delivers nothing, so it is not recorded.
+          if (entries.length === 0) return { enforces: [OUTSIDE_API_ENFORCED] };
           configured.push({ scopeId: sid, entries });
         },
       }) as unknown as Parameters<typeof createApp>[1]['controlPlane'];

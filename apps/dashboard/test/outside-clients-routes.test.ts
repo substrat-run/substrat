@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, apiResourceOf, mcpResourceOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { OUTSIDE_API_ENFORCED, PLATFORM_IDENTITY_PROVIDER, apiResourceOf, mcpResourceOf, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 
@@ -84,6 +84,9 @@ it("saves a team app's outside apps for whoever may change its sign-in, and deli
 
     const hostnames: Record<string, string> = { [issuerApp]: 'login.example', [desk]: 'desk.example', [crm]: 'crm.example' };
     const delivered: Array<{ path: string; entries: Array<{ key: string; value: string }> }> = [];
+    // The team auth-server's release: one that enforces the outside-app gate names it in every
+    // configure answer; an older one (or an older control plane) names nothing.
+    const issuer = { enforces: true };
     const env = {
       SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
       CONTROL_PLANE_SVC: { fetch: async (url: string | URL | Request, init?: RequestInit) => {
@@ -97,8 +100,10 @@ it("saves a team app's outside apps for whoever may change its sign-in, and deli
             : []);
         }
         if (path.endsWith('/configure')) {
-          delivered.push({ path, entries: (JSON.parse(String(init?.body)) as { entries: Array<{ key: string; value: string }> }).entries });
-          return Response.json({});
+          const { entries } = JSON.parse(String(init?.body)) as { entries: Array<{ key: string; value: string }> };
+          // An empty delivery only asks; it is not recorded as one.
+          if (entries.length > 0) delivered.push({ path, entries });
+          return Response.json({ applied: entries.length, ...(issuer.enforces ? { enforces: [OUTSIDE_API_ENFORCED] } : {}) });
         }
         return Response.json({ detail: 'unavailable' }, { status: 501 });
       } },
@@ -129,11 +134,23 @@ it("saves a team app's outside apps for whoever may change its sign-in, and deli
     }]);
     expect(await (await send('sub-viewer', 'GET', listOf(desk))).json()).toMatchObject({ clientIds: [PORTAL, 'registered-client'] });
 
+    // An auth-server release that does not say it enforces the list and the person's consent is
+    // given the MCP resources alone: no API resource and no list, and the save says so.
+    delivered.length = 0;
+    issuer.enforces = false;
+    const early = await send('sub-member', 'PUT', listOf(desk), { clientIds: [PORTAL] });
+    expect(await early.json()).toMatchObject({ clientIds: [PORTAL], delivered: false, note: expect.stringMatching(/not applied yet/) });
+    expect(delivered).toEqual([{
+      path: `/api/tenants/${team}/scopes/${issuerApp}/configure`,
+      entries: [{ key: `substrat:resources:${desk}`, value: JSON.stringify([mcpResourceOf('https://desk.example')]) }],
+    }]);
+    issuer.enforces = true;
+
     // What the auth-server would refuse is refused here, before anything is written or sent.
     delivered.length = 0;
     expect((await send('sub-member', 'PUT', listOf(desk), { clientIds: ['http://portal.example/oauth-client.json'] })).status).toBe(400);
     expect((await send('sub-member', 'PUT', listOf(desk), { clientIds: ['two words'] })).status).toBe(400);
-    expect(await (await send('sub-viewer', 'GET', listOf(desk))).json()).toMatchObject({ clientIds: [PORTAL, 'registered-client'] });
+    expect(await (await send('sub-viewer', 'GET', listOf(desk))).json()).toMatchObject({ clientIds: [PORTAL] });
 
     // An app on some other issuer: saved, not delivered, and said so.
     expect(await (await send('sub-member', 'PUT', listOf(crm), { clientIds: [PORTAL] })).json()).toMatchObject({ clientIds: [PORTAL], delivered: false });

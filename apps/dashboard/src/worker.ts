@@ -47,7 +47,7 @@ import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
-import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
+import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
 import { machineClientsReconcile, reconcileMachineClients, removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
@@ -2048,7 +2048,9 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
       controlPlane: cp,
     });
     logUnsettled(node.tenantId, outcomes);
-    return reconcileConverged(outcomes);
+    // An issuer that does not enforce the outside-app gate yet is asked again after a while, so a
+    // promote makes the team's list apply on a later load, with nobody saving again (#4395).
+    return reconcileConverged(outcomes) && (reconcileAwaitsIssuer(outcomes) ? 'recheck' : true);
   });
   if (pass) {
     c.executionCtx.waitUntil(
@@ -5017,16 +5019,26 @@ async function setAppOutsideClientsIn(
     };
   }
   try {
-    await registerAppMcpResources(cp, {
+    const { api } = await registerAppMcpResources(cp, {
       appScopeId: scopeId.parse(appRow.app_scope_id),
       issuerScopeId: issuer,
       outsideClients: saved.clientIds,
     });
+    if (!api) {
+      // The issuer is a release that does not enforce the list and the person's consent, so it is
+      // given neither the list nor the API resource (`issuerEnforcesOutsideApi`). Once it is
+      // updated, the Apps list's reconcile delivers the list saved here.
+      return { ...saved, delivered: false, note: OUTSIDE_CLIENTS_NOT_APPLIED_YET };
+    }
     return { ...saved, delivered: true };
   } catch (e) {
     return { ...saved, delivered: false, note: `Saved, but not applied: ${e instanceof Error ? e.message : String(e)}. Save again to retry.` };
   }
 }
+
+/** What a save answers while the team's auth server is too old to apply the list (#4395). */
+const OUTSIDE_CLIENTS_NOT_APPLIED_YET =
+  'Saved, but not applied yet: the team’s auth server runs a version that cannot apply this list. No outside app can call the API until it is updated, and then the list applies without saving again.';
 
 /**
  * Update the app's Identity choice. Authors the record first (a blank clientSecret
