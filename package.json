@@ -81,6 +81,7 @@
     "scopes:mark-copies": "node scripts/mark-copies.mjs",
     "todo-demo": "pnpm --filter @substrat-run/demo-todo",
     "lint:tests": "node tools/test-independence.mjs",
+    "local-env": "node tools/local-env/local-env.mjs",
     "lint:attachment-writers": "node tools/attachment-writers.mjs",
     "lint:review-checklist": "node tools/review-checklist.mjs",
     "lint:secret-literals": "node tools/secret-literals.mjs",

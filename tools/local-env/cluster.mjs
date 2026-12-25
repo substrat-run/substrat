@@ -1,0 +1,83 @@
+/**
+ * The bucket two workerd nodes share (`ClusterConfig` in workerd.capnp): a local MinIO on 127.0.0.1,
+ * started from the `minio` on PATH (or LOCAL_ENV_MINIO), its data under the environment's own folder,
+ * and the bucket made with one signed request. Nothing is installed here: with no `minio` this stops
+ * and says so.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const BUCKET = 'substrat-local-cluster';
+const ACCESS = 'substrat-local';
+
+const hmac = (k, d) => createHmac('sha256', k).update(d).digest();
+const sha = (d) => createHash('sha256').update(d).digest('hex');
+
+/** `PUT /<bucket>` with AWS Signature V4, for a store that has no bucket yet. */
+async function makeBucket(port, secretKey) {
+  const host = `127.0.0.1:${port}`;
+  const now = new Date();
+  const amz = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const day = amz.slice(0, 8);
+  const payload = sha('');
+  const headers = `host:${host}\nx-amz-content-sha256:${payload}\nx-amz-date:${amz}\n`;
+  const signed = 'host;x-amz-content-sha256;x-amz-date';
+  const canonical = `PUT\n/${BUCKET}\n\n${headers}\n${signed}\n${payload}`;
+  const scope = `${day}/us-east-1/s3/aws4_request`;
+  const toSign = `AWS4-HMAC-SHA256\n${amz}\n${scope}\n${sha(canonical)}`;
+  const key = hmac(hmac(hmac(hmac(`AWS4${secretKey}`, day), 'us-east-1'), 's3'), 'aws4_request');
+  const signature = createHmac('sha256', key).update(toSign).digest('hex');
+  const res = await fetch(`http://${host}/${BUCKET}`, {
+    method: 'PUT',
+    headers: {
+      'x-amz-date': amz,
+      'x-amz-content-sha256': payload,
+      authorization: `AWS4-HMAC-SHA256 Credential=${ACCESS}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
+    },
+  });
+  if (!res.ok && res.status !== 409) throw new Error(`making the bucket answered ${res.status}: ${await res.text()}`);
+}
+
+/** Starts the store and answers the environment the nodes read it from, and how to stop it. */
+export async function clusterEnv(CONFIG, P, log, saveState) {
+  const minio = process.env.LOCAL_ENV_MINIO ?? spawnSync('which', ['minio'], { encoding: 'utf8' }).stdout.trim();
+  if (!minio || !existsSync(minio)) throw new Error('no minio on PATH (or LOCAL_ENV_MINIO): the cluster needs an S3-compatible store');
+  const dir = join(CONFIG.home, 's3');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  const credFile = join(dir, 'credentials.json');
+  if (!existsSync(credFile)) writeFileSync(credFile, JSON.stringify({ secret: randomBytes(24).toString('hex'), key: randomBytes(32).toString('hex') }), { mode: 0o600 });
+  const { secret, key } = JSON.parse(readFileSync(credFile, 'utf8'));
+  const child = spawn(minio, ['server', join(dir, 'data'), '--address', `127.0.0.1:${CONFIG.s3Port}`, '--console-address', `127.0.0.1:${CONFIG.s3Port + 1}`, '--quiet'], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+    env: { ...process.env, MINIO_ROOT_USER: ACCESS, MINIO_ROOT_PASSWORD: secret },
+  });
+  log(`bucket store started, pid ${child.pid}`);
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${CONFIG.s3Port}/minio/health/live`);
+      if (r.ok) break;
+    } catch {
+      // not yet
+    }
+    if (Date.now() > deadline) throw new Error('the bucket store did not come up in 30 s');
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  await makeBucket(CONFIG.s3Port, secret);
+  saveState({ s3: { pid: child.pid } });
+  return {
+    env: {
+      WORKERD_CLUSTER_BUCKET: `s3://${BUCKET}/cluster`,
+      WORKERD_CLUSTER_KEY: key,
+      AWS_ENDPOINT_URL_S3: `http://127.0.0.1:${CONFIG.s3Port}`,
+      AWS_REGION: 'us-east-1',
+      AWS_ACCESS_KEY_ID: ACCESS,
+      AWS_SECRET_ACCESS_KEY: secret,
+    },
+    stop: async () => {
+      child.kill('SIGTERM');
+    },
+  };
+}
