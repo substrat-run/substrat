@@ -32,7 +32,7 @@ import {
   type WireGivenState,
 } from '@substrat-run/contracts/wire-signing';
 import { WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
-import { ownScripts, platformEntrySkipReason, registersScopeHost, withPlatformEntry } from './platform-entry.js';
+import { ownScripts, platformEntrySkipReason, platformHostDecision, registersScopeHost, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
 /** The control plane's own settings for what its uploads give, as its env holds them. */
@@ -145,8 +145,23 @@ export async function wireUploadFor(
 ): Promise<WireUpload> {
   // The up-calls are read from the modules as uploaded: the platform's sweeper and broker, which
   // the uploader adds, make one of them (`withPlatformEntry` is what the uploader runs, and is pure).
-  const entry: WireEntry = { ...wireEntryOf(upload.bundle), upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules, settings?.scopePrompts === true) };
+  const entry: WireEntry = {
+    ...wireEntryOf(upload.bundle),
+    upCalls: wireUpCallsOf(withPlatformEntry(upload.bundle).modules, settings?.scopePrompts === true),
+    ...(await wirePlatformHostOf(upload.bundle)),
+  };
   return wireUploadGiven(settings, { vertical: upload.vertical, deploymentRef: upload.deploymentRef, entry }, downChannel, held);
+}
+
+/**
+ * K-64 (#4187): the record's `platformHost`, when the release runs on the platform's prebuilt host, read
+ * off the bundle as the push and the uploader read it (`platformHostDecision`), whatever this plane's
+ * table says of the build: the reader judges the digest by its own table at every use. Nothing for a
+ * release on its own entry, and nothing for one the decision refuses (the push refused it already).
+ */
+export async function wirePlatformHostOf(bundle: Pick<VerticalBundle, 'entry' | 'modules'>): Promise<Pick<WireEntry, 'platformHost'>> {
+  const host = await platformHostDecision(bundle);
+  return 'supply' in host && host.supply ? { platformHost: { digest: host.digest } } : {};
 }
 
 /**
@@ -306,7 +321,7 @@ export function wireEntryMcpLineCallerOf(content: Uint8Array): 1 | undefined {
  * The record's half that is a fact about the bundle: its envelope version, or why the entry was left
  * off, whether it verifies the stream marker, and the up-calls it can make when they were read.
  */
-export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'nonceStore' | 'mcpLineCaller' | 'perDeployment'>;
+export type WireEntry = Pick<WireAuthRecord, 'envelope' | 'entrySkipped' | 'upCalls' | 'streamMarker' | 'nonceStore' | 'mcpLineCaller' | 'perDeployment' | 'platformHost'>;
 
 /**
  * `wireUploadFor` from a bundle's entry state already known (`wireEntryOf`, or a record of the
@@ -331,6 +346,7 @@ export async function wireUploadGiven(
     ...(upload.entry.nonceStore !== undefined ? { nonceStore: upload.entry.nonceStore } : {}),
     ...(upload.entry.mcpLineCaller !== undefined ? { mcpLineCaller: upload.entry.mcpLineCaller } : {}),
     ...(upload.entry.upCalls !== undefined ? { upCalls: [...upload.entry.upCalls] } : {}),
+    ...(upload.entry.platformHost !== undefined ? { platformHost: { digest: upload.entry.platformHost.digest } } : {}),
   };
   // Q10: per-deployment values ride only beside lists given. A script that would be given none keeps
   // no claim to them here; the walk refuses to withdraw the lists of a script that holds them.

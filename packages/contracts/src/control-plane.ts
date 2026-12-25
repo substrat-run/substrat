@@ -300,6 +300,8 @@ export const adminAction = z.enum([
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
+  // #4823 (D-99) — a scope added to a tenant connection's share list, or taken off it.
+  'shareConnectionScope',
   // #2297/#2300 — a store driver's release: its bytes stored (by sha256, before or after the pin
   // lands), rolled out across the verticals that declare the driver, or rolled back to the
   // immediately previous good release. Each row names the driver, the sha256 and the rollout.
@@ -1112,6 +1114,23 @@ export const connectionBindingAudit = z.object({
   requestedBy: z.string().min(1).max(200).optional(),
 }).strict();
 export type ConnectionBindingAudit = z.infer<typeof connectionBindingAudit>;
+
+/**
+ * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it. Written once
+ * the list moved. A removal also says whether it took the scope's binding off (`unbound`).
+ */
+export const connectionShareAudit = z.object({
+  tenantId,
+  scopeId,
+  connectionId,
+  provider: z.string().min(1),
+  /** `true`: the scope may now bind the connection. `false`: it may not, and its use has ended. */
+  shared: z.boolean(),
+  unbound: z.boolean().optional(),
+  /** The tenant principal who asked: the connection's holder for a share, anyone permitted for a removal. */
+  requestedBy: z.string().min(1).max(200).optional(),
+}).strict();
+export type ConnectionShareAudit = z.infer<typeof connectionShareAudit>;
 
 /**
  * How an identity pool relates to tenants (K-23) — the fact that decides whether the
@@ -2244,11 +2263,30 @@ export const ownConnectionSummary = z
   .strict();
 export type OwnConnectionSummary = z.infer<typeof ownConnectionSummary>;
 
+/**
+ * One of the tenant's live connections its holder shared with the scope reading it (#4823, D-99).
+ * An allow-list: its label and status, never the secret, nor which other scopes it is shared with.
+ */
+export const sharedConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    label: z.string().min(1),
+    /** `expired` or `error` says the credential needs attention, from whoever connected it. */
+    status: connectionStatus,
+    /** Whether it is bound to the scope now. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type SharedConnectionSummary = z.infer<typeof sharedConnectionSummary>;
+
 export const connectionBindingsResult = z
   .object({
     bindings: z.array(connectionBindingStatus),
     /** The scope's own live connections (`connections: true` only). */
     connections: z.array(ownConnectionSummary).optional(),
+    /** The tenant's live connections shared with this scope (`connections: true` only, #4823). */
+    shared: z.array(sharedConnectionSummary).optional(),
   })
   .strict();
 export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
@@ -3376,6 +3414,20 @@ export const wireAuthRecord = z
         routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
         platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
       })
+      .strict()
+      .optional(),
+    /**
+     * K-64 (#4187): the uploaded release runs on the platform's prebuilt host (`platformHostDecision`:
+     * the host is the release's entry and the script carries no code of its own beside it), and this is
+     * the sha256 of the host module's bytes, lowercase hex. Read off the bundle the uploader sent, never
+     * declared by the app. A fact, not a verdict: whether the build is trusted is judged by each reader
+     * against its own `PLATFORM_HOST_BUILDS`, at every use, so a build revoked later stops being
+     * believed without a new upload. The router reads it to decide whether a store proof's confirmation
+     * came from platform code (`STORE_PROOF_ATTESTED`). Absent on every other upload, and on a record
+     * written before uploads read it. A walk, which changes no code, carries it forward.
+     */
+    platformHost: z
+      .object({ digest: z.string().regex(/^[0-9a-f]{64}$/) })
       .strict()
       .optional(),
     /**

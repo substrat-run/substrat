@@ -10,7 +10,7 @@
  * A vertical's rows go with the vertical (`forgetVerticalWireAuth`), so none outlives what it
  * describes.
  */
-import { deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
+import { deploymentWireAuth, LIST_PAGE_MAX, substratError, tenantId, wireAuthRecord, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import type { SwitchSql } from './system-switch.js';
 
 export type { DeploymentWireAuthInput } from '@substrat-run/contracts';
@@ -315,4 +315,26 @@ export interface WireWalkAudit {
 /** Forget a vertical's records, with the vertical. */
 export function forgetVerticalWireAuth(db: SwitchSql, verticalSlug: string): void {
   db.run('DELETE FROM vertical_wire_auth WHERE vertical_slug = ?', verticalSlug);
+}
+
+/** K-64 (#4187): what a deployment's capability record says of the platform host it runs on. */
+export interface DeploymentPlatformHost {
+  /** The app the record's upload was for. */
+  readonly verticalSlug: string;
+  /** sha256 of the platform host module the upload carried; null for a release on its own entry. */
+  readonly digest: string | null;
+}
+
+/**
+ * K-64 (#4187): the platform host build the last upload of `deploymentRef` recorded (`platformHost` on
+ * its capability record), with the app the record is for; undefined for a script with no record. A
+ * record is the uploader's, never the app's, so this is the platform's own answer to "does this script
+ * run only the platform's host". Whether that build is trusted is the reader's to judge, by its own
+ * `PLATFORM_HOST_BUILDS`. A row that does not parse throws: it is a corrupt directory, not a fact.
+ */
+export function deploymentPlatformHostOf(db: SwitchSql, deploymentRef: string): DeploymentPlatformHost | undefined {
+  const [r] = db.all('SELECT vertical_slug, record FROM vertical_wire_auth WHERE deployment_ref = ?', deploymentRef);
+  if (!r) return undefined;
+  const record = wireAuthRecord.parse(JSON.parse(String(r['record'])));
+  return { verticalSlug: String(r['vertical_slug']), digest: record.platformHost?.digest ?? null };
 }

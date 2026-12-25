@@ -105,6 +105,36 @@ export const connection = z.object({
 export type Connection = z.infer<typeof connection>;
 
 /**
+ * #4823 (D-99): the connector-state key a TENANT connection's share list is kept under — the
+ * scopes, named one by one, that may bind it through their own on-request landing. The platform's
+ * alone: a keyed connector's state is written under `<provider>:<namespace>:<scope>:` and an app's
+ * own connector's under `vc:`, so no connector reaches it. Deleted with the connection, as all its
+ * state is, so revoking the connection ends every share.
+ */
+export const CONNECTION_SHARES_KEY = 'platform:shared-scopes';
+/** The most scopes one connection may be shared with. */
+export const CONNECTION_SHARES_MAX = 200;
+
+export const connectionScopeShare = z
+  .object({
+    scopeId,
+    /** The person who shared it: the connection's holder (`createdBy`). */
+    sharedBy: z.string().min(1).max(200),
+    sharedAt: instant,
+  })
+  .strict();
+export type ConnectionScopeShare = z.infer<typeof connectionScopeShare>;
+
+/** A connection's share list, as it is stored and as its tenant reads it. */
+export const connectionShares = z
+  .object({
+    connectionId: z.string().min(1),
+    scopes: z.array(connectionScopeShare).max(CONNECTION_SHARES_MAX),
+  })
+  .strict();
+export type ConnectionShares = z.infer<typeof connectionShares>;
+
+/**
  * The credential, as the caller supplies it.
  *
  * Deliberately an opaque string map rather than a typed OAuth shape: an API-token

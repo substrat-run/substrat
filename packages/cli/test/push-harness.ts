@@ -38,6 +38,9 @@ export type ModuleSpec = {
   delegations?: unknown[];
   /** The contracts it offers (app-contracts §6), as its manifest declares them. */
   offers?: unknown[];
+  /** Which key reads, and which uploads to, a connector's storage (#4315), as its manifest declares them. */
+  sourceReads?: unknown[];
+  sourceWrites?: unknown[];
 };
 
 /** The workspace kernel, linked into a fixture the way a vertical's node_modules has it. */
@@ -84,6 +87,8 @@ export function vertical(
       ...(m.connections ? { connections: m.connections } : {}),
       ...(m.delegations ? { delegations: m.delegations } : {}),
       ...(m.offers ? { offers: m.offers } : {}),
+      ...(m.sourceReads ? { sourceReads: m.sourceReads } : {}),
+      ...(m.sourceWrites ? { sourceWrites: m.sourceWrites } : {}),
     },
     ...(m.migrations ? { migrations: m.migrations } : {}),
   }));
