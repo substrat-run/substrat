@@ -51,6 +51,7 @@ import { errorCode } from './errors.js';
 import { impersonationStamp } from './impersonation.js';
 import { platformRequestFailureOrigin } from './platform-request.js';
 import { currencyCode, moneyAmount } from './money.js';
+import { sourceBindingMode } from './source-upload.js';
 
 // The control plane — the shared layer across N per-vertical deployments (D-30,
 // control-plane.md). This file carries the audit contract that every effecting
@@ -90,6 +91,7 @@ export const adminAction = z.enum([
   'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'pruneVersionBundle', // the archive-script retention marked a version's archive script for deletion; the version is kept, marked unservable
   'unpruneVersionBundle', // the retention took its mark back: a hold read after the mark still needed the script, which it kept
+  'deleteStoreScript', // D-70 option 1: the store-script retention deleted a (driver, app) store script nothing had held for 30 days
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
@@ -1106,6 +1108,11 @@ export const connectionBindingAudit = z.object({
   horizonYears: z.number().int().min(0).optional(),
   /** microsoft365 (#2101): the channel folder's drive path the binding names. */
   folder: z.string().min(1).max(400).optional(),
+  /**
+   * #4315 (§11 Q4): set when the tenant changed the folder's mode, `read` or `read-write`: the mode
+   * it was set to. `operation` and `permission` are the binding's, which the change leaves as they were.
+   */
+  mode: sourceBindingMode.optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /**
    * #2732: the tenant principal whose in-scope, permission-checked act asked for this binding or

@@ -24,6 +24,7 @@ import type { Hono } from 'hono';
 import type { EntryRoutes, Env } from './worker.generated.js';
 import { listChecklist } from './list-export.js';
 import { mountNotesPlugin } from './notes-plugin-routes.js';
+import { NOTEPAD_CONTRACT } from '../spec/model.js';
 
 export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub }: EntryRoutes): void {
   app.get('/api/lists/:listId/export.md', async (c) => {
@@ -36,5 +37,6 @@ export function mountRoutes(app: Hono<{ Bindings: Env }>, { door, stub }: EntryR
     });
   });
 
-  mountNotesPlugin(app, { notes: (c, operation, input) => door.peerAs(c, 'notes', operation, input), scope: stub });
+  // D-89: the notepad this app uses, at whichever install its own install is bound to for it; no app is named.
+  mountNotesPlugin(app, { notes: (c, member, input) => door.peerAs(c, { contract: NOTEPAD_CONTRACT }, member, input), scope: stub });
 }

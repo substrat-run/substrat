@@ -53,7 +53,7 @@ import {
   type SourceProcessRequest,
   sourceBindingModeKey,
   sourceBindingModeOf,
-  sourceUploadAnswerOf,
+  fileSourceRoot,
   type FileSourceChange,
   type SourceBindingMode,
   type SourceUploadAnswer,
@@ -69,6 +69,7 @@ import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './fa
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
+import { platformS3UploadCalls } from './source-upload-s3.js';
 
 /**
  * The platform side of a vertical-defined connector (docs/architecture/vertical-connectors.md §6):
@@ -142,8 +143,17 @@ export interface VerticalConnectorDeps {
    * #4315 §4.9: run the header check of a connector that declares `presign` when a folder is bound and
    * when the connection is tested, and record it on the connection. Absent, neither runs, and a read
    * runs it when one is due ({@link sourceReadHeadersAdmit}). `host` is this deps' own.
+   *
+   * Its `fetch` and `platformDomains` are also how the calls of an upload the platform signs (#4315 §17)
+   * leave (`sendToTypedHost`, the one path the platform reaches a typed host by): absent, no upload is
+   * served either.
    */
   sourceHeaderCheck?: Omit<SourceHeaderCheckDeps, 'host'>;
+  /**
+   * The same sender, for the upload relay alone: present wherever uploads are on, with the header check
+   * off. It runs no check at a bind or a test. The uploads' own gate is `SOURCE_ITEM_UPLOAD`.
+   */
+  typedHostSender?: Omit<SourceHeaderCheckDeps, 'host'>;
 }
 
 /**
@@ -1136,36 +1146,48 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     });
     if ('refused' in resolved) return { ok: false, why: 'disconnected' };
     const { presign, upload } = resolved.declaration;
-    if (!presign || !upload) return { ok: false, why: 'unsupported' };
-    const through = await callThrough(deps, resolved, await openFor(deps, connection));
-    if (through.target.connectionHost === undefined) return { ok: false, why: 'unsupported' };
+    // §11 Q2, §17: the platform signs every upload. A version whose connector would sign them itself, or a
+    // control plane that does not reach typed hosts itself, serves none.
+    const sender = deps.typedHostSender ?? deps.sourceHeaderCheck;
+    if (!presign?.signing || !upload || !sender) return { ok: false, why: 'unsupported' };
+    const opened = await openFor(deps, connection);
+    const through = await callThrough(deps, resolved, opened);
+    const typedHost = through.target.connectionHost;
+    if (typedHost === undefined) return { ok: false, why: 'unsupported' };
     const binding = stored.data;
+    const root = fileSourceRoot.safeParse(binding.options.fileSourceRoot);
+    if (!root.success) return { ok: false, why: 'unsupported' };
     const mode = sourceBindingModeOf(binding, await deps.host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), at));
+    // The key from the connection's own opened credential, never from a request, and never handed to code.
+    const secret = opened.secret as Readonly<Record<string, string>>;
+    const { signing } = presign;
+    const sessionToken = signing.sessionToken !== undefined ? secret[signing.sessionToken] : undefined;
+    const target = {
+      typedHost,
+      urlStyle: presign.urlStyle,
+      bucket: root.data.bucket,
+      prefix: root.data.prefix,
+      region: secret[signing.region] ?? '',
+      credentials: {
+        accessKeyId: secret[signing.accessKeyId] ?? '',
+        secretAccessKey: secret[signing.secretAccessKey] ?? '',
+        ...(sessionToken ? { sessionToken } : {}),
+      },
+    };
+    const calls = platformS3UploadCalls(target, {
+      fetch: sender.fetch,
+      platformDomains: sender.platformDomains,
+      now: () => Date.parse(deps.now()),
+      onUse: (use) => void deps.host.admin.recordConnectionUse(connection.id, use, at).catch(() => {}),
+    });
     return {
       ok: true,
       binding,
       mode,
       presign,
       upload,
-      typedHost: through.target.connectionHost,
-      call: async (request) => {
-        const answered = await answerOf(deps, connection, through.target, {
-          role: 'upload',
-          provider: connection.provider,
-          connection: through.connection,
-          scopeId,
-          binding,
-          request,
-          state: [],
-        });
-        if (!answered.ok) return { ok: false };
-        await answered.recordUses();
-        try {
-          return { ok: true, answer: sourceUploadAnswerOf(request.op, answered.response.result) as SourceUploadAnswer<typeof request.op> };
-        } catch {
-          return { ok: false };
-        }
-      },
+      typedHost,
+      call: (request) => calls.call(request),
       land: async (change) => {
         const scope = await deps.host.getConnectorScope(connection.id, scopeId, at);
         await scope.invoke(binding.operation, change);

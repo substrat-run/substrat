@@ -292,6 +292,27 @@ describe('the local peer broker (#1706)', () => {
       expect((await outbox(t, crm)).some((row) => row.entity_id === id)).toBe(true);
     });
 
+    it('a call naming a contract reaches the install bound for it, running the operation the target offers the member through (D-89)', async () => {
+      const CONTRACT = '@acme/crm/notes@1';
+      const withOffers = createLocalVerticalBroker(
+        { [TARGET]: target, [PEER_CALLER]: callers },
+        { [TARGET]: { offers: { [CONTRACT]: { operations: { note: { operation: 'peer/note' } } } } } },
+      );
+      const from = { vertical: PEER_CALLER, tenantId: t, scopeId: caller };
+      const byContract = (member: string, id = ulid()) => withOffers.clientFor(from).invoke(CONTRACT, member, { id, body: 'by contract' });
+      // Bound to nothing for it, the contract reaches nothing, not even the home scope a call by name would.
+      expect(errorCodeOf(await refusal(byContract('note')))).toBe('not_found');
+      // A binding made for no contract does not stand for one.
+      await withOffers.setBinding(from, TARGET, crmSecond);
+      expect(errorCodeOf(await refusal(byContract('note')))).toBe('not_found');
+      await withOffers.setBinding(from, TARGET, crmSecond, [CONTRACT]);
+      const id = ulid();
+      await expect(byContract('note', id)).resolves.toEqual({ id });
+      expect([(await outbox(t, crmSecond)).some((r) => r.entity_id === id), (await outbox(t, crm)).some((r) => r.entity_id === id)]).toEqual([true, false]);
+      // The caller names members, never the target's operations.
+      expect(errorCodeOf(await refusal(byContract('peer/note')))).toBe('not_found');
+    });
+
   });
 });
 

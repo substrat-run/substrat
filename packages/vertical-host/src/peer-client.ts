@@ -38,7 +38,7 @@ import {
  * call through egress.
  */
 export interface PeerClient {
-  /** Invoke one operation on that vertical's instance in this tenant. */
+  /** Invoke one operation on that vertical's instance in this tenant: for a contract, one of its members. */
   invoke<O = unknown>(operation: string, input?: unknown, options?: PeerInvokeOptions): Promise<O>;
 }
 
@@ -59,6 +59,17 @@ export interface PeerInvokeOptions {
   scopeId?: ScopeId;
 }
 
+/**
+ * Who a peer call is for: another app of the tenant, by its registry slug, or a contract this app
+ * uses (D-89), written `{ contract: '@<owner>/<name>@<major>' }`. A contract reaches the install this
+ * app's install is bound to for it, so the caller names no app, and the operations it then invokes
+ * are the contract's members, never the target's own operation names.
+ */
+export type PeerTarget = string | { readonly contract: string };
+
+/** How a target is named in a refusal: the app's slug, or the contract. */
+export const peerTargetLabel = (target: PeerTarget): string => (typeof target === 'string' ? target : target.contract);
+
 export interface PeerClientOptions {
   /** The transport. Defaults to the runtime's `fetch`, which egress intercepts. */
   fetch?: typeof fetch;
@@ -75,8 +86,9 @@ const REFUSAL_BY_STATUS: Record<number, ErrorCode> = {
   503: 'unavailable',
 };
 
-export function peerClient(vertical: string, options: PeerClientOptions = {}): PeerClient {
+export function peerClient(target: PeerTarget, options: PeerClientOptions = {}): PeerClient {
   const call = options.fetch ?? globalFetch;
+  const vertical = peerTargetLabel(target);
   return {
     async invoke<O>(operation: string, input?: unknown, invokeOptions?: PeerInvokeOptions): Promise<O> {
       // #2192: the request this call is made from, so the target's line can name it as its
@@ -92,7 +104,7 @@ export function peerClient(vertical: string, options: PeerClientOptions = {}): P
           ...(parseTraceparent(trace) ? { [TRACEPARENT_HEADER]: trace! } : {}),
         },
         body: JSON.stringify({
-          vertical,
+          ...(typeof target === 'string' ? { vertical: target } : { contract: target.contract }),
           ...(invokeOptions?.scopeId === undefined ? {} : { scopeId: invokeOptions.scopeId }),
           operation,
           ...(input === undefined ? {} : { input }),

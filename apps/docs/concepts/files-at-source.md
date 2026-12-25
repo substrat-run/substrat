@@ -144,10 +144,10 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | Upload starts | 10 | 120 | 1 200 |
 
 Upload starts have two more limits in a scope, held per person: 5 open uploads, and 100 GiB declared
-across them. Only a start is counted against the hour. One upload has a small ceiling of its own on
-later steps, answered `rate_limited`: part links, twice its planned parts (a resume asks again only
-for what a dropped connection lost), and 20 resume reads. Completing and aborting are never limited,
-so a large upload is not cut off half way. The platform counts a start whether or not the upload
+across them. Only a start is counted against the hour. One upload has a small ceiling of its own on later steps, answered `rate_limited`: the per-session
+ceiling is reserved when the proof is written, and complete has one. Part-link calls are held to about
+twice what the plan needs, resume reads to 20 and completions to 5. Aborting is never limited, so a
+large upload is not cut off half way. The platform counts a start whether or not the upload
 finishes. Bytes are not counted per hour, as reads' are not: the open-bytes limit is the bound.
 
 Over a cap, the answer is `rate_limited`. A person's minute and hour are counted in each scope when the

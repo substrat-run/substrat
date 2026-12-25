@@ -255,6 +255,10 @@ import {
   recordStoreDriverReleaseIn,
   recordStoreDriverRevokeWalkIn,
   releaseStoreDriverHoldIn,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
   revokeStoreDriverReleaseIn,
   liveStoreDriverApprovalIn,
   storeDriverApprovalsIn,
@@ -311,6 +315,8 @@ import {
   loadDirectoryDump,
   HELD_CONNECTION_REVOCATIONS_SQL,
   reapplyConnectionRevocations,
+  REAP_CONNECTIONS_PER_UNIT,
+  reapConnectionsLeftRefusal,
   type HeldConnectionRevocation,
   storesFencedRefusal,
   type ImpersonationRow,
@@ -5220,10 +5226,30 @@ export class ControlPlaneDO extends DurableObject {
 
   private reapTenantHere(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string {
     const before = this.judgeTenantReap(tenantId, deletingBy);
+    // The team's live connections, revoked through the ordinary revoke's own unit, a bounded number a
+    // call (`REAP_CONNECTIONS_PER_UNIT`); the ids revoked are named in this call's audit row.
+    let revoked: string[] = [];
+    let more = false;
     // KEPT as the tombstone: the `tenants` row itself and `_substrat_admin_log` (the
     // compliance witness — never swept). Scope rows were already reaped individually.
     // One unit with the flip and `audit`, whose `before` is the status read here.
     this.writeAndAudit(() => {
+      const live = (this.sql.exec(
+        'SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY id LIMIT ?',
+        tenantId,
+        REAP_CONNECTIONS_PER_UNIT + 1,
+      ).toArray() as { id: string }[]).map((r) => r.id);
+      more = live.length > REAP_CONNECTIONS_PER_UNIT;
+      revoked = live.slice(0, REAP_CONNECTIONS_PER_UNIT);
+      const at = new Date().toISOString();
+      for (const id of revoked) revokeConnectionIn({ sql: this.sql }, id, at, true);
+      // The sealing keys of every revoked connection of the team go with it (a revoke alone keeps them).
+      this.sql.exec(
+        'DELETE FROM _substrat_connection_keys WHERE connection_id IN (SELECT id FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NOT NULL)',
+        tenantId,
+      );
+      // Some still live: these commit, the reap is refused below, and the next one goes on.
+      if (more) return revoked.length > 0;
       for (const table of [
         '_substrat_identities', // PII: external subjects/emails bound to principals
         '_substrat_identity_pools', // the tenant's IdP topology declarations
@@ -5245,6 +5271,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
         '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
         '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
+        '_substrat_connect_links', // a vertical's mailed connect links not yet spent
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
@@ -5264,7 +5291,12 @@ export class ControlPlaneDO extends DurableObject {
       }
       bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${tenantId}`); // #1713
       return reaped;
-    }, audit && { ...audit, before: { status: before.status } });
+    }, audit && (() => ({
+      ...audit,
+      before: { status: before.status },
+      after: { ...(more ? { status: before.status } : (audit.after as object | null)), ...(revoked.length > 0 ? { connectionsRevoked: revoked } : {}) },
+    })));
+    if (more) throw substratError('conflict', reapConnectionsLeftRefusal(tenantId, revoked.length));
     return before.status;
   }
 
@@ -5466,6 +5498,12 @@ export class ControlPlaneDO extends DurableObject {
     if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then(later);
     return later(this.sql.exec('SELECT background_paused_until, serving_held_until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as
       { background_paused_until: string | null; serving_held_until: string | null } | undefined);
+  }
+
+  /** A tenant's status on its own row (`HostAdmin.tenantStatusOf`), its object's where the row is cut over; null for none. */
+  tenantStatusOf(tenantId: string): string | null | Promise<string | null> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.status ?? null);
+    return (this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined)?.status ?? null;
   }
 
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {
@@ -5698,6 +5736,31 @@ export class ControlPlaneDO extends DurableObject {
 
   releaseStoreDriverHold(input: { driver: string; holder: string }): void {
     releaseStoreDriverHoldIn(this.kernelSql, input);
+  }
+
+  /** D-70, option 1: the store-script retention's quiet record of a script (`store_script_quiet`). */
+  storeScriptQuiet(input: { scriptName: string }): StoreScriptQuietRecord | null {
+    return storeScriptQuietIn(this.kernelSql, input.scriptName);
+  }
+
+  noteStoreScriptQuiet(input: { scriptName: string; driver: string; vertical: string }): StoreScriptQuietRecord {
+    return this.ctx.storage.transactionSync(() => noteStoreScriptQuietIn(this.kernelSql, { ...input, at: new Date().toISOString() }));
+  }
+
+  clearStoreScriptQuiet(input: { scriptName: string } | { vertical: string }): void {
+    clearStoreScriptQuietIn(this.kernelSql, input);
+  }
+
+  /** The retention deleted the script: its record goes, with the delete's admin row in the same unit. */
+  recordStoreScriptDeleted(input: { scriptName: string; driver: string; vertical: string; quietSince: string }, audit: AdminEntryInput): void {
+    this.writeAndAudit(() => {
+      clearStoreScriptQuietIn(this.kernelSql, { scriptName: input.scriptName });
+      return true;
+    }, () => ({
+      ...audit,
+      before: { quietSince: input.quietSince },
+      after: { scriptName: input.scriptName, driver: input.driver, vertical: input.vertical },
+    }));
   }
 
   beginStoreDriverRollout(input: {
@@ -5974,6 +6037,11 @@ export class ControlPlaneDO extends DurableObject {
    * install (its feed is late) and can hold one the copy has moved, removed or deleted (its row stale),
    * so a union would hide no install but would show ones that are gone, to a promote's gates and to walks that write.
    * An index that cannot be read is logged; the copy answers either way.
+   *
+   * D-101: the store-script retention (`storeScriptHoldsOf` in control-plane-api) reads `listScopes` through
+   * here to decide that no install of an app is left, and deletes the app's store script on that answer.
+   * The step that stops writing the copy moves that reader first, to an answer that cannot lack an install
+   * (the tenants' own objects, or an index whose feed is known complete); `app-install-index.test.ts` pins it.
    */
   private fromInstallIndex<T>(
     what: string,
@@ -7039,6 +7107,9 @@ export class ControlPlaneDO extends DurableObject {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       environments: opts?.environments === true,
       recorded: opts?.recorded === true,
+      // D-89 with D-83: an environment's contract call goes through its app's binding only while
+      // environments are bound for contracts at all, the one switch every derived binding reads.
+      environmentBindings: this.environmentBindingsHeld(),
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
       ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
     });
@@ -10170,14 +10241,24 @@ export class ControlPlaneDO extends DurableObject {
     externalAccountRef?: string,
     ownerScopeId?: string,
   ): LiveConnectionRow | undefined | Promise<LiveConnectionRow | undefined> {
-    if (this.connectionsCutOver(tenantId)) {
-      return this.connectionRead<LiveConnectionRow | null>(tenantId, {
-        kind: 'liveConnection', vertical, provider,
-        ...(externalAccountRef === undefined ? {} : { externalAccountRef }),
-        ...(ownerScopeId === undefined ? {} : { ownerScopeId }),
-      }).then((r) => r ?? undefined);
+    const read = (): LiveConnectionRow | undefined | Promise<LiveConnectionRow | undefined> => {
+      if (this.connectionsCutOver(tenantId)) {
+        return this.connectionRead<LiveConnectionRow | null>(tenantId, {
+          kind: 'liveConnection', vertical, provider,
+          ...(externalAccountRef === undefined ? {} : { externalAccountRef }),
+          ...(ownerScopeId === undefined ? {} : { ownerScopeId }),
+        }).then((r) => r ?? undefined);
+      }
+      return readLiveConnectionIn(this.sql, tenantId, vertical, provider, externalAccountRef, ownerScopeId);
+    };
+    // A team that is not active opens no connection: a suspended one's are kept for its return. Its status
+    // is its object's where the row is cut over (K-68), this copy's otherwise.
+    const notActive = (status: string | undefined) => status !== undefined && status !== 'active';
+    if (this.tenantRowCutOver(tenantId)) {
+      return this.tenantRowRead(tenantId).then((row) => (notActive(row?.status) ? undefined : read()));
     }
-    return readLiveConnectionIn(this.sql, tenantId, vertical, provider, externalAccountRef, ownerScopeId);
+    const status = (this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined)?.status;
+    return notActive(status) ? undefined : read();
   }
 
   updateConnectionSecret(

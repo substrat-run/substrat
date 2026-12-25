@@ -2,8 +2,9 @@ import {
   SOURCE_UPLOAD_IDLE_SECONDS,
   SOURCE_UPLOAD_MAX_BYTES,
   SOURCE_UPLOAD_MAX_LIFE_SECONDS,
-  SOURCE_UPLOAD_LINKS_PER_PLANNED_PART,
+  SOURCE_UPLOAD_COMPLETE_ATTEMPTS_PER_SESSION,
   SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION,
+  sourceUploadPartsCallCeiling,
   SOURCE_UPLOAD_OPEN_BYTES_PER_PERSON,
   SOURCE_UPLOAD_PROOF_PREFIX,
   SOURCE_UPLOAD_PROOF_TTL_SECONDS,
@@ -335,14 +336,12 @@ interface SessionRow {
   max_bytes: number;
   status: 'minted' | 'open' | 'ended';
   plan: string | null;
-  part_links: number;
-  resumes: number;
   opened_at: string | null;
   expires_at: string;
 }
 
 const SESSION_COLUMNS =
-  'id, provider, connection_id, entity_type, entity_id, minted_by, target_hash, conflict, size, content_type, max_bytes, status, plan, part_links, resumes, opened_at, expires_at';
+  'id, provider, connection_id, entity_type, entity_id, minted_by, target_hash, conflict, size, content_type, max_bytes, status, plan, opened_at, expires_at';
 
 /**
  * `ctx.sourceItems.continueUpload`: prove one later call of an open session (§5.3). The caller must be
@@ -368,17 +367,25 @@ export async function continueSourceUpload(deps: SourceUploadVerbDeps, sessionId
   if (row.minted_by !== deps.subject.id && step.data !== 'abort') throw refused();
   const entity = { entityType: row.entity_type, entityId: row.entity_id } as EntityRef;
   assertAllowed(await deps.check(policy.permission, entity));
-  // A ceiling on one session's later steps, from what its row already counts (§4.14): the links it has
-  // been given against its plan, and its resume reads. Completing and aborting are never limited.
-  if (step.data === 'parts' && row.plan !== null) {
-    const plan = sourceUploadPlan.parse(JSON.parse(row.plan) as unknown);
-    const ceiling = (plan.kind === 'single' ? 1 : plan.partCount) * SOURCE_UPLOAD_LINKS_PER_PLANNED_PART;
-    if (row.part_links >= ceiling) {
-      throw substratError('rate_limited', `${CONTINUE}: this upload has been given ${row.part_links} part links, its limit; start it again`);
+  // A ceiling on one session's later steps (§4.14), reserved here: the proofs already minted for the
+  // session count, in the transaction that writes this one, whether or not they were redeemed or
+  // settled, so proofs minted in parallel cannot pass it. Aborting is never limited.
+  const ceiling =
+    step.data === 'parts' && row.plan !== null
+      ? (() => {
+          const plan = sourceUploadPlan.parse(JSON.parse(row.plan) as unknown);
+          return sourceUploadPartsCallCeiling(plan.kind === 'single' ? 1 : plan.partCount);
+        })()
+      : step.data === 'status'
+        ? SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION
+        : step.data === 'complete'
+          ? SOURCE_UPLOAD_COMPLETE_ATTEMPTS_PER_SESSION
+          : null;
+  if (ceiling !== null) {
+    const minted = deps.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM _substrat_source_upload_proofs WHERE session_id = ? AND step = ?', [row.id, step.data])[0]?.n ?? 0;
+    if (minted >= ceiling) {
+      throw substratError('rate_limited', `${CONTINUE}: this upload has been given ${minted} '${step.data}' proofs, its limit; abort it and start it again`);
     }
-  }
-  if (step.data === 'status' && row.resumes >= SOURCE_UPLOAD_STATUS_CALLS_PER_SESSION) {
-    throw substratError('rate_limited', `${CONTINUE}: this upload has been asked about ${row.resumes} times, its limit; complete or abort it`);
   }
   const { secret, expiresAt } = await writeProof(deps, row.id, step.data);
   return { proof: secret, sessionId: row.id, step: step.data, provider: row.provider, connectionId: row.connection_id, entity, expiresAt };

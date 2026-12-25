@@ -60,6 +60,7 @@ describe("the door choosing an app's payment account (#3221)", () => {
   let ownerPrincipal: string;
   let chosen: unknown[];
   let removed: string[];
+  let modes: unknown[];
   let planeCalls: string[];
   let env: Record<string, unknown>;
 
@@ -76,6 +77,7 @@ describe("the door choosing an app's payment account (#3221)", () => {
     for (const m of MODULES) host.registerModule(m);
     chosen = [];
     removed = [];
+    modes = [];
     planeCalls = [];
 
     await host.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
@@ -121,6 +123,11 @@ describe("the door choosing an app's payment account (#3221)", () => {
           if (method === 'DELETE' && path === `/tenants/${tenant}/connections/${second}/bindings/${appScope}`) {
             removed.push(new URL(String(url)).searchParams.get('removedBy') ?? '');
             return Response.json({ connectionId: second, scopeId: appScope, unbound: true });
+          }
+          if (method === 'PUT' && path === `/tenants/${tenant}/connections/${second}/bindings/${appScope}/mode`) {
+            const body = JSON.parse(String(init?.body)) as { mode: string };
+            modes.push(body);
+            return Response.json({ connectionId: second, scopeId: appScope, mode: body.mode, conditionalCreate: false, folder: 'archive/team', holderOnly: false, mayAllowUploads: true, setAt: '2026-12-25T12:00:00.000Z', changed: true });
           }
           return Response.json({ error: `unexpected ${method} ${path}` }, { status: 500 });
         },
@@ -171,5 +178,21 @@ describe("the door choosing an app's payment account (#3221)", () => {
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.json()).toEqual({ removed: second });
     expect(removed).toEqual([ownerPrincipal]);
+  });
+
+  // #4315: the door choosing read or read-write for the folder a connection binds. The plane is what
+  // refuses a storage that takes no uploads (source-binding-mode.test.ts); here, the gate and the name.
+  it('sets the bound folder’s mode for a person who manages integrations, named, and refuses a viewer before the plane is asked', async () => {
+    const setMode = (sub: string, connection: string) =>
+      app.request(`/api/teams/${tenant}/apps/${appScope}/integrations/stripe/connections/${connection}/upload-mode`, {
+        method: 'PUT', headers: { cookie: `sb_session=${sub}`, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'read-write' }),
+      }, env);
+    expect((await setMode('viewer', second)).status).toBe(403);
+    expect((await setMode('owner', ulid())).status).toBe(404);
+    expect(modes).toEqual([]);
+    const res = await setMode('owner', second);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toEqual({ mode: 'read-write', conditionalCreate: false, folder: 'archive/team', holderOnly: false, mayAllowUploads: true, setAt: '2026-12-25T12:00:00.000Z', changed: true });
+    expect(modes).toEqual([{ mode: 'read-write', changedBy: ownerPrincipal }]);
   });
 });

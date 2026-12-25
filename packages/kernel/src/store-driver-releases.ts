@@ -27,6 +27,10 @@
  * whose lease lapsed cannot write over the next one; its `rolling` row reads as `diverged` to the
  * next rollout, which converges every script again.
  *
+ * - `store_script_quiet` (D-70, option 1): one row per (driver, app) store script that the
+ *   store-script retention found with nothing holding it, and since when. The retention deletes a
+ *   script only once the row is old enough and nothing holds it still; every push or serve of the app
+ *   deletes the row, so the clock starts again.
  * - `store_driver_rebuilds` (#2309): the platform's walk that rebuilds every script of the driver
  *   at the release it runs, after what the platform builds a script from changed (a key list, the
  *   entry, its verifier). One row per driver: the `fingerprint` of what the platform builds from
@@ -139,6 +143,15 @@ export const STORE_DRIVER_RELEASES_DDL = `
     verified_at      TEXT,
     updated_at       TEXT NOT NULL,
     finished_at      TEXT
+  );
+  -- D-70 (option 1): when the store-script retention first saw a store script with nothing holding
+  -- it. A push or serve of the app deletes the row, under the driver's shared hold. A script is
+  -- deleted only once its row is STORE_SCRIPT_QUIET_DAYS old and nothing holds it still.
+  CREATE TABLE IF NOT EXISTS store_script_quiet (
+    script_name   TEXT PRIMARY KEY,
+    driver        TEXT NOT NULL,
+    vertical_slug TEXT NOT NULL,
+    quiet_since   TEXT NOT NULL
   );
 `;
 
@@ -1009,4 +1022,54 @@ export function storeDriverRolloutWalkedIn(
     input.driver, attempt,
   ) as unknown as DeclarationRow[]);
   return { verticals: walked.slice(0, input.limit), walked: walked.length };
+}
+
+/**
+ * How long a store script must have been seen with nothing holding it before the store-script
+ * retention deletes it (D-70, option 1). Thirty days: the window a deleted app's backups are kept
+ * (K-84) and a Durable Object's point-in-time recovery reaches back, so no scope reaped in that time
+ * loses its way back. No reap time is stored, so the window runs from the first pass that found every
+ * scope of the app reaped, which is no earlier than the last reap.
+ */
+export const STORE_SCRIPT_QUIET_DAYS = 30;
+
+/** A store script the retention found with nothing holding it, and since when. */
+export interface StoreScriptQuietRecord {
+  readonly scriptName: string;
+  readonly driver: string;
+  readonly vertical: string;
+  /** ISO 8601: the first pass that found nothing holding the script. */
+  readonly quietSince: string;
+}
+
+/** The script's quiet record, or null when no pass has found it quiet since it was last pushed or served. */
+export function storeScriptQuietIn(db: SwitchSql, scriptName: string): StoreScriptQuietRecord | null {
+  const [row] = db.all('SELECT script_name, driver, vertical_slug, quiet_since FROM store_script_quiet WHERE script_name = ?', scriptName) as
+    { script_name: string; driver: string; vertical_slug: string; quiet_since: string }[];
+  return row ? { scriptName: row.script_name, driver: row.driver, vertical: row.vertical_slug, quietSince: row.quiet_since } : null;
+}
+
+/**
+ * Record that a pass found the script with nothing holding it, at `at`, unless an earlier pass did:
+ * the first date stands. Answers the record as it stands.
+ */
+export function noteStoreScriptQuietIn(
+  db: SwitchSql,
+  input: { scriptName: string; driver: string; vertical: string; at: string },
+): StoreScriptQuietRecord {
+  db.run(
+    `INSERT INTO store_script_quiet (script_name, driver, vertical_slug, quiet_since) VALUES (?, ?, ?, ?)
+     ON CONFLICT (script_name) DO NOTHING`,
+    input.scriptName, input.driver, input.vertical, input.at,
+  );
+  return storeScriptQuietIn(db, input.scriptName)!;
+}
+
+/**
+ * Start the clock again: for one script (a push or serve of the app, or a pass that found something
+ * holding it), or for every store script of one app (a scope of it coming or going).
+ */
+export function clearStoreScriptQuietIn(db: SwitchSql, of: { scriptName: string } | { vertical: string }): void {
+  if ('scriptName' in of) db.run('DELETE FROM store_script_quiet WHERE script_name = ?', of.scriptName);
+  else db.run('DELETE FROM store_script_quiet WHERE vertical_slug = ?', of.vertical);
 }

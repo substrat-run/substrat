@@ -4808,6 +4808,27 @@ async function sweepConnections(
   const connections = options.connections ?? (await host.admin.listConnections(options.actor, {}));
   const paused = backgroundPauseReader(host.admin, options.actor, 'connector-sweep', () => new Date(clock()));
   const landings = options.connectionLandings ? new LandingPass(host, options.actor, options.connectionLandings, concurrency, listScopes) : null;
+  // A team that is not active (suspended, deleting, reaped) has none of its connections swept: its status
+  // read once a pass, and nothing written, so a suspended team's connections are swept again once it is
+  // active. A status this cannot read skips the team's connections for the pass, said in the report.
+  // Unaudited (`tenantStatusOf`), so a sweep run in an object of its own, outside a pass's summary, writes no access row.
+  const statusOf = host.admin.tenantStatusOf?.bind(host.admin);
+  const tenantStatusOf = new Map<TenantId, Promise<string | null>>();
+  const tenantNotActive = (tenantId: TenantId): Promise<string | null> => {
+    if (!statusOf) return Promise.resolve(null);
+    let found = tenantStatusOf.get(tenantId);
+    if (!found) {
+      found = statusOf(options.actor, tenantId).then(
+        (status) => (status !== null && status !== 'active' ? status : null),
+        (err: unknown) => {
+          report.errors.push({ kind: 'sweep', id: tenantId, error: `tenant status unreadable: ${message(err)}` });
+          return 'unreadable';
+        },
+      );
+      tenantStatusOf.set(tenantId, found);
+    }
+    return found;
+  };
   // #4141: each tenant's scopes nothing can land in, read once a pass.
   const inactiveByTenant = new Map<TenantId, Promise<ReadonlySet<string>>>();
   const inactiveScopesOf = (tenantId: TenantId): Promise<ReadonlySet<string>> => {
@@ -4836,6 +4857,11 @@ async function sweepConnections(
       // Terminal — nothing to reconcile through it, and deliberately unrecorded:
       // a revoked connection is not "waiting to be swept", and a skipped row per
       // pass forever would be noise every strip has to filter back out.
+      report.connectionsSkipped += 1;
+      return;
+    }
+    // Unrecorded, as a revoke is: the team's state is its own row's, and a skipped row a pass would only repeat it.
+    if ((await tenantNotActive(c.tenantId)) !== null) {
       report.connectionsSkipped += 1;
       return;
     }

@@ -103,7 +103,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -683,6 +683,23 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
       { method: 'DELETE' },
     );
+  }
+
+  /**
+   * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and whether
+   * its storage refuses an overwrite by itself. A control plane with uploads off answers 404.
+   */
+  connectionBindingMode(connectionId: string, scopeId: ScopeId, askedBy: string): Promise<SourceBindingModeView> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode?${new URLSearchParams({ askedBy })}`,
+    );
+  }
+
+  /** Set one bound folder's mode, attributed to `changedBy`. A switch to read ends its open uploads first. */
+  setConnectionBindingMode(connectionId: string, scopeId: ScopeId, mode: SourceBindingMode, changedBy: string): Promise<SourceBindingModeView & { changed: boolean }> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode`, {
+      method: 'PUT', body: JSON.stringify({ mode, changedBy }),
+    });
   }
 
   /**

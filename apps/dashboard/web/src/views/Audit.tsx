@@ -8,12 +8,12 @@ import { mockAuditLogAll } from '../lib/mock-audit';
 import { shortDate, shortId } from '../lib/format';
 import { isPlainClick, navigate, teamPath } from '../lib/router';
 import {
-  actionWords,
   clockTime,
   entryActorOf,
   entryDiff,
   entrySentence,
   entryVia,
+  entryWords,
   filterActivity,
   groupByDay,
   mergeActivity,
@@ -478,7 +478,7 @@ function EntryRow({
     ev.preventDefault();
     onToggle();
   };
-  const what = actionWords(e.action);
+  const what = entryWords(e);
   const kv = [
     { label: 'What', value: what.charAt(0).toUpperCase() + what.slice(1) },
     { label: 'Action', value: e.action, mono: true },

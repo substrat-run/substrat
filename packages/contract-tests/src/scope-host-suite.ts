@@ -75,6 +75,7 @@ import {
   REDACTED_FAILURE_NOTE,
   REDACTED_INTENT_MARKER,
   runPlatformSweep,
+  runConnectorSweep,
   drainScopeEvents,
   startPlatformSweeper,
   promoteReviewDigest,
@@ -4830,6 +4831,38 @@ export function scopeHostContractSuite(
         expect(await host.admin.getConnectorState(kept, 'binding:s')).toEqual({ scopeId: 'bound-scope' });
         expect(grants.some((g) => g.connectionId === kept)).toBe(true);
         await host.admin.revokeConnection(staff, kept);
+      });
+
+      // A copy taken before a team was reaped brings none of its credentials back: the reap's revocations
+      // are carried across the replace like any other, and the sealing keys go too, as the reap deleted
+      // them. The copy's own rows of the team (its status among them) are the copy's, as for any restore.
+      it('a copy older than a team reap brings back no connection that opens, no secret, key or state', async () => {
+        const rt = tenantId.parse(ulid());
+        const s = scopeId.parse(ulid());
+        const vertical = 'restore-reaped';
+        await host.admin.createTenant(staff, { id: rt, slug: `restore-reaped-${rt.toLowerCase()}`, name: 'Restore reaped' });
+        await host.provisionScope(staff, { tenantId: rt, scopeId: s, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, rt, s);
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, { id, tenantId: rt, vertical, provider: 'restore-reaped', label: 'r', secret: { accessToken: 'tok-reaped' } });
+        await host.admin.putConnectorState(id, 'cursor', 'c1');
+        await host.admin.connectionSealingKey(id);
+        const backup = await host.admin.exportDirectory(staff);
+        await host.admin.setTenantStatus(staff, rt, 'deleting');
+        await host.admin.archiveScope(staff, rt, s);
+        await host.admin.reapScope(staff, rt, s);
+        await host.admin.reapTenant(staff, rt);
+
+        await host.admin.restoreDirectory(staff, backup);
+
+        expect((await host.admin.listConnections(staff, { tenantId: rt, includeRevoked: true })).map((c) => [c.id, c.status])).toEqual([[id, 'revoked']]);
+        expect(await host.admin.openConnection(rt, vertical, 'restore-reaped')).toBeUndefined();
+        expect(await host.admin.listConnectorState(id)).toEqual([]);
+        const dump = await host.admin.exportDirectory(staff);
+        for (const table of ['_substrat_connection_secrets', '_substrat_connection_keys']) {
+          const t = dump.tables.find((x) => x.name === table)!;
+          expect(t.rows.filter((r) => r[t.columns.indexOf('connection_id')] === id)).toEqual([]);
+        }
       });
 
       // A directory dump is untrusted input exactly as a scope dump is (#1143), and
@@ -11590,6 +11623,114 @@ export function scopeHostContractSuite(
 
     it('rejects reapTenant on an unknown tenant', async () => {
       await expectRefusal(host.admin.reapTenant(staff, tenantId.parse(ulid())), 'not_found');
+    });
+
+    // Reaping a team revokes its connections, through the revoke's own statements, in the reap's unit: no
+    // row of the team opens, and its sealed secret, sealing keys, connector state, grants and unspent
+    // connect links are gone. The sweep calls no provider for it, even from a listing read before the
+    // reap. Another team's connection is untouched, and a reap asked again changes nothing.
+    it('reaping a team revokes its connections, and leaves another team and a retried reap alone', async () => {
+      const [gone, other] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
+      const s = scopeId.parse(ulid());
+      const vertical = 'reap-conn';
+      const permission = permissionKey.parse('protocol:read');
+      for (const t of [gone, other]) await host.admin.createTenant(staff, { id: t, slug: `reap-conn-${t.toLowerCase()}`, name: 'Reap conn' });
+      await host.provisionScope(staff, { tenantId: gone, scopeId: s, jurisdiction: 'eu' });
+      await host.admin.activateScope(staff, gone, s);
+      const make = async (t: TenantId, provider: string) => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, { id, tenantId: t, vertical, provider, label: provider, secret: { accessToken: `tok-${provider}` } });
+        await host.admin.putConnectorState(id, 'cursor', 'c1');
+        await host.admin.grantToConnection(staff, { connectionId: id, permission, node: { tenantId: t, scopeId: null }, grantedBy: staff });
+        await host.admin.connectionSealingKey(id);
+        return id;
+      };
+      const reaped = [await make(gone, 'reap-a'), await make(gone, 'reap-b')].sort();
+      const kept = await make(other, 'reap-a');
+      await host.admin.mintConnectLink(staff, {
+        tenantId: gone, scopeId: s, vertical, provider: 'reap-a', createdBy: staff, expiresAt: instant.parse(new Date(Date.now() + 3_600_000).toISOString()),
+      });
+      const listed = [
+        ...(await host.admin.listConnections(staff, { tenantId: gone })),
+        ...(await host.admin.listConnections(staff, { tenantId: other })),
+      ];
+      expect(listed).toHaveLength(3);
+      /** The directory's rows of `table` naming one of `ids` in `column`. */
+      const rowsNaming = async (table: string, column: string, ids: readonly string[]) => {
+        const t = (await host.admin.exportDirectory(staff)).tables.find((x) => x.name === table);
+        return t ? t.rows.filter((r) => ids.includes(r[t.columns.indexOf(column)] as string)) : [];
+      };
+
+      await host.admin.setTenantStatus(staff, gone, 'deleting');
+      await host.admin.archiveScope(staff, gone, s);
+      await host.admin.reapScope(staff, gone, s);
+      await host.admin.reapTenant(staff, gone);
+
+      expect((await host.admin.listConnections(staff, { tenantId: gone, includeRevoked: true })).map((c) => [c.id, c.status]).sort())
+        .toEqual(reaped.map((id) => [id, 'revoked']));
+      for (const provider of ['reap-a', 'reap-b']) expect(await host.admin.openConnection(gone, vertical, provider)).toBeUndefined();
+      for (const table of ['_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state']) {
+        expect(await rowsNaming(table, 'connection_id', reaped)).toEqual([]);
+      }
+      expect(await rowsNaming('_substrat_connect_links', 'tenant_id', [gone])).toEqual([]);
+      expect(await host.admin.listConnectionGrants(staff, gone)).toEqual([]);
+      const reapRow = (await host.admin.auditLog(staff, { tenantId: gone })).find((r) => r.action === 'reapTenant')!;
+      expect(reapRow.after).toEqual({ status: 'reaped', connectionsRevoked: reaped });
+
+      // The other team's connection, whole.
+      expect((await host.admin.openConnection(other, vertical, 'reap-a'))?.secret).toEqual({ accessToken: 'tok-reap-a' });
+      expect(await host.admin.getConnectorState(kept, 'cursor')).toBe('c1');
+      expect(await rowsNaming('_substrat_connection_keys', 'connection_id', [kept])).toHaveLength(1);
+
+      // The sweep, over the listing read before the reap: a provider call for the other team alone.
+      const called: string[] = [];
+      await runConnectorSweep(host, {
+        actor: staff, connections: listed, concurrency: 1,
+        fetch: (() => Promise.reject(new Error('no network'))) as never,
+        sweepers: { 'reap-a': async (_h, id) => void called.push(id), 'reap-b': async (_h, id) => void called.push(id) },
+      });
+      expect(called).toEqual([kept]);
+
+      // Asked again: refused, and nothing written.
+      const logged = (await host.admin.auditLog(staff, { tenantId: gone })).length;
+      await expectRefusal(host.admin.reapTenant(staff, gone), 'conflict', /not deleting/);
+      expect((await host.admin.auditLog(staff, { tenantId: gone })).length).toBe(logged);
+      await host.admin.revokeConnection(staff, kept);
+    });
+
+    // A suspended team keeps its connections: none opens and none is swept while it is suspended, and
+    // every one opens and is swept again, with its secret and state, once it is active. A team in its
+    // delete grace is the same, and an un-delete brings every connection back.
+    it('a suspended or deleting team opens and sweeps no connection, and resumes with every one whole', async () => {
+      const t = tenantId.parse(ulid());
+      const vertical = 'suspend-conn';
+      await host.admin.createTenant(staff, { id: t, slug: `suspend-conn-${t.toLowerCase()}`, name: 'Suspend conn' });
+      const id = connectionId.parse(ulid());
+      await host.admin.createConnection(staff, { id, tenantId: t, vertical, provider: 'suspend-a', label: 'a', secret: { accessToken: 'tok-suspend' } });
+      await host.admin.putConnectorState(id, 'cursor', 'c1');
+      const sweep = async () => {
+        const called: string[] = [];
+        await runConnectorSweep(host, {
+          actor: staff, connections: await host.admin.listConnections(staff, { tenantId: t }), concurrency: 1,
+          fetch: (() => Promise.reject(new Error('no network'))) as never,
+          sweepers: { 'suspend-a': async (_h, c) => void called.push(c) },
+        });
+        return called;
+      };
+      await host.admin.setTenantStatus(staff, t, 'suspended');
+      expect(await host.admin.openConnection(t, vertical, 'suspend-a')).toBeUndefined();
+      expect(await sweep()).toEqual([]);
+      await host.admin.setTenantStatus(staff, t, 'active');
+      expect((await host.admin.openConnection(t, vertical, 'suspend-a'))?.secret).toEqual({ accessToken: 'tok-suspend' });
+      expect(await host.admin.getConnectorState(id, 'cursor')).toBe('c1');
+      expect(await sweep()).toEqual([id]);
+      await host.admin.setTenantStatus(staff, t, 'deleting');
+      expect(await host.admin.openConnection(t, vertical, 'suspend-a')).toBeUndefined();
+      expect(await sweep()).toEqual([]);
+      await host.admin.setTenantStatus(staff, t, 'active');
+      expect((await host.admin.openConnection(t, vertical, 'suspend-a'))?.secret).toEqual({ accessToken: 'tok-suspend' });
+      expect(await sweep()).toEqual([id]);
+      await host.admin.revokeConnection(staff, id);
     });
 
     // #113: the last directory refusals the control plane matched by message, each typed now.

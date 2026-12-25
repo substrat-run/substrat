@@ -255,12 +255,6 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    */
   LOGIN_TEAMS_FROM_KV?: string;
   /**
-   * D-84 (plugin-listing.md §3, Q8): `'on'` shows a plugin in a team's install catalog only where an
-   * install offers every contract it uses, as the install preflight plans it (`withPluginHosts`).
-   * Anything else is today's catalog, with the plugin marked.
-   */
-  PLUGIN_CATALOG_HOST_FILTER?: string;
-  /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
    * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
    * and `-test`). Bound in wrangler.jsonc, and inert until `LOGIN_TEAMS_FROM_KV` is on: the directory
@@ -1542,7 +1536,8 @@ async function teamCatalogIn(ctx: TeamContext) {
       installable: v.source === 'builtin' || (await cp.listChannels(v.slug)).some((ch) => ch.channel === 'prod'),
     })),
   );
-  return ctx.c.env.PLUGIN_CATALOG_HOST_FILTER === 'on' ? withPluginHosts(offered, (slug) => cp.installPreflight(slug)) : offered;
+  // D-84: a plugin is listed only where an install in the team could host it (`withPluginHosts`).
+  return withPluginHosts(offered, (slug) => cp.installPreflight(slug));
 }
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
@@ -4096,6 +4091,35 @@ async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provi
 }
 
 /**
+ * #4315 (source-item-presign.md §11 Q3, Q4): the bound folder's mode, for the connection's page, or
+ * null where no choice is offered: a provider that is no vertical connector, a connector that takes no
+ * uploads, a folder not bound, or a control plane with uploads off, which answers 404 as before the
+ * door existed. Best effort, as the other reads beside the activity are.
+ */
+async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string, principal: string) {
+  if (!isVerticalConnectorProvider(connection.provider)) return null;
+  try {
+    // Asked for the person the page is shown to: on a shared connection only its holder may allow uploads (D-99).
+    const { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId), principal);
+    return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Choose read or read-write for the folder one of this app's connections binds (§11 Q4). Gated exactly
+ * as the connection's other acts are, on the in-scope `dashboard:manage-integrations` check, resolved
+ * among this app's own live rows, and attributed to the person whose check passed. The control plane
+ * audits it, refuses a storage that takes no uploads, and answers 404 where uploads are off.
+ */
+async function setAppConnectionUploadModeIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string, mode: 'read' | 'read-write') {
+  const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const { conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
+  return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed };
+}
+
+/**
  * Resolve one app's live connection for a provider, with the caller's own permission
  * proven first — the shared preamble of the two inspection routes below.
  *
@@ -4205,8 +4229,8 @@ async function getAppIntegrationActivityIn(
   live = false,
   source: 'provider' | 'ledger' = 'ledger',
 ) {
-  const { connectionId, cp, connection, spec } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
-  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders] = await Promise.all([
+  const { connectionId, cp, connection, spec, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders, uploads] = await Promise.all([
     // A connector with no activity view (Microsoft 365 records no ledger of its own) answers 501.
     // That is an empty ledger, not a failed drawer: the stored credential, the certificate and the
     // send test below are what a rotation starts from, and losing them meant the form could not
@@ -4231,6 +4255,7 @@ async function getAppIntegrationActivityIn(
     spec.certificate ? cp.connectionCertificate(connectionId) : Promise.resolve(null),
     // #2343: the send test's picker, as a list (a display field is cut short). Best-effort too.
     spec.sendsMail ? cp.connectionSenders(connectionId).catch((): string[] => []) : Promise.resolve([]),
+    appUploadMode(cp, connection, appScopeId, principal),
   ]);
   return {
     ...activity,
@@ -4242,6 +4267,7 @@ async function getAppIntegrationActivityIn(
     mailSenders,
     // Current health, read in this request. The list page's copy can be minutes old.
     connection: (await syncStanding(cp)).view(connection),
+    uploads,
     // #1232: newest first — the strip renders it verbatim.
     sweepRuns: sweepRuns.map((r) => ({
       id: r.id,
@@ -7656,6 +7682,8 @@ const routeHandlers = {
     removeAppConnectionIn(ctx, app, provider, id),
   'dashboard/choose-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     chooseAppConnectionIn(ctx, app, provider, id),
+  'dashboard/set-app-connection-upload-mode': async (ctx, { scopeId: app, provider, connectionId: id, mode }) =>
+    setAppConnectionUploadModeIn(ctx, app, provider, id, mode),
   'dashboard/verify-app-integration': async (ctx, { scopeId: app, provider }) =>
     verifyAppIntegrationIn(ctx, app, provider),
   'dashboard/verify-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>

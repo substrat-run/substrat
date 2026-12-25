@@ -683,6 +683,7 @@ export function peerCallEntryOf(
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     ...(row.oneOwner ? { one_owner: true as const } : {}),
     ...(row.boundHost ? { bound_host: true as const } : {}),
+    ...(row.operations !== undefined ? { operations: row.operations } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
