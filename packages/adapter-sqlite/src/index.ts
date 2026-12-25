@@ -1228,6 +1228,7 @@ import {
   processRunStatusFor,
   startedUnderOf,
   jobRunEndedOutbox,
+  startThenRun,
   closeJobPass,
   loseSettledJobPasses,
   loseVanishedJobPasses,
@@ -10273,6 +10274,10 @@ export class SqliteScopeHost implements ScopeHost {
       for (const rec of records) db.prepare(rec.sql).run(...rec.params);
       db.prepare(st.sql).run(...st.params);
       endedHere = true;
+      // #3822: a done run's declared `then` starts in this transaction; one whose payload is refused
+      // is failed on its record and announced the same way.
+      const then = startThenRun(spineSql(db), ended, this.declaredJobs, ulid, stamp.now);
+      if (then.kind === 'failed') announceEnd(then.run.id);
     };
     // The flag is read after the transaction commits, so a rolled-back end announces nothing.
     const afterCommit = <T>(fn: () => T): T => {

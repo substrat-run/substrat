@@ -273,6 +273,8 @@ export const INDEX_VALUE_EXPORTS = [
   'JOB_STEPS_DROP_SQL',
   'JOB_STEP_RECORDS_MAX',
   'JOB_STEP_RECORD_SQL',
+  'JOB_THEN_JOINED',
+  'JOB_THEN_PAYLOAD_INVALID',
   'KEPT_COPY_REFUSAL',
   'KEPT_DIVERGENT_KEY',
   // A6 (#3472): the lake's subscription on the delivery broker, which both adapters' brokers register.
@@ -1824,6 +1826,7 @@ export const INDEX_VALUE_EXPORTS = [
   'startAttachmentTextRecheck',
   'startJobRun',
   'startPlatformSweeper',
+  'startThenRun',
   // K-80: those terms read back off the run, which both adapters reopen the person's door under at each step.
   'startedUnderOf',
   'statefulTablesOf',
