@@ -1,5 +1,17 @@
 # @substrat-run/control-plane-api
 
+## 0.296.0
+
+### Minor Changes
+
+- 2bf8145: An app-defined connector may declare both `oauth` and `webhook` (#5269): its signing secret is the one required field besides the access token. The consent round keeps the signing secret when it renews a connection, a typed secret keeps the round's token, and neither write takes the other half from its own input. Behind the existing switches, which are off.
+
+### Patch Changes
+
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/kernel@0.296.0
+
 ## 0.295.1
 
 ### Patch Changes

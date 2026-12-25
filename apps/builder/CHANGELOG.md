@@ -1,5 +1,22 @@
 # @substrat-run/builder
 
+## 0.21.5
+
+### Patch Changes
+
+- Updated dependencies [bc61446]
+- Updated dependencies [2bf8145]
+  - @substrat-run/adapter-cloudflare@0.296.0
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/control-plane-api@0.296.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.71
+  - @substrat-run/cli@0.107.2
+  - @substrat-run/kernel@0.296.0
+  - @substrat-run/model-providers@0.9.6
+  - @substrat-run/builder-generator@0.12.107
+
 ## 0.21.4
 
 ### Patch Changes
