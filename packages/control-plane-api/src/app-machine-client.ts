@@ -213,6 +213,49 @@ async function clearDelivery(deps: AppMachineClientDeps, app: Scope): Promise<vo
     .catch(() => undefined);
 }
 
+/**
+ * Whether the version the app runs may hold a machine client: it declares issuer scopes, or what it
+ * declares cannot be read (which is never taken to mean "none"). An app known to declare none has no
+ * client at any issuer once it was settled, so a suspend or a resume of it reaches no issuer.
+ */
+export async function mayHoldMachineClient(deps: AppMachineClientDeps, app: Scope): Promise<boolean> {
+  try {
+    return (await declaredScopesOf(deps, app)).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The app was suspended, or unsuspended: pause its machine client, or resume it, at the issuer the
+ * platform recorded for its sign-in (#3134). Called AFTER the transition, so a suspend never waits on
+ * an auth-server; the caller answers a throw as "it happened, repeat to finish the client". The
+ * issuer keeps the client, its id and its secret, and gives back on resume what `disabled` was
+ * before the pause, so this never deletes, re-registers or turns on a client an operator turned off.
+ * Repeating either is a no-op at the issuer.
+ *
+ * Null when the app signs in at no auth-server of its own team, or the platform records no sign-in per
+ * scope: then it has no machine client.
+ */
+export async function pauseAppMachineClient(
+  deps: AppMachineClientDeps,
+  tenantId: TenantId,
+  appScopeId: ScopeId,
+  paused: boolean,
+): Promise<{ issuerScopeId: ScopeId; clientId: string | null } | null> {
+  let at;
+  try {
+    at = await scopeIssuerOf(deps, tenantId, appScopeId, { ownTenantOnly: true, admitSuspended: true });
+  } catch (e) {
+    // 404: no auth-server of its own team. 501: a platform that records no sign-in per scope, which
+    // could not have registered a machine client either (a settle reads the same record).
+    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
+    throw e;
+  }
+  const { clientId } = await at.client.pauseMachineClient({ tenantId: at.tenantId, scopeId: at.scopeId, appScopeId, paused });
+  return { issuerScopeId: at.scopeId, clientId };
+}
+
 /** One install a promote settled, and what the settle did. */
 export interface PromotedMachineClient {
   tenantId: TenantId;

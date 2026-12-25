@@ -131,9 +131,12 @@ import {
   removedStudioClient,
   MACHINE_CLIENT_PATH,
   ensuredMachineClient,
+  pausedMachineClient,
   removedMachineClient,
   type MachineClientEnsure,
   type EnsuredMachineClient,
+  type MachineClientPause,
+  type PausedMachineClient,
   type MachineClientRemove,
   type RemovedMachineClient,
   attachmentRecord,
@@ -2341,6 +2344,11 @@ export class VerticalClient {
    */
   async ensureMachineClient(input: MachineClientEnsure): Promise<EnsuredMachineClient> {
     return this.previewClientCall('POST', MACHINE_CLIENT_PATH, input, ensuredMachineClient, 'machine-client ensure', input.scopeId, 'machine clients (#3134)');
+  }
+
+  /** Pause the app's machine client while the app is suspended, or resume it (#3134). */
+  async pauseMachineClient(input: MachineClientPause): Promise<PausedMachineClient> {
+    return this.previewClientCall('PATCH', MACHINE_CLIENT_PATH, input, pausedMachineClient, 'machine-client pause', input.scopeId, 'paused machine clients (#3134)');
   }
 
   async removeMachineClient(input: MachineClientRemove): Promise<RemovedMachineClient> {

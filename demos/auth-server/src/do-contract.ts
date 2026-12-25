@@ -79,6 +79,9 @@ export type AuthServerStub = {
   ensureMachineClient(
     input: import('@substrat-run/contracts').MachineClientEnsure,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').EnsuredMachineClient>>;
+  pauseMachineClient(
+    input: import('@substrat-run/contracts').MachineClientPause,
+  ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').PausedMachineClient>>;
   removeMachineClient(
     input: import('@substrat-run/contracts').MachineClientRemove,
   ): Promise<PreviewClientOutcome<import('@substrat-run/contracts').RemovedMachineClient>>;

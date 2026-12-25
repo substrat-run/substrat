@@ -362,7 +362,7 @@ import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './hel
 import { enforcesOf } from './configure-answer.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
-import { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
+import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
 import {
   COPY_JOB_MAX_MS, copyJobAt, copyJobHeld, copyJobId, copyJobLive, copyTagId, versionIdOfOrder, versionOrderOf,
@@ -11061,7 +11061,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
       const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
       const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
-      if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      // #3134: an app's machine client is off while the app is suspended, and the same client is on
+      // again when it is unsuspended. After the transition, so a suspend never waits on an
+      // auth-server; a failure is answered, and the same request repeated finishes the client instead
+      // of being refused as no transition. Only an app that may hold one: every other scope keeps the
+      // transition graph's 409 on a repeat.
+      const machineSettled = action === 'suspend' ? 'suspended' : action === 'unsuspend' ? 'active' : null;
+      const machineBefore = machineSettled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
+      const machine = machineBefore?.vertical ? await mayHoldMachineClient(appMachineClientDeps(c), machineBefore) : false;
+      const finishing = (plugin && before!.status === settled) || (machine && machineBefore!.status === machineSettled);
+      if (!finishing) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+      if (machine) {
+        try {
+          await pauseAppMachineClient(appMachineClientDeps(c), tenantId, scopeId, machineSettled === 'suspended');
+        } catch (e) {
+          // Our own words only: neither an issuer's text nor an app's is quoted.
+          const reason = e instanceof ControlPlaneError ? `the auth-server answered ${e.status}` : 'the auth-server could not be reached';
+          return refuseStatus(
+            c,
+            502,
+            machineSettled === 'suspended'
+              ? `scope ${scopeId} is suspended, but its machine client may still get tokens at its auth-server — repeat this request to retry`
+              : `scope ${scopeId} is active again, but its machine client may still be off at its auth-server — repeat this request to retry`,
+            { reason },
+          );
+        }
+      }
       if (plugin) {
         try {
           await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
