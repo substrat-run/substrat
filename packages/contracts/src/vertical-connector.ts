@@ -12,6 +12,7 @@ import { credentialInjectionScheme, type CredentialInjectionScheme } from './cre
 import { errorCode, errorCodeOf, type ErrorCode } from './errors.js';
 import { sourcePresignDeclaration, sourcePresignRequest, sourceProcessDeclaration, sourceProcessRequest } from './source-item.js';
 import { sourceUploadCall, sourceUploadDeclaration } from './source-upload.js';
+import { connectorOAuth } from './connector-oauth.js';
 import { platformRequestFailureOrigin, type PlatformRequestFailureOrigin } from './platform-request.js';
 import { EMAIL_RELAY_MAX_ATTACHMENTS, connectionCheckoutRequest } from './control-plane.js';
 
@@ -132,12 +133,30 @@ export const verticalConnectorDeclaration = z
     upload: sourceUploadDeclaration.optional(),
     credential: z.literal('injected').optional(),
     injectsConnectionCalls: z.literal(true).optional(),
+    // #4806: the platform runs the connector's consent round and refreshes its token
+    // (`connector-oauth.ts`). Optional and present only when declared, so a manifest without it reads
+    // as it did before the field existed.
+    oauth: connectorOAuth.optional(),
     // #4806: the provider calls back, signed by this scheme with the secret in `secretField`, which the
     // platform verifies and the code never reads. Optional, so a manifest without it reads as before.
     webhook: connectorWebhookDeclaration.optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
+    if (d.oauth) {
+      const refuse = (message: string, path: (string | number)[] = ['oauth']) => ctx.addIssue({ code: 'custom', path, message });
+      // The token is the platform's to hold and inject: code that could read it could log or forward it.
+      if (d.credential !== 'injected') refuse("a connector whose consent round the platform runs holds no credential (credential: 'injected')", ['credential']);
+      const access = d.fields.find((f) => f.key === d.oauth!.accessField);
+      if (!access) refuse(`oauth.accessField '${d.oauth.accessField}' names no field`, ['oauth', 'accessField']);
+      else if (!access.secret || !access.injectAs || !access.sentTo || access.sentTo.hosts.length === 0) {
+        refuse(`oauth.accessField '${access.key}' is the access token, so it is secret, names the hosts it is sent to and declares injectAs`, ['oauth', 'accessField']);
+      }
+      // The round fills the access field alone, so any other field a person would have to type is refused.
+      for (const [i, f] of d.fields.entries()) {
+        if (f.key !== d.oauth.accessField && !f.optional) refuse(`'${f.key}' is not filled by the consent round, so it is optional on a connector the platform connects by OAuth`, ['fields', i, 'optional']);
+      }
+    }
     if (d.webhook) {
       const at = d.fields.findIndex((f) => f.key === d.webhook!.secretField);
       const field = d.fields[at];
@@ -862,7 +881,9 @@ const firstPartyCallRequest = connectorCallRequestOf(
   // B16: only a probe (and the `activity` read, which takes the probes' extras) is sent to a script.
   { config: connectorScriptConfig.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   { config: connectorScriptConfig.optional() },
-  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional() },
+  // D-73's Bolagsverket pilot: a dispatch placed on its script carries the credential's binding, for the script
+  // to enforce, as a probe placed there carries it. One served in process is held by the guard and carries none.
+  { config: connectorScriptConfig.optional(), opened: connectorCallOpened.optional(), credentialBinding: connectorScriptCredentialBinding.optional() },
   {},
   // §5.2 (owner decision 2026-12-08): a send placed on a script carries the nonce the platform claimed
   // for it, which the script's door consumes before anything is sent (`connector-send-nonce.ts`). A send
@@ -949,6 +970,14 @@ export const connectorCallFailure = z
     code: errorCode.optional(),
     permission: permissionKey.optional(),
     retryAfterSeconds: z.number().positive().max(CONNECTOR_CALL_MAX_RETRY_AFTER_SECONDS).optional(),
+    /**
+     * D-73's Bolagsverket pilot: what a `dispatch` placed on its script landed before it failed, as
+     * {@link connectorCallLandings}. In process a dispatch lands through its scope door and then throws, and the
+     * landing stays (Bolagsverket lands a refused credential's outcome, then fails terminally); over the hop the
+     * platform lands these, then raises the failure, so the two placements leave the same rows and the same error.
+     * Read by that caller alone; every other caller of a failure ignores it, as it did before the field.
+     */
+    land: connectorCallLandings.optional(),
   })
   .strict()
   .refine((f) => f.code === undefined || f.origin === 'platform', {

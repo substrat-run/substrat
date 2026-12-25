@@ -66,6 +66,39 @@ export async function deleteWorkspace<P extends StoredProject>(
 	await storage.deleteAll();
 }
 
+/** One project as a removal would take it (#4379): what is deleted, by name, and what is kept. */
+export interface WorkspaceProjectContents {
+	projectId: string;
+	slug: string | null;
+	/** Its chats, each deleted with the workspace's storage. */
+	chats: number;
+	/** The hosted repositories `deleteProject` deletes, by name. A missing one deletes as nothing. */
+	deleted: string[];
+	/** A GitHub repository, `owner/repo`: the team's own, never deleted. */
+	kept: string | null;
+}
+
+/**
+ * What `deleteWorkspace` would take, read off the registry and nothing else: the dry run of a
+ * removal. Besides these, every project's sandbox goes, and everything the agent stores; each
+ * project's conversation record is marked, and deleted 30 days later (record-retention.ts).
+ */
+export function workspaceContents(
+	projects: readonly (StoredProject & { slug?: string; chats?: readonly unknown[] })[],
+): WorkspaceProjectContents[] {
+	return projects.map((entry) => ({
+		projectId: entry.id,
+		slug: entry.slug ?? null,
+		chats: entry.chats?.length ?? 0,
+		deleted: [
+			...(entry.repository.kind === 'artifacts' ? [entry.repository.name] : []),
+			...(entry.hostedBefore ? [entry.hostedBefore.name] : []),
+			snapshotRepositoryName(entry.id),
+		],
+		kept: entry.repository.kind === 'github' ? `${entry.repository.owner}/${entry.repository.repo}` : null,
+	}));
+}
+
 /**
  * Keeps a build whose request is still held and the deletion of the whole workspace apart. A build
  * writes before it has a place in its vertical's queue, so the queue does not name every one. Nor

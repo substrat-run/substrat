@@ -15,6 +15,7 @@ import { capabilityGrantOf, capabilityLive, type CapabilityRow } from './capabil
 import { isSwitchableSubjectKind } from './system-switch.js';
 import { walkGrantedEntities, type GrantedEntitiesPage, type GrantWalkRow } from './grant-scoped-read.js';
 import { outsideCeiling } from './delegation-ceiling.js';
+import { entityOfRef, requirementsAbove } from './entity-requirement.js';
 
 // Only createTupleEvaluator can register a checker. A provider cannot claim the
 // built-in tuple algebra's node-wide semantics for its own implementation.
@@ -78,6 +79,11 @@ export async function grantedEntitiesForContext(
   nodeOverride = false,
   /** #3161: a delegated call's ceiling — a key outside it reads as one the caller holds nowhere. */
   ceiling?: ReadonlySet<string>,
+  /**
+   * K-85 (#4855): the marked entities this caller is fenced from (`fencedRootsOf`). A node-wide
+   * key is then not every entity, so `all` becomes `incomplete`. Absent reads as none.
+   */
+  fencedRoots?: () => Promise<readonly string[]>,
 ): Promise<GrantedEntitiesPage> {
   // D-96 (#3436): a person question holds its offer's keys node-wide for its one call, and enumerates
   // nothing: it names one login. Judged before the node-wide answer below, which would read as `all`.
@@ -85,6 +91,9 @@ export async function grantedEntitiesForContext(
     return { kind: 'ids', ids: [], nextCursor: null };
   }
   if ((await runCheck(permission)).allowed) {
+    if (!nodeOverride && fencedRoots && (await fencedRoots()).length > 0) {
+      return { kind: 'incomplete', reason: 'requirement' };
+    }
     return nodeOverride || nodeWideTupleCheckers.has(checker)
       ? { kind: 'all' }
       : { kind: 'incomplete', reason: 'checker' };
@@ -189,6 +198,14 @@ export interface ScopeTupleReader {
    * fail open.
    */
   switchedOff(subject: string): MaybePromise<boolean>;
+  /**
+   * The marks on one entity (K-85, #4855), read by the requirement subject
+   * (`requirementSubject`, `REQUIREMENTS_OF_QUERY`). Required, so no reader can leave it out
+   * and let a marked entity's second key go unasked.
+   */
+  requirements(subject: string): MaybePromise<PermissionTupleRow[]>;
+  /** Does this scope hold any live mark (`anyRequirementQuery`)? A scope with none walks nothing more. */
+  hasRequirements(): MaybePromise<boolean>;
 }
 
 /**
@@ -531,7 +548,47 @@ export function createTupleEvaluator(reader: PermissionTupleReader): PermissionC
     };
   }
 
+  /**
+   * K-85 (#4855): the check, and then every mark above the entity. A mark ADDS a requirement:
+   * an allow by any rule still needs, for each marked entity on or above the checked one, the
+   * marked key on the marked entity by the same algebra (`checkBase`). A refusal names the key
+   * it was missing, and the marked entity only when that is the checked one. An allow carries the marks' proofs FIRST and its own
+   * last, so K-34's `grantRefFromProof` still names the grant the check itself rested on.
+   *
+   * A check with no entity, a scope with no mark, and an entity with none above it are exactly
+   * the check they were. A capability is answered by `checkCapability`, whose minter check is
+   * this one, so a link never reaches further than its minter does.
+   */
   async function check(
+    subject: CheckSubject,
+    permission: PermissionKey,
+    node: Node,
+    entity?: EntityRef,
+  ): Promise<Decision> {
+    const decision = await checkBase(subject, permission, node, entity);
+    if (!decision.allowed || !entity || subject.kind === 'capability') return decision;
+    const scope = reader.scopeFor(node);
+    if (!scope || !(await scope.hasRequirements())) return decision;
+    const deny: Decision = { allowed: false, checked: permission, node };
+    const checkedRef = `${entity.entityType}:${entity.entityId}`;
+    const marks = await requirementsAbove(scope, checkedRef, reader.now());
+    if (!marks) return deny;
+    const proofs: RelationTuple[] = [];
+    for (const mark of marks) {
+      const held = await checkBase(subject, mark.permission, node, entityOfRef(mark.entity));
+      if (!held.allowed) {
+        // The marked entity is named only when it IS the checked one, an id the caller gave. A mark
+        // above it stays unnamed: the caller is fenced from it, and its id would tell them it exists.
+        return mark.entity === checkedRef
+          ? { ...deny, requires: { permission: mark.permission, entity: entityOfRef(mark.entity) } }
+          : { ...deny, requires: { permission: mark.permission } };
+      }
+      proofs.push(t(mark.entity, `requires:${mark.permission}`, mark.entity), ...held.proof);
+    }
+    return proofs.length === 0 ? decision : { allowed: true, proof: [...proofs, ...decision.proof] };
+  }
+
+  async function checkBase(
     subject: CheckSubject,
     permission: PermissionKey,
     node: Node,

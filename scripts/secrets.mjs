@@ -280,6 +280,10 @@ const MANIFEST = {
       GITHUB_APP_ID: 'GITHUB_APP_ID',
       GITHUB_APP_SLUG: 'GITHUB_APP_SLUG',
       GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
+      // The App's OAuth client (App settings → Client ID, Client secrets): asks the person for
+      // their GitHub authorization when a connection is made. Without both, new connections are paused.
+      GITHUB_APP_CLIENT_ID: 'GITHUB_APP_CLIENT_ID',
+      GITHUB_APP_CLIENT_SECRET: 'GITHUB_APP_CLIENT_SECRET',
       // Must equal the App settings' webhook secret (per-PR previews, github-webhook.ts).
       GITHUB_APP_WEBHOOK_SECRET: 'GITHUB_APP_WEBHOOK_SECRET',
       EMAIL_FROM: 'DASH_EMAIL_FROM',

@@ -48,6 +48,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ATTACHMENT_SWEEP_LICENCE_TABLE',
   'ATTACHMENT_TEXT_BACKFILL_BATCH',
   'ATTACHMENT_TEXT_BACKFILL_JOB',
+  // Track B: the backfill walk a scope runs now, which also queues a `pending` row nothing is coming for.
+  'ATTACHMENT_TEXT_BACKFILL_WALK',
   'ATTACHMENT_TEXT_DDL',
   'ATTACHMENT_TEXT_JOB',
   'ATTACHMENT_TEXT_MODULE',
@@ -435,6 +437,8 @@ export const INDEX_VALUE_EXPORTS = [
   'REQUEST_ROLLUP_DDL',
   'REQUEST_ROLLUP_LIMIT_DEFAULT',
   'REQUEST_ROLLUP_LIMIT_MAX',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'REQUIREMENTS_OF_QUERY',
   // #4137: a seat refused because the scope's type lacks the role, said as itself so a reconcile ends.
   'ROLE_NOT_ON_SCOPE_TYPE',
   'ReadSignalSession',
@@ -617,11 +621,15 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'allRequirementsQuery',
   'allowancePauseWriteRefusal',
   'allowedFor',
   'ancestorsWithin',
   // #4361 row 6: a read's token, for the live filter's refusal answers.
   'answerToken',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'anyRequirementQuery',
   'appDeclarations',
   'appDeclarationsOf',
   // K-68: the team that owns an app, read where the app's row is; a tenant's object is handed it.
@@ -645,6 +653,8 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the broker-live ceiling and budget as the cap's marked refusal.
   'assertFindingPage',
   'assertFindingRuleExpiry',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'assertHeldForMark',
   'assertIdempotencyKey',
   'assertIfMatch',
   // #2821: both scope hosts refuse an operation declaring `impersonation: 'refused'` through it.
@@ -678,6 +688,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertRowOffset',
   // #3434: a target's attachment gate, one rule both adapters register and remove by.
   'assertSameAttachmentGate',
+  'assertScriptNamesFree',
   'assertSessionUsable',
   'assertSpineTablesBuilt',
   'assertSupportGrantWindow',
@@ -695,6 +706,8 @@ export const INDEX_VALUE_EXPORTS = [
   'attachmentSha256',
   'attachmentSweepFenceKey',
   'attachmentTextBackfillJob',
+  // Track B: what a scope class move's check compares of the text on each side.
+  'attachmentTextCensus',
   'attachmentTextJob',
   'attachmentTextRecheckJob',
   'attributeCostDay',
@@ -833,6 +846,8 @@ export const INDEX_VALUE_EXPORTS = [
   'consumeScheduleDue',
   'consumersFor',
   'containerPassRegistration',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'contextFence',
   'continueSourceUpload',
   // App contracts step 5: the directory's live contract bindings pointing at a scope, and a row's contract list; both directories.
   'contractBindingTargetsIn',
@@ -964,6 +979,8 @@ export const INDEX_VALUE_EXPORTS = [
   'entitlementDenial',
   'entitlementDenialLine',
   'entitlementsOfTenants',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'entityOfRef',
   'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
@@ -1025,6 +1042,10 @@ export const INDEX_VALUE_EXPORTS = [
   'facetEvents',
   'fenceAttachmentSweep',
   'fencedOut',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'fencedRootsOf',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'fencedRowsPredicate',
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
@@ -1443,6 +1464,8 @@ export const INDEX_VALUE_EXPORTS = [
   'reachDependents',
   'reachesWithin',
   'readAttachmentText',
+  // Track B: a scope class move carries its text, one page at a time.
+  'readAttachmentTextPage',
   'readAttachmentTextRecheckPage',
   'readAuditedOperations',
   'readBecomeLinkStates',
@@ -1571,6 +1594,8 @@ export const INDEX_VALUE_EXPORTS = [
   'refuseUnderDeletedManager',
   'refuseUnlicensedOrphanSweep',
   'refuseWhileManaging',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'registerContextFence',
   'registerMembershipExecutor',
   'registerTrashTargets',
   'registeredContainerPasses',
@@ -1587,6 +1612,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a claim release or tombstone, run by the Cloudflare registry object.
   'releaseClaimIn',
   'releaseEnvironmentServeIn',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'releaseKeySql',
   'releaseNoticeVersionIds',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
@@ -1620,7 +1647,11 @@ export const INDEX_VALUE_EXPORTS = [
   'requestEmail',
   'requestMailInAddressChange',
   'requeueUnsupportedAttachmentText',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'requireKeySql',
   'requiredEntitlementFor',
+  // K-85 (#4855): a second key on part of a scope, for both adapters.
+  'requirementsAbove',
   // #2430: the refusal both adapters' raw grant doors and `ctx.grant` answer for a reserved key.
   'reservedGrantRefusal',
   // #2447: the refusal both adapters' role definitions (defineRole, a projected role set) answer.
@@ -1844,6 +1875,8 @@ export const INDEX_VALUE_EXPORTS = [
   'tablesNamed',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'tablesWritten',
+  // Track B: the target of a scope class move takes the text it carries, one page at a time.
+  'takeAttachmentTextPage',
   // K-69 (#3540): one scope's storage-gauge reading, taken by the tenant's alarm the gauge phase handed it to.
   'takeScopeStorageReading',
   'telemetryRetentionStatements',
