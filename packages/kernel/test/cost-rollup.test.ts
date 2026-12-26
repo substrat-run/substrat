@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { COST_UNNAMED_LABEL, platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { runPlatformSweep, type PlatformSweepOptions } from '../src/platform-sweep.js';
 import {
   attributeCostDay,
@@ -546,6 +546,24 @@ describe('R2 (#3316)', () => {
       'r2_class_b_ops platform  6',
     ]);
     expect(rows.filter((r) => r.tenantId !== null)).toEqual([]);
+  });
+
+  it('counts every unnamed script, object and container in the platform share, never on a tenant', () => {
+    const U = COST_UNNAMED_LABEL;
+    const rows = attributeCostDay(
+      {
+        day: DAY, namespaces: [],
+        workers: [{ script: U, cpuTimeUs: 7 }],
+        doInvocations: [{ namespaceId: U, script: U, requests: 3 }],
+        doObjects: [{ namespaceId: U, objectId: U, rowsRead: 4, rowsWritten: 0, storageWriteUnits: 0, duration: 0 }],
+        containers: [{ applicationId: U, instanceId: U, tenant: null, app: null, cpuTimeSec: 2, allocatedMemory: 0, allocatedDisk: 0, txBytes: 9 }],
+      },
+      readCostDirectory(directory().sql, DAY),
+    );
+    expect(rows.every((r) => r.tenantId === null)).toBe(true);
+    expect(rows.filter((r) => r.script === U).map((r) => [r.dimension, r.attribution, r.quantity].join(' '))).toEqual(['worker_cpu_us platform 7', 'do_requests platform 3', 'do_rows_read platform 4']);
+    expect(rows.map((r) => r.attribution)).not.toContain('scope');
+    expect(rows.find((r) => r.dimension === 'container_egress_bytes')).toMatchObject({ attribution: 'platform', quantity: '9' });
   });
 
   it('marks a day whose R2 was read even when it holds no bucket, and no day whose R2 was not', () => {

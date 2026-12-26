@@ -20,6 +20,7 @@ import {
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
   R2_ANALYTICS_DAYS,
+  COST_UNNAMED_LABEL,
   R2_ACCOUNT_BUCKET,
   R2_CLASS_A_ACTIONS,
   R2_UNNAMED_ACTION,
@@ -3285,24 +3286,25 @@ export function createCloudflareUsageDayReader(opts: {
 
   // Every row of one dataset for the day, paged on its grouping key in ascending order. A day that
   // does not end inside the page bound throws: a part of a day is never handed on as the whole.
-  // `withEmpty`: the first page starts AT the empty key (`_geq`), not after it, because a row whose key
-  // is the empty string sorts first and `_gt: ""` would leave it out of the day without a word.
-  const pages = async (dataset: string, key: string, fields: string, day: string, withEmpty = false) => {
-    const query = (first: boolean) => `query CostRollup($account: String!, $day: Date!, $after: String!) {
+  // The first page has no lower bound at all: a row whose key is the empty string sorts first, and a
+  // `_gt: ""` would leave it out of the day without a word. Every later page is `_gt` the last name,
+  // which strictly advances, so an empty name ends a page (only when the page holds that row alone) without
+  // a loop and without a row read twice.
+  const pages = async (dataset: string, key: string, fields: string, day: string) => {
+    const query = (first: boolean) => `query CostRollup($account: String!, $day: Date!${first ? '' : ', $after: String!'}) {
       viewer { accounts(filter: { accountTag: $account }) {
-        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day, ${key}_${withEmpty && first ? 'geq' : 'gt'}: $after }, orderBy: [${key}_ASC]) { ${fields} }
+        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day${first ? '' : `, ${key}_gt: $after`} }, orderBy: [${key}_ASC]) { ${fields} }
       } }
     }`;
     const all: Array<Record<string, unknown>> = [];
     let after = '';
     for (let page = 0; page < COST_USAGE_PAGES_MAX; page += 1) {
-      const rows = await graphql(query(page === 0), { account: opts.accountId, day, after });
+      const rows = await graphql(query(page === 0), page === 0 ? { account: opts.accountId, day } : { account: opts.accountId, day, after });
       all.push(...rows);
       if (rows.length < pageSize) return all;
-      after = String((rows.at(-1)?.['dimensions'] as Record<string, unknown> | undefined)?.[key] ?? '');
-      // An empty key ends a page only when the page holds nothing else, which a page of two or more does not.
-      if (!after && !withEmpty) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
-      if (!after && pageSize < 2) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page that cannot be continued past an empty ${key}`);
+      const last = (rows.at(-1)?.['dimensions'] as Record<string, unknown> | undefined)?.[key];
+      if (typeof last !== 'string') throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
+      after = last;
     }
     throw new Error(`Cloudflare GraphQL Analytics: ${dataset} for ${day} holds more than ${COST_USAGE_PAGES_MAX} pages`);
   };
@@ -3348,12 +3350,14 @@ export function createCloudflareUsageDayReader(opts: {
     return { lower: Math.max(0, ci.lower), upper: Math.max(0, ci.upper) };
   };
   const label = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  // A name Cloudflare answered empty is counted under a label no real name can be, never dropped or refused.
+  const named = (v: unknown): string => label(v) ?? COST_UNNAMED_LABEL;
   const at = (row: Record<string, unknown>, ...path: string[]): unknown =>
     path.reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), row);
 
   // R2 (#3316): each bucket's peak bytes of the day, and its requests per action in one page.
   const readR2 = async (day: string): Promise<NonNullable<CloudflareUsageDay['r2']>> => {
-    const storage = await pages('r2StorageAdaptiveGroups', 'bucketName', 'max { payloadSize metadataSize } dimensions { bucketName }', day, true);
+    const storage = await pages('r2StorageAdaptiveGroups', 'bucketName', 'max { payloadSize metadataSize } dimensions { bucketName }', day);
     const operations = await graphql(
       `query CostRollupR2($account: String!, $day: Date!) {
         viewer { accounts(filter: { accountTag: $account }) {
@@ -3451,19 +3455,19 @@ export function createCloudflareUsageDayReader(opts: {
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
-        script: String(at(r, 'dimensions', 'scriptName') ?? ''),
+        script: named(at(r, 'dimensions', 'scriptName')),
         cpuTimeUs: num(at(r, 'sum', 'cpuTimeUs')),
         ...interval(at(r, 'confidence', 'sum', 'cpuTimeUs')),
       })),
       doInvocations: invocations.map((r) => ({
-        namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
-        script: String(at(r, 'dimensions', 'scriptName') ?? ''),
+        namespaceId: named(at(r, 'dimensions', 'namespaceId')),
+        script: named(at(r, 'dimensions', 'scriptName')),
         requests: num(at(r, 'sum', 'requests')),
         ...interval(at(r, 'confidence', 'sum', 'requests')),
       })),
       doObjects: objects.map((r) => ({
-        namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
-        objectId: String(at(r, 'dimensions', 'objectId') ?? ''),
+        namespaceId: named(at(r, 'dimensions', 'namespaceId')),
+        objectId: named(at(r, 'dimensions', 'objectId')),
         ...(label(at(r, 'dimensions', 'name')) !== null ? { name: label(at(r, 'dimensions', 'name'))! } : {}),
         rowsRead: num(at(r, 'sum', 'rowsRead')),
         rowsWritten: num(at(r, 'sum', 'rowsWritten')),
@@ -3475,8 +3479,8 @@ export function createCloudflareUsageDayReader(opts: {
         ? {}
         : {
             containers: containers.map((r) => ({
-              applicationId: String(at(r, 'dimensions', 'applicationId') ?? ''),
-              instanceId: String(at(r, 'dimensions', 'instanceId') ?? ''),
+              applicationId: named(at(r, 'dimensions', 'applicationId')),
+              instanceId: named(at(r, 'dimensions', 'instanceId')),
               // Cloudflare answers an absent label as an empty string.
               tenant: label(at(r, 'dimensions', 'tenant')),
               app: label(at(r, 'dimensions', 'app')),

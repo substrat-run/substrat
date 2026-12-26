@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { COST_UNNAMED_LABEL, platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { createCloudflareUsageDayReader, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { createObservabilityVolumeReader, OBSERVABILITY_MIN_SPLIT_MS } from '../src/observability-volume.js';
 
@@ -85,7 +85,7 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
 /** The dispatch namespace's script list, in pages of the size asked, by cursor. */
 const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
 
-function cloudflare(opts: { emptyBucket?: boolean; refuse?: string; refuseR2?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
+function cloudflare(opts: { emptyRows?: boolean; refuse?: string; refuseR2?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
@@ -113,12 +113,21 @@ function cloudflare(opts: { emptyBucket?: boolean; refuse?: string; refuseR2?: s
     const after = variables.after ?? '';
     const name = Object.keys(DATASETS).find((d) => query.includes(`${d}(`))!;
     const { key } = DATASETS[name]!;
-    // An account-level call (a bucket listing) answers an empty bucket name: Cloudflare's own rows for it.
+    // Cloudflare answers some rows with an empty name (an account-level R2 call, a script it cannot name).
     const rows = [...DATASETS[name]!.rows];
-    if (opts.emptyBucket && name === 'r2StorageAdaptiveGroups') rows.push({ dimensions: { bucketName: '' }, max: { payloadSize: 10, metadataSize: 5 } });
-    if (opts.emptyBucket && name === 'r2OperationsAdaptiveGroups') {
-      rows.push({ dimensions: { bucketName: '', actionType: 'ListBuckets' }, sum: { requests: 4 } }, { dimensions: { bucketName: '', actionType: 'UsageSummary' }, sum: { requests: 6 } });
-    }
+    const empty: Record<string, Row[]> = {
+      workersInvocationsAdaptive: [{ dimensions: { scriptName: '' }, sum: { cpuTimeUs: 7 }, confidence: { sum: { cpuTimeUs: { isValid: false } } } }],
+      durableObjectsInvocationsAdaptiveGroups: [{ dimensions: { namespaceId: '', scriptName: '' }, sum: { requests: 3 } }],
+      durableObjectsPeriodicGroups: [{ dimensions: { namespaceId: '', objectId: '' }, sum: { rowsRead: 4, rowsWritten: 1, storageWriteUnits: 0, duration: 0.25 } }],
+      containersUsageAdaptiveGroups: [{ dimensions: { instanceId: '', applicationId: '', tenant: '', app: '' }, sum: { cpuTimeSec: 2, allocatedMemory: 0, allocatedDisk: 0, txBytes: 9 } }],
+      r2StorageAdaptiveGroups: [{ dimensions: { bucketName: '' }, max: { payloadSize: 10, metadataSize: 5 } }],
+      r2OperationsAdaptiveGroups: [
+        { dimensions: { bucketName: '', actionType: 'ListBuckets' }, sum: { requests: 4 } },
+        { dimensions: { bucketName: '', actionType: 'UsageSummary' }, sum: { requests: 6 } },
+        { dimensions: { bucketName: 'blob-a', actionType: '' }, sum: { requests: 2 } },
+      ],
+    };
+    if (opts.emptyRows) rows.push(...(empty[name] ?? []));
     const inclusive = query.includes(`${key}_geq`);
     const limit = Number(/limit: (\d+)/.exec(query)![1]);
     const keyOf = (r: Row) => String((r['dimensions'] as Row)[key]);
@@ -255,15 +264,31 @@ describe('the cost rollup reader', () => {
     expect(refused.workers).toHaveLength(2);
   });
 
-  it('keeps the requests and bytes of a bucket Cloudflare names with an empty string, under a label no bucket can carry, and the day still reads', async () => {
-    const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare({ emptyBucket: true }).fetch, pageSize: 2, now: NOW })('2026-11-20');
+  it('counts a row Cloudflare answers with an empty name under a label no name can carry, once, in every dataset, and the day still reads', async () => {
+    const cf = cloudflare({ emptyRows: true });
+    const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, pageSize: 2, now: NOW })('2026-11-20');
+    const sum = (rows: Array<{ [k: string]: unknown }>, f: string) => rows.reduce((n, r) => n + (r[f] as number), 0);
+    expect(COST_UNNAMED_LABEL).not.toMatch(/^[a-z0-9_-]+$/i);
     expect(R2_ACCOUNT_BUCKET).not.toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+    // The totals are what the stand-in answered: 1500 + 99 + 7, never a row dropped or read twice.
+    expect(day.workers.map((w) => w.script)).toEqual(['(unnamed)', 'substrat-router', 'tenant-a-crm']);
+    expect(sum(day.workers, 'cpuTimeUs')).toBe(1500 + 99 + 7);
+    expect(day.doInvocations).toContainEqual({ namespaceId: '(unnamed)', script: '(unnamed)', requests: 3 });
+    expect(sum(day.doInvocations, 'requests')).toBe(13);
+    expect(day.doObjects.filter((o) => o.objectId === '(unnamed)')).toHaveLength(1);
+    expect(sum(day.doObjects, 'rowsRead')).toBe(3 + 4);
+    expect(day.containers).toContainEqual(expect.objectContaining({ applicationId: '(unnamed)', instanceId: '(unnamed)', tenant: null, txBytes: 9 }));
+    expect(day.containers).toHaveLength(3);
     expect(day.r2?.storage).toContainEqual({ bucket: R2_ACCOUNT_BUCKET, payloadBytes: 10, metadataBytes: 5 });
     expect(day.r2?.storage).toHaveLength(4);
     expect(day.r2?.operations.filter((o) => o.bucket === R2_ACCOUNT_BUCKET)).toEqual([
       { bucket: R2_ACCOUNT_BUCKET, actionType: 'ListBuckets', requests: 4 },
       { bucket: R2_ACCOUNT_BUCKET, actionType: 'UsageSummary', requests: 6 },
     ]);
+    expect(sum(day.r2!.operations, 'requests')).toBe(3 + 9 + 4 + 6 + 2);
+    expect(day.r2?.operations).toContainEqual({ bucket: 'blob-a', actionType: '(unnamed)', requests: 2 });
+    // No page asked past an empty name with a bound that leaves it out: the first page has none.
+    expect(cf.calls.some((c) => c.startsWith('workersInvocationsAdaptive>-'))).toBe(true);
   });
 
   it('fails the day on a GraphQL refusal, rather than reading it as a day without usage', async () => {

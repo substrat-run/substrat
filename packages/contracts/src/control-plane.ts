@@ -3321,8 +3321,14 @@ export const R2_ANALYTICS_DAYS = 31;
  * never a real bucket and cannot take another's row.
  */
 export const R2_ACCOUNT_BUCKET = '(account)';
-/** The action a row carries when Cloudflare answered an empty one: counted as class A, like any unlisted action. */
-export const R2_UNNAMED_ACTION = '(unnamed)';
+/**
+ * What a usage row carries where Cloudflare answered an EMPTY name (a script, namespace, object, container
+ * application or instance, an R2 action): the platform's own, never a tenant's. Parentheses are in no
+ * script, bucket or id name, so the label cannot be a real one. An unnamed R2 action is counted as class A,
+ * like any unlisted action.
+ */
+export const COST_UNNAMED_LABEL = '(unnamed)';
+export const R2_UNNAMED_ACTION = COST_UNNAMED_LABEL;
 export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**
