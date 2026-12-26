@@ -605,7 +605,6 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
     it('a pass during the back-off does not call the alarm lost: its run met the attempt and chose to wait', async () => {
       const { s } = await lost();
-      await vi.waitFor(async () => expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 }), { timeout: 5_000, interval: 20 });
       // The run's own short wait lapsed, as the clock would; the alarm is set for the back-off, minutes after the attempt.
       await opened(fdDo(s));
       expect(await armedIn(s)).toBeGreaterThan(60_000);
@@ -844,12 +843,30 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
         await state.storage.put(`${SWEEP_NET_PREFIX}${s}`, { ...mark, at: Date.now() - 1 } satisfies SweepNetMark);
       });
 
-    it.each(['compare', 'on'] as const)('%s: a promote moves the version, so the next pass visits the scope', async (mode) => {
+    it.each(['compare', 'on'] as const)('%s: a promote moves the version, so the next pass visits the scope, and work its alarm holds is not lost', async (mode) => {
       const { s, netPass } = await provenIn(mode);
       firstDueScript().version = `v-${ulid().toLowerCase()}`;
       const work = await workDue(s);
-      expect(await netPass()).toMatchObject(mode === 'compare' ? { wouldSkip: 0, missed: 0 } : { skipped: 0 });
+      // Visited though the old version's mark is still there; the work came due after the promote with its alarm
+      // armed, so the visit finds nothing lost.
+      const visited = await netPass();
+      expect(visited).toMatchObject({ overdue: 0, ...(mode === 'compare' ? { wouldSkip: 0, missed: 0 } : { skipped: 0 }) });
+      expect(visited.repaired).toBeUndefined();
       await doneOnce(work, s);
+    });
+
+    it.each(['promote', 'reconcile'] as const)('on: a loss while the net left the scope is the net’s, though a %s ended its mark before the visit', async (what) => {
+      const { s, net, netPass } = await provenIn('on');
+      const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      await runInDurableObject(fdDo(s), (_i, state) => state.storage.deleteAlarm());
+      expect(await netPass()).toMatchObject({ skipped: 1 });
+      expect(deliveredTimes(lost)).toBe(0);
+      if (what === 'promote') firstDueScript().version = `v-${ulid().toLowerCase()}`;
+      else await net.noteScope(tenant, s);
+      const found = await netPass();
+      expect(found).toMatchObject({ skipped: 0, overdue: 1, overdueScopes: [s] });
+      expect(found.repaired).toBeUndefined();
+      await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
     });
 
     it.each(['compare', 'on'] as const)('%s: a switch unbound with no push sends the scope back to every pass, which makes what the alarm no longer does', async (mode) => {

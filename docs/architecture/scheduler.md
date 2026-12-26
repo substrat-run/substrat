@@ -451,15 +451,17 @@ no jobs. Anything less drops the mark, and the scope is visited on every pass as
 `overdue`: an arm a visit makes, for work the alarm already held, that finds it due (within
 `OVERDUE_SLACK_MS`) with the alarm unset while no run of it is in progress, or set later. The scope notes it
 (`OVERDUE_SEEN_KEY`) and the next answer of a pass says so (`overdue` on the drain, schedule and freshness
-reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) and a new version
-drop it too; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
+reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) makes the mark
+due (its `at` set to 0, the mark kept) and a new version makes it not hold; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
 most the net, never for ever, and that visit counts the scope `overdue`, names it and drops its mark; a late
 or repeated alarm runs nothing twice, as before. Set later is not late where the alarm's own run already met
 the work and chose to wait (`metAt` on its record: a first attempt's back-off, a full journal's wait, a held
-claim); an unset alarm is still judged. The sweeper answers for `overdue` only on a scope the net was leaving,
-one that held a mark under this version and switches when the visit began. Overdue work found on any other
-scope was found by a pass that visited it as off would (a hold the net's visit saw, then lifted, reads so):
-it is counted `repaired`, writes no row and restarts no window. `compare` visits every scope as off does, keeps the marks as `on` would, and
+claim); an unset alarm is still judged. The sweeper answers for `overdue` on a scope that held a mark when the
+visit began, whatever its version or switches: a promote, a switch change or a reconcile since may have ended
+the mark, but the loss happened while the net was leaving the scope, so the one visit after any of them counts
+it, which errs on the side of restarting a window. A scope with no mark was visited by every pass, as off
+would (a hold's visit drops the mark, so a hold it saw and that was then lifted reads so): overdue work found
+there is counted `repaired`, writes no row and restarts no window. `compare` visits every scope as off does, keeps the marks as `on` would, and
 counts the visits `on` would have left that did work or found work overdue (`missed`), which is the evidence
 that both give the same result. Both modes log a `scope-sweep-net` line, counts and at most ten scope ids, on
 every pass that missed, found work overdue or repaired anything, and on the passes that report a pulse, with
@@ -493,7 +495,12 @@ sweeper and no counterpart.
    window must also hold at least one promote, one alarm switch re-bound without a push, one restore
    and one lifecycle hold placed and lifted. Any `missed` or `overdue` restarts the window once its scope has
    been looked at; `repaired` restarts nothing. A week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight.
-3. *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
+3. *Before `on`*, all of: the two `compare` windows above, read as they say; `passMs` under fifty seconds on
+   every `scope-sweep-net` line of every script (below); and `repaired` read too. It restarts no window, but a
+   steady count means alarms are being lost and found by passes, which matters once `on` stops most of those
+   passes: a script whose `repaired` does not stay near zero waits. Recommended, not required: an alarm set in
+   the past that never fired is judged late (`armAlarmBy`).
+   *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
    visits every scope, so it cannot show the pulse under `on`: this is where it is read. A scope's pulse holds
    while a whole pass takes under about fifty seconds: the sweeper arms its next pass two minutes after one
    ends, so a longer pass spaces them further, and from about fifty-five seconds `on` can leave a scope silent

@@ -97,8 +97,7 @@ export interface SweepNetReport {
   overdue: number;
   overdueScopes?: ScopeId[];
   /**
-   * Visits that found overdue work on a scope the net was not leaving (no mark under this version and
-   * switches): the pass re-armed it as it would with the net off, so nothing waited on the net. Counted
+   * Visits that found overdue work on a scope the net was not leaving (no mark of any version): the pass re-armed it as it would with the net off, so nothing waited on the net. Counted
    * apart from `overdue`, with no row: a hold the pass saw and then lifted reads here.
    */
   repaired?: number;
@@ -440,8 +439,11 @@ export function defineScopeSweeperDO<Env>(
       const s = parseId<ScopeId>(scopeId, 'scopeId');
       await this.ctx.storage.put(`${ROSTER_PREFIX}${s}`, t);
       // K-69: a provision, a seat or a reconcile can change what the scope's alarm holds, so the next
-      // pass visits it whatever its net said.
-      await this.ctx.storage.delete(`${SWEEP_NET_PREFIX}${s}`);
+      // pass visits it whatever its net said. The mark is made due, not removed: a loss that visit finds
+      // happened while the net was leaving the scope, and is the net's (`overdue`).
+      const markKey = `${SWEEP_NET_PREFIX}${s}`;
+      const mark = await this.ctx.storage.get<SweepNetMark>(markKey);
+      if (mark !== undefined) await this.ctx.storage.put(markKey, { ...mark, at: 0 } satisfies SweepNetMark);
       await this.ensureArmed();
       return { scopes: await this.#rosterSize() };
     }
@@ -595,16 +597,13 @@ export function defineScopeSweeperDO<Env>(
           // the same version, is left to that alarm. Compared, it is visited and counted.
           let wouldSkip = false;
           let marked = false;
-          // The net was leaving this scope: a mark under this version and switches, due or not.
-          let heldMark = false;
           let lastRow: string | undefined;
           if (net) {
             const kept = await this.ctx.storage.get<SweepNetMark | string>([`${SWEEP_NET_PREFIX}${scopeId}`, `${SWEEP_NET_ROW_PREFIX}${scopeId}`]);
             const mark = kept.get(`${SWEEP_NET_PREFIX}${scopeId}`) as SweepNetMark | undefined;
             lastRow = kept.get(`${SWEEP_NET_ROW_PREFIX}${scopeId}`) as string | undefined;
             marked = mark !== undefined;
-            heldMark = mark !== undefined && mark.version === netVersion && mark.switches === netSwitches;
-            wouldSkip = heldMark && mark!.at > Date.now();
+            wouldSkip = mark !== undefined && mark.at > Date.now() && mark.version === netVersion && mark.switches === netSwitches;
             if (wouldSkip && net.mode === 'on') {
               net.skipped += 1;
               continue;
@@ -774,9 +773,11 @@ export function defineScopeSweeperDO<Env>(
             // This scope's own errors only: the other visits of the pass push to the same list meanwhile.
             if (report.errors.slice(errorsBefore).some((e) => e.id === scopeId || e.id.startsWith(`${scopeId}:`))) netOwned = false;
             // Overdue work the alarm had not taken is the visit's work: it is what re-armed that alarm. It is
-            // the net's to answer for only where the net was leaving the scope; elsewhere every pass visited
-            // it, as with the net off, and the pass repaired it as that would (`repaired`).
-            const lostToNet = netOverdue && heldMark;
+            // the net's to answer for wherever the visit began with a mark, whatever its version or switches:
+            // a promote, a switch change or a reconcile since may have ended it, but the loss happened while
+            // the net was leaving the scope. A scope with none (a hold's visit drops it) was visited by every
+            // pass, as with the net off, and the pass repaired it as that would (`repaired`).
+            const lostToNet = netOverdue && marked;
             if (netOverdue) {
               netWorked = true;
               if (lostToNet) {

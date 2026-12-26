@@ -1,5 +1,5 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
@@ -117,9 +117,10 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     const sweeper = sweeperOf();
     const s = await noted(sweeper);
     await reportOf(sweeper);
-    // A reconcile notes the scope again: the next pass visits it.
+    // A reconcile notes the scope again: its mark is made due, not removed, so the next pass visits it and a
+    // loss that visit finds is still the net's.
     await sweeper.noteScope(tenant, s);
-    expect(await markOf(sweeper, s)).toBeUndefined();
+    expect(await markOf(sweeper, s)).toMatchObject({ at: 0 });
     await reportOf(sweeper);
     expect(visits(s)).toBe(2);
     // A deploy of other code: the mark was proven by the old one.
@@ -224,6 +225,25 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     sweepNetTest().answers[s!] = { drain: { ...drained, attempted: 1, delivered: 1 } };
     await reportOf(sweeper);
     expect(own(s!)).toHaveLength(2);
+  });
+
+  it('the net’s line carries how long the pass took (passMs), read before on', async () => {
+    const sweeper = sweeperOf();
+    // A repair is logged whatever the clock's pulse, so the line is written on this pass.
+    await noted(sweeper, { drain: { ...drained, alarmOwned: true, overdue: 1 } });
+    const log = vi.spyOn(console, 'log');
+    const before = Date.now();
+    let lines: string[];
+    try {
+      expect((await reportOf(sweeper)).net).toMatchObject({ repaired: 1 });
+      lines = log.mock.calls.map((c) => String(c[0]));
+    } finally {
+      log.mockRestore();
+    }
+    const line = lines.find((l) => l.includes('"scope-sweep-net"'));
+    const passMs = (JSON.parse(line!) as { passMs: number }).passMs;
+    expect(passMs).toBeGreaterThanOrEqual(0);
+    expect(passMs).toBeLessThanOrEqual(Date.now() - before);
   });
 
   it('a visit outside the pulse window starts no net: the scope is visited as before until one inside it does', async () => {
