@@ -98,7 +98,10 @@ pnpm add @substrat-run/adapter-cloudflare
   dual-write, a backfill and a comparison, each behind its own switch (`DIRECTORY_MIRROR`,
   `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`), all off by default. The backfill remembers, per owner,
   which tables its object already holds: a table added to the mirror, or switched off and on again, is
-  the only one a new run sends, and a restore of the directory still refills everything. The first cut-over (a verified
+  the only one a new run sends, and a restore of the directory still refills everything. With
+  `DIRECTORY_REFILL_REMOVE`, off by default, a refill also removes from a tenant's object the copies the
+  directory no longer holds (a row deleted while the dual-write was stopped); off, the comparison still
+  reports them as extra, by table. The first cut-over (a verified
   tenant reads and first-writes its role definitions in its own object) is behind
   `DIRECTORY_CUTOVER`, also off. Until it is switched, the one directory is what every read and
   decision uses. Who decides a flip is `DIRECTORY_CUTOVER_AUTHORITY`: the directory by default, or,

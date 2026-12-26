@@ -4912,6 +4912,38 @@ describe('control-plane API — vertical registry', () => {
     expect(res.status).toBe(400);
   });
 
+  it("publishes a deployment ref only in the form derived for that app and version", async () => {
+    await host.admin.registerVertical(staff, { slug: 'pubref', name: 'Pub Ref', source: 'cli', ownerTenant: null });
+    const pub = (id: string, over: Record<string, unknown>) => json('/verticals/pubref/versions', 'POST', version(id, { verticalSlug: 'pubref', ...over }));
+    const own = ulid();
+    expect((await pub(own, { deploymentRef: `pubref-${own.toLowerCase()}` })).status).toBe(201);
+    const id = ulid();
+    for (const [what, over] of [
+      ["another app's name", { deploymentRef: `other-${id.toLowerCase()}` }],
+      ["another version's name", { deploymentRef: `pubref-${own.toLowerCase()}` }],
+      ['a name with no version', { deploymentRef: 'pubref' }],
+      ['an id that is not a ULID', { id: 'v-1', deploymentRef: 'pubref-v-1' }],
+    ] as const) {
+      const res = await pub(id, over);
+      expect(res.status, what).toBe(400);
+      expect(await res.json(), what).toMatchObject({ code: 'validation_failed' });
+    }
+  });
+
+  it("derives the ref from the app's resolved slug: under a workspace pin, the bare path names '<workspace>/<app>'", async () => {
+    await host.admin.registerVertical(staff, { slug: 'acme/pinned', name: 'Pinned', source: 'cli', ownerTenant: t1 });
+    const pinned = (id: string, deploymentRef: string) =>
+      app.request('/verticals/pinned/versions', {
+        method: 'POST', headers: { ...auth, 'x-substrat-tenant': 'acme' },
+        body: JSON.stringify(version(id, { verticalSlug: 'pinned', deploymentRef })),
+      });
+    const id = ulid();
+    // The name derived from the resolved slug is accepted; the bare path's own stem is not.
+    expect((await pinned(id, `acme-pinned-${id.toLowerCase()}`)).status).toBe(201);
+    const other = ulid();
+    expect((await pinned(other, `pinned-${other.toLowerCase()}`)).status).toBe(400);
+  });
+
   it('refuses to publish under an unregistered vertical (404)', async () => {
     const res = await json('/verticals/ghost/versions', 'POST', version(ulid(), { verticalSlug: 'ghost' }));
     expect(res.status).toBe(404);

@@ -1650,7 +1650,7 @@ export function Deployments({
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{v.version}</span>
                   {v.id === runningPin && <Pill kind="success">running</Pill>}
                   {v.schemaChange && <Pill kind="warning">schema change</Pill>}
-                  {/* #3374 (c): the platform stops serving this version on the date staff set (K-58 step 7). */}
+                  {/* #3374 (c): staff set a retirement date for this version (K-58 step 7); nothing is done at the date yet. */}
                   {v.retiresAt && <span title="This version holds back the retirement of the platform's shared credentials. Push the app again on a current release before then."><Pill kind="danger">retires {shortDate(v.retiresAt)}</Pill></span>}
                   <OriginTag origin={v.origin} />
                 </span>
@@ -2649,6 +2649,10 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
     }
   };
 
+  // A snapshot can be this app's own recovery copy (a pinned archive, the copy taken before a
+  // restore), so a delete is asked for first and names what goes.
+  const [confirmSnap, setConfirmSnap] = useState<{ id: string; kind: string; expiresAt: string | null | undefined } | null>(null);
+
   const doDelete = async (id: string) => {
     setBusyId(id);
     setNote(null);
@@ -2684,6 +2688,23 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
       </div>
       {note && <div style={{ ...card, padding: '10px 16px', fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</div>}
       <HonestyBanner>A preview is not the live app: it receives no traffic, integrations are off, and it is deleted automatically when it expires. Previews contain real data — the same access rules apply.</HonestyBanner>
+      <Dialog
+        open={confirmSnap !== null}
+        title={confirmSnap ? `Delete ${confirmSnap.kind} ${shortId(confirmSnap.id)}?` : ''}
+        danger
+        confirmLabel="Delete"
+        onCancel={() => setConfirmSnap(null)}
+        onConfirm={() => {
+          const id = confirmSnap?.id;
+          setConfirmSnap(null);
+          if (id) void doDelete(id);
+        }}
+      >
+        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+          Deletes this copy of the app’s data and its URL. It cannot be undone, and it is not backed up.{' '}
+          {confirmSnap?.expiresAt ? `Otherwise it ${expiresIn(confirmSnap.expiresAt)} and is deleted then.` : 'It has no expiry, so it is kept until someone deletes it.'}
+        </div>
+      </Dialog>
       {snaps.length === 0 ? (
         <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>No previews yet.</div>
       ) : (
@@ -2721,7 +2742,7 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
                 <Pill kind={s.expiresAt ? 'warning' : 'neutral'}>{expiresIn(s.expiresAt)}</Pill>
               </span>
               <span style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button variant="ghost" onClick={() => doDelete(s.id)} disabled={busyId === s.id}>
+                <Button variant="ghost" onClick={() => setConfirmSnap({ id: s.id, kind: s.kind, expiresAt: s.expiresAt })} disabled={busyId === s.id}>
                   {busyId === s.id ? 'Deleting…' : 'Delete'}
                 </Button>
               </span>
