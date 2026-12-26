@@ -2264,7 +2264,7 @@ export function mountPlatformSurface<Env extends object>(
   // scope whole.
   app.get('/internal/export-page', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.exportScopePageLocal) return refuseStatus(c, 501, 'this deployment exports a scope only whole (#2450) — redeploy it');
     const cursor = c.req.query('cursor');
     // `stamp=1` is a carry's export, as on `/internal/export`: its first page mints the load stamp.
@@ -2319,7 +2319,7 @@ export function mountPlatformSurface<Env extends object>(
   // scope takes meanwhile; these batches carry them to the stage until none are left. A host built
   // before them answers 501, and the platform copies at a quiet moment instead.
   app.post('/internal/export-changes', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.exportScopeChangesLocal) return refuseStatus(c, 501, 'this deployment cannot catch a copy up (#2450) — redeploy it');
     const body = z
       .object({ scopeId: scopeIdOf, copyId: z.string().min(1), seq: z.number().int().nonnegative(), sample: scopeDumpSample.optional() })
@@ -2335,21 +2335,21 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/stage', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.stageScopePageLocal) return refuseStatus(c, 501, 'this deployment restores a scope only whole (#2450) — redeploy it');
     const body = stagePageBody.parse(await c.req.json());
     return c.json(await host.stageScopePageLocal(body.scopeId, body.stageId, body.seq, body.tables));
   });
 
   app.post('/internal/stage-changes', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.stageScopeChangesLocal) return refuseStatus(c, 501, 'this deployment cannot catch a copy up (#2450) — redeploy it');
     const body = stageChangesBody.parse(await c.req.json());
     return c.json(await host.stageScopeChangesLocal(body.scopeId, body.stageId, body.seq, body.tables));
   });
 
   app.post('/internal/restore-staged', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.restoreStagedScopeLocal) return refuseStatus(c, 501, 'this deployment restores a scope only whole (#2450) — redeploy it');
     const body = restoreStagedBody.parse(await c.req.json());
     // #2447: the role set the repair below defines, judged before the dump is imported. The staged
@@ -2427,7 +2427,7 @@ export function mountPlatformSurface<Env extends object>(
   // then sends it back as `expect`, so a store the winning carry loaded, or that took a write
   // since it went live, is never overwritten. Metadata only: no scope bytes cross.
   app.get('/internal/load-marker', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.loadMarkerLocal) {
       return refuseStatus(c, 501, 'this deployment cannot fence a carry\'s restore (#1722) — redeploy it');
     }
