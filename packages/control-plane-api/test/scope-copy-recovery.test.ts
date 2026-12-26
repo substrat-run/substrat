@@ -829,6 +829,18 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       scopeBackups: createR2BackupStore(bucket),
     });
 
+    it('an archive asking for its copy says archive, not reap, when the copy is refused as empty', async () => {
+      const sid = await install();
+      storesOf(refOf.get(versions.v1)!).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
+      const refused = await backed().request(`/tenants/${t}/scopes/${sid}/archive`, { method: 'POST', headers: asStaff, body: JSON.stringify({ backup: true }) });
+      expect(refused.status).toBe(409);
+      const { error, reason } = (await refused.json()) as { error: string; reason: string };
+      expect(reason).toBe('backup_empty');
+      expect(error).toMatch(/NOT archived and still serves/);
+      expect(error).not.toMatch(/reap/i);
+      expect(await statusOf(sid)).toBe('active');
+    });
+
     it('refuses an empty copy of an app that ran a version, keeps no backup of it, and backup=false is the way past', async () => {
       const sid = await install();
       const ref = refOf.get(versions.v1)!;

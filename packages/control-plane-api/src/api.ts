@@ -11707,7 +11707,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             await backupScope(c, tenantId, rec);
           } catch (e) {
             if (e instanceof ControlPlaneError) {
-              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : e instanceof StoreMoveOverBudget ? 'backup_too_large' : 'backup_failed' });
+              // The copy's refusals are written for a reap; an archive says what it did, in its own words.
+              const said = new ControlPlaneError(
+                e.status,
+                e.message
+                  .replace(/It was NOT reaped\./, 'It was NOT archived and still serves.')
+                  .replace(/it was NOT reaped\./, 'it was NOT archived and still serves.')
+                  .replace(/, or reap this scope with backup=false to lose it/, ', or archive it without a copy')
+                  .replace(/Reap this scope with backup=false to accept an unrecoverable wipe/, 'Archive it without a copy instead')
+                  .replace(/\(bind one, or reap with backup=false to accept an unrecoverable wipe\)/, '(bind one, or archive without a copy)'),
+              );
+              return relayRefusal(c, said, { reason: e instanceof ReapBackupRefused ? e.reason : e instanceof StoreMoveOverBudget ? 'backup_too_large' : 'backup_failed' });
             }
             return refuseStatus(c, 502, 'backup failed — the scope was NOT archived and is still serving; retry', {
               detail: e instanceof Error ? e.message : String(e),
@@ -13730,14 +13740,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // guarantee: `backupScope` has to have resolved — durably stored — before
     // `deleteScope` runs, so a store that throws (or is missing when one was asked for)
     // aborts the reap with the scope intact. `backup: false` is the explicit "I accept an
-    // unrecoverable wipe"; omitting it backs up when a store is configured and proceeds
-    // without one when the platform has none. #2995: one copy per scope, children included,
+    // unrecoverable wipe"; without it a copy is taken first, and a plane with no store refuses. #2995: one copy per scope, children included,
     // all of them before the first wipe.
     //
     // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    if (!jobbed && !(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
+    if (!jobbed && wantsBackup !== false) {
       const fenced = await refuseBackupOfFenced(c, family);
       if (fenced) return fenced;
       for (const member of family) {

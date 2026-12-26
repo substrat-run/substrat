@@ -406,13 +406,13 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(w.objects.has(`scopes/${t}/${s}/${backup.capturedAt}.json`)).toBe(true);
   });
 
-  it('a scope reap asked again with no backup asked for and no backup target goes on (D-71)', async () => {
+  it('a scope reap asked again with backup:false and no backup target goes on (D-71)', async () => {
     const w = world(undefined, { backups: false });
     const s = await install();
     w.driver.put(store(s, 'GRAPH'), 3);
     await host.admin.archiveScope(staff, t, s);
     await host.admin.markScopeStoresFenced(staff, t, s);
-    const res = await w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: '{}' });
+    const res = await w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: '{"backup": false}' });
     expect(res.status, await res.clone().text()).toBe(200);
     expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('reaped');
   });
