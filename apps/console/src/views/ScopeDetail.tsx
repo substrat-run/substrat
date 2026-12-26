@@ -403,8 +403,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         {eff === 'reaped' && (
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
             Storage reaped — this scope's Durable Object was wiped (§4.4). The row is kept
-            as a tombstone for the audit trail and to keep its slug burned; there is no
-            restore.
+            as a tombstone for the audit trail and to keep its slug burned. The copy taken
+            before the wipe is kept for up to 30 days and restores into a new scope.
           </p>
         )}
         {scope.migrationFailure && (
@@ -516,7 +516,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       <EdgesCard api={api} scope={scope} onToast={onToast} />
 
       {/* Reap confirmation — the type-to-arm gate (TenantDetail suspend precedent). Reap
-          is the one scope action with no restore: it wipes the DO storage for good. The
+          is the one scope action that cannot be undone: it wipes the DO storage for good. The
           slug must be typed to enable Confirm; an unarmed dialog passes onConfirm=undefined,
           which the Dialog renders as a disabled button. */}
       <Dialog
@@ -554,8 +554,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
             This permanently wipes the scope's Durable Object storage — every table, event,
-            and migration record. It <strong>cannot be undone</strong>: unlike archive, there
-            is no restore. The directory row is kept as a tombstone (audit trail + burned slug).
+            and migration record. A copy is taken first and kept for up to
+            30 days; it restores into a new scope, and if it cannot be taken the scope is left
+            archived. The reap itself <strong>cannot be undone</strong>: unlike archive, this
+            scope does not come back. The directory row is kept as a tombstone (audit trail + burned slug).
           </p>
           {/* A serving scope can't be reaped while bound (#500/#501). Rather than let the
               operator hit a raw 409, name the hostnames this will release first — taking

@@ -1179,7 +1179,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={deleteInput !== null}
         danger
         title={`Delete ${vertical.slug}`}
-        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Deployed scripts are left for orphan cleanup."
+        description="Removes the app, its versions, and its channels from the registry. Refused while any scope is still bound to it. Its serving scripts are deleted with it; scripts of archived installs stay."
         confirmLabel="Delete vertical"
         confirmDisabled={deleteInput !== vertical.slug || boundScopes.length > 0}
         busy={busy === 'delete'}
@@ -1207,7 +1207,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Retire one bound scope — the reap, made visible. Names every hostname it will
           release, and arms behind a type-the-slug confirm because retiring a primary scope
-          reaps its storage (a fork is hard-deleted); there is no restore either way. */}
+          reaps its storage (a fork is hard-deleted); a fork has no copy, a primary scope gets one. */}
       <Dialog
         open={retire !== null}
         danger
@@ -1215,7 +1215,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         description={
           retire?.scope.forkedFrom
             ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
+            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped after a copy is taken, which is kept for up to 30 days and restores into a new scope. The wipe itself is irreversible.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1325,12 +1325,12 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
 
       {/* Bulk retire — the single-scope retire at selection scale. Names every hostname
           that goes offline, and arms by typing the count (the storage-wiping bulk
-          convention from the fleet view): there is no restore. */}
+          convention from the fleet view). */}
       <Dialog
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped. Irreversible; there is no restore."
+        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped after a copy is taken, kept for up to 30 days and restorable into a new scope. The wipe itself is irreversible."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}
