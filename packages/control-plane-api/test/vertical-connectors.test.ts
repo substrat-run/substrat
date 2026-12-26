@@ -24,6 +24,8 @@ import {
   type VerticalConnectorDeclaration,
   type ConnectionReach,
   entityRef,
+  connectorWebhookDelivery,
+  connectorWebhookScheme,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -31,6 +33,8 @@ import {
   drainScopePlatformRequests,
   relayConnectionUpsert,
   resolveVerticalConnectorTarget,
+  runVerticalConnectorWebhook,
+  verticalConnectorPresigner,
   unboundConnectorVersions,
   UNSAFE_devPlatformActorAuth,
   verticalConnectorReadsOf,
@@ -107,14 +111,32 @@ describe('vertical-defined connectors — the platform side', () => {
       dispatches: true,
       ...over,
     });
+  /** Set by a test that wants the platform's own target resolution, over the scope's real directory record. */
+  let realTargets = false;
+  const fakeTarget = async ({ scopeId: scope }: { scopeId: ScopeId | null }) => ({
+    declaration,
+    target: { deploymentRef: scope === null || onServing.has(scope) ? 'ref-serving' : `ref-${scope}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
+  });
+  const resolveWithRecords = (input: Parameters<VerticalConnectorDeps['resolve']>[0]) =>
+    resolveVerticalConnectorTarget(
+      {
+        scope: async (tenant, scope) => {
+          const record = await host.admin.getScopeRecord(staff, tenant, scope);
+          return record && { ...record, verticalVersionId: 'v1' }; // the fixture's scopes carry no registry version
+        },
+        serving: async () => ({ ref: 'ref-serving', versionId: 'v1' }),
+        prodVersionId: async () => 'v1',
+        version: async () => ({ deploymentRef: onServing.has(input.scopeId as ScopeId) || input.scopeId === null ? 'ref-serving' : `ref-${input.scopeId}`, outbound: ['box.example'] }),
+        connectors: async () => ({ kind: 'connectors', rows: [declaration] }),
+        reach: async () => 'none',
+      },
+      input,
+    );
   const deps = (): VerticalConnectorDeps => ({
     host,
     actor: staff,
     now: () => NOW,
-    resolve: async ({ scopeId: scope }) => ({
-      declaration,
-      target: { deploymentRef: scope === null || onServing.has(scope) ? 'ref-serving' : `ref-${scope}`, slug: SLUG, tenantId: t, scopeId: scope, hosts: ['box.example'] },
-    }),
+    resolve: (input) => (realTargets ? resolveWithRecords(input) : fakeTarget(input)),
     call: async (target, request) => {
       calls.push({ target, request });
       return answer(request, target);
@@ -134,6 +156,7 @@ describe('vertical-defined connectors — the platform side', () => {
     calls = [];
     landedInputs = [];
     onServing = new Set();
+    realTargets = false;
     declaration = declare();
     answer = async () => ok();
     host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
@@ -301,6 +324,49 @@ describe('vertical-defined connectors — the platform side', () => {
     expect(await sync(host, row, a)).toEqual({ outcome: 'unchanged', pending: false, errors: [] });
     answer = async () => ({ status: 200, body: { ok: false, refused: false, error: 'box answered 503', uses: [] } });
     expect(await sync(host, row, b)).toEqual({ outcome: 'failed', pending: false, errors: ['box answered 503'] });
+  });
+
+  describe('a scope that is not active, behind the real target resolution', () => {
+    const WEBHOOK = { scheme: connectorWebhookScheme.options[0]!, secretField: 'token' };
+    const delivery = connectorWebhookDelivery.parse({ id: 'd1', scheme: WEBHOOK.scheme, receivedAt: NOW, headers: {}, body: '{}' });
+    const named = (scope: ScopeId) => JSON.stringify(calls.map((c) => c.request)).includes(scope);
+
+    it.each([false, true])('is left alone by every door, its state unmoved, and served again once it is active (whole connection: %s)', async (whole) => {
+      realTargets = true;
+      onServing = new Set([a, b]);
+      declaration = { ...declare(whole ? { sweepsConnection: true } : {}), webhook: WEBHOOK } as VerticalConnectorDeclaration;
+      await bind(a);
+      await bind(b);
+      await host.admin.putConnectorState(row.id, verticalConnectorStateKey(a, 'cursor'), 'a1');
+      answer = async (request, target) =>
+        ok({ result: whole || request.role === 'webhook' ? { scopes: [], more: false } : { landed: 0, more: false }, state: request.role === 'sweep' && !whole ? [{ key: 'cursor', value: `${target.scopeId}-moved` }] : [] });
+      await host.admin.suspendScope(staff, t, a);
+      const sweep = () => verticalConnectorSweeper(deps(), row)(host, row.id, { fetch: FETCH });
+
+      // A pass that was not even told the scope is inactive is quiet about it: no call, no failure.
+      expect((await sweep()).failed).toEqual([]);
+      expect(named(a)).toBe(false);
+      // A poll that was asked for says why; a presign finds no connection to sign through; a webhook carries nothing for it.
+      expect(await verticalConnectorScopeSync(deps())(host, row, a)).toEqual({ outcome: 'failed', pending: false, errors: [`scope not active (status: suspended): ${a}`] });
+      expect(await verticalConnectorPresigner(deps())(row, a)).toEqual({ ok: false, why: 'disconnected' });
+      expect(await runVerticalConnectorWebhook(deps(), row, delivery)).toEqual({ landed: 0, failed: [] });
+      expect(named(a)).toBe(false);
+      expect(await stateAt(a, 'cursor')).toBe('a1');
+
+      await host.admin.unsuspendScope(staff, t, a);
+      calls.length = 0;
+      await sweep();
+      expect(named(a)).toBe(true);
+      if (!whole) expect(await stateAt(a, 'cursor')).toBe(`${a}-moved`);
+    });
+
+    it.each(['suspended', 'archived'] as const)('refuses a %s scope in the lifecycle gate\'s words, and an active one beside it', async (status) => {
+      realTargets = true;
+      await host.admin.suspendScope(staff, t, a);
+      if (status === 'archived') await host.admin.archiveScope(staff, t, a);
+      expect(await deps().resolve({ tenantId: t, vertical: SLUG, scopeId: a, provider: PROVIDER })).toEqual({ refused: `scope not active (status: ${status}): ${a}`, held: true });
+      expect(await deps().resolve({ tenantId: t, vertical: SLUG, scopeId: b, provider: PROVIDER })).toHaveProperty('target');
+    });
   });
 
   it("serialises sweeps of one binding: a held lease makes a poll and a pass stand back without calling", async () => {
@@ -1076,7 +1142,7 @@ describe('resolveVerticalConnectorTarget', () => {
   /** v1 (the scope's pin) declares the connector, v2 (served, prod) too, v3 does not. */
   const reads = (over: { scope?: Record<string, unknown> | null; serving?: { ref: string; versionId: string } | null; prod?: string | null; reach?: ConnectionReach } = {}): VerticalConnectorReads => ({
     reach: async () => over.reach ?? 'none',
-    scope: async () => (over.scope === null ? undefined : ({ vertical: SLUG, kind: 'app', forkedFrom: null, verticalVersionId: 'v1', servingRef: null, ...over.scope } as never)),
+    scope: async () => (over.scope === null ? undefined : ({ status: 'active', vertical: SLUG, kind: 'app', forkedFrom: null, verticalVersionId: 'v1', servingRef: null, ...over.scope } as never)),
     serving: async () => (over.serving === undefined ? { ref: 'serving-script', versionId: 'v2' } : over.serving),
     prodVersionId: async () => (over.prod === undefined ? 'v2' : over.prod),
     version: async (_slug, id) => ({ v1: { deploymentRef: 'script-v1', outbound: ['v1.example'] }, v2: { deploymentRef: 'script-v2', outbound: ['v2.example'] }, v3: { deploymentRef: 'script-v3', outbound: null } })[id as 'v1'],
@@ -1095,6 +1161,13 @@ describe('resolveVerticalConnectorTarget', () => {
     expect(await target(reads(), S)).toEqual({ deploymentRef: 'script-v1', slug: SLUG, tenantId: T, scopeId: S, hosts: ['v1.example'] });
     // On the serving script, it runs what that script runs, there.
     expect(await target(reads({ scope: { servingRef: 'serving-script' } }), S)).toEqual({ deploymentRef: 'serving-script', slug: SLUG, tenantId: T, scopeId: S, hosts: ['v2.example'] });
+  });
+
+  it.each(['provisioning', 'suspended', 'archiving', 'archived', 'reaped'])('refuses a %s scope in the lifecycle gate\'s words, after reading only the record', async (status) => {
+    const r = reads({ scope: { status } });
+    const scope = vi.spyOn(r, 'scope');
+    expect(await resolve(r, S)).toEqual({ refused: `scope not active (status: ${status}): ${S}`, held: true });
+    expect(scope).toHaveBeenCalledTimes(1);
   });
 
   it('runs a connection-level call in the serving version, else the prod channel’s', async () => {
