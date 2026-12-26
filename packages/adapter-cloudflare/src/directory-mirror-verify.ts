@@ -32,6 +32,7 @@
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import {
   MIRRORED_TABLES,
+  NOT_MIRRORED,
   mirrorKeyColumns,
   mirrorKeySql,
   mirrorKeyTermSql,
@@ -209,6 +210,8 @@ export interface VerifyOwner {
   result: (VerifyTally & { verified: boolean }) | null;
   /** The comparison in progress in the current run, if this owner's is not finished: as the last pass left it. */
   inProgress: VerifyTally | null;
+  /** Tables an object may hold an old copy of that no comparison reads: never "equal" (`RETIRED_MIRROR_ROUTES`). */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 /** An owner's last finished comparison (`DirectoryVerify.receiptOf`). */
@@ -234,6 +237,8 @@ export interface VerifyStatus {
   errored: number;
   /** The next run starts no earlier than this. */
   nextRunAt: string | null;
+  /** Tables no comparison reads, whatever an object holds of them (`RETIRED_MIRROR_ROUTES`). */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 interface RunRow {
@@ -657,6 +662,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       differing: Number(counts.differing ?? 0),
       errored: Number(counts.errored ?? 0),
       nextRunAt: next === null ? null : this.iso(next),
+      notMirrored: NOT_MIRRORED,
     };
   }
 
@@ -697,6 +703,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       checkedAt: r.checked_at,
       result: r.result === null ? null : (JSON.parse(r.result) as VerifyOwner['result']),
       inProgress: run && run.current === r.owner ? (JSON.parse(r.tally) as VerifyTally) : null,
+      notMirrored: NOT_MIRRORED,
     }));
   }
 }

@@ -208,6 +208,7 @@ import { substratError, type RoleDefinition, type ScopeStatus, type TenantStatus
 import type { ScopeCopyMoveConfirmation, ScopeObjectReadInput } from '@substrat-run/kernel';
 import {
   MIRRORED_TABLES,
+  NOT_MIRRORED,
   mirrorKeyWhereSql,
   mirrorOwnerRowsSql,
   quoteIdent,
@@ -300,6 +301,11 @@ export interface CutoverPreflight {
   tenantId: string;
   status: 'ready' | 'blocked' | 'on' | 'draining';
   reason: string | null;
+  /**
+   * The tenant's tables a flip neither compares nor moves, whatever its object holds of them: the directory
+   * keeps the only complete copy until K-68 3f moves each one's window (`RETIRED_MIRROR_ROUTES`).
+   */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 /** The flag as the registry records it (`directory_tenant_cutover`). */
@@ -1529,9 +1535,9 @@ export class DirectoryCutover {
 
   private preflightGate(tenantId: string): CutoverPreflight {
     const state = this.flag(tenantId)?.state;
-    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null };
+    if (state === 'on' || state === 'draining') return { tenantId, status: state, reason: null, notMirrored: NOT_MIRRORED };
     const reason = this.refusal(tenantId);
-    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason };
+    return { tenantId, status: reason === null ? 'ready' : 'blocked', reason, notMirrored: NOT_MIRRORED };
   }
 
   /** Ask the same gates as a flip on, without changing either object's marker or data. */
@@ -1542,8 +1548,8 @@ export class DirectoryCutover {
     // The local conditions can change while the tenant object answers. A real flip will check again.
     const after = this.preflightGate(tenantId);
     if (after.status !== 'ready') return after;
-    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read" };
-    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked) };
+    if (parked === undefined) return { tenantId, status: 'blocked', reason: "the tenant object's parked changes could not be read", notMirrored: NOT_MIRRORED };
+    if (parked > 0) return { tenantId, status: 'blocked', reason: parkedReason(parked), notMirrored: NOT_MIRRORED };
     return after;
   }
 

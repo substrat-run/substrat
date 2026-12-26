@@ -47,7 +47,13 @@ describe('shared control-plane worker', () => {
     expect((await SELF.fetch('https://cp.test/api/directory-split/cutover/not-a-tenant/preflight', { headers: authed })).status).toBe(400);
     const response = await SELF.fetch(url, { headers: authed });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
+    // The two logs the dual-write no longer copies are named as not mirrored, never left to read as equal (K-68 3b amended).
+    expect(await response.json()).toEqual({
+      tenantId: tenant,
+      status: 'blocked',
+      reason: expect.stringMatching(/DIRECTORY_CUTOVER/),
+      notMirrored: ['_substrat_access_log', '_substrat_admin_log'].map((table) => ({ table, reason: expect.stringMatching(/^not mirrored: the directory holds the only complete copy/) })),
+    });
   });
 
   it('lets only staff stop or resume the directory dual-write', async () => {
