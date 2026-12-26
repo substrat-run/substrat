@@ -135,9 +135,11 @@ export const SCOPE_WORK_ORIGINS = {
 
 /**
  * An origin a scope object's rows are counted under: the table's, plus `schedule` (an `invoke` the
- * sweeper makes), `wake` (the constructor) and `unattributed` (what no entry ran).
+ * sweeper makes), `wake` (the constructor) and `unattributed` (what no entry ran). `platform` is a
+ * platform object's own (`platform-object-work.ts`): the control plane's, whose entries are every RPC
+ * method its class has, so no table names them.
  */
-export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'wake' | 'unattributed';
+export type ScopeWorkOrigin = keyof typeof SCOPE_WORK_ORIGINS | 'schedule' | 'wake' | 'unattributed' | 'platform';
 
 /**
  * Where each field lands in an Analytics Engine data point. **A published shape** — a reader
@@ -475,6 +477,14 @@ export class ScopeWorkMeter {
     } finally {
       this.paused = was;
     }
+  }
+
+  /**
+   * Rows the runtime bills without a cursor to read them from — a key-value `get`, `put` or `delete` —
+   * booked on the entry whose async context ran them, as a cursor of those counts would be.
+   */
+  noteRows(rowsRead: number, rowsWritten: number): void {
+    this.note({ rowsRead, rowsWritten });
   }
 
   private note(cursor: CountedCursor): void {

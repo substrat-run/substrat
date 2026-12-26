@@ -1,3 +1,4 @@
+import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
@@ -184,6 +185,9 @@ import {
   createR2BlobStores,
   defineScopeDO,
   defineKickCoalescerDO,
+  meterPlatformEntries,
+  platformObjectWork,
+  type PlatformObjectWork,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
@@ -331,6 +335,9 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  fileStaleIntents,
+  staleIntentAfterMs,
+  type StaleIntentsFiled,
   drainAllowancePause,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
@@ -774,6 +781,14 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /** #4364: a run is under way in this instance, however long it takes. */
   #inRun = false;
 
+  /** The rows each method reads and writes, as scope-work points; none where no dataset is bound (`platform-object-work.ts`). */
+  readonly objectWork: PlatformObjectWork | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
+  }
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope): Promise<KickOutcome> {
     carryRecord(tenantId, scopeId, known, Date.now());
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
@@ -888,6 +903,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
   }
 }
+
+meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** Where the scheduled pass is claimed, or undefined where the object is not bound. */
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
@@ -2176,6 +2193,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * recorder, and connector calls are unchanged.
    */
   CONNECTOR_ANALYTICS?: AnalyticsEngineDatasetLike;
+  /** The scope-work dataset, for the rows each RPC method of the control plane's own objects reads and writes (`platform-object-work.ts`). Unbound: not counted. */
+  PLATFORM_OBJECT_WORK?: AnalyticsEngineDatasetLike;
   /**
    * The name of the dataset CONNECTOR_ANALYTICS writes, for the staff read of it —
    * per environment and never defaulted, for ROUTER_ANALYTICS_DATASET's reason. Unset ⇒
@@ -4508,6 +4527,9 @@ const drainRouteKey = (s: Scope): string => `${s.servingRef ?? ''}|${s.verticalV
 
 /** #2544: the active scopes the ledger was found to hold a not-held row for; see `fileNotHeld`. */
 const eventDrainNotHeldRecorded = new Set<string>();
+
+/** The stale platform requests the ledger was found to hold a row for; see `fileStaleIntents`. */
+const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
 
 /**
  * The Tier-2 drain's platform half (#1334): the sweep's `readUndrainedEvents` and
@@ -7052,9 +7074,20 @@ async function drainOneScope(
       ...(brokerPeerHold ? { brokerPeerHold } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       ...(backgroundPause ? { backgroundPause } : {}),
+      // A request pending past what its kind waits for is named in the report, read off the rows the
+      // drain listed anyway, and filed once per scope and kind below. Nothing is read when none is.
+      staleAfter: staleIntentAfterMs,
       attempted,
     },
   );
+  await fileStaleIntents({
+    list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
+    record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),
+    scope: { scopeId: s, vertical, versionId: rec.verticalVersionId ?? null },
+    stale: report.stale,
+    filed: staleIntentsFiled,
+    ...(backgroundPause ? { pausedUntil: () => backgroundPause.pausedUntil() } : {}),
+  });
   if (report.brokerOverdue && env.PLATFORM_DRAIN_KICK) {
     const ns = env.PLATFORM_DRAIN_KICK;
     await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'keepIntents'>)

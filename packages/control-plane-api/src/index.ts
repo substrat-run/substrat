@@ -212,6 +212,18 @@ export type { PreviewAuthDeps, WirePreviewAuthInput } from './preview-auth.js';
 export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from './scope-deployment.js';
 // #2995: a parent's children, reaped before it by every path that reaps it.
 export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
+// A platform request pending long past what its kind waits for: filed once per scope and kind.
+export {
+  fileStaleIntents,
+  shownIntentKind,
+  staleIntentAfterMs,
+  staleIntentOperation,
+  STALE_INTENT_AFTER_MS,
+  STALE_INTENT_AFTER_MS_BY_KIND,
+  STALE_INTENT_KIND_CHARS,
+  STALE_INTENT_MARGIN_MS,
+  type StaleIntentsFiled,
+} from './stale-intents.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
@@ -228,6 +240,7 @@ export {
   runIntentStep,
   type IntentStep,
   type IntentStepWhere,
+  type StaleIntentKind,
   ENVIRONMENT_PEER_UNPAIRED,
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
