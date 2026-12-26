@@ -1144,6 +1144,28 @@ describe('router kick (platform-intents)', () => {
     }
   });
 
+  it.each([400, 404, 500, 503, 202])('a kick answered %i writes the failed line with its status unless ok, and its body is cancelled', async (status) => {
+    const { ctx, settle } = collectingCtx();
+    let cancelled = false;
+    const body = new ReadableStream({ cancel: () => void (cancelled = true) });
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+      VERTICAL_FSM: verticalFlaggingIntent(),
+      ROUTER_KICKS: { fetch: async () => new Response(body, { status }) } as unknown as Fetcher,
+    } as unknown as Env;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect((await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx)).status).toBe(202);
+      await settle();
+      const lines = errors.mock.calls.map(([l]) => String(l)).filter((l) => l.includes('router-kick-failed'));
+      expect(lines.map((l) => JSON.parse(l))).toEqual(status < 300 ? [] : [{ substrat: 'router-kick-failed', scopeId: S, status, reason: `answered ${status}` }]);
+      expect(cancelled).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('does NOT kick when the response carries no platform-intent flag', async () => {
     const kick = kickSpy();
     const { ctx, settle } = collectingCtx();

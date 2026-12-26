@@ -794,7 +794,14 @@ async function kickDrain(
       }),
     });
   try {
-    await kicks.fetch(kick());
+    const response = await kicks.fetch(kick());
+    // The answer's body is never read: cancelled, so the connection is not held open for it.
+    await response.body?.cancel().catch(() => undefined);
+    // A kick the control plane answers with a refusal or an error is as lost as a thrown one, so it writes
+    // the same line, with the status.
+    if (!response.ok) {
+      console.error(JSON.stringify({ substrat: 'router-kick-failed', scopeId: target.scopeId, status: response.status, reason: `answered ${response.status}` }));
+    }
   } catch (error) {
     // A kick is pure latency optimization; the sweep still drains this scope. One line per failed kick,
     // never asked again another way.
