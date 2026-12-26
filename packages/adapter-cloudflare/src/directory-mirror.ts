@@ -56,6 +56,7 @@ import { DIRECTORY_PLACEMENT, type DirectoryObjectKind } from './directory-place
 import type { MirrorClaimWork } from './directory-mirror-claims.js';
 import type { MirrorCompareRequest, MirrorCompareResult } from './directory-mirror-verify.js';
 import type { RouteSourceRead } from './route-read-model-publisher.js';
+import { tableExists } from './table-exists.js';
 
 /** The tables this owns in the directory. Excluded from a dump, kept across a restore. */
 export const DIRECTORY_MIRROR_TABLE_GLOB = 'directory_mirror_*';
@@ -440,6 +441,16 @@ export function directoryMirrorTriggerSql(sql: SqlStorage, table: string): { nam
   ];
 }
 
+/**
+ * The DDL of every trigger whose name matches `glob`, as `sqlite_master` keeps it, by name: one read
+ * of the schema for an installer that compares a few hundred triggers, where a lookup per trigger read
+ * the whole schema each time (`sqlite_master` has no index), about 320,000 rows a cold start.
+ */
+export function heldTriggerSql(sql: SqlStorage, glob: string): Map<string, string> {
+  const rows = sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name GLOB ?`, glob).toArray() as { name: string; sql: string }[];
+  return new Map(rows.map((r) => [r.name, r.sql]));
+}
+
 function dropTriggers(sql: SqlStorage, table: string): void {
   for (const verb of ['i', 'u', 'd'] as const) sql.exec(`DROP TRIGGER IF EXISTS ${triggerName(verb, table)}`);
 }
@@ -449,8 +460,7 @@ export function uninstallDirectoryMirror(sql: SqlStorage): void {
   // One read on every construction of a directory that never had the mirror, not 3 drops a table.
   const triggers = sql.exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'dmirror_*'`).toArray() as { name: string }[];
   for (const { name } of triggers) sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, TABLES).toArray().length > 0;
-  if (has) sql.exec(`DELETE FROM ${TABLES}`);
+  if (tableExists(sql, TABLES)) sql.exec(`DELETE FROM ${TABLES}`);
 }
 
 /** Take the next version, inside the caller's transaction (a flush batch, a 3c backfill page). */
@@ -735,6 +745,7 @@ export class DirectoryMirror {
     const enabled: string[] = [];
     const disabled: string[] = [];
     const at = new Date(this.now()).toISOString();
+    const held = heldTriggerSql(this.sql, 'dmirror_*');
     for (const table of MIRRORED_TABLES) {
       if (!want.has(table)) {
         dropTriggers(this.sql, table);
@@ -745,8 +756,7 @@ export class DirectoryMirror {
         continue;
       }
       for (const t of directoryMirrorTriggerSql(this.sql, table)) {
-        const held = this.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?`, t.name).toArray()[0] as { sql: string } | undefined;
-        if (held?.sql === t.sql) continue;
+        if (held.get(t.name) === t.sql) continue;
         this.sql.exec(`DROP TRIGGER IF EXISTS ${t.name}`);
         this.sql.exec(t.sql);
       }

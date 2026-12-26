@@ -52,7 +52,7 @@ describe('resolveInjectedCredential', () => {
   });
 
   interface World {
-    scopes?: Record<string, { vertical: string; kind: string; forkedFrom: string | null }>;
+    scopes?: Record<string, { vertical: string; kind: string; forkedFrom: string | null; status?: string }>;
     reach?: ConnectionReach;
     connectors?: VerticalConnectorDeclaration[];
     open?: OpenConnection | undefined | 'several' | 'broken';
@@ -65,7 +65,7 @@ describe('resolveInjectedCredential', () => {
     const reads: VerticalConnectorReads = {
       scope: async (tenantId, scopeId) => {
         const s = tenantId === TENANT ? scopes[scopeId] : undefined;
-        return s ? ({ ...s, verticalVersionId: 'v1', servingRef: null } as never) : null;
+        return s ? ({ status: 'active', ...s, verticalVersionId: 'v1', servingRef: null } as never) : null;
       },
       serving: async () => null,
       prodVersionId: async () => 'v1',
@@ -101,6 +101,14 @@ describe('resolveInjectedCredential', () => {
     expect(answer).toEqual({ ok: true, value: SECRET_VALUE, binding: { hosts: ['api.box.example'], methods: ['GET', 'POST'] }, scheme: BEARER });
     // The install's connection is the tenant's: no owner scope is named.
     expect(opened).toEqual([[TENANT, SLUG, PROVIDER, 'acct-1', undefined]]);
+  });
+
+  it('refuses a scope that is not active, as the other doors do, opening nothing', async () => {
+    const { d, opened } = deps({ scopes: { [SCOPE]: { vertical: SLUG, kind: 'install', forkedFrom: null, status: 'suspended' } } });
+    const answer = await resolveInjectedCredential(d, caller(), ref());
+    expect(answer).toMatchObject({ ok: false, status: 403 });
+    expect(JSON.stringify(answer)).toContain('scope not active (status: suspended)');
+    expect(opened).toEqual([]);
   });
 
   it('opens only a named environment own connection, never the tenant one', async () => {

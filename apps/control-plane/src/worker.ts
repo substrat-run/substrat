@@ -1,5 +1,6 @@
 import './object-work-als.js';
 import { projectClone } from './project-clone.js';
+import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
@@ -7980,8 +7981,9 @@ export default {
             .catch((err: unknown) =>
               console.error('directory-backup: recording the failure failed', err instanceof Error ? err.message : String(err)),
             );
+        const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
+        const copyDay = new Date().toISOString().slice(0, 10);
         try {
-          const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
           if (byReference.invalid) console.error('directory-backup:', byReference.invalid, '- taking the copy as off');
           const backup = await backupDirectoryIfDue({
             admin: host.admin,
@@ -8005,6 +8007,9 @@ export default {
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: 'differs', detail: differingTablesOf(faults),
+            });
           }
           // #2868: a copy that started and never finished is waited out, not retried; every pass
           // that waits says so, so a backup failing that way is as loud as one that throws.
@@ -8015,7 +8020,14 @@ export default {
           const message = err instanceof Error ? err.message : String(err);
           console.error('directory-backup failed', message);
           // #3422: two days of failed copies went unseen because this line was all there was.
-          await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          // A copy asked to read by reference files its own row, once per copy and cause; the generic row
+          // would be one per try.
+          if (byReference.mode === 'off') await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          else {
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: directoryCopyFaultCauseOf(err), detail: message,
+            });
+          }
         }
       }
 
