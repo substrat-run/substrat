@@ -248,6 +248,21 @@ it('refuses to route back to a whole load other than the one the seal names', as
   // Nothing is left loading or staged: only the seal's own record of its load tells the two apart.
   expect(await objectForm(s).setScopeClassHere('object', undefined, sealedLoad)).toEqual({ refused: 'other-load' });
   expect((await outcome(t, s)).class).toBe('supervised');
+  // Nor the platform's next call, which finds the facet sealed and has only its route left to move.
+  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(other-load\)/);
+  expect([await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual(['supervised', 20]);
+});
+
+it('never drops a stage beside an object form that holds no whole store, under a seal that names no load', async () => {
+  // The seal as an earlier release wrote it, beside a stage; the object form's store stands in for one that is
+  // not whole by lacking its provision receipt.
+  const { t, s } = await moved();
+  const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, () => true, side(e.SCOPE, s), false), true);
+  expect(race).toMatchObject({ tombstone: true, route: { refused: 'superseded' } });
+  await runInDurableObject(stub(s), (_i, state) => state.storage.sql.exec(`DELETE FROM _substrat_meta WHERE key = 'provisioned_for'`));
+  expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'no-rows' });
+  expect(await outcome(t, s)).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
+  expect(await stageTables(s)).toBeGreaterThan(0);
 });
 
 it.each(['wake', 'call'] as const)(
