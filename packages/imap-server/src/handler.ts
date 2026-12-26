@@ -70,6 +70,8 @@ export const DEFAULT_MAX_SESSIONS_PER_ACCOUNT = 20;
  * RFC 2177 has a client end and re-issue IDLE at least every 29 minutes, which is what keeps this and the
  * bridge's 31-minute idle limit from ever being reached by a client that is alive.
  */
+/** The longest a watch check may take before it counts as a refusal (half of `everyMs` if that is less). */
+const MAX_WATCH_WAIT_MS = 5_000;
 export const IDLE_SILENCE_MS = 30 * 60_000;
 
 export interface ImapState {
@@ -210,7 +212,17 @@ export class ImapHandler implements Handler<ImapState> {
   private async stillAllowed(c: Connection<ImapState>): Promise<boolean> {
     const account = c.state.account;
     if (!this.deps.watch || account === undefined) return true;
-    return this.deps.watch.allowed(account, c.id).catch(() => false);
+    // A check that does not answer in time is a check that failed: a session is never served while the app cannot vouch for it.
+    const limit = Math.min(MAX_WATCH_WAIT_MS, this.deps.watch.everyMs / 2);
+    let timer: unknown;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), limit);
+    });
+    try {
+      return await Promise.race([this.deps.watch.allowed(account, c.id).catch(() => false), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async ended(c: Connection<ImapState>): Promise<void> {
@@ -279,13 +291,17 @@ export class ImapHandler implements Handler<ImapState> {
     }
   }
 
-  /** What a connection in IDLE may send: DONE. Anything else ends the IDLE as a mistake, and is not run. */
+  /**
+   * What a connection in IDLE may send: DONE. Any other command ends the IDLE as a mistake and is not run: both the IDLE's
+   * tag and the line's own are answered BAD, so a client waiting on either is told. A line the reader rejects (a bad tag,
+   * an empty line) never gets here: it is answered on the normal path and leaves the IDLE open.
+   */
   private async idling(c: Connection<ImapState>, cmd: ParsedCommand): Promise<boolean> {
     const { tag } = c.state.idle!;
     const { idle: _, ...rest } = c.state;
     c.save(rest);
     if (cmd.name === '' && cmd.args.length === 0 && cmd.tag.toUpperCase() === 'DONE') await c.write(`${tag} OK IDLE terminated\r\n`);
-    else await c.write(`${tag} BAD IDLE ends with DONE, nothing else\r\n`);
+    else await c.write(`${tag} BAD IDLE ends with DONE, nothing else\r\n${cmd.tag} BAD not run: IDLE was still open\r\n`);
     return true;
   }
 
@@ -323,7 +339,8 @@ export class ImapHandler implements Handler<ImapState> {
     switch (cmd.name) {
       case 'IDLE':
         if (args.length !== 0) return bad('IDLE takes no arguments');
-        // Nothing here changes while it waits, so there is nothing to announce: the connection is held open, and DONE ends it.
+        // Known limit: IDLE announces nothing. A store that grows while a client waits is seen only when the client next asks
+        // (its re-issue, within 29 minutes, or any command); no `* n EXISTS` is sent, and `notify` does nothing.
         s.idle = { tag };
         c.save(s);
         return void (await c.write('+ idling\r\n'));
@@ -514,6 +531,13 @@ export class ImapHandler implements Handler<ImapState> {
           await sessions.release(r.account, c.id).catch(() => {});
           return unavailable('sign-in unavailable');
         }
+      }
+      if (this.deps.watch && !(await this.deps.watch.allowed(r.account, c.id).catch(() => false))) {
+        // Access ended between the password and now (or the check is down): the sign-in does not complete, so nothing pipelined behind it runs.
+        if (sessions) await sessions.release(r.account, c.id).catch(() => {});
+        this.deps.log?.({ event: 'login', outcome: 'access-ended', connection: c.id, client: c.client.address });
+        await c.write(`${tag} NO [AUTHENTICATIONFAILED] access to this account has ended\r\n* BYE access to this account has ended\r\n`);
+        return this.closing(c, 'access ended');
       }
       s.phase = 'auth';
       s.account = r.account;

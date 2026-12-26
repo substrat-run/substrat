@@ -11,6 +11,7 @@ for (const [i, flags] of [[1, ['\\Seen']], [2, []], [3, ['\\Seen']], [4, []]] as
 
 let allowed = true;
 let allowedThrows = false;
+let allowedHangs = false;
 let clock = 0;
 const seen: [string, number][] = [];
 const deps = (over: Partial<ImapDeps> = {}): ImapDeps => ({ auth, store: () => mail, preAuthMs: 5000, ...over });
@@ -30,6 +31,7 @@ beforeAll(async () => {
             everyMs: 100,
             allowed: async (account, connection) => {
               seen.push([account, connection.length]);
+              if (allowedHangs) return new Promise<boolean>(() => {});
               if (allowedThrows) throw new Error('store down');
               return allowed;
             },
@@ -83,6 +85,7 @@ describe('IDLE', () => {
     s.send('5 NOOP\r\n6 NOOP\r\n');
     const t = await s.until(/6 OK NOOP/);
     expect(t).toContain('4 BAD IDLE ends with DONE');
+    expect(t).toContain('5 BAD not run: IDLE was still open');
     expect(t).not.toContain('5 OK');
     s.destroy();
   });
@@ -226,6 +229,28 @@ describe('ending access ends the session', () => {
     allowedThrows = true;
     await s.until(/\* BYE access to this account has ended/, 2000);
     allowedThrows = false;
+  });
+
+  it('counts a check that does not answer as a refusal, within half the check interval', async () => {
+    const s = await signedIn(watched);
+    allowedHangs = true;
+    const t0 = Date.now();
+    await s.until(/\* BYE access to this account has ended/, 2000);
+    allowedHangs = false;
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it('asks at sign-in too: nothing pipelined behind a LOGIN runs once access has ended', async () => {
+    allowed = false;
+    const s = await raw(watched.port);
+    await s.until(/ready/);
+    s.send('l LOGIN ann pw\r\ns SELECT INBOX\r\nf FETCH 1:* (BODY[])\r\n');
+    const t = await s.until(/\* BYE/);
+    allowed = true;
+    expect(t).toContain('l NO [AUTHENTICATIONFAILED] access to this account has ended');
+    expect(t).not.toContain('EXISTS');
+    expect(t).not.toContain('FETCH');
+    await s.closed();
   });
 
   it('keeps counting silence by the clock it is given: a quiet session is closed when the limit has passed', async () => {
