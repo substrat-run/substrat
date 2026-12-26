@@ -321,7 +321,8 @@ describe('a revoke does not wait for a long read', () => {
   }
   const slow = new Slow([{ name: 'INBOX' }]);
   for (let i = 0; i < 250; i++) slow.deliver('INBOX', enc.encode(`Subject: s${i}\r\n\r\nbody\r\n`));
-  const HUGE = 64_000_000;
+  const HUGE = 16_000_000; // more than the sockets and the host window can hold, so the revoke lands while it is still going out
+  let written = 0;
   const huge = new MemoryStore([{ name: 'INBOX' }]);
   huge.deliver('INBOX', enc.encode(`Subject: big\r\n\r\n${'x'.repeat(HUGE)}\r\n`));
   const heavy = new MemoryStore([{ name: 'INBOX' }]);
@@ -333,7 +334,7 @@ describe('a revoke does not wait for a long read', () => {
   let hugeHost: TestHost;
   beforeAll(async () => {
     h = await serve(() => new ImapHandler(deps({ store: () => slow, watch: { everyMs: 60, allowed: async () => ++calls < 4 } })), { sleep: true });
-    hugeHost = await serve(() => new ImapHandler(deps({ store: () => huge, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
+    hugeHost = await serve(() => new ImapHandler(deps({ store: () => huge, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true, onWrite: (n) => (written += n) });
     big = await serve(() => new ImapHandler(deps({ store: () => heavy, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
   });
   afterAll(() => Promise.all([h.stop(), big.stop(), hugeHost.stop()]));
@@ -379,6 +380,7 @@ describe('a revoke does not wait for a long read', () => {
   it('stops inside one long message for a reader that takes a little at a time and never stalls', async () => {
     const { connect } = await import('node:net');
     allowNow = true;
+    written = 0;
     const socket = connect(hugeHost.port, '127.0.0.1');
     socket.on('error', () => {});
     let got = 0;
@@ -396,6 +398,7 @@ describe('a revoke does not wait for a long read', () => {
       setTimeout(() => socket.pause(), 3);
     }, 20);
     await vi.waitFor(() => expect(got).toBeGreaterThan(50_000), { timeout: 5000 });
+    const writtenAtRevoke = written;
     allowNow = false;
     await new Promise((r) => setTimeout(r, 200)); // past everyMs, still dripping
     clearInterval(drip);
@@ -403,7 +406,10 @@ describe('a revoke does not wait for a long read', () => {
     await new Promise<void>((r) => (socket.destroyed ? r() : socket.once('close', () => r())));
     expect(tail).not.toContain('BYE');
     expect(tail).not.toContain('f OK');
-    expect(got).toBeLessThan(HUGE * 0.6); // what the sockets could already hold, not the message
+    // What the handler wrote after the revoke: the slice in progress and the one the next check stops, not the message.
+    // Counted where it writes, since what the client holds also depends on how much the sockets could take in.
+    expect(writtenAtRevoke).toBeLessThan(HUGE); // the revoke came while the message was still going out
+    expect(written - writtenAtRevoke).toBeLessThanOrEqual(2 * 64 * 1024);
     socket.destroy();
   });
 });
