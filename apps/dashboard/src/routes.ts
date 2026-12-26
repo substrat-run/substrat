@@ -2577,7 +2577,7 @@ export const dashboardRoutes = defineRoutes({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
       // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
-      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string() })).optional(),
+      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string(), canExport: z.boolean().optional() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/scopes/retire' },
   },
