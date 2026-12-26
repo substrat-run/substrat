@@ -6793,7 +6793,10 @@ export type VerdictMemo = { verdict?: CarriedVerdict };
 /**
  * What a broker verdict depends on in a scope's record: its app, its serving reference and its pinned
  * version (`brokerRetirementVerdict`). The pass reads one per key, and a carried one is good for a record
- * with the same key.
+ * with the same key. Not all it depends on: a scope with no pinned version runs what its app's serving
+ * pointer names (`runningVersionOf`), so a promote or rollback keeps the key and may change the verdict.
+ * A carried verdict can lag that by the carry's bound (`CARRIED_RECORD_MS`), and the pass's by one pass;
+ * a run that reads the wrong one drains as before or leaves its intents to the next kick or pass.
  */
 export function verdictKeyOf(rec: Pick<Scope, 'vertical' | 'servingRef' | 'verticalVersionId'>): string {
   return `${rec.vertical ?? ''}|${rec.servingRef ?? ''}|${rec.verticalVersionId ?? ''}`;
@@ -7086,6 +7089,8 @@ export function drainContextOf(
     vertical,
     versionId: rec.verticalVersionId ?? null,
     scope: { kind: rec.kind, forkedFrom: rec.forkedFrom },
+    // Until the tenant is read, `lifecycle` is the holding value (`reaped`) on purpose: nothing reads it
+    // before `lifecycleOf` answers, and a reader that never asks must hold rather than drain.
     ...(typeof tenant === 'function'
       ? { lifecycle: lifecycleOf(undefined), lifecycleOf: async () => lifecycleOf(await tenant()) }
       : { lifecycle: lifecycleOf(tenant) }),

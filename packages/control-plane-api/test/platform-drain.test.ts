@@ -942,6 +942,25 @@ describe('drainScopePlatformRequests — a held scope\'s intents wait (#1713)', 
     expect({ asks, seen }).toEqual({ asks: ['active'], seen: [`${id}:active`] });
   });
 
+  it('K-73: a first page that lists nothing but counts some pending asks, and a suspended tenant holds them', async () => {
+    const asks: string[] = [];
+    const client = {
+      listPlatformRequests: async () => [],
+      listPlatformRequestPage: async () => ({ requests: [], next: null, pending: 2 }),
+      settlePlatformRequest: async () => { throw new Error('nothing is settled'); },
+    } as unknown as Pick<VerticalClient, 'listPlatformRequests' | 'settlePlatformRequest'>;
+    const report = await drainScopePlatformRequests(
+      client,
+      {
+        tenantId: t, scopeId: scopeId.parse(ulid()), vertical: 'demo-vert', scope: INSTALL,
+        lifecycle: { scope: 'active', tenant: 'reaped' } as never,
+        lifecycleOf: async () => (asks.push('suspended'), { scope: 'active', tenant: 'suspended' } as never),
+      },
+      {},
+    );
+    expect({ report, asks }).toEqual({ report: { drained: 0, done: 0, failed: 0, pending: 2, held: true }, asks: ['suspended'] });
+  });
+
   it('K-73: a drain with nothing pending never asks for the tenant, and is not held', async () => {
     const s = scopeId.parse(ulid());
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
