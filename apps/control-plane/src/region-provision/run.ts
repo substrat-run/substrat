@@ -1,5 +1,5 @@
-import { NODE_FIREWALL, plan, resourceName, stepsOf, stillCosting, type EarlierRun, type PlannedStep, type ProvisionForm } from './plan.js';
-import { LABELLED_KINDS, ProviderError, RUN_LABEL, type CloudProvider, type LabelledKind, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
+import { diskName, NODE_FIREWALL, plan, resourceName, stepsOf, stillCosting, type EarlierRun, type PlannedStep, type ProvisionForm } from './plan.js';
+import { LABELLED_KINDS, ProviderError, RUN_LABEL, type ChildKind, type CloudProvider, type LabelledKind, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
 
 /**
  * A region's provisioning run (#4646), one step at a time, over the provider interface. The record holds
@@ -14,11 +14,17 @@ import { LABELLED_KINDS, ProviderError, RUN_LABEL, type CloudProvider, type Labe
  *   found `creating` (the process ended mid-create) or `uncertain` (the create failed: it may still have
  *   happened) creates again only after its name has been absent from enough lists over enough time. The
  *   storer's half: `persist` resolves only once the record is durably written.
+ * - **Every write is conditional.** Each record carries a revision (`rev`); each record the run hands
+ *   `persist` is one past the record it read, and `advance` writes its own result through `persist` too.
+ *   The storer's half: `persist` writes only when the stored record's `rev` is the one before and the
+ *   stored record is not stopped, and otherwise throws `RecordChanged`, on which nothing is created and
+ *   `advance` throws it on. So a stop stored while a step is in flight (`stopRun` raises `rev`) is never
+ *   written over, and the run makes nothing after it. The storer also runs one `advance` per run at a
+ *   time; should two overlap, the second's `persist` is refused before its create.
  * - **One live run per region.** The check step refuses while `otherLiveRuns` names any. The storer's
- *   half: it knows the region's runs, and lets one live at a time.
+ *   half: it counts a run as live from the moment it is stored, and lets one live at a time.
  * - **A stopped run makes nothing more.** `advance` does not move a record that is `stopped`, and `undo`
- *   removes only from one. The storer's half: it stores the stop before it calls `undo`, and its stepping
- *   reads the stored record.
+ *   removes only from one. The storer's half: it stores the stop before it calls `undo`.
  */
 export type StepStatus = 'waiting' | 'creating' | 'uncertain' | 'done' | 'refused';
 
@@ -36,9 +42,13 @@ export interface StepRecord {
   readonly failedCreates?: number;
   /** Our own words, never a provider's or a vault's. */
   readonly error?: string;
+  /** A `creating` or `uncertain` step whose resource an undo found and dealt with: nothing of it is unseen. */
+  readonly accounted?: boolean;
 }
 
 export interface RunRecord {
+  /** The record's revision: every write is one past the record it was made from. */
+  readonly rev: number;
   readonly runId: string;
   readonly form: ProvisionForm;
   /** Earlier runs of the same region: what they still cost counts against the ceiling. */
@@ -73,8 +83,9 @@ export interface RunDeps {
   readonly provider: CloudProvider;
   readonly vault: KeyVault;
   /**
-   * Store the record, and resolve only once it is durably written. Called with the step `creating`
-   * before every create; the create waits for it.
+   * Store the record, and resolve only once it is durably written, ONLY IF the stored record's `rev` is
+   * `record.rev - 1` and it is not stopped; otherwise throw `RecordChanged` and write nothing. Called with
+   * the step `creating` before every create (the create waits for it), and with `advance`'s result.
    */
   persist(record: RunRecord): Promise<void>;
   /** The region's other runs that are not finished, stopped or cancelled. */
@@ -103,11 +114,17 @@ export const UNCERTAIN_CAP = 3;
 /** A failure in our own words: the only text besides a provider's code that reaches a record or a log. */
 class StepFailure extends Error {}
 
-export function startRun(runId: string, form: ProvisionForm, earlierRuns: readonly EarlierRun[] = []): RunRecord {
-  return { runId, form, earlierRuns, steps: stepsOf(form).map((s) => ({ key: s.key, status: 'waiting', attempts: 0 })) };
+/** The storer refused a write: the stored record moved on (a stop, another step) since this one was read. */
+export class RecordChanged extends Error {
+  override name = 'RecordChanged';
 }
 
-export const stopRun = (record: RunRecord, reason: string): RunRecord => (record.stopped ? record : { ...record, stopped: reason });
+export function startRun(runId: string, form: ProvisionForm, earlierRuns: readonly EarlierRun[] = []): RunRecord {
+  return { rev: 0, runId, form, earlierRuns, steps: stepsOf(form).map((s) => ({ key: s.key, status: 'waiting', attempts: 0 })) };
+}
+
+/** The record, stopped. Its `rev` moves on, so a write made from the record before the stop is refused. */
+export const stopRun = (record: RunRecord, reason: string): RunRecord => (record.stopped ? record : { ...record, rev: record.rev + 1, stopped: reason });
 
 /** The run's state: `stopped` once stopped, `done` when every step is, `refused` when a step refused, else `running`. */
 export function runState(record: RunRecord): 'running' | 'done' | 'refused' | 'stopped' {
@@ -116,12 +133,20 @@ export function runState(record: RunRecord): 'running' | 'done' | 'refused' | 's
   return record.steps.every((s) => s.status === 'done') ? 'done' : 'running';
 }
 
-/** Attempt the first step that is not done, once. A refused or stopped run does not move. */
+/**
+ * Attempt the first step that is not done, once, and store the result through `persist`. A refused or
+ * stopped run does not move. Throws `RecordChanged` when the storer refused a write: the caller reads the
+ * stored record again rather than going on from this one.
+ */
 export async function advance(record: RunRecord, deps: RunDeps): Promise<RunRecord> {
   if (record.stopped) return record;
   const step = record.steps.find((s) => s.status !== 'done');
   if (!step || step.status === 'refused') return record;
-  return withStep(record, await attempt(record, step.key, deps));
+  const revs = { rev: record.rev };
+  const next = await attemptAt(record, step.key, deps, revs);
+  const out: RunRecord = { ...withStep(record, next), rev: revs.rev + 1 };
+  await deps.persist(out);
+  return out;
 }
 
 const withStep = (record: RunRecord, step: StepRecord): RunRecord => ({
@@ -132,18 +157,26 @@ const withStep = (record: RunRecord, step: StepRecord): RunRecord => ({
 const wordsOf = (error: unknown, kind: string): string =>
   error instanceof ProviderError ? error.message : error instanceof StepFailure ? error.message : `the ${kind} step failed`;
 
-/** Attempt one step, done or not: a done step attempted again finds what it made and makes nothing. */
-export async function attempt(record: RunRecord, key: string, deps: RunDeps): Promise<StepRecord> {
+/**
+ * Attempt one step, done or not: a done step attempted again finds what it made and makes nothing. Stores
+ * only the `creating` step before a create; the step it answers is the caller's to store.
+ */
+export function attempt(record: RunRecord, key: string, deps: RunDeps): Promise<StepRecord> {
+  return attemptAt(record, key, deps, { rev: record.rev });
+}
+
+async function attemptAt(record: RunRecord, key: string, deps: RunDeps, revs: { rev: number }): Promise<StepRecord> {
   if (record.stopped) throw new Error(`run ${record.runId} is stopped`);
   const planned = stepsOf(record.form).find((s) => s.key === key);
   const current = record.steps.find((s) => s.key === key);
   if (!planned || !current) throw new Error(`no step ${key}`);
   const tried: StepRecord = { ...current, attempts: current.attempts + 1 };
-  const box: { persisted?: StepRecord } = {};
+  const box: { persisted?: StepRecord; revs: { rev: number } } = { revs };
   let next: StepRecord;
   try {
     next = await stepOnce({ record, planned, current: tried, deps, box });
   } catch (error) {
+    if (error instanceof RecordChanged) throw error;
     const base = box.persisted ?? tried;
     const unsure = base.status === 'creating' || base.status === 'uncertain';
     next = { ...base, status: unsure ? 'uncertain' : 'waiting', error: wordsOf(error, planned.kind) };
@@ -157,7 +190,7 @@ interface StepContext {
   readonly planned: PlannedStep;
   readonly current: StepRecord;
   readonly deps: RunDeps;
-  readonly box: { persisted?: StepRecord };
+  readonly box: { persisted?: StepRecord; readonly revs: { rev: number } };
 }
 
 async function stepOnce(c: StepContext): Promise<StepRecord> {
@@ -267,7 +300,8 @@ async function create(c: StepContext, spec: ResourceSpec): Promise<{ made: Resou
     key: current.key, status: 'creating', attempts: current.attempts, since: deps.now().toISOString(), absentLists: 0,
     failedCreates: (current.failedCreates ?? 0) + 1,
   };
-  await deps.persist(withStep(record, creating));
+  await deps.persist({ ...withStep(record, creating), rev: box.revs.rev + 1 });
+  box.revs.rev += 1;
   box.persisted = creating;
   try {
     return { made: await deps.provider.create(spec) };
@@ -335,17 +369,34 @@ export class UndoRefused extends Error {
   override name = 'UndoRefused';
 }
 
+/** The longest a token handed to a run or an undo may live: one that is not revoked is valid until then. */
+export const TOKEN_LIFETIME_MAX_MS = 24 * 3600_000;
+
+/** Something undo found and left, because it is not this run's or holds something that is not: a person looks. */
+export interface LeftAlone {
+  readonly kind: ResourceKind;
+  readonly id: string;
+  readonly name: string;
+  readonly reason: string;
+}
+
 export interface UndoOutcome {
   readonly removed: readonly Resource[];
   readonly kept: readonly Resource[];
+  readonly left: readonly LeftAlone[];
   /** Each removal or list that failed, in our words. Undo went on past it. */
   readonly failed: readonly { readonly kind: ResourceKind; readonly id: string; readonly error: string }[];
-  /** What still carries the run's label after the removals. */
+  /** What still carries the run's label and a name it gave, after the removals. */
   readonly remaining: readonly Resource[];
-  /** Steps a person accepted as possibly having made something no list showed. */
+  /** Steps whose create was not seen to succeed and whose resource this undo found and dealt with. */
+  readonly accounted: readonly string[];
+  /** Steps whose resource no undo has found yet: something of them may exist that no list shows. */
   readonly unaccounted: readonly string[];
-  /** The token is revoked only when nothing failed, nothing remains and nothing is unaccounted for. */
   readonly token: 'revoked' | 'expires' | 'not-revoked';
+  /** When a token not revoked stops working on its own. */
+  readonly tokenExpiresAt?: string;
+  /** The record with the steps found marked `accounted`: the storer keeps it, so a later undo knows. */
+  readonly record: RunRecord;
 }
 
 export interface UndoDeps {
@@ -357,41 +408,72 @@ export interface UndoDeps {
   readonly settle?: Settle;
 }
 
+export interface UndoOptions {
+  readonly deleteBucket?: boolean;
+  /** The person accepts that a step not yet accounted for may have left something no list shows. */
+  readonly acceptUnaccounted?: boolean;
+  /** With `acceptUnaccounted`: revoke the token even so. What may remain is in the outcome. */
+  readonly revokeAnyway?: boolean;
+  /** When the token handed to this undo expires, as the person states it. */
+  readonly tokenExpiresAt: string;
+}
+
 /**
- * Remove what a stopped run made: its servers (stopped, then removed with their disks), its network, and
- * its object storage with the buckets, users and keys it holds, or with `deleteBucket` unset, its users
- * and keys only. Found by the run's exact label, so a neighbour run and anything unlabelled are untouched.
+ * Remove what a stopped run made. Only what is the run's is touched: a labelled kind carrying the run's
+ * label AND a name the run gave (or whose id the record holds), a user the run named, the bucket the run
+ * named. Anything else found on the way is left and reported: when in doubt, leave it, say it.
  *
- * The region is the record's own, never the caller's: refused while it serves apps. Refused while a step
- * is `creating` or `uncertain` and its name has not settled; once it has, refused unless the person
- * accepts that something may remain (`acceptUnaccounted`). Goes on past a removal that fails, and records
- * each. Revokes the token only when everything is accounted for: otherwise it is left to expire, so a
- * later undo with it can still find what remains.
+ * - Servers are stopped and removed without their disks; a server with a disk attached that is not the
+ *   run's is not removed. The run's disks are then removed by their label, attached or long detached.
+ * - In the run's object storage, the users the run named are removed (with their keys). With
+ *   `deleteBucket`, the storage goes too, unless it holds a user or a bucket that is not the run's: then
+ *   only the run's bucket goes, and the storage is kept and reported.
+ *
+ * The region is the record's own: refused while it serves apps. A step whose create was not seen to
+ * succeed is looked for again on every undo, and counts as accounted once found and dealt with. While one
+ * is not, undo waits until its name has settled, then needs the person to accept it. The token is revoked
+ * once nothing failed, nothing remains and nothing is unaccounted for, or when the person asks for it
+ * anyway (`revokeAnyway`); otherwise it stays valid until `tokenExpiresAt`, which the outcome says.
  */
-export async function undo(
-  record: RunRecord,
-  deps: UndoDeps,
-  options: { readonly deleteBucket?: boolean; readonly acceptUnaccounted?: boolean } = {},
-): Promise<UndoOutcome> {
+export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptions): Promise<UndoOutcome> {
   const { runId } = record;
   const regionId = record.form.regionId;
   if (!record.stopped) throw new UndoRefused(`run ${runId} is not stopped: stop it first, so it makes nothing more`);
+  const now = deps.now().getTime();
+  const expires = Date.parse(options.tokenExpiresAt);
+  if (!(expires > now) || expires - now > TOKEN_LIFETIME_MAX_MS) {
+    throw new UndoRefused('state when the token expires: a token that has expired, or lives longer than a day, is refused');
+  }
   if (await deps.serves(regionId)) throw new UndoRefused(`region ${regionId} serves apps: take its placements away before removing it`);
-  const unaccounted = record.steps.filter(unsure);
+  const open = record.steps.filter((s) => unsure(s) && !s.accounted);
   const { ms } = deps.settle ?? UNCERTAIN_SETTLE;
-  for (const s of unaccounted) {
+  for (const s of open) {
     const until = Date.parse(s.since ?? '') + ms;
-    if (!(deps.now().getTime() >= until)) {
-      throw new UndoRefused(`step ${s.key} may still show what it made until ${new Date(until).toISOString()}: undo after that`);
-    }
+    if (!(now >= until)) throw new UndoRefused(`step ${s.key} may still show what it made until ${new Date(until).toISOString()}: undo after that`);
   }
-  if (unaccounted.length > 0 && !options.acceptUnaccounted) {
-    throw new UndoRefused(`steps ${unaccounted.map((s) => s.key).join(', ')} may have made something no list shows: confirm the undo without them`);
+  if (open.length > 0 && !options.acceptUnaccounted) {
+    throw new UndoRefused(`steps ${open.map((s) => s.key).join(', ')} may have made something no list shows: confirm the undo without them`);
   }
+
+  const planned = stepsOf(record.form);
+  const nameOf = (key: string) => resourceName(runId, key);
+  const servers = planned.filter((p) => p.kind === 'server').map((p) => nameOf(p.key));
+  const names: Record<LabelledKind, Set<string>> = {
+    server: new Set(servers),
+    disk: new Set(servers.map(diskName)),
+    network: new Set(planned.filter((p) => p.kind === 'network').map((p) => nameOf(p.key))),
+    storage: new Set(planned.filter((p) => p.kind === 'storage').map((p) => nameOf(p.key))),
+  };
+  const userNames = new Set(planned.filter((p) => p.kind === 'user').map((p) => nameOf(p.key)));
+  const bucketName = nameOf('bucket');
+  const recordIds = new Set(record.steps.map((s) => s.id).filter((id): id is string => !!id));
+  const ours = (kind: LabelledKind, r: Resource) => (r.labels[RUN_LABEL] === runId && names[kind].has(r.name)) || recordIds.has(r.id);
 
   const removed: Resource[] = [];
   const kept: Resource[] = [];
+  const left: LeftAlone[] = [];
   const failed: { kind: ResourceKind; id: string; error: string }[] = [];
+  const seen = new Set<string>();
   const tryTo = async (kind: ResourceKind, id: string, call: () => Promise<void>): Promise<boolean> => {
     try {
       await call();
@@ -403,55 +485,133 @@ export async function undo(
       return false;
     }
   };
-  const listed = async (kind: LabelledKind): Promise<readonly Resource[]> => {
+  const leave = (r: Resource, reason: string) => {
+    if (left.some((l) => l.id === r.id)) return;
+    left.push({ kind: r.kind, id: r.id, name: r.name, reason });
+    deps.log({ operation: 'regionUndo', runId, regionId, kind: r.kind, id: r.id, left: reason });
+  };
+  const listed = async (kind: LabelledKind): Promise<Resource[]> => {
     let out: readonly Resource[] = [];
     await tryTo(kind, '(list)', async () => {
-      out = (await deps.provider.labelled(kind, runId)).filter((r) => r.labels[RUN_LABEL] === runId);
+      out = await deps.provider.labelled(kind, runId);
+    });
+    const mine: Resource[] = [];
+    for (const r of out) {
+      if (ours(kind, r)) mine.push(r);
+      else if (r.labels[RUN_LABEL] === runId) leave(r, 'it carries the run\'s label but not a name the run gave');
+    }
+    return mine;
+  };
+  const children = async (kind: ChildKind, parent: string): Promise<readonly Resource[] | undefined> => {
+    let out: readonly Resource[] | undefined;
+    await tryTo(kind, `${parent}/(list)`, async () => {
+      out = await deps.provider.children(kind, parent);
     });
     return out;
   };
 
+  const serversMine = new Set<string>();
   for (const server of await listed('server')) {
+    seen.add(server.name);
+    serversMine.add(server.id);
+    const attached = await children('disk', server.id);
+    if (!attached) continue;
+    const foreign = attached.filter((d) => !ours('disk', d));
+    if (foreign.length > 0) {
+      for (const d of foreign) leave(d, `attached to the run's server ${server.name}, and not the run's`);
+      leave(server, 'a disk that is not the run\'s is attached: a person detaches it, then undoes again');
+      continue;
+    }
     const gone = await tryTo('server', server.id, async () => {
       await deps.provider.stopServer(server.id);
       await deps.provider.remove('server', server.id);
     });
     if (gone) removed.push(server);
   }
-  for (const network of await listed('network')) {
-    if (await tryTo('network', network.id, () => deps.provider.remove('network', network.id))) removed.push(network);
-  }
-  for (const storage of await listed('storage')) {
-    if (options.deleteBucket) {
-      if (await tryTo('storage', storage.id, () => deps.provider.remove('storage', storage.id))) removed.push(storage);
+  const serversGone = new Set(removed.filter((r) => r.kind === 'server').map((r) => r.id));
+  for (const disk of await listed('disk')) {
+    // An attachment to a server removed above is one a provider still shows for a moment: the disk is detached.
+    const attachedTo = disk.parent && !serversGone.has(disk.parent) ? disk.parent : undefined;
+    if (attachedTo && serversMine.has(attachedTo)) continue; // stays with the run's server (left above, or not removed): a later undo
+    if (attachedTo) {
+      leave(disk, 'attached to a server that is not the run\'s');
       continue;
     }
-    let users: readonly Resource[] = [];
-    let buckets: readonly Resource[] = [];
-    await tryTo('user', `${storage.id}/(list)`, async () => {
-      users = await deps.provider.children('user', storage.id);
-      buckets = await deps.provider.children('bucket', storage.id);
-    });
+    if (await tryTo('disk', disk.id, () => deps.provider.remove('disk', disk.id))) removed.push(disk);
+  }
+  for (const network of await listed('network')) {
+    seen.add(network.name);
+    if (await tryTo('network', network.id, () => deps.provider.remove('network', network.id))) removed.push(network);
+  }
+  const storageGone = new Set<string>();
+  const usersGone = new Set<string>();
+  for (const storage of await listed('storage')) {
+    seen.add(storage.name);
+    const users = await children('user', storage.id);
+    const buckets = await children('bucket', storage.id);
+    if (!users || !buckets) continue;
     for (const user of users) {
-      if (await tryTo('user', user.id, () => deps.provider.remove('user', user.id))) removed.push(user);
+      if (!userNames.has(user.name)) {
+        leave(user, 'a user in the run\'s storage that the run did not name');
+        continue;
+      }
+      seen.add(user.name);
+      if (await tryTo('user', user.id, () => deps.provider.remove('user', user.id))) (removed.push(user), usersGone.add(user.name));
     }
-    kept.push(storage, ...buckets);
+    const foreignBuckets = buckets.filter((b) => b.name !== bucketName);
+    for (const b of foreignBuckets) leave(b, 'a bucket in the run\'s storage that the run did not name');
+    const ourBuckets = buckets.filter((b) => b.name === bucketName);
+    for (const b of ourBuckets) seen.add(b.name);
+    if (!options.deleteBucket) {
+      kept.push(storage, ...ourBuckets);
+      continue;
+    }
+    const foreignUsers = users.filter((u) => !userNames.has(u.name));
+    if (foreignUsers.length === 0 && foreignBuckets.length === 0) {
+      if (await tryTo('storage', storage.id, () => deps.provider.remove('storage', storage.id))) (removed.push(storage), storageGone.add(storage.name));
+      continue;
+    }
+    for (const b of ourBuckets) if (await tryTo('bucket', b.id, () => deps.provider.remove('bucket', b.id))) removed.push(b);
+    leave(storage, 'it holds a user or a bucket that is not the run\'s, so it is kept');
   }
 
   const remaining = [
     ...(await listed('server')),
+    ...(await listed('disk')),
     ...(await listed('network')),
-    ...(options.deleteBucket ? await listed('storage') : []),
+    ...(options.deleteBucket ? (await listed('storage')).filter((s) => !left.some((l) => l.id === s.id)) : []),
   ];
-  let token: UndoOutcome['token'] = 'not-revoked';
-  if (failed.length === 0 && remaining.length === 0 && unaccounted.length === 0) {
+  const remainingNames = new Set(remaining.map((r) => r.name));
+  const storageStepGone = (): boolean => storageGone.size > 0;
+  const accountedNow = open.filter((s) => {
+    const p = planned.find((x) => x.key === s.key)!;
+    const name = nameOf(s.key);
+    switch (p.kind) {
+      case 'server': case 'network': case 'storage': return seen.has(name) && !remainingNames.has(name);
+      case 'user': return usersGone.has(name) || storageStepGone();
+      case 'bucket': return seen.has(name) || storageStepGone();
+      case 'access-key': return usersGone.has(nameOf(p.parentKey!)) || storageStepGone();
+      default: return false;
+    }
+  }).map((s) => s.key);
+  const next: RunRecord = { ...record, steps: record.steps.map((s) => (accountedNow.includes(s.key) ? { ...s, accounted: true } : s)) };
+  const unaccounted = open.map((s) => s.key).filter((k) => !accountedNow.includes(k));
+
+  const fate: { token: UndoOutcome['token'] } = { token: 'not-revoked' };
+  const clean = failed.length === 0 && remaining.length === 0;
+  if (clean && (unaccounted.length === 0 || options.revokeAnyway)) {
     await tryTo('server', '(token)', async () => {
-      token = await deps.provider.revokeToken();
+      fate.token = await deps.provider.revokeToken();
     });
   }
+  const { token } = fate;
   deps.log({
-    operation: 'regionUndo', runId, regionId, removed: removed.length, kept: kept.length, failed: failed.length,
-    remaining: remaining.length, unaccounted: unaccounted.map((s) => s.key), token,
+    operation: 'regionUndo', runId, regionId, removed: removed.length, kept: kept.length, left: left.length, failed: failed.length,
+    remaining: remaining.length, accounted: accountedNow, unaccounted, token,
   });
-  return { removed, kept, failed, remaining, unaccounted: unaccounted.map((s) => s.key), token };
+  return {
+    removed, kept, left, failed, remaining, accounted: accountedNow, unaccounted, token,
+    ...(token === 'revoked' ? {} : { tokenExpiresAt: new Date(expires).toISOString() }),
+    record: next,
+  };
 }

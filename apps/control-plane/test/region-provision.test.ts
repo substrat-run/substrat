@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting,
+  diskName, NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting,
 } from '../src/region-provision/plan.js';
-import { guardedProvider, ProviderError, RUN_LABEL, type ResourceKind } from '../src/region-provision/provider.js';
+import { guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
 import {
-  advance, attempt, runState, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, type RunDeps, type RunRecord, type UndoDeps,
+  advance, attempt, RecordChanged, runState, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP,
+  type RunDeps, type RunRecord, type UndoDeps, type UndoOptions,
 } from '../src/region-provision/run.js';
 import { DEPLOY_PUBLIC_KEY, FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
 
@@ -25,13 +26,20 @@ function world(options: { echoToken?: boolean } = {}) {
   const clock = { t: Date.parse('2026-12-26T10:00:00Z') };
   const logs: Record<string, unknown>[] = [];
   const registered: unknown[] = [];
-  /** What the storer holds: written by `persist` before each create, and after each step by `drive`. */
-  const store: { record?: RunRecord } = {};
+  /**
+   * What the storer holds, per run, written as the storer's half of the contract says: only when the stored
+   * record is the one before and not stopped, else `RecordChanged`.
+   */
+  const store = new Map<string, RunRecord>();
   const live: string[] = [];
   const deps: RunDeps = {
     provider,
     vault,
-    persist: async (record) => void (store.record = structuredClone(record)),
+    persist: async (record) => {
+      const stored = store.get(record.runId);
+      if (!stored || stored.stopped || stored.rev !== record.rev - 1) throw new RecordChanged(`run ${record.runId} moved on`);
+      store.set(record.runId, structuredClone(record));
+    },
     otherLiveRuns: async () => live,
     now: () => new Date(clock.t),
     log: (line) => void logs.push(line),
@@ -41,16 +49,25 @@ function world(options: { echoToken?: boolean } = {}) {
   const undoDeps = (token = TOKEN, serves = false): UndoDeps => ({
     provider: guardedProvider(cloud.as(token), token), serves: async () => serves, log: (line) => void logs.push(line), now: deps.now, settle: SETTLE,
   });
-  return { cloud, provider, vault, clock, logs, registered, store, live, deps, undoDeps };
+  /** The storer's own writes: a run is stored when started, and a stop is stored over whatever is there. */
+  const begin = (runId = RUN): RunRecord => (store.set(runId, startRun(runId, form)), store.get(runId)!);
+  const stop = (runId = RUN): RunRecord => (store.set(runId, stopRun(store.get(runId)!, 'a person asked')), store.get(runId)!);
+  /** Undo as the storer runs it: a token that lives an hour, and the record it answers stored. */
+  const undoing = async (deps: UndoDeps, options: Partial<UndoOptions> = {}) => {
+    const out = await undo(store.get(RUN)!, deps, { tokenExpiresAt: new Date(clock.t + 3600_000).toISOString(), ...options });
+    store.set(RUN, out.record);
+    return out;
+  };
+  return { cloud, provider, vault, clock, logs, registered, store, live, deps, undoDeps, begin, stop, undoing };
 }
 type World = ReturnType<typeof world>;
 
-/** Advance until the run is no longer running, storing each step and 30 s of clock per attempt. */
-async function drive(record: RunRecord, w: World, until?: (r: RunRecord) => boolean): Promise<RunRecord> {
+/** Advance the stored record until the run is no longer running, 30 s of clock per attempt. */
+async function drive(w: World, until?: (r: RunRecord) => boolean, runId = RUN): Promise<RunRecord> {
   for (let i = 0; i < 300; i++) {
+    const record = w.store.get(runId)!;
     if (runState(record) !== 'running' || until?.(record)) return record;
-    record = await advance(record, w.deps);
-    w.store.record = record;
+    await advance(record, w.deps);
     w.clock.t += 30_000;
   }
   throw new Error('the run did not finish');
@@ -80,8 +97,9 @@ describe('the plan', () => {
   it('judges the ceiling on the total including what an earlier stopped run still costs, priced from what the provider holds under its label', async () => {
     const w = world();
     w.cloud.plant({ kind: 'server', id: 'old-server', name: resourceName(OTHER, 'server-1'), labels: { [RUN_LABEL]: OTHER }, plan: '2xCPU-4GB' });
-    w.cloud.plant({ kind: 'disk', id: 'old-disk', name: 'old-disk', labels: {}, parent: 'old-server', sizeGb: 50 });
+    w.cloud.plant({ kind: 'disk', id: 'old-disk', name: diskName(resourceName(OTHER, 'server-1')), labels: { [RUN_LABEL]: OTHER }, parent: 'old-server', sizeGb: 50 });
     w.cloud.plant({ kind: 'server', id: 'stranger', name: resourceName(OTHER, 'server-2'), labels: {} });
+    w.cloud.plant({ kind: 'server', id: 'labelled', name: 'someone-elses-db', labels: { [RUN_LABEL]: OTHER }, plan: '2xCPU-4GB' });
     const earlier = await stillCosting(w.provider, PRICES, [{ runId: OTHER, form }]);
     expect(earlier).toEqual({ monthly: '26.208' });
     expect(plan(form, PRICES, '26.208')).toMatchObject({ ok: false, refused: 'over-ceiling', totalMonthly: '83.624', ceilingMonthly: '60' });
@@ -98,7 +116,8 @@ describe('a run', () => {
     for (const s of stepsOf(form)) w.cloud.failOnce.add(`create:${resourceName(RUN, s.key)}`);
     w.cloud.failOnce.add('prices');
     w.cloud.failOnce.add('revoke');
-    const record = await drive(startRun(RUN, form), w);
+    w.begin();
+    const record = await drive(w);
     expect(runState(record)).toBe('done');
     expect(counts(w.cloud)).toEqual(EXPECTED);
     expect(w.cloud.duplicates).toEqual([]);
@@ -111,7 +130,8 @@ describe('a run', () => {
     const w = world();
     w.cloud.listLag = 2;
     for (const s of stepsOf(form)) w.cloud.loseAnswer.add(resourceName(RUN, s.key));
-    const record = await drive(startRun(RUN, form), w);
+    w.begin();
+    const record = await drive(w);
     expect(runState(record)).toBe('done');
     expect(w.cloud.duplicates).toEqual([]);
     expect(counts(w.cloud)).toEqual(EXPECTED);
@@ -119,22 +139,53 @@ describe('a run', () => {
 
   it('never makes a second one when the process ends between a create and its record (finding 1): the stored step says creating', async () => {
     const w = world();
-    let record = await drive(startRun(RUN, form), w, stepDone('storage'));
+    w.begin();
+    const record = await drive(w, stepDone('storage'));
     // A list that lags inside the settle window: before this fix the stored step said `waiting`, and the
     // next attempt created again at once. A lag beyond the window is what `UNCERTAIN_SETTLE` is sized against.
     w.cloud.listLag = SETTLE.lists - 1;
     await attempt(record, 'bucket', w.deps); // the bucket is made; its answer is never stored
-    expect(w.store.record!.steps.find((s) => s.key === 'bucket')).toMatchObject({ status: 'creating', failedCreates: 1 });
-    record = await drive(w.store.record!, w);
-    expect(runState(record)).toBe('done');
+    expect(w.store.get(RUN)!.steps.find((s) => s.key === 'bucket')).toMatchObject({ status: 'creating', failedCreates: 1 });
+    expect(runState(await drive(w))).toBe('done');
     expect(w.cloud.duplicates).toEqual([]);
     expect(w.cloud.count('bucket', RUN)).toBe(1);
+  });
+
+  it('makes one server when two advances of the run overlap: the second write is refused before its create (A)', async () => {
+    const w = world();
+    w.begin();
+    const record = await drive(w, stepDone('network'));
+    const both = await Promise.allSettled([advance(record, w.deps), advance(record, w.deps)]);
+    expect(both.map((b) => b.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(both.find((b) => b.status === 'rejected')).toMatchObject({ reason: expect.any(RecordChanged) });
+    expect(runState(await drive(w))).toBe('done');
+    expect(w.cloud.duplicates).toEqual([]);
+    expect(counts(w.cloud)).toEqual(EXPECTED);
+  });
+
+  it('makes nothing after a stop stored while a create is in flight, registers nothing, and undo finds what that create made (A, B)', async () => {
+    const w = world();
+    w.begin();
+    await drive(w, stepDone('network'));
+    const inFlight: CloudProvider = { ...w.provider, create: async (spec) => (w.stop(), w.provider.create(spec)) };
+    await expect(advance(w.store.get(RUN)!, { ...w.deps, provider: inFlight })).rejects.toBeInstanceOf(RecordChanged);
+    const stored = w.store.get(RUN)!;
+    expect(stored).toMatchObject({ stopped: 'a person asked', steps: expect.arrayContaining([expect.objectContaining({ key: 'server-1', status: 'creating' })]) });
+    expect(await advance(stored, w.deps)).toBe(stored);
+    expect(w.cloud.count('server', RUN)).toBe(1);
+    expect(w.registered).toEqual([]);
+    w.clock.t += SETTLE.ms;
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true, acceptUnaccounted: true });
+    expect(out).toMatchObject({ accounted: ['server-1'], unaccounted: [], failed: [], remaining: [], token: 'revoked' });
+    expect(out.tokenExpiresAt).toBeUndefined();
+    expect(counts(w.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
   });
 
   it(`stops and asks a person after ${UNCERTAIN_CAP} creates of one step that were not seen to succeed`, async () => {
     const w = world();
     w.cloud.failAlways.add(`create:${resourceName(RUN, 'network')}`);
-    const record = await drive(startRun(RUN, form), w);
+    w.begin();
+    const record = await drive(w);
     expect(runState(record)).toBe('refused');
     expect(record.steps.find((s) => s.key === 'network')).toMatchObject({ status: 'refused', failedCreates: UNCERTAIN_CAP, error: expect.stringMatching(/a person looks/) });
     expect(w.cloud.count('network', RUN) + w.cloud.count('server', RUN)).toBe(0);
@@ -142,12 +193,13 @@ describe('a run', () => {
 
   it('refuses while another run of the region is live, so two runs cannot each pass the ceiling (finding 5)', async () => {
     const w = world();
-    const first = await advance(startRun(RUN, form), w.deps);
+    await advance(w.begin(RUN), w.deps);
     w.live.push(RUN);
-    const second = await drive(startRun(OTHER, form), w);
+    w.begin(OTHER);
+    const second = await drive(w, undefined, OTHER);
     expect(second.steps[0]).toMatchObject({ key: 'check', status: 'refused', error: expect.stringMatching(/live: one run at a time/) });
     w.live.length = 0;
-    expect(runState(await drive(first, w))).toBe('done');
+    expect(runState(await drive(w))).toBe('done');
     expect(w.cloud.count('server', RUN) + w.cloud.count('server', OTHER)).toBe(2);
   });
 
@@ -155,10 +207,11 @@ describe('a run', () => {
     const w = world();
     w.vault.echoSecret = true;
     w.vault.failPut.add(resourceName(RUN, 'key-deploy'));
-    const record = await drive(startRun(RUN, form), w);
+    w.begin();
+    const record = await drive(w);
     expect(runState(record)).toBe('done');
     expect(w.cloud.count('access-key', RUN)).toBe(2);
-    const seen = JSON.stringify({ logs: w.logs, stored: w.store.record });
+    const seen = JSON.stringify({ logs: w.logs, stored: w.store.get(RUN) });
     expect(seen).toContain('the vault did not keep the key secret');
     expect(seen).not.toMatch(/key-secret-|write refused/);
   });
@@ -167,87 +220,135 @@ describe('a run', () => {
 describe('undo', () => {
   const finished = async () => {
     const w = world();
-    const record = await drive(startRun(RUN, form), w);
-    return { w, record: stopRun(record, 'a person asked') };
+    w.begin();
+    await drive(w);
+    w.stop();
+    return w;
   };
-
-  it('is refused on a run that is not stopped, and a stopped run makes nothing more (finding 2)', async () => {
+  it('is refused on a run that is not stopped and on a token expiry gone or over a day away; a stopped run makes nothing more (finding 2)', async () => {
     const w = world();
-    const record = await drive(startRun(RUN, form), w, stepDone('network'));
-    await expect(undo(record, w.undoDeps())).rejects.toBeInstanceOf(UndoRefused);
-    const stopped = stopRun(record, 'a person asked');
+    w.begin();
+    await drive(w, stepDone('network'));
+    await expect(w.undoing(w.undoDeps())).rejects.toThrow(/not stopped/);
+    const stopped = w.stop();
     expect(await advance(stopped, w.deps)).toBe(stopped);
-    const out = await undo(stopped, w.undoDeps(), { deleteBucket: true });
-    expect(out).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    for (const hours of [-1, 25]) {
+      await expect(w.undoing(w.undoDeps(), { tokenExpiresAt: new Date(w.clock.t + hours * 3600_000).toISOString() })).rejects.toThrow(/when the token expires/);
+    }
+    const out = await w.undoing(w.undoDeps(), { deleteBucket: true });
+    expect(out).toMatchObject({ failed: [], remaining: [], left: [], token: 'revoked' });
     expect(counts(w.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
     expect(w.registered).toEqual([]);
   });
 
-  it('waits out a step that may have made something, needs the person to accept it, and then keeps the token (finding 3)', async () => {
+  it('waits out a step that may have made something, then looks again on every undo and revokes once it is accounted for (finding 3, B)', async () => {
     const w = world();
-    let record = await drive(startRun(RUN, form), w, stepDone('network'));
-    w.cloud.listLag = 6;
-    w.cloud.loseAnswer.add(resourceName(RUN, 'server-1'));
-    record = stopRun(await advance(record, w.deps), 'a person asked');
-    expect(record.steps.find((s) => s.key === 'server-1')?.status).toBe('uncertain');
-    await expect(undo(record, w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/may still show what it made until/);
+    w.begin();
+    await advance(await drive(w, stepDone('network')), (w.cloud.listLag = 6, w.cloud.loseAnswer.add(resourceName(RUN, 'server-1')), w.deps));
+    w.stop();
+    await expect(w.undoing(w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/may still show what it made until/);
     w.clock.t += SETTLE.ms;
-    await expect(undo(record, w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/confirm the undo without them/);
-    const first = await undo(record, w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
-    expect(first).toMatchObject({ unaccounted: ['server-1'], token: 'not-revoked' });
+    await expect(w.undoing(w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/confirm the undo without them/);
+    const first = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
+    expect(first).toMatchObject({ unaccounted: ['server-1'], token: 'not-revoked', tokenExpiresAt: new Date(w.clock.t + 3600_000).toISOString() });
     expect(w.cloud.revoked.size).toBe(0);
-    // The server shows up once the list catches up; the token still works, so a later undo removes it.
-    const second = await undo(record, w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
-    expect(second.removed.map((r) => r.kind)).toContain('server');
-    expect(w.cloud.count('server', RUN) + w.cloud.count('disk', RUN)).toBe(0);
+    // The list catches up: the next undo finds the server, removes it with its disk and its network, and revokes.
+    const second = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
+    expect(second).toMatchObject({ accounted: ['server-1'], unaccounted: [], failed: [], remaining: [], token: 'revoked' });
+    expect(second.removed.map((r) => r.kind)).toEqual(['server', 'disk', 'network']);
+    expect(w.store.get(RUN)!.steps.find((s) => s.key === 'server-1')).toMatchObject({ accounted: true });
+    expect(counts(w.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
+  });
+
+  it('keeps the token while a step is unaccounted for, and revokes it anyway only when asked, saying which (B)', async () => {
+    const w = world();
+    w.begin();
+    // The bucket is made, its answer lost, and no list shows it within these undos.
+    await advance(await drive(w, stepDone('storage')), (w.cloud.listLag = 100, w.cloud.loseAnswer.add(resourceName(RUN, 'bucket')), w.deps));
+    w.stop();
+    w.clock.t += SETTLE.ms;
+    const kept = await w.undoing(w.undoDeps(), { acceptUnaccounted: true });
+    expect(kept).toMatchObject({ unaccounted: ['bucket'], failed: [], remaining: [], token: 'not-revoked' });
+    const revoked = await w.undoing(w.undoDeps(), { acceptUnaccounted: true, revokeAnyway: true });
+    expect(revoked).toMatchObject({ unaccounted: ['bucket'], token: 'revoked' });
+    expect(revoked.tokenExpiresAt).toBeUndefined();
+    expect(w.cloud.count('bucket', RUN)).toBe(1); // what the person accepted may remain, and does: in the kept storage
   });
 
   it('asks about the run\'s own region, never one the caller names (finding 4)', async () => {
-    const { w, record } = await finished();
+    const w = await finished();
     const asked: string[] = [];
     const total = w.cloud.resources.length;
-    await expect(undo(record, { ...w.undoDeps(), serves: async (id) => (asked.push(id), true) })).rejects.toBeInstanceOf(UndoRefused);
+    await expect(w.undoing({ ...w.undoDeps(), serves: async (id) => (asked.push(id), true) })).rejects.toBeInstanceOf(UndoRefused);
     expect(asked).toEqual(['eu-test']);
     expect(w.cloud.resources).toHaveLength(total);
   });
 
-  it('removes only what carries the run\'s exact label, keeps the bucket unless asked, and removes the users and keys either way', async () => {
-    const { w, record } = await finished();
+  it('removes only what carries the run\'s exact label AND a name it gave, and reports a labelled stranger; keeps the bucket unless asked', async () => {
+    const w = await finished();
     w.cloud.plant({ kind: 'server', id: 'neighbour', name: resourceName(NEIGHBOUR, 'server-1'), labels: { [RUN_LABEL]: NEIGHBOUR } });
     w.cloud.plant({ kind: 'network', id: 'stranger', name: resourceName(RUN, 'network'), labels: {} });
-    const out = await undo(record, w.undoDeps(NEW_TOKEN));
+    w.cloud.plant({ kind: 'server', id: 'someone-elses-db', name: 'someone-elses-db', labels: { [RUN_LABEL]: RUN } });
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN));
     expect(out).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    expect(out.left).toEqual([expect.objectContaining({ id: 'someone-elses-db', reason: expect.stringMatching(/not a name the run gave/) })]);
     expect(out.kept.map((r) => r.kind)).toEqual(['storage', 'bucket']);
-    expect(counts(w.cloud)).toEqual({ storage: 1, bucket: 1, user: 0, 'access-key': 0, network: 0, server: 0, disk: 0 });
-    expect(w.cloud.resources.map((r) => r.id)).toEqual(expect.arrayContaining(['neighbour', 'stranger']));
+    expect(counts(w.cloud)).toMatchObject({ storage: 1, bucket: 1, user: 0, 'access-key': 0, network: 0, disk: 0 });
+    expect(w.cloud.resources.map((r) => r.id)).toEqual(expect.arrayContaining(['neighbour', 'stranger', 'someone-elses-db']));
+  });
+
+  it('leaves a server with a disk that is not the run\'s attached, and removes the run\'s own detached disk by its label (C)', async () => {
+    const w = await finished();
+    const [server1, server2] = ['server-1', 'server-2'].map((k) => w.store.get(RUN)!.steps.find((s) => s.key === k)!.id!);
+    w.cloud.plant({ kind: 'disk', id: 'their-disk', name: 'their-data', labels: {}, parent: server1 });
+    // server-2 was removed by hand earlier; its disk stayed, detached, under the run's label.
+    await w.cloud.as('a-person-token').stopServer(server2!);
+    await w.cloud.as('a-person-token').remove('server', server2!);
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true });
+    expect(out.left.map((l) => l.id).sort()).toEqual([server1, 'their-disk'].sort());
+    expect(out.removed.filter((r) => r.kind === 'disk').map((r) => r.name)).toEqual([diskName(resourceName(RUN, 'server-2'))]);
+    expect(out.failed).toEqual([{ kind: 'network', id: expect.any(String), error: 'the provider answered http-409' }]);
+    expect(out).toMatchObject({ token: 'not-revoked' });
+    expect(w.cloud.resources.map((r) => r.id)).toEqual(expect.arrayContaining([server1, 'their-disk']));
+  });
+
+  it('removes only the users the run made: a person\'s user or bucket in the run\'s storage is left, and so is the storage (C)', async () => {
+    const w = await finished();
+    const storage = w.store.get(RUN)!.steps.find((s) => s.key === 'storage')!.id!;
+    w.cloud.plant({ kind: 'user', id: 'person', name: 'a-person', labels: {}, parent: storage });
+    w.cloud.plant({ kind: 'bucket', id: 'their-bucket', name: 'their-files', labels: {}, parent: storage });
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true });
+    expect(out.left.map((l) => l.id).sort()).toEqual(['person', storage, 'their-bucket'].sort());
+    expect(out.removed.map((r) => r.kind).sort()).toEqual(['bucket', 'disk', 'disk', 'network', 'server', 'server', 'user', 'user']);
+    expect(out).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    expect(w.cloud.resources.map((r) => r.id).sort()).toEqual(['person', storage, 'their-bucket'].sort());
   });
 
   it('goes on past a removal that fails, records it, and keeps the token while something remains', async () => {
-    const { w, record } = await finished();
-    const server = record.steps.find((s) => s.key === 'server-1')!.id!;
+    const w = await finished();
+    const idOf = (key: string) => w.store.get(RUN)!.steps.find((s) => s.key === key)!.id!;
+    const server = idOf('server-1');
     w.cloud.failOnce.add(`remove:${server}`);
-    const first = await undo(record, w.undoDeps(NEW_TOKEN), { deleteBucket: true });
-    const network = record.steps.find((s) => s.key === 'network')!.id!;
+    const first = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true });
     expect(first.failed).toEqual([
       { kind: 'server', id: server, error: 'the provider answered http-500' },
-      { kind: 'network', id: network, error: 'the provider answered http-409' },
+      { kind: 'network', id: idOf('network'), error: 'the provider answered http-409' },
     ]);
-    expect(first.removed.map((r) => r.kind)).toEqual(['server', 'storage']);
-    expect(first.remaining.map((r) => r.id)).toEqual([server, network]);
+    expect(first.removed.map((r) => r.kind)).toEqual(['server', 'disk', 'user', 'user', 'storage']);
+    expect(first.remaining.map((r) => r.id)).toEqual([server, expect.stringMatching(/^disk-/), idOf('network')]);
     expect(first.token).toBe('not-revoked');
     expect(w.logs).toContainEqual(expect.objectContaining({ operation: 'regionUndo', kind: 'server', id: server }));
-    // The network could not go while the server held it; the next undo removes both.
-    const second = await undo(record, w.undoDeps(NEW_TOKEN), { deleteBucket: true });
-    expect(second).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    // The network could not go while the server held it; the next undo removes them.
+    expect(await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true })).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
   });
 
   it('cannot use a token the run already revoked: every call is refused, and a new token works', async () => {
-    const { w, record } = await finished();
+    const w = await finished();
     await expect(w.provider.labelled('server', RUN)).rejects.toEqual(new ProviderError('unauthorized'));
-    const stale = await undo(record, w.undoDeps(TOKEN));
+    const stale = await w.undoing(w.undoDeps(TOKEN));
     expect(stale).toMatchObject({ token: 'not-revoked', removed: [] });
     expect(stale.failed.map((f) => f.error)).toContain('the provider answered unauthorized');
-    expect(await undo(record, w.undoDeps(NEW_TOKEN), { deleteBucket: true })).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    expect(await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true })).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
   });
 });
 
@@ -256,14 +357,15 @@ it('keeps the token out of every log line, record, plan and answer, also when th
   for (const s of stepsOf(form)) w.cloud.failOnce.add(`create:${resourceName(RUN, s.key)}`);
   w.cloud.loseAnswer.add(resourceName(RUN, 'server-2'));
   w.cloud.failOnce.add('prices');
-  const record = await drive(startRun(RUN, form), w);
+  w.begin();
+    const record = await drive(w);
   expect(runState(record)).toBe('done');
   const basic = btoa(`someone:${TOKEN}`);
   const echoing = guardedProvider({ ...w.cloud.as(NEW_TOKEN), labelled: async () => [{ kind: 'server', id: 's', name: basic, labels: { [TOKEN.toUpperCase()]: btoa(TOKEN) } }] }, TOKEN);
   const answered = await echoing.labelled('server', RUN);
   const thrown: string[] = [];
   await w.provider.remove('server', 'no-such-server').catch((e: unknown) => thrown.push(e instanceof Error ? `${e.message} ${e.stack ?? ''}` : String(e)));
-  const seen = JSON.stringify({ logs: w.logs, record, stored: w.store.record, plan: plan(form, await w.cloud.as(NEW_TOKEN).prices('zone-1')), answered, listed: await guardedProvider(w.cloud.as(NEW_TOKEN), NEW_TOKEN).labelled('server', RUN), thrown });
+  const seen = JSON.stringify({ logs: w.logs, record, stored: w.store.get(RUN), plan: plan(form, await w.cloud.as(NEW_TOKEN).prices('zone-1')), answered, listed: await guardedProvider(w.cloud.as(NEW_TOKEN), NEW_TOKEN).labelled('server', RUN), thrown });
   expect(thrown).toHaveLength(1);
   expect(seen).toContain('[redacted]');
   for (const repeated of [TOKEN, TOKEN.toUpperCase(), NEW_TOKEN, NEW_TOKEN.toUpperCase(), btoa(TOKEN), basic]) expect(seen).not.toContain(repeated);

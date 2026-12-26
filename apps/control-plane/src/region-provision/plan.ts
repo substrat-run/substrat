@@ -1,5 +1,5 @@
 import { addDecimal, compareDecimal, fleetRegionCredentials, fleetRegionRegistration, mulDecimal, mulDivDecimal, z } from '@substrat-run/contracts';
-import type { CloudProvider, FirewallRule, PriceList, ResourceKind } from './provider.js';
+import { RUN_LABEL, type CloudProvider, type FirewallRule, type PriceList, type ResourceKind } from './provider.js';
 
 /** Two workerd nodes in one zone: the cluster needs no vote, so two are enough (#4642). */
 export const REGION_NODES_DEFAULT = 2;
@@ -65,6 +65,10 @@ export interface PlannedStep {
 
 /** The name a step's resource gets: the same on every try, so a lost answer can be found again. */
 export const resourceName = (runId: string, key: string): string => `sr-${runId.toLowerCase()}-${key}`;
+/** The name the provider gives a server's disk, from the server's: it carries the server's labels too. */
+export const diskName = (serverName: string): string => `${serverName}-disk`;
+/** Whether a name is one this run gave: its prefix carries the run's id. */
+export const namedByRun = (runId: string, name: string): boolean => name.startsWith(`sr-${runId.toLowerCase()}-`);
 
 /** A node's firewall: everything from the private network, nothing else in. Opening a port is not this PR's. */
 export const NODE_FIREWALL: readonly FirewallRule[] = [
@@ -189,9 +193,10 @@ export interface EarlierRun {
 }
 
 /**
- * What earlier runs still cost a month, from what the provider still holds under each run's label: a
- * server by its plan (or the run's) and its disks, a network, an object storage service. The kinds without
- * a label cost nothing of their own. An item the list does not price makes the answer unknown, never zero.
+ * What earlier runs still cost a month, from what the provider still holds that carries each run's label
+ * AND a name the run gave: a server by its plan (or the run's), each disk by its size (attached or not),
+ * a network, an object storage service. The kinds without a label cost nothing of their own. An item the
+ * list does not price makes the answer unknown, never zero.
  */
 export async function stillCosting(
   provider: CloudProvider,
@@ -206,13 +211,14 @@ export async function stillCosting(
     unpriced.push(...priced.unpriced);
   };
   for (const run of runs) {
-    for (const server of await provider.labelled('server', run.runId)) {
-      const disks = await provider.children('disk', server.id);
-      const diskGb = disks.reduce((n, d) => n + (d.sizeGb ?? run.form.diskGb), 0);
-      add(server.name, [{ item: `server:${server.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'disk-gb', quantity: diskGb }, { item: 'ipv4', quantity: 1 }]);
+    const mine = async (kind: 'server' | 'disk' | 'network' | 'storage') =>
+      (await provider.labelled(kind, run.runId)).filter((r) => r.labels[RUN_LABEL] === run.runId && namedByRun(run.runId, r.name));
+    for (const server of await mine('server')) {
+      add(server.name, [{ item: `server:${server.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'ipv4', quantity: 1 }]);
     }
-    for (const network of await provider.labelled('network', run.runId)) add(network.name, [{ item: 'private-network', quantity: 1 }]);
-    for (const storage of await provider.labelled('storage', run.runId)) add(storage.name, [{ item: 'object-storage', quantity: 1 }]);
+    for (const disk of await mine('disk')) add(disk.name, [{ item: 'disk-gb', quantity: disk.sizeGb ?? run.form.diskGb }]);
+    for (const network of await mine('network')) add(network.name, [{ item: 'private-network', quantity: 1 }]);
+    for (const storage of await mine('storage')) add(storage.name, [{ item: 'object-storage', quantity: 1 }]);
   }
   return unpriced.length > 0 ? { unpriced: [...new Set(unpriced)] } : { monthly: sum(lines.map((l) => l.monthly)) };
 }

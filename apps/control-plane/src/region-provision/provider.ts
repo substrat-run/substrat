@@ -3,18 +3,20 @@
  * by what the provider's API offers: the provider's client implements it in a later PR, the tests' fake
  * implements it now. Nothing here calls a provider, holds a key or costs anything.
  *
- * Only some kinds take labels: a server, a private network and an object storage service. Those carry
- * the run's label (`RUN_LABEL` = the run's id) and are found by it. The rest have no label, and are
- * found through what holds them: a bucket and a user by their name inside the object storage service the
- * run made, an access key (which has no name either) by its id under its user, a disk by its server.
+ * Only some kinds take labels: a server, its disk, a private network and an object storage service. Those
+ * carry the run's label (`RUN_LABEL` = the run's id) and are found by it, together with the name the run
+ * gave them. The rest have no label, and are found through what holds them: a bucket and a user by their
+ * name inside the object storage service the run made, an access key (which has no name either) by its id
+ * under its user. A disk is also listed under the server it is attached to, which is how a disk that is
+ * not ours is seen before its server is removed.
  * Firewall rules are not a resource at all: they are a server's whole list, replaced in one call.
  */
 export const RUN_LABEL = 'substrat-run';
 
-export type LabelledKind = 'network' | 'server' | 'storage';
+export type LabelledKind = 'network' | 'server' | 'disk' | 'storage';
 export type ChildKind = 'bucket' | 'user' | 'access-key' | 'disk';
 export type ResourceKind = LabelledKind | ChildKind;
-export const LABELLED_KINDS: readonly LabelledKind[] = ['network', 'server', 'storage'];
+export const LABELLED_KINDS: readonly LabelledKind[] = ['network', 'server', 'disk', 'storage'];
 
 export interface Resource {
   readonly kind: ResourceKind;
@@ -70,19 +72,20 @@ export interface CloudProvider {
   prices(zone: string): Promise<PriceList>;
   /** A labelled kind's resources carrying `RUN_LABEL` = `runId`. Where the provider's list cannot filter by label, the client does. */
   labelled(kind: LabelledKind, runId: string): Promise<readonly Resource[]>;
-  /** What one resource holds: a storage's buckets or users, a user's access keys, a server's disks. */
+  /** What one resource holds: a storage's buckets or users, a user's access keys, the disks attached to a server. */
   children(kind: ChildKind, parent: string): Promise<readonly Resource[]>;
   /** An access key's secret is in the answer to its create and nowhere else, ever. */
   create(spec: ResourceSpec): Promise<Resource & { readonly secret?: string }>;
   /** Replace a server's firewall rules with these, as one list: repeating it changes nothing. */
   setFirewall(serverId: string, rules: readonly FirewallRule[]): Promise<void>;
-  /** Stop a server; resolves once it is stopped. */
+  /** Stop a server; resolves once it is stopped. A server's disk is created with the server's labels. */
   stopServer(id: string): Promise<void>;
   /**
-   * Remove a resource and what it holds: a server (stopped first) with its disks, an object storage
-   * service with its buckets, users and keys, a user with its keys.
+   * Remove one resource. A server (stopped first) goes WITHOUT its disks, which stay, detached, until
+   * removed by their own call; a disk goes with its backups; an object storage service goes with its
+   * buckets, users and keys; a user goes with its keys.
    */
-  remove(kind: Exclude<ResourceKind, 'disk'>, id: string): Promise<void>;
+  remove(kind: ResourceKind, id: string): Promise<void>;
   /** Revoke the token the client was made with, or say it can only expire. */
   revokeToken(): Promise<'revoked' | 'expires'>;
 }

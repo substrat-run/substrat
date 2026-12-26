@@ -1,3 +1,4 @@
+import { diskName } from '../src/region-provision/plan.js';
 import type { KeyVault } from '../src/region-provision/run.js';
 import {
   LABELLED_KINDS, ProviderError, RUN_LABEL,
@@ -7,10 +8,11 @@ import {
 type Held = Resource & { visibleAfter: number; state?: 'started' | 'stopped' };
 
 /**
- * A cloud account in memory, as strict as the provider's API: labels only on servers, networks and object
- * storage (a bucket and a user have a name only, an access key neither); a server is removed only once
- * stopped, and takes its disk with it; removing object storage takes its buckets, users and keys, and a
- * user its keys; a firewall is a server's whole rule list. Every call made with a revoked token is refused.
+ * A cloud account in memory, as strict as the provider's API: labels only on servers, their disks, networks
+ * and object storage (a bucket and a user have a name only, an access key neither); a server's disk is made
+ * with it, carrying its labels; a server is removed only once stopped, and leaves its disks detached; a disk
+ * is removed only once detached; removing object storage takes its buckets, users and keys, and a user its
+ * keys; a firewall is a server's whole rule list. Every call made with a revoked token is refused.
  *
  * And the faults a run must survive: an operation that fails once or always (`failOnce`, `failAlways`), a
  * create that happens while its answer is lost (`loseAnswer`), and a list that shows a new resource only
@@ -101,7 +103,7 @@ export class FakeCloud {
     };
     this.resources.push(made);
     if (spec.kind === 'server') {
-      this.resources.push({ kind: 'disk', id: `disk-${++this.seq}`, name: `${spec.name}-disk`, labels: {}, parent: id, sizeGb: Number(spec.config.diskGb), visibleAfter: made.visibleAfter });
+      this.resources.push({ kind: 'disk', id: `disk-${++this.seq}`, name: diskName(spec.name), labels: { ...labels }, parent: id, sizeGb: Number(spec.config.diskGb), visibleAfter: made.visibleAfter });
     }
     if (this.loseAnswer.delete(spec.name || `key@${spec.parent}`)) throw this.refusal('create (answer lost)', token);
     return { ...this.view(made, token), ...(spec.kind === 'access-key' ? { secret: `key-secret-${id}-${crypto.randomUUID()}` } : {}) };
@@ -118,11 +120,16 @@ export class FakeCloud {
     server.state = 'stopped';
   }
 
-  private remove(kind: Exclude<ResourceKind, 'disk'>, id: string): void {
+  private remove(kind: ResourceKind, id: string): void {
     const target = this.resources.find((r) => r.kind === kind && r.id === id);
     if (!target) throw new ProviderError('http-404');
     if (kind === 'server' && target.state !== 'stopped') throw new ProviderError('http-409');
     if (kind === 'network' && this.resources.some((r) => r.kind === 'server' && r.parent === id)) throw new ProviderError('http-409');
+    if (kind === 'disk' && target.parent) throw new ProviderError('http-409');
+    if (kind === 'server') {
+      // Its disks stay, detached.
+      for (const r of this.resources) if (r.kind === 'disk' && r.parent === id) delete (r as { parent?: string }).parent;
+    }
     const gone = new Set([id]);
     for (let grew = true; grew; ) {
       grew = false;
