@@ -84,7 +84,10 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
   const code = await load.mock.calls[1]![1]();
   expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
-  expect(code.env).toEqual({});
+  // The region says what it does not offer in one plain value, and binds none of it: an app that asks
+  // whether a binding is there and degrades keeps finding it absent (#4648).
+  expect(code.env).toEqual({ SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' });
+  for (const name of ['AI', 'EMAIL', 'SUBSTRAT_SCOPE_WORK', 'SUBSTRAT_BROKER_TELEMETRY']) expect(code.env).not.toHaveProperty(name);
   expect(code.globalOutbound).toBeNull();
 });
 

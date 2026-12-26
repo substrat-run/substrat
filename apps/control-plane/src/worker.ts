@@ -1,4 +1,6 @@
+import './object-work-als.js';
 import { projectClone } from './project-clone.js';
+import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
@@ -184,6 +186,9 @@ import {
   createR2BlobStores,
   defineScopeDO,
   defineKickCoalescerDO,
+  meterPlatformEntries,
+  platformObjectWork,
+  type PlatformObjectWork,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
@@ -262,6 +267,8 @@ import {
   storeCallPersonApps,
   intentCapsBrokerApps,
   readSignalsApps,
+  executorFirstDueApps,
+  sweepNetApps,
   scopeFacetMoveApps,
   facetEgressApps,
   snapshotStoreJobStarts,
@@ -285,6 +292,7 @@ import {
   parseDirectoryLakeReads,
   adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
   createR2SqlEngine,
@@ -742,6 +750,14 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /** #4364: a run is under way in this instance, however long it takes. */
   #inRun = false;
 
+  /** The rows each method reads and writes, as scope-work points; none where no dataset is bound (`platform-object-work.ts`). */
+  readonly objectWork: PlatformObjectWork | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
+  }
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
@@ -869,6 +885,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 }
 
+meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+
 /** Where the scheduled pass is claimed, or undefined where the object is not bound. */
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
   const ns = env.PLATFORM_DRAIN_KICK;
@@ -977,7 +995,10 @@ function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
  */
 export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   owned: (env, connection) => ownsConnectionSweep(connectorSweepOwnerFor(env), connection.id),
-  run: (env, connection) => {
+  run: (alarmEnv, connection) => {
+    // K-73: one slot for every host this run builds, so a read made through the connector delegation's
+    // own directory host (a landing's scope record) joins the sweep's summary rather than its own row.
+    const env: Env = { ...alarmEnv, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot() };
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
@@ -1533,6 +1554,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
+  /**
+   * K-70: what the lake's retention is DECLARED to be, which every prune requires: `none` (nothing in the lake
+   * expires, the stated policy) or a whole number of days, at least the prune's window plus 30. Unset or anything
+   * else and nothing is pruned, with the reason logged; a value that is not exactly `none` is never read as it.
+   * A declaration, not a fact: the code cannot read the bucket's lifecycle rules, so a person confirms them before
+   * any prune is switched on. Set in no environment.
+   */
+  DIRECTORY_LAKE_RETENTION_DAYS?: string;
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
@@ -2162,6 +2191,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * recorder, and connector calls are unchanged.
    */
   CONNECTOR_ANALYTICS?: AnalyticsEngineDatasetLike;
+  /** The scope-work dataset, for the rows each RPC method of the control plane's own objects reads and writes (`platform-object-work.ts`). Unbound: not counted. */
+  PLATFORM_OBJECT_WORK?: AnalyticsEngineDatasetLike;
   /**
    * The name of the dataset CONNECTOR_ANALYTICS writes, for the staff read of it —
    * per environment and never defaulted, for ROUTER_ANALYTICS_DATASET's reason. Unset ⇒
@@ -2365,6 +2396,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve. Only TEST's wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
+  /**
+   * K-69, K-74: `all`, or exact registry app IDs, comma-separated, whose pushed scripts get
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, so a first attempt an operation's tail missed is made by the
+   * scope's alarm. Unset ⇒ none: the pass makes them. Takes effect at the app's next upload or serve; a
+   * script deployed before keeps what it was bound with. No wrangler config sets it.
+   */
+  VERTICAL_EXECUTOR_FIRST_DUE?: string;
+  /**
+   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
+   * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
+   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   */
+  VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
   /**
@@ -2671,6 +2716,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
+    // K-69: no app unless named; no wrangler config sets either.
+    ...alarmNetUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
@@ -2815,6 +2862,33 @@ function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<str
     console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
+}
+
+let executorFirstDueRefusalLogged = false;
+let sweepNetRefusalLogged = false;
+
+/**
+ * K-69: the apps whose scripts get `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET`; a refused
+ * setting names none, once logged. Both unset give exactly the upload these settings did not exist for.
+ */
+function alarmNetUploadOptions(env: Env): {
+  executorFirstDueApps?: ReadonlySet<string> | 'all';
+  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+} {
+  const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
+  if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
+    executorFirstDueRefusalLogged = true;
+    console.warn(`No pushed app's first attempts run from its alarm. VERTICAL_EXECUTOR_FIRST_DUE: ${first.reason}`);
+  }
+  const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+  if (net.state === 'refused' && !sweepNetRefusalLogged) {
+    sweepNetRefusalLogged = true;
+    console.warn(`No pushed app's sweeper runs as the net. VERTICAL_SWEEP_NET: ${net.reason}`);
+  }
+  return {
+    ...(first.state === 'selected' ? { executorFirstDueApps: first.apps } : {}),
+    ...(net.state === 'selected' ? { sweepNet: { mode: net.mode, apps: net.apps } } : {}),
+  };
 }
 
 let scopeFacetMoveRefusalLogged = false;
@@ -4314,7 +4388,7 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll, {
     archive: directoryLakeAdminArchiveOf(env, false),
     windowDays,
-  });
+  }, parseDirectoryLakeRetention(env.DIRECTORY_LAKE_RETENTION_DAYS));
   if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
@@ -8087,8 +8161,9 @@ export default {
             .catch((err: unknown) =>
               console.error('directory-backup: recording the failure failed', err instanceof Error ? err.message : String(err)),
             );
+        const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
+        const copyDay = new Date().toISOString().slice(0, 10);
         try {
-          const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
           if (byReference.invalid) console.error('directory-backup:', byReference.invalid, '- taking the copy as off');
           const backup = await backupDirectoryIfDue({
             admin: host.admin,
@@ -8112,6 +8187,9 @@ export default {
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: 'differs', detail: differingTablesOf(faults),
+            });
           }
           // #2868: a copy that started and never finished is waited out, not retried; every pass
           // that waits says so, so a backup failing that way is as loud as one that throws.
@@ -8122,7 +8200,14 @@ export default {
           const message = err instanceof Error ? err.message : String(err);
           console.error('directory-backup failed', message);
           // #3422: two days of failed copies went unseen because this line was all there was.
-          await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          // A copy asked to read by reference files its own row, once per copy and cause; the generic row
+          // would be one per try.
+          if (byReference.mode === 'off') await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          else {
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: directoryCopyFaultCauseOf(err), detail: message,
+            });
+          }
         }
       }
 

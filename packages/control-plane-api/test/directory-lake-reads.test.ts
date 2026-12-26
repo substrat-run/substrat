@@ -9,13 +9,19 @@ import {
   compileDirectoryLakeQuery,
   parseDirectoryLakeReads,
   parseDirectoryLakeAdminWindow,
-  prunableDirectoryDatasets,
+  prunableDirectoryDatasets as prunableUnguarded,
+  parseDirectoryLakeRetention,
+  lakeRetentionRefusal,
   queryDirectoryLake,
   readAdminLogHistory,
   readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
 } from '../src/directory-lake-reads.js';
+
+/** Judged against a declared retention of none, so each case below is about what it names; the guard has its own. */
+const prunableDirectoryDatasets = (wanted: Parameters<typeof prunableUnguarded>[0], setting: Parameters<typeof prunableUnguarded>[1], all?: boolean, adminLog?: Parameters<typeof prunableUnguarded>[3]) =>
+  prunableUnguarded(wanted, setting, all, adminLog, { kind: 'none' });
 
 const NOW = Date.parse('2026-11-25T12:00:00.000Z');
 const OLD = '2026-09-01T00:00:00.000Z'; // before the 35-day window
@@ -238,5 +244,34 @@ describe('which data sets the prune may take (K-70)', () => {
     for (const bad of ['34', '0', '-40', '40.5', '1e3', '3651', 'on', '90d']) {
       expect(() => parseDirectoryLakeAdminWindow(bad), bad).toThrow(/admin window/);
     }
+  });
+});
+
+describe('the lake retention a prune requires (K-70)', () => {
+  it('reads only none or a whole number of days, and never reads a typo as none', () => {
+    expect(parseDirectoryLakeRetention(undefined)).toEqual({ kind: 'undeclared' });
+    expect(parseDirectoryLakeRetention(' ')).toEqual({ kind: 'undeclared' });
+    expect(parseDirectoryLakeRetention('none')).toEqual({ kind: 'none' });
+    expect(parseDirectoryLakeRetention(' 430 ')).toEqual({ kind: 'days', days: 430 });
+    for (const bad of ['None', 'off', '0', '-5', '40.5', '1e3', '400d', 'forever', '36501']) {
+      expect(parseDirectoryLakeRetention(bad).kind, bad).toBe('invalid');
+    }
+  });
+
+  it('refuses every prune unless the declared retention is none or outlasts the window by 30 days', () => {
+    const ready = { archive: true, windowDays: 397 };
+    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures') =>
+      prunableUnguarded([dataset], 'on', false, ready, parseDirectoryLakeRetention(retention)).refused[0]?.reason ?? 'allowed';
+    expect(judge(undefined, 'ops_failures')).toMatch(/retention is not declared/);
+    expect(judge('banana', 'ops_failures')).toMatch(/not read as none/);
+    expect(judge('34', 'ops_failures')).toMatch(/declared to keep 34 days, less than this window \(35\) plus 30/);
+    expect(judge('65', 'ops_failures')).toBe('allowed');
+    // The admin log is held to its own, longer window.
+    expect(judge('426', 'admin_log')).toMatch(/less than this window \(397\) plus 30/);
+    expect(judge('427', 'admin_log')).toBe('allowed');
+    expect(judge('none', 'admin_log')).toBe('allowed');
+    expect(lakeRetentionRefusal({ kind: 'none' }, 9999)).toBeNull();
+    // With none declared at all, nothing is allowed by default: the guard is closed unless opened.
+    expect(prunableUnguarded(['ops_failures', 'access_log'], 'on').allowed).toEqual([]);
   });
 });

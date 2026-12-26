@@ -152,7 +152,35 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * One run's row, and its finding: a failed schedule (Invariant) or a stale freshness verdict (Drift).
  * Only when the row was written: a replayed drain the unique index ignored is not a second occurrence.
  */
+/**
+ * A scope's liveness pulse (`schedulePulseDue`) is one `skipped` schedule entry with no error, sent in the
+ * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
+ * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). While the scope's newest such row
+ * is younger than this, a pulse writes nothing, so an adapter that pulses on every pass of a window (two,
+ * two minutes apart) writes one row a window. Not longer: with one pass in a window and that pass missed, a
+ * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
+ *
+ * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
+ * 120 s plus the pass's own length): with no pass missed, a live scope's newest row is at most about 21
+ * minutes old; with ONE pass missed, about 30.4, which is over the thirty the dashboard allowed and 1.6 under
+ * the thirty-two it allows since this rule (one pass more). Two missed passes can reach
+ * silence, as they can without the rule, but it brings that tail nearer: that is the narrower margin the
+ * rule costs, and it is the owner's to accept. A pass of 90 s or more steps over the three-minute pulse slot and
+ * breaks liveness with no rule and no missed pass at all: the sweeper has no cap on a pass's length, which this
+ * rule neither causes nor mends.
+ */
+export const PULSE_ROW_REFRESH_MS = 8 * 60_000;
+
+const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.outcome === 'skipped' && row.error == null && row.scope_id != null;
+
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
+  if (isPulse(row)) {
+    const newest = store.sql
+      .exec(`SELECT at FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`, row.unit)
+      .toArray()[0] as { at: string } | undefined;
+    const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
+    if (age >= 0 && age < PULSE_ROW_REFRESH_MS) return;
+  }
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs
        (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,

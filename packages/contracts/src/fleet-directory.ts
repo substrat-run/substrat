@@ -65,3 +65,30 @@ async function controlKey(purpose: string, regionId: string, secret: string): Pr
   const bytes = new TextEncoder().encode(JSON.stringify([purpose, regionId, secret]));
   return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 }
+
+/**
+ * What a region's app is not given (#4648). A region runs the app on workerd without the platform
+ * services Cloudflare binds beside a script, and says which in one plain value on the facet's env,
+ * so an app, a host or an adapter that meets the absence can say "this region does not offer it"
+ * instead of failing on an undefined binding. It is the one name, never a stand-in for a binding
+ * itself: an app that asks "is the binding there?" and degrades must keep finding it absent, and a
+ * script on Cloudflare never has this value.
+ *
+ * `ai` is `env.AI`, `files` the per-tenant attachment bucket, `mail` `env.EMAIL`, and `telemetry`
+ * the Analytics Engine datasets (`SUBSTRAT_SCOPE_WORK`, `SUBSTRAT_BROKER_TELEMETRY`).
+ */
+export const REGION_UNAVAILABLE_BINDING = 'SUBSTRAT_REGION_UNAVAILABLE';
+export const REGION_UNAVAILABLE = ['ai', 'files', 'mail', 'telemetry'] as const;
+export type RegionUnavailable = (typeof REGION_UNAVAILABLE)[number];
+
+/** The value a region sets on a facet's env: the capabilities it does not offer, comma separated. */
+export const regionUnavailableValue = (): string => REGION_UNAVAILABLE.join(',');
+
+/**
+ * Whether this env says its region does not offer `what`. False for an env without the value, which is
+ * every script on Cloudflare, and for a name it does not know.
+ */
+export function regionLacks(env: unknown, what: RegionUnavailable): boolean {
+  const value = (env as Record<string, unknown> | null | undefined)?.[REGION_UNAVAILABLE_BINDING];
+  return typeof value === 'string' && value.split(',').includes(what);
+}
