@@ -91,7 +91,7 @@ function options(w: ReturnType<typeof world>, clock: { now: number }, sweepers: 
     fetch: FETCH,
     sweepers,
     clock: () => clock.now,
-    recordSweepRun: (e) => w.write(e),
+    recordSweepRun: async (e) => w.write(e),
     recordSweepAttempt: async (e) => w.write(e),
     ...extra,
   };
@@ -409,6 +409,57 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(w.marker(id)?.pending?.map((p) => p.holder)).toEqual(['h1', 'h2', 'h3']);
   });
 
+  it('a failed row that never lands keeps the attempt open, so a pass ending there is told as a died sweep', async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    // A recorder whose write is still in flight when the pass ends: it never settles, and never lands.
+    const stuck = options(w, clock, { acme: async () => { throw new Error('provider down'); } }, { recordSweepRun: () => new Promise<never>(() => undefined) });
+    void runConnectorSweep(w.host, stuck);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(w.marker(id)?.open).toBe(true);
+    clock.now += 21 * MIN;
+    expect((await runConnectorSweep(w.host, options(w, clock, { acme: async () => undefined }))).connectionsBackingOff).toBe(1);
+    expect(attempts(w, id)).toHaveLength(1);
+  });
+
+  it("does not overwrite another owner's marker when its writes keep losing, and waits a pass instead", async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    const theirs = openMarker(w, id, T0);
+    const admin = (w.host as unknown as { admin: { swapConnectorState: unknown; putConnectorState?: unknown } }).admin;
+    admin.swapConnectorState = async () => false;
+    admin.putConnectorState = async () => { throw new Error('a put is not expected'); };
+    let polls = 0;
+    clock.now += MIN;
+    const report = await runConnectorSweep(w.host, options(w, clock, { acme: async () => { polls += 1; } }));
+    expect(polls).toBe(0);
+    expect(report.connectionsSkipped).toBe(1);
+    expect(w.marker(id)).toEqual(theirs);
+  });
+
+  it("another owner's outcome does not make this attempt's death read as finished", async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    let release: () => void = () => undefined;
+    // The earlier owner, still sweeping when the later one starts.
+    const earlier = runConnectorSweep(w.host, options(w, clock, { acme: () => new Promise<void>((_r, reject) => { release = () => reject(new Error('provider down')); }) }));
+    await new Promise((r) => setTimeout(r, 0));
+    clock.now += 2 * MIN;
+    // The later owner dies inside its sweep: its marker stays open.
+    void runConnectorSweep(w.host, options(w, clock, { acme: () => new Promise<void>(() => undefined) }));
+    await new Promise((r) => setTimeout(r, 0));
+    clock.now += MIN;
+    release(); // the earlier one fails, writing its row after the later one started, and closes
+    await earlier;
+    expect(w.marker(id)).toMatchObject({ open: true, othersClosedAt: expect.any(String) });
+    clock.now += 21 * MIN;
+    await runConnectorSweep(w.host, options(w, clock, { acme: async () => undefined }));
+    expect(attempts(w, id)).toHaveLength(1); // the later one's death is told
+  });
+
   it('two owners finding one crashed marker write its attempt row once', async () => {
     const clock = { now: T0 };
     const id = cid();
@@ -426,7 +477,7 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     const w = world({ [id]: 'acme' }, clock);
     const seen: string[] = [];
     const watching = (sweeper: ConnectorSweepOptions['sweepers'][string]) =>
-      options(w, clock, { acme: sweeper }, { recordSweepRun: (e) => { seen.push(`${e.outcome}${e.mayRepeat ? '~' : ''}:${w.marker(id)?.open ? 'open' : 'closed'}`); w.write(e); } });
+      options(w, clock, { acme: sweeper }, { recordSweepRun: async (e) => { seen.push(`${e.outcome}${e.mayRepeat ? '~' : ''}:${w.marker(id)?.open ? 'open' : 'closed'}`); w.write(e); } });
     await runConnectorSweep(w.host, watching(async () => ({ landed: 0 })));
     clock.now += 15 * MIN;
     await runConnectorSweep(w.host, watching(async () => undefined)); // a sweeper that counts nothing always writes

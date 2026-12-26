@@ -301,12 +301,13 @@ export interface PlatformSweepOptions {
    * The durable sweep record (#1232): called once per unit outcome — each
    * connection polled/skipped/failed (a cadence wait writes nothing), each schedule run — with the signals stamp
    * the frame can honestly carry. UNSET ⇒ the pass records nothing, exactly as
-   * before the seam existed. A promise it returns is awaited only where order matters (a failed
-   * connector sweep's row before its attempt marker closes) and its rejection ignored. Fire-and-forget: a recorder that throws must
-   * never sink the pass, so callers hand in a closure that swallows its own
-   * errors (the ops-failure recorder's shape, worker.ts).
+   * before the seam existed. It hands back its write, which is awaited where order matters: a
+   * connector sweep's row goes before its attempt marker closes, and a recorder that returned before
+   * its row landed would let the close come first and a failure that ends the pass vanish. So the
+   * type refuses a recorder that returns nothing. Its rejection is ignored: a recorder that throws
+   * must never sink the pass (the ops-failure recorder's shape, worker.ts).
    */
-  recordSweepRun?: (entry: SweepRunInput) => unknown;
+  recordSweepRun?: (entry: SweepRunInput) => PromiseLike<unknown>;
   /**
    * #3324: the `connector-attempt` row written BEFORE each connection's sweeper runs, and awaited,
    * so a pass that dies inside a sweep (an isolate reset leaves no log and no outcome) leaves it

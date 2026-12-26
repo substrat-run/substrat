@@ -1254,7 +1254,11 @@ async function runCrossVerticalPass(env: Env, producer: { tenantId: TenantId; sc
     {
       actor: SWEEP_ACTOR,
       crossVertical,
-      recordSweepRun: (e) => recorded.push(host.admin.recordSweepRun(e).catch(() => undefined)),
+      recordSweepRun: (e) => {
+        const write = host.admin.recordSweepRun(e).catch(() => undefined);
+        recorded.push(write);
+        return write;
+      },
     },
     producer,
   );

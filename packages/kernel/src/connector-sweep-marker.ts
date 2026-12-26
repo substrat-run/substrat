@@ -46,6 +46,11 @@ export interface SweepMarker extends SweepAttempt {
   /** The last sweep that landed something, and how much, where the sweeper said. */
   lastLandedAt?: string;
   lastLanded?: number;
+  /**
+   * When an earlier attempt in `pending` closed while this one was open. That sweep's outcome row is as
+   * new as this one's would be, so this attempt counts as finished only on an outcome newer than this.
+   */
+  othersClosedAt?: string;
 }
 
 /** What a finished sweep's close notes beside it. */
@@ -125,7 +130,10 @@ export async function settleCrashes(
   if (m.open && now >= Date.parse(m.until)) {
     open = false;
     const newest = await newestOutcomeAt();
-    if (newest === null || newest < m.startedAt) {
+    // Finished only on an outcome since it started, and since any other owner's close: that owner's row
+    // could otherwise stand for this one's, and a death would go untold.
+    const finished = newest !== null && newest >= m.startedAt && (m.othersClosedAt === undefined || newest > m.othersClosedAt);
+    if (!finished) {
       dead.push(attemptOf(m));
       streak += 1;
       crashedAt = m.startedAt;
@@ -144,7 +152,8 @@ export async function settleCrashes(
 /**
  * Opens this sweep's attempt: never refused, since it decides nothing about whether the sweep runs. An
  * attempt still open inside its time (another owner's sweep) goes into `pending`; the streak is carried,
- * so a retry that dies again counts on. A write that keeps losing to another owner's falls back to a put.
+ * so a retry that dies again counts on. A write that keeps losing to another owner's throws, and the
+ * sweep waits a pass rather than overwrite an attempt it has not read.
  */
 export async function openSweepMarker(
   host: ScopeHost,
@@ -161,7 +170,7 @@ export async function openSweepMarker(
     const pending = [...(m?.pending ?? [])];
     if (m?.open && now < Date.parse(m.until)) pending.push(attemptOf(m));
     while (pending.length > SWEEP_PENDING_MAX) await overflow(pending.shift()!);
-    const { holder: _h, startedAt: _s, until: _u, open: _o, endedAt: _e, pending: _p, ...carried } = m ?? ({} as Partial<SweepMarker>);
+    const { holder: _h, startedAt: _s, until: _u, open: _o, endedAt: _e, pending: _p, othersClosedAt: _oc, ...carried } = m ?? ({} as Partial<SweepMarker>);
     opening = withPending(
       { ...carried, holder: ulid(), startedAt: new Date(now).toISOString(), until: new Date(now + spanMs).toISOString(), open: true },
       pending,
@@ -169,8 +178,9 @@ export async function openSweepMarker(
     if (await swap(host, c, current.raw, opening)) return opening;
     current = await readSweepMarker(host, c);
   }
-  await host.admin.putConnectorState(c.id, SWEEP_MARKER_KEY, opening, ofTenant(c));
-  return opening!;
+  // A put here could drop another owner's open attempt, whose death would then go untold. Refused
+  // instead: the sweep waits a pass, as for any attempt that cannot be noted.
+  throw new Error(`the attempt marker kept changing under ${SWAP_TRIES} tries`);
 }
 
 /**
@@ -180,17 +190,19 @@ export async function openSweepMarker(
  * sweep (`settleCrashes`).
  */
 export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMarker, endedAt: string, note: SweepCloseNote): Promise<void> {
+  const later = (a: string | undefined, b: string): string => (a !== undefined && a > b ? a : b);
+  const notesOn = (m: SweepMarker): Partial<SweepMarker> => ({
+    ...(note.outcome !== 'skipped' ? { lastPolledAt: later(m.lastPolledAt, mine.startedAt) } : {}),
+    ...(note.outcome === 'ok' ? { lastOkAt: later(m.lastOkAt, endedAt) } : {}),
+    ...(note.landed && later(m.lastLandedAt, endedAt) === endedAt ? { lastLandedAt: endedAt, lastLanded: note.landed } : {}),
+  });
   const closeOf = (m: SweepMarker): SweepMarker => {
-    const { streak: _s, crashedAt: _c, ...rest } = m;
-    return {
-      ...rest,
-      open: false,
-      endedAt,
-      ...(note.outcome !== 'skipped' ? { lastPolledAt: mine.startedAt } : {}),
-      ...(note.outcome === 'ok' ? { lastOkAt: endedAt } : {}),
-      ...(note.landed ? { lastLandedAt: endedAt, lastLanded: note.landed } : {}),
-    };
+    const { streak: _s, crashedAt: _c, othersClosedAt: _oc, ...rest } = m;
+    return { ...rest, open: false, endedAt, ...notesOn(m) };
   };
+  // Out of a later start's `pending`: that attempt stays open, told that a row as new as its own exists.
+  const leave = (m: SweepMarker): SweepMarker =>
+    withPending({ ...m, ...notesOn(m), othersClosedAt: later(m.othersClosedAt, endedAt) }, (m.pending ?? []).filter((p) => p.holder !== mine.holder));
   try {
     if (await swap(host, c, mine, closeOf(mine))) return;
     for (let i = 0; i < SWAP_TRIES; i++) {
@@ -199,7 +211,7 @@ export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMark
       if (!m) return;
       let next: SweepMarker;
       if (m.holder === mine.holder) next = closeOf(m);
-      else if (m.pending?.some((p) => p.holder === mine.holder)) next = withPending(m, m.pending.filter((p) => p.holder !== mine.holder));
+      else if (m.pending?.some((p) => p.holder === mine.holder)) next = leave(m);
       else return;
       if (await swap(host, c, current.raw, next)) return;
     }
