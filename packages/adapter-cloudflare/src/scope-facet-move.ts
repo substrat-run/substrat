@@ -175,6 +175,12 @@ export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
 /** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
 export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/**
+ * What the route adds to its ask of the object form (`serveCall`, `serveSigned`). `routeBack`: the second ask, after
+ * the supervisor answered that the facet moved on, so the object form may finish a rollback's route back before it
+ * answers (`routeBackForCall`). An object form that predates it ignores it.
+ */
+export type ServeCallOptions = { routeBack?: true };
 /** The state each refusal of the route leaves the scope in, for the caller's error. */
 export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
   'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
@@ -561,7 +567,9 @@ export function servingScopeStub<T extends object>(
     }
     // A held restore's dump travels in the proof's body alone, to whichever class serves the scope.
     const sent = signed(method) ? withoutSignedTables(method, args, platformProof) : args;
-    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof) : await object.serveCall!(method, args)) as ServedCall;
+    // The second ask, after the supervisor answered moved: the object form may finish a rollback's route back first.
+    const opts: ServeCallOptions | undefined = again ? { routeBack: true } : undefined;
+    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof, opts) : await object.serveCall!(method, args, opts)) as ServedCall;
     if ('served' in answer) return answer.served;
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();

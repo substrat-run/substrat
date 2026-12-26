@@ -105,3 +105,23 @@ it('refuses a call when the route cannot move back to the load the seal names, w
   expect(await objectRows(s)).toEqual([{ id: 'a', n: 1 }]);
   expect(await runInDurableObject(stub(s), (_i, state) => state.storage.kv.get(SCOPE_TRANSITION_KEY) ?? null)).toBeNull();
 });
+
+it.each(['serveCall', 'serveSigned'] as const)(
+  "finishes the route back only on the route's second ask, at the object form's %s door, and answers moved to a first",
+  async (door) => {
+    const { t, s } = await sealedNotRouted();
+    const object = stub(s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const ask = (noteId: string, routeBack: boolean) => {
+      const args = ['facets/touch', { noteId }, owner, t, s];
+      const opts = routeBack ? { routeBack: true } : undefined;
+      // The object form checks no proof (the supervisor holds the control plane's calls to one).
+      return door === 'serveCall' ? object.serveCall!('invoke', args, opts) : object.serveSigned!('invoke', args, null, null, opts);
+    };
+    // A first ask pays nothing for a rollback: it is answered moved, and nothing moved or ran.
+    expect(await ask('b', false)).toMatchObject({ moved: true });
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect(await ask('b', true)).toMatchObject({ served: expect.anything() });
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await objectRows(s)).toEqual([{ id: 'a', n: 1 }, { id: 'b', n: 1 }]);
+  },
+);
