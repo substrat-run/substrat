@@ -492,6 +492,8 @@ export type { AppSelection } from './app-selection.js';
 export {
   LAKE_CUTOFF_SKEW_MS,
   LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_COMPARE_DAYS,
+  LAKE_PASS_NET_COMPARED_SINCE_SETTING,
   LAKE_PASS_NET_SETTING,
   LakePassNetTally,
   lakePassNetOf,

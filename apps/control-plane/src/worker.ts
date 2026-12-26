@@ -618,6 +618,7 @@ import {
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
+  LAKE_PRUNE_HANDOFF_LEASE_MS,
 } from './constants.js';
 
 /**
@@ -1649,10 +1650,18 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * whose lake the broker owns (by the switch above and its version's census verdict), the pass's prune
    * also asks the scope to judge its own alarm prune beside it, and one `lake-pass-net` line a pass
    * counts what a pass leaving such scopes to their alarms would have skipped. Visits and deletes are
-   * unchanged: the scope's alarm judges and deletes nothing. `on:` is not built and reads as off, with a
-   * line saying so. Unset (the default): none.
+   * unchanged: the scope's alarm judges and deletes nothing. `on:` (#3540 c) hands such a scope whose
+   * version carries the push mark its prune in its own hour and makes no call outside it; the scope's alarm
+   * then deletes. Honoured only beside `LAKE_PASS_NET_COMPARED_SINCE`; without it `on:` reads as `compare:`,
+   * with a line saying so. Unset (the default): none.
    */
   LAKE_PASS_NET?: string;
+  /**
+   * #3540 (c): the day (`YYYY-MM-DD`) the `LAKE_PASS_NET` compare figures were first read in this
+   * environment, written by the owner when they decide `on`; `on:` is honoured a week after it and not
+   * before. Unset (the default): `on:` reads as `compare:`.
+   */
+  LAKE_PASS_NET_COMPARED_SINCE?: string;
   /**
    * A6 (#3472): the tenants or exact `<tenant id>:<registry app slug>` pairs whose named environments'
    * lakes are their brokers' too, where the app is also live and in `DELIVERY_BROKER_LAKE`. A second
@@ -4531,8 +4540,25 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
       // lake the broker owns. Every other scope's plain prune forgets an alarm prune it held.
       if (net && lakePassNetSelects(net.net, rec.vertical)) {
         const owned = await passLakeOwned(env, net, rec);
+        // #3540 (c): under `on`, a scope whose version carries the push mark is called in its own hour only,
+        // and handed its prune there; outside the hour no call, so its alarm's prune is the only one.
+        const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
+        if (handOff && !a.due) {
+          net.tally.add({ scopeId: a.scopeId, owned, on: 'skipped' });
+          return 0;
+        }
+        if (handOff) {
+          const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
+          net.tally.add({ scopeId: a.scopeId, owned, on: taken });
+          return taken ? taken.pruned : null;
+        }
         const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due) : undefined;
-        net.tally.add({ scopeId: a.scopeId, owned, ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }) });
+        net.tally.add({
+          scopeId: a.scopeId,
+          owned,
+          ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }),
+          ...(owned && net.net.mode === 'on' ? { on: 'unmarked' as const } : {}),
+        });
         if (owned) return answer ? answer.pruned : null;
       }
       return client.pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due);
@@ -4751,20 +4777,39 @@ function passEnvOf(env: Env): Env {
   return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper), ...(lake ? { [PASS_LAKE_NET]: lake } : {}) };
 }
 
-/** K-69 (#3540): one pass's `LAKE_PASS_NET` compare: its setting, its line, and each version's census verdict, read once. */
+/**
+ * K-69 (#3540): one pass's `LAKE_PASS_NET`: its setting, its line, and each version's census verdict and
+ * push mark, read once.
+ */
 interface PassLakeNet {
   net: LakePassNet & { state: 'selected' };
   tally: LakePassNetTally;
   verdicts: Map<string, Promise<BrokerRetirementVerdict>>;
+  handOffs: Map<string, Promise<{ versionId: string } | false>>;
 }
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
 const PASS_LAKE_NET = Symbol('pass lake net');
 
 function passLakeNetOf(env: Env): PassLakeNet | undefined {
-  const net = lakePassNetOf(env.LAKE_PASS_NET);
+  const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
-  return net.state === 'selected' ? { net, tally: new LakePassNetTally(), verdicts: new Map() } : undefined;
+  if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
+  return net.state === 'selected' ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map() } : undefined;
+}
+
+/**
+ * #3540 (c): whether this owned scope's running version carries the push mark that lets the pass hand it
+ * its prune, read once per version for the pass; a failed read is no mark, so the scope is compared instead.
+ */
+async function passLakeHandOff(env: Env, net: PassLakeNet, rec: Scope): Promise<{ versionId: string } | false> {
+  const key = `${rec.vertical ?? ''}|${rec.servingRef ?? ''}|${rec.verticalVersionId ?? ''}`;
+  let handOff = net.handOffs.get(key);
+  if (!handOff) {
+    handOff = hostFor(env).lakePruneHandOff(rec).catch(() => false as const);
+    net.handOffs.set(key, handOff);
+  }
+  return handOff;
 }
 
 /**

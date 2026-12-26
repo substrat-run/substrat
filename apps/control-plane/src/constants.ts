@@ -67,3 +67,9 @@ export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;
  * row is built to fit, and no fact in it is lost to the cut.
  */
 export const DRAIN_ROW_ERROR_CHARS = 2_000;
+
+/**
+ * #3540 (c): the lease the pass asks for when it hands a scope its outbox prune, a day and two hours, so one
+ * hour's renewal carries it to the next. The scope caps it by its own clock at an hour past its next prune hour.
+ */
+export const LAKE_PRUNE_HANDOFF_LEASE_MS = 26 * 60 * 60_000;
