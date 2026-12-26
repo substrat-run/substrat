@@ -15455,6 +15455,10 @@ function scopeClass(
     }
 
     /** The platform's reads of one scope (`PLATFORM_READ_TWINS`): each does what its plain twin does. */
+    readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
+      return this.readSubject(subjectId, page);
+    }
+
     introspectTablesIfHeldPlatform(): Promise<ScopeTable[] | null> {
       return this.introspectTablesIfHeld();
     }
