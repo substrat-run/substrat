@@ -109,3 +109,28 @@ it('passes a pulse (a reason-less skip) untouched, and it moves no mark', async 
   expect((await reports(s))[1]!.entries).toEqual([pulse]);
   expect((await file(s, [ok(true)])).id).toBeNull();
 });
+
+it('a report whose row cannot be written moves no mark, so the next idle run is filed', async () => {
+  const s = scope();
+  const refused = await runInDurableObject(s, async (instance, state) => {
+    // The object reaches its storage's SQL through a wrapper over this one, so the refusal goes here.
+    const sql = state.storage.sql;
+    const exec = sql.exec;
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.includes('INSERT INTO _substrat_platform_requests')) throw new Error('the row cannot be written');
+      return exec.call(sql, query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await (instance as unknown as Sweeps).enqueueSweepRuns(JSON.stringify({ version: 'v1', entries: [ok(true)] }), '{"system":"scope-sweeper"}');
+      return null;
+    } catch (err) {
+      return (err as Error).message;
+    } finally {
+      sql.exec = exec;
+    }
+  });
+  expect(refused).toBe('the row cannot be written');
+  expect(await runInDurableObject(s, (_i, state) => state.storage.kv.get(`${LAST_FILED_PREFIX}${OP}`))).toBeUndefined();
+  expect((await file(s, [ok(true)])).id).not.toBeNull();
+  expect(await outcomes(s)).toEqual([['ok']]);
+});

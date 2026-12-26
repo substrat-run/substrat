@@ -12838,22 +12838,27 @@ function scopeClass(
         return null;
       }
       // Idle ok runs are held back, at most one row per schedule per window; past the cap above, so a
-      // dropped report never moves the mark. Nothing left to file files nothing.
-      const filed = this.holdIdleRuns(payload);
-      if (filed === null) return null;
-      payload = filed;
+      // dropped report never moves the mark. Nothing left to file files nothing. The marks are written
+      // after the report's row, in one transaction with it: a row that is not filed moves no mark.
       const now = instant.parse(new Date().toISOString());
-      const id = platformRequestId.parse(this.mintIntentId());
-      this.sql.exec(
-        `INSERT INTO _substrat_platform_requests
-           (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
-         VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
-        id,
-        SWEEP_RUNS_KIND,
-        payload,
-        requestedBy,
-        now,
-      );
+      const id = this.ctx.storage.transactionSync(() => {
+        const filed = this.holdIdleRuns(payload);
+        if (filed === null) return null;
+        const id = platformRequestId.parse(this.mintIntentId());
+        this.sql.exec(
+          `INSERT INTO _substrat_platform_requests
+             (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
+          id,
+          SWEEP_RUNS_KIND,
+          filed.payload,
+          requestedBy,
+          now,
+        );
+        for (const [key, mark] of filed.marks) this.ctx.storage.kv.put(key, mark);
+        return id;
+      });
+      if (id === null) return null;
       // #4282: the reports that landed long ago go as new ones come, one bounded batch each time. The
       // scope that files them is the one that holds them. Never in the way of the report just filed.
       try {
@@ -12874,16 +12879,19 @@ function scopeClass(
      * `SWEEP_IDLE_HOLD_MS` ago (`LAST_FILED_PREFIX`). Any other entry of the schedule is filed at once:
      * a first run, a failure, an ok after a failure, a new version, a run that did something. A held run
      * writes nothing. A reason-less skipped entry (the pulse) passes untouched and moves no mark.
+     * Writes nothing itself: the marks of the filed entries are returned, for the caller to write with
+     * the report's row.
      */
-    private holdIdleRuns(payload: string): string | null {
+    private holdIdleRuns(payload: string): { payload: string; marks: Map<string, LastFiled> } | null {
+      const marks = new Map<string, LastFiled>();
       // A report this scope cannot read is filed as it came, as it always was: the drain judges it.
       let parsed: ReturnType<typeof sweepRunsPayload.safeParse>;
       try {
         parsed = sweepRunsPayload.safeParse(JSON.parse(payload));
       } catch {
-        return payload;
+        return { payload, marks };
       }
-      if (!parsed.success) return payload;
+      if (!parsed.success) return { payload, marks };
       const report = parsed.data;
       const kv = this.ctx.storage.kv;
       const nowMs = Date.now();
@@ -12894,14 +12902,15 @@ function scopeClass(
           continue;
         }
         const key = `${LAST_FILED_PREFIX}${entry.operation}`;
-        const last = kv.get<LastFiled>(key);
+        // An earlier entry of this report counts as filed already.
+        const last = marks.get(key) ?? kv.get<LastFiled>(key);
         const age = last ? nowMs - last.at : -1;
         if (idle && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
         entries.push(entry);
-        kv.put(key, { at: nowMs, outcome: entry.outcome, version: report.version } satisfies LastFiled);
+        marks.set(key, { at: nowMs, outcome: entry.outcome, version: report.version });
       }
       if (entries.length === 0) return null;
-      return JSON.stringify({ ...report, entries });
+      return { payload: JSON.stringify({ ...report, entries }), marks };
     }
 
     /**
