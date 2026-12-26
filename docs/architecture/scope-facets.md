@@ -1416,8 +1416,8 @@ none (the egress gate is off in every environment): there is no `CONTROL_PLANE_U
 refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
 to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
 `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
-`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
-them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem` and `bindConnectionOnEntity`, and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`, unless they are given a `relay` (below). What an
 operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
 mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
 a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
