@@ -2615,7 +2615,7 @@ export function mountPlatformSurface<Env extends object>(
   // neither walk reaches. Payloads cross, so the id and the cap are parsed at this door.
   app.get('/internal/invocation', async (c) =>
     c.json(
-      await deps.hostFor(c.env).invocationEventsLocal(
+      await (await signedHostFor(c)).invocationEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         invocationEventsInput.parse({
           invocationId: c.req.query('invocationId'),
@@ -2641,7 +2641,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.get('/internal/cause', async (c) =>
     c.json(
-      await deps.hostFor(c.env).eventCauseLocal(
+      await (await signedHostFor(c)).eventCauseLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventCauseInput.parse({
           eventId: c.req.query('eventId'),
@@ -2653,7 +2653,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.get('/internal/facets', async (c) =>
     c.json(
-      await deps.hostFor(c.env).facetEventsLocal(
+      await (await signedHostFor(c)).facetEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventFacetInput.parse({
           groupBy:
@@ -3100,14 +3100,14 @@ export function mountPlatformSurface<Env extends object>(
   // the process map's data. POST, because the declaration travels in the body.
   app.post('/internal/lifecycle-flow', async (c) => {
     const { scopeId, ...input } = lifecycleFlowInput.extend({ scopeId: scopeIdOf }).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).lifecycleFlowLocal(scopeId, input));
+    return c.json(await (await signedHostFor(c)).lifecycleFlowLocal(scopeId, input));
   });
 
   // #1750: business volumes per bucket over a scope THIS vertical holds — Pulse's
   // business rows. POST, like the process map's read, because the pairs travel in the body.
   app.post('/internal/operation-series', async (c) => {
     const { scopeId, ...input } = operationSeriesShape.extend({ scopeId: scopeIdOf }).superRefine(operationSeriesWindow).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).operationSeriesLocal(scopeId, input));
+    return c.json(await (await signedHostFor(c)).operationSeriesLocal(scopeId, input));
   });
 
   app.post('/internal/query', async (c) => {

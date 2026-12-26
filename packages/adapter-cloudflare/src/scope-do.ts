@@ -15438,6 +15438,26 @@ function scopeClass(
       return this.undrainedEventsReadIfHeld(limit, offset);
     }
 
+    invocationEventsIfHeldPlatform(input: { invocationId: string; limit?: number }): Promise<InvocationEvents | null> {
+      return this.invocationEventsIfHeld(input);
+    }
+
+    eventCauseIfHeldPlatform(input: { eventId: EventId; maxDepth?: number }): Promise<CauseChain | null> {
+      return this.eventCauseIfHeld(input);
+    }
+
+    facetEventsIfHeldPlatform(input: EventFacetInput): Promise<EventFacetResult | null> {
+      return this.facetEventsIfHeld(input);
+    }
+
+    lifecycleFlowIfHeldPlatform(input: LifecycleFlowInput): Promise<LifecycleFlowResult | null> {
+      return this.lifecycleFlowIfHeld(input);
+    }
+
+    operationSeriesIfHeldPlatform(input: OperationSeriesInput): Promise<OperationSeriesResult | null> {
+      return this.operationSeriesIfHeld(input);
+    }
+
     readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
       return this.readSubject(subjectId, page);
     }

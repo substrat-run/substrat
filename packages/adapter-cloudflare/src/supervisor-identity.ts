@@ -50,6 +50,12 @@ import {
   readScopeTableInput,
   entityHistoryInput,
   eventEffectsInput,
+  invocationEventsInput,
+  eventCauseInput,
+  eventFacetInput,
+  lifecycleFlowInput,
+  operationSeriesShape,
+  operationSeriesWindow,
   deadLettersInput,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, undrainedOffsetOf, type SwitchCarryWire } from '@substrat-run/kernel';
@@ -366,6 +372,11 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
   '/internal/database-size': ['databaseSizeIfHeldPlatform'],
   '/internal/read-subject': ['readSubjectPlatform'],
+  '/internal/invocation': ['invocationEventsIfHeldPlatform'],
+  '/internal/cause': ['eventCauseIfHeldPlatform'],
+  '/internal/facets': ['facetEventsIfHeldPlatform'],
+  '/internal/lifecycle-flow': ['lifecycleFlowIfHeldPlatform'],
+  '/internal/operation-series': ['operationSeriesIfHeldPlatform'],
   '/internal/bookmarks': ['migrationBookmarksIfHeldPlatform'],
   '/internal/effects': ['eventEffectsIfHeldPlatform'],
   '/internal/dead-letters': ['deadLettersIfHeldPlatform'],
@@ -411,6 +422,11 @@ export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.free
   appliedMigrationsIfHeld: 'appliedMigrationsIfHeldPlatform',
   databaseSizeIfHeld: 'databaseSizeIfHeldPlatform',
   readSubject: 'readSubjectPlatform',
+  invocationEventsIfHeld: 'invocationEventsIfHeldPlatform',
+  eventCauseIfHeld: 'eventCauseIfHeldPlatform',
+  facetEventsIfHeld: 'facetEventsIfHeldPlatform',
+  lifecycleFlowIfHeld: 'lifecycleFlowIfHeldPlatform',
+  operationSeriesIfHeld: 'operationSeriesIfHeldPlatform',
   migrationBookmarksIfHeld: 'migrationBookmarksIfHeldPlatform',
   eventEffectsIfHeld: 'eventEffectsIfHeldPlatform',
   deadLettersIfHeld: 'deadLettersIfHeldPlatform',
@@ -779,6 +795,41 @@ export function signedArguments(
         args.length === 2 && query.get('scopeId') === scopeId && Number.isInteger(limit) && Number.isInteger(offset) &&
         args[0] === Math.min(Math.max(limit, 1), 1000) && args[1] === undrainedOffsetOf(offset),
       );
+    }
+    case 'invocationEventsIfHeldPlatform': {
+      const asked = invocationEventsInput.safeParse({
+        invocationId: query.get('invocationId') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'eventCauseIfHeldPlatform': {
+      const asked = eventCauseInput.safeParse({
+        eventId: query.get('eventId') ?? undefined,
+        maxDepth: query.get('maxDepth') ? Number(query.get('maxDepth')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'facetEventsIfHeldPlatform': {
+      const field = query.get('field');
+      const asked = eventFacetInput.safeParse({
+        groupBy: field !== null ? { kind: 'payload', field } : { kind: query.get('groupBy') ?? undefined },
+        type: query.get('type') ?? undefined,
+        since: query.get('since') ?? undefined,
+        until: query.get('until') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'lifecycleFlowIfHeldPlatform': {
+      const { scopeId: _s, ...rest } = body;
+      const asked = lifecycleFlowInput.safeParse(rest);
+      return held(args.length === 1 && asked.success && same(args[0], asked.data));
+    }
+    case 'operationSeriesIfHeldPlatform': {
+      const { scopeId: _s, ...rest } = body;
+      const asked = operationSeriesShape.superRefine(operationSeriesWindow).safeParse(rest);
+      return held(args.length === 1 && asked.success && same(args[0], asked.data));
     }
     case 'introspectTablesIfHeldPlatform':
     case 'appliedMigrationsIfHeldPlatform':
