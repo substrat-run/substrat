@@ -490,6 +490,8 @@ export class ImapHandler implements Handler<ImapState> {
     let parsed: ParsedMessage | undefined;
     const msg = () => (parsed ??= parseMessage(raw!));
     let head = `* ${m.seq} FETCH (`;
+    /** Whether a section's bytes have gone out already: the account is asked again before the next section's too. */
+    let sentData = false;
     let first = true;
     const field = (text: string) => {
       head += (first ? '' : ' ') + text;
@@ -509,13 +511,14 @@ export class ImapHandler implements Handler<ImapState> {
           // stall. A refusal in the middle of a literal ends the connection WITHOUT a BYE (the client would read it as message
           // bytes), and nothing more of the message and no tagged OK goes out; between messages `ended` says goodbye instead.
           for (let at = 0; at < data.byteLength; at += FETCH_PIECE) {
-            if (at > 0 && !(await this.recheck(c))) {
+            if ((at > 0 || sentData) && !(await this.recheck(c))) {
               this.deps.log?.({ event: 'access-ended', connection: c.id });
               this.closing(c, 'access ended');
               return false;
             }
             await c.write(data.subarray(at, at + FETCH_PIECE));
           }
+          sentData = true;
         }
         continue;
       }
