@@ -76,6 +76,8 @@ import { defineTenantDueIndexDO, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } 
 import { defineTenantDueWorkDO } from '../src/tenant-due-work-do.js';
 import { defineCopyJobDO, type CopyJobDoRecord, type CopyJobStep } from '../src/copy-job-do.js';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from '../src/platform-object-work.js';
+import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
@@ -1200,6 +1202,88 @@ export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
 export { AppInstallIndexDO } from '../src/app-install-index.js';
+
+/**
+ * The rows each method of the control plane's own objects reads and writes — platform-object-work.test.ts.
+ * Hosted, the dataset is the `PLATFORM_OBJECT_WORK` binding; here each class is handed a recorder whose points
+ * the test reads through `PLATFORM_OBJECT_POINTS`, and that refuses every write while `PLATFORM_OBJECT_REFUSES` is set.
+ * `UnboundProbeDO` is the probe with no dataset.
+ */
+export const PLATFORM_OBJECT_POINTS = Symbol.for('substrat.test.platform-object-points');
+export const PLATFORM_OBJECT_REFUSES = Symbol.for('substrat.test.platform-object-refuses');
+const platformObjectRecorder = {
+  writeDataPoint(point: { indexes: string[]; blobs: string[]; doubles: number[] }): void {
+    const g = globalThis as unknown as Record<symbol, unknown>;
+    if (g[PLATFORM_OBJECT_REFUSES]) throw new Error('Analytics Engine refused the point');
+    ((g[PLATFORM_OBJECT_POINTS] ??= []) as unknown[]).push(point);
+  },
+};
+const withPlatformRecorder = (env: unknown) => ({ ...(env as object), PLATFORM_OBJECT_WORK: platformObjectRecorder });
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+class ProbeBase extends DurableObject {
+  protected objectWork: PlatformObjectWork | undefined;
+  protected table(): SqlStorage {
+    const sql = this.objectWork?.sql ?? this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS probe (n INTEGER)');
+    return sql;
+  }
+  write(rows: number): string {
+    const sql = this.table();
+    for (let i = 0; i < rows; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+    return 'written';
+  }
+  idle(): number {
+    return this.table().exec('SELECT n FROM probe LIMIT 0').toArray().length;
+  }
+  async keyValue(): Promise<number> {
+    await this.ctx.storage.put('a', 1);
+    await this.ctx.storage.put({ b: 2, c: 3 });
+    await this.ctx.storage.get('a');
+    const listed = await this.ctx.storage.list();
+    await this.ctx.storage.delete(['a', 'b']);
+    return listed.size;
+  }
+  async slowWrite(): Promise<void> {
+    const sql = this.table();
+    for (let i = 0; i < 3; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+    await sleep(20);
+    for (let i = 0; i < 2; i++) sql.exec('INSERT INTO probe (n) VALUES (?)', i);
+  }
+  async quickWrite(): Promise<void> {
+    await sleep(5);
+    this.table().exec('INSERT INTO probe (n) VALUES (1)');
+  }
+}
+export class MeterProbeDO extends ProbeBase {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.objectWork = platformObjectWork(ctx, withPlatformRecorder(env), 'MeterProbeDO');
+    // A synchronous start, then an asynchronous one after it, as the directory objects' and the control plane's have.
+    this.table();
+    void ctx.blockConcurrencyWhile(async () => {
+      await sleep(5);
+      this.table().exec('INSERT INTO probe (n) VALUES (99)');
+    });
+  }
+}
+meterPlatformEntries(MeterProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+export class UnboundProbeDO extends ProbeBase {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    this.objectWork = platformObjectWork(ctx, env, 'UnboundProbeDO');
+  }
+}
+meterPlatformEntries(UnboundProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+export class MeteredRegistryDO extends DirectoryRegistryDO {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, withPlatformRecorder(env));
+  }
+}
+export class MeteredControlPlaneDO extends ControlPlaneDO {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, withPlatformRecorder(env));
+  }
+}
 
 /**
  * #1899: a directory per harness that counts. Two bindings to ONE class share one namespace,

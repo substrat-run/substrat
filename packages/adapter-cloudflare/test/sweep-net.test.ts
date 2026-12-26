@@ -93,6 +93,22 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(visits(s)).toBe(4);
   });
 
+  it('a mark further ahead than one interval does not hold, as after the clock stepped back: the scope is visited and marked again within the interval', async () => {
+    const sweeper = sweeperOf();
+    const s = await noted(sweeper);
+    expect((await reportOf(sweeper)).net).toMatchObject({ proven: 1 });
+    // The clock that wrote the mark was a day ahead of the one reading it now.
+    await runInDurableObject(sweeper, async (_i, state) => {
+      const mark = (await state.storage.get<SweepNetMark>(`${SWEEP_NET_PREFIX}${s}`))!;
+      await state.storage.put(`${SWEEP_NET_PREFIX}${s}`, { ...mark, at: Date.now() + 24 * 60 * 60_000 } satisfies SweepNetMark);
+    });
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 1 });
+    expect(visits(s)).toBe(2);
+    expect((await markOf(sweeper, s))!.at).toBeLessThanOrEqual(Date.now() + SWEEP_NET_TEST_INTERVAL_MS);
+    // Marked again by this clock, it holds.
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 1 });
+  });
+
   it('a visit that does not prove it keeps the scope on every pass', async () => {
     const sweeper = sweeperOf();
     const cases: Record<string, SweepNetAnswer> = {

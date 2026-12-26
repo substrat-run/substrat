@@ -69,6 +69,8 @@ export interface StoreRequestBudget {
   ms: number;
   /** Default a real wait. A test injects none. */
   sleep?: (ms: number) => Promise<void>;
+  /** The clock `ms` is read from; `Date.now` unless the caller judges time on a clock of its own (K-79). */
+  now?: () => number;
 }
 
 export const STORE_REQUEST_BUDGET: StoreRequestBudget = { pages: 300, ms: 20_000 };
@@ -218,8 +220,9 @@ export async function moveStoresOrHandOff(
   stores: readonly DeclaredScopeStore[],
   budget: StoreRequestBudget = STORE_REQUEST_BUDGET,
 ): Promise<StoreMoveStep> {
-  const startedAt = Date.now();
-  const yieldAt: StoreMoveYield = (plan, wait) => plan.pages >= budget.pages || Date.now() + wait - startedAt >= budget.ms;
+  const now = budget.now ?? Date.now;
+  const startedAt = now();
+  const yieldAt: StoreMoveYield = (plan, wait) => plan.pages >= budget.pages || now() + wait - startedAt >= budget.ms;
   let plan = newStoreMovePlan(stores);
   try {
     return await stepStoreMoves(endsOf, plan, { yieldAt, sleep: budget.sleep ?? realSleep, track: (at) => { plan = at; } });

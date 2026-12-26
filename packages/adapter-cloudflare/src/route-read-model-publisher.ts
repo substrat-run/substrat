@@ -51,6 +51,7 @@ import {
   loginTeamsKvKey,
   type LoginTeamsEntry,
 } from './login-teams-read-model.js';
+import { tableExists } from './table-exists.js';
 
 type Entry = RouteEntry | RefusedRouteEntry | ServingPolicyEntry | PeerCallEntry | LoginTeamsEntry;
 
@@ -1394,6 +1395,6 @@ export class RouteReadModelPublisher {
  */
 export function uninstallRouteReadModel(sql: Sql): void {
   for (const name of ROUTE_READ_MODEL_TRIGGERS) sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
-  const hasOutbox = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'route_read_model_outbox'`).toArray().length > 0;
+  const hasOutbox = tableExists(sql, 'route_read_model_outbox');
   if (hasOutbox) sql.exec('DELETE FROM route_read_model_outbox');
 }

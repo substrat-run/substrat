@@ -1,4 +1,6 @@
+import './object-work-als.js';
 import { projectClone } from './project-clone.js';
+import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
@@ -184,6 +186,9 @@ import {
   createR2BlobStores,
   defineScopeDO,
   defineKickCoalescerDO,
+  meterPlatformEntries,
+  platformObjectWork,
+  type PlatformObjectWork,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
@@ -286,6 +291,7 @@ import {
   parseDirectoryLakeReads,
   adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
   createR2SqlEngine,
@@ -333,6 +339,9 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  fileStaleIntents,
+  staleIntentAfterMs,
+  type StaleIntentsFiled,
   drainAllowancePause,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
@@ -727,6 +736,14 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /** #4364: a run is under way in this instance, however long it takes. */
   #inRun = false;
 
+  /** The rows each method reads and writes, as scope-work points; none where no dataset is bound (`platform-object-work.ts`). */
+  readonly objectWork: PlatformObjectWork | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
+  }
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
@@ -841,6 +858,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 }
 
+meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+
 /** Where the scheduled pass is claimed, or undefined where the object is not bound. */
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
   const ns = env.PLATFORM_DRAIN_KICK;
@@ -949,7 +968,10 @@ function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
  */
 export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   owned: (env, connection) => ownsConnectionSweep(connectorSweepOwnerFor(env), connection.id),
-  run: (env, connection) => {
+  run: (alarmEnv, connection) => {
+    // K-73: one slot for every host this run builds, so a read made through the connector delegation's
+    // own directory host (a landing's scope record) joins the sweep's summary rather than its own row.
+    const env: Env = { ...alarmEnv, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot() };
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
@@ -1505,6 +1527,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
+  /**
+   * K-70: what the lake's retention is DECLARED to be, which every prune requires: `none` (nothing in the lake
+   * expires, the stated policy) or a whole number of days, at least the prune's window plus 30. Unset or anything
+   * else and nothing is pruned, with the reason logged; a value that is not exactly `none` is never read as it.
+   * A declaration, not a fact: the code cannot read the bucket's lifecycle rules, so a person confirms them before
+   * any prune is switched on. Set in no environment.
+   */
+  DIRECTORY_LAKE_RETENTION_DAYS?: string;
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
@@ -2126,6 +2156,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * recorder, and connector calls are unchanged.
    */
   CONNECTOR_ANALYTICS?: AnalyticsEngineDatasetLike;
+  /** The scope-work dataset, for the rows each RPC method of the control plane's own objects reads and writes (`platform-object-work.ts`). Unbound: not counted. */
+  PLATFORM_OBJECT_WORK?: AnalyticsEngineDatasetLike;
   /**
    * The name of the dataset CONNECTOR_ANALYTICS writes, for the staff read of it —
    * per environment and never defaulted, for ROUTER_ANALYTICS_DATASET's reason. Unset ⇒
@@ -4321,7 +4353,7 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll, {
     archive: directoryLakeAdminArchiveOf(env, false),
     windowDays,
-  });
+  }, parseDirectoryLakeRetention(env.DIRECTORY_LAKE_RETENTION_DAYS));
   if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
@@ -4501,6 +4533,9 @@ const drainRouteKey = (s: Scope): string => `${s.servingRef ?? ''}|${s.verticalV
 
 /** #2544: the active scopes the ledger was found to hold a not-held row for; see `fileNotHeld`. */
 const eventDrainNotHeldRecorded = new Set<string>();
+
+/** The stale platform requests the ledger was found to hold a row for; see `fileStaleIntents`. */
+const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
 
 /**
  * The Tier-2 drain's platform half (#1334): the sweep's `readUndrainedEvents` and
@@ -7045,9 +7080,20 @@ async function drainOneScope(
       ...(brokerPeerHold ? { brokerPeerHold } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       ...(backgroundPause ? { backgroundPause } : {}),
+      // A request pending past what its kind waits for is named in the report, read off the rows the
+      // drain listed anyway, and filed once per scope and kind below. Nothing is read when none is.
+      staleAfter: staleIntentAfterMs,
       attempted,
     },
   );
+  await fileStaleIntents({
+    list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
+    record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),
+    scope: { scopeId: s, vertical, versionId: rec.verticalVersionId ?? null },
+    stale: report.stale,
+    filed: staleIntentsFiled,
+    ...(backgroundPause ? { pausedUntil: () => backgroundPause.pausedUntil() } : {}),
+  });
   if (report.brokerOverdue && env.PLATFORM_DRAIN_KICK) {
     const ns = env.PLATFORM_DRAIN_KICK;
     await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'keepIntents'>)
@@ -7935,8 +7981,9 @@ export default {
             .catch((err: unknown) =>
               console.error('directory-backup: recording the failure failed', err instanceof Error ? err.message : String(err)),
             );
+        const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
+        const copyDay = new Date().toISOString().slice(0, 10);
         try {
-          const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
           if (byReference.invalid) console.error('directory-backup:', byReference.invalid, '- taking the copy as off');
           const backup = await backupDirectoryIfDue({
             admin: host.admin,
@@ -7960,6 +8007,9 @@ export default {
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: 'differs', detail: differingTablesOf(faults),
+            });
           }
           // #2868: a copy that started and never finished is waited out, not retried; every pass
           // that waits says so, so a backup failing that way is as loud as one that throws.
@@ -7970,7 +8020,14 @@ export default {
           const message = err instanceof Error ? err.message : String(err);
           console.error('directory-backup failed', message);
           // #3422: two days of failed copies went unseen because this line was all there was.
-          await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          // A copy asked to read by reference files its own row, once per copy and cause; the generic row
+          // would be one per try.
+          if (byReference.mode === 'off') await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          else {
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: directoryCopyFaultCauseOf(err), detail: message,
+            });
+          }
         }
       }
 
