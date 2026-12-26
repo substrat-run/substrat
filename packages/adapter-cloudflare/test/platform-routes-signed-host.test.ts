@@ -58,7 +58,7 @@ function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: st
 
 describe('every held route reaches its scope through the host made for the control plane\'s call', () => {
   const methodsOf = (route: string): string[] => {
-    const app = new Hono();
+    const app = new Hono<{ Bindings: object }>();
     mountPlatformSurface(app, { platformSecret: () => SECRET, hostFor: () => ({}) as unknown as VerticalScopeHost, roles: [], ownerRoleKey: 'admin' });
     return [...new Set(app.routes.filter((r) => r.path === route && r.method !== 'ALL').map((r) => r.method))];
   };

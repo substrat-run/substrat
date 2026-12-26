@@ -9,7 +9,6 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 // The route table's source, as text: which host a route serves with is not visible from outside it.
-// @ts-expect-error a Vite raw import, which the typecheck has no type for
 import source from '../../vertical-host/src/index.ts?raw';
 import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 
