@@ -378,7 +378,7 @@ Three decisions worth not re-litigating:
   that copy is whole wipes on it. The copy is made before the hostname guard, so with a name still bound the
   reap refuses `names_bound` with the copy whole, and the caller unbinds and asks again. The dashboard's
   delete of such an app takes it offline plainly, asks for the job, and says so; the record goes after
-  the wipe, and a repeated Delete goes on from where the copy is. The staff way past a refused copy is
+  the wipe, its snapshot forks go after it too, and a repeated Delete goes on from where the copy is. An app waiting for that second press is archived with no deadline of its own: an archive window, where a deployment sets one, would reap it with no copy. The staff way past a refused copy is
   still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
   (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it

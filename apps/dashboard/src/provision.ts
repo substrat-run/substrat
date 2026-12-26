@@ -851,12 +851,18 @@ async function wipeApp(
     const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
     if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
   },
+  /** The copy job's path: the forks are the app's own recovery copies, so they go only once the wipe has happened. */
+  forksAfter?: { copying: () => boolean },
 ): Promise<string | null> {
-  try {
+  const deleteForks = async () => {
     for (const fork of await cp.listSnapshots(input.appScopeId)) {
       await cp.deleteSnapshot(scopeIdSchema.parse(fork.id));
     }
+  };
+  try {
+    if (!forksAfter) await deleteForks();
     await wipe();
+    if (forksAfter && !forksAfter.copying()) await deleteForks();
     return null;
   } catch (e) {
     if (!(e instanceof ControlPlaneError)) throw e;
@@ -884,6 +890,7 @@ async function deleteArchivedApp(
   const ask = async () => {
     copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
   };
+  const after = { copying: () => copying || namesBound };
   let asked = await wipeApp(input, cp, async () => {
     try {
       await ask();
@@ -891,14 +898,14 @@ async function deleteArchivedApp(
       if (!(e instanceof ControlPlaneError) || problemReasonOf(e.body) !== 'names_bound') throw e;
       namesBound = true;
     }
-  });
+  }, after);
   let deprovisioned = false;
   if (namesBound && asked === null) {
     // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
     // the wipe's), then wipe on that copy.
     await deprovisionApp(host, { ...input, backupFirst: true });
     deprovisioned = true;
-    asked = await wipeApp(input, cp, ask);
+    asked = await wipeApp(input, cp, ask, { copying: () => copying });
   }
   if (copying) return COPYING_TEXT;
   if (asked !== null) return asked;

@@ -1384,6 +1384,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     let status = 'active';
     let copyWhole = false;
     let named = true;
+    let forks = true;
+    const forkId = ulid();
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status }),
@@ -1395,7 +1397,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
         status = 'archived';
       },
       unbindScopeHostnames: async () => { calls.push('unbind'); named = false; },
-      listSnapshots: async () => [],
+      listSnapshots: async () => (forks ? [{ id: forkId }] : []),
+      deleteSnapshot: async () => { calls.push('delete-fork'); forks = false; },
       reapScopeAsJob: async () => {
         calls.push('reap-job');
         if (!copyWhole) return { copying: true };
@@ -1423,7 +1426,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     copyWhole = true;
     calls.length = 0;
     expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
-    expect(calls).toEqual(['reap-job', 'unbind', 'reap-job']);
+    // The app's forks are its own recovery copies: they go only after the wipe, never while it is copied.
+    expect(calls).toEqual(['reap-job', 'unbind', 'reap-job', 'delete-fork']);
     expect(await listed()).toBe(0);
   });
 
