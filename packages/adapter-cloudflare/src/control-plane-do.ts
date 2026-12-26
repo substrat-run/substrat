@@ -764,6 +764,7 @@ import {
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
 import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
+import { platformAccessPairs, type AccessPairs } from './platform-access-pairs.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
@@ -2676,6 +2677,8 @@ export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
   private readonly objectWork: PlatformObjectWork | undefined;
+  /** Whose reads the access rows record, per (who, method) and window (`platform-access-pairs.ts`); none without the dataset. */
+  private readonly accessPairs: AccessPairs | undefined;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
   private readonly kernelSql: ReturnType<typeof switchSqlOver>;
   /** Settles once the constructor's #1764 backfill check has run (awaited by the tests). */
@@ -2823,6 +2826,7 @@ export class ControlPlaneDO extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.objectWork = platformObjectWork(ctx, env, 'ControlPlaneDO');
+    this.accessPairs = platformAccessPairs(ctx, env, 'ControlPlaneDO');
     this.sql = this.objectWork?.sql ?? ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
@@ -11071,6 +11075,8 @@ export class ControlPlaneDO extends DurableObject {
       entry.onBehalfOf == null ? null : JSON.stringify(entry.onBehalfOf),
       entry.at,
     );
+    // Every access row passes here: a host's call, a summary's row, and the rows another method writes itself.
+    this.accessPairs?.note(entry.actor, entry.method);
   }
 
   accessLog(query: {

@@ -5,7 +5,7 @@
 
 # Conformance receipt — @substrat-run/engine-protocol
 
-14 operations · 9 narrowed checks · 8 conformance pairs driven
+15 operations · 10 narrowed checks · 9 conformance pairs driven
 
 ## 1. Kernel-enforced properties
 
@@ -37,7 +37,7 @@ scope-wide. Case 1 grants on A and invokes against A, and requires no denial —
 check fails this, because a narrowed grant does not widen. Case 2 grants on A and invokes
 against B, and requires a permission denial specifically.
 
-**8 pairs driven** across 8 of this package's 9 narrowed checks.
+**9 pairs driven** across 9 of this package's 10 narrowed checks.
 
 | Operation | Permission | Narrows to | Driven |
 | --- | --- | --- | --- |
@@ -47,6 +47,7 @@ against B, and requires a permission denial specifically.
 | `protocol/fill` | `protocol:fill` | `protocol`, id from `instanceId` | `protocol` |
 | `protocol/get` | `protocol:read` | `protocol`, id from `instanceId` | `protocol` |
 | `protocol/list-for-entity` | `protocol:read` | type from `entityType`, id from `entityId` | — see §3 — |
+| `protocol/remind-signatures` | `protocol:request-signature` | `protocol`, id from `instanceId` | `protocol` |
 | `protocol/request-signatures` | `protocol:request-signature` | `protocol`, id from `instanceId` | `protocol` |
 | `protocol/sign` | `protocol:sign` | `protocol`, id from `instanceId` | `protocol` |
 | `protocol/void` | `protocol:void` | `protocol`, id from `instanceId` | `protocol` |
