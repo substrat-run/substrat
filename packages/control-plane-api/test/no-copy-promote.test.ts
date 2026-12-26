@@ -184,17 +184,27 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect(await grown.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
     expect(await w.version(b, first)).toBe(w.v1.id);
 
-    // Both counts are held: the installs right and the teams short is asked again.
-    const teamsShort = await w.promote(v2.id, { ...ack, noCopy: { installs: 5, teams: 1 } }, asPerson);
-    expect(teamsShort.status, await teamsShort.clone().text()).toBe(412);
-    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 5, teams: 2 } }, asPerson);
+    // Never a yes in advance: counts above what the release migrates are refused, though they cover it.
+    const inAdvance = await w.promote(v2.id, { ...ack, noCopy: { installs: 9999, teams: 9999 } }, asPerson);
+    expect(inAdvance.status, await inAdvance.clone().text()).toBe(412);
+    expect(await inAdvance.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
+    // Only a team added (an install in a third team, acknowledged in installs and not in teams): asked again.
+    const c = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: c, slug: `${w.slug}-c`, name: 'c' });
+    await w.install(c);
+    const teamAdded = await w.promote(v2.id, { ...ack, noCopy: { installs: 6, teams: 2 } }, asPerson);
+    expect(teamAdded.status, await teamAdded.clone().text()).toBe(412);
+    expect(await teamAdded.json()).toMatchObject({ noCopy: { installs: 6, teams: 3 } });
+    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 6, teams: 3 } }, asPerson);
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { safetyCopies?: unknown; noCopyTaken?: unknown };
-    expect(body).toMatchObject({ noCopyTaken: { installs: 5, teams: 2 } });
+    expect(body).toMatchObject({ noCopyTaken: { installs: 6, teams: 3 } });
     expect(body).not.toHaveProperty('safetyCopies');
     expect(await backups.list({ tenantId: b, scopeId: first })).toEqual([]);
     const audit = (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(v2.id));
-    expect(audit.map((e) => (e.after as { acknowledged?: { noCopy?: unknown } }).acknowledged?.noCopy)).toEqual([{ installs: 5, teams: 2 }]);
+    // What the person acknowledged, and what was counted.
+    expect(audit.map((e) => (e.after as { acknowledged?: { noCopy?: unknown } }).acknowledged?.noCopy))
+      .toEqual([{ installs: 6, teams: 3, counted: { installs: 6, teams: 3 } }]);
   });
 
   it('a listed app’s release that changes the database asks for the counts; one that does not is not asked', async () => {

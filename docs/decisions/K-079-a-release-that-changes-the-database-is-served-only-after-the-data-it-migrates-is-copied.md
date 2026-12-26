@@ -58,7 +58,7 @@ the installs not yet copied are counted with those that get none, and nothing mo
 acknowledged those counts; the refusal says the copies did not fit. Copies already taken keep their ordinary end. A listed app's installs (K-65 gives them none) and those on an earlier major's
 script get none either. When the version changes the database, the promote is refused, with nothing changed,
 until a person acknowledges how many installs in how many teams go without a copy: `acknowledge.noCopy`, or
-`--no-copy <installs>:<teams>` in the CLI. It gives counts only, so it names no team. It is bound to the review
+`--no-copy <installs>:<teams>` in the CLI. It gives counts only, so it names no team. Counts above what the release migrates at all are refused, so it is never a yes in advance, and the audit row records what was acknowledged beside what was counted. It is bound to the review
 like the others, asks again if either count grows, and is taken only from a person's sign-in. The promote's
 answer and its audit row say it afterwards. A version that leaves the database alone is not asked about.
 

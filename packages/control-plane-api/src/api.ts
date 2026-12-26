@@ -18247,6 +18247,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const noCopyCovers = (counts: { installs: number; teams: number }) =>
       acknowledge?.noCopy !== undefined && acknowledge.noCopy.installs >= counts.installs && acknowledge.noCopy.teams >= counts.teams;
     let noCopyTaken = uncopied.length > 0 ? countsOf(uncopied) : null;
+    // An explicit acknowledgement, never a yes in advance: counts above what this release migrates at
+    // all are refused. At or below that, a count at least the one asked is taken, since what fits in the
+    // copies' budget varies between attempts.
+    const migratesAtAll = countsOf([...migrated, ...uncopied]);
+    if (acknowledge?.noCopy && (acknowledge.noCopy.installs > migratesAtAll.installs || acknowledge.noCopy.teams > migratesAtAll.teams)) {
+      return refuse(
+        c,
+        'precondition_failed',
+        `nothing was changed: acknowledge.noCopy names ${acknowledge.noCopy.installs} install(s) in ${acknowledge.noCopy.teams} team(s), ` +
+          `more than this release migrates (${migratesAtAll.installs} in ${migratesAtAll.teams}). Acknowledge the counts a refusal names`,
+        noCopyTaken ? { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: noCopyTaken } : {},
+      );
+    }
     if (noCopyTaken && !noCopyCovers(noCopyTaken)) {
       return refuse(
         c,
@@ -18368,7 +18381,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The audit row names the installs that were in fact skipped, not every id the caller sent.
     const skippedIds = safetyCopiesSkipped.map((s) => s.scopeId).filter((id) => acknowledgedSkips.has(id));
     const { copySkipped: _sent, ...rest } = acknowledge ?? {};
-    const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...rest, copySkipped: skippedIds } : rest;
+    const { noCopy: givenNoCopy, ...withoutNoCopy } = rest;
+    // Both what the person acknowledged and what was counted, written by this control plane.
+    const noCopyCounted = noCopyTaken ?? { installs: 0, teams: 0 };
+    const noted = givenNoCopy ? { ...withoutNoCopy, noCopy: { installs: givenNoCopy.installs, teams: givenNoCopy.teams, counted: noCopyCounted } } : withoutNoCopy;
+    const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...noted, copySkipped: skippedIds } : noted;
     const refusedByHost = await askHost(false, recorded);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —

@@ -685,10 +685,19 @@ export const promotionAcknowledgement = z.object({
    * K-79 (amended 2026-12-26): release a version that changes the database onto installs that get no
    * safety copy at all (a listed app's, an earlier major's, a platform-owned app's past the copy cap),
    * acknowledged in the counts its refusal named (`pre_promote_no_copy`): this many installs in this
-   * many teams. A promote that would now migrate more of either refuses again. Counts only, so it
+   * many teams. A promote that would now migrate more of either refuses again, and so does one that
+   * names more of either than the release migrates, so it is never a yes in advance. Counts only, so it
    * names no team. Needs a current review, is taken only from a person's sign-in, and is recorded.
    */
-  noCopy: z.object({ installs: z.number().int().positive(), teams: z.number().int().positive() }).strict().optional(),
+  noCopy: z.object({
+    installs: z.number().int().positive(),
+    teams: z.number().int().positive(),
+    /**
+     * What the control plane counted when it took the acknowledgement, written by it into the audit
+     * row beside what the person gave. A value a client sends is replaced.
+     */
+    counted: z.object({ installs: z.number().int().nonnegative(), teams: z.number().int().nonnegative() }).strict().optional(),
+  }).strict().optional(),
   /**
    * #2333: the review these acknowledgements were given against. A promote review is computed
    * from the version being promoted over the channel's CURRENT version, and a concurrent promote
