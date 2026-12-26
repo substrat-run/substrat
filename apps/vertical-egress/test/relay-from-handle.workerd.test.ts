@@ -145,3 +145,13 @@ it('refuses a scope or a tenant other than the one the dispatch was made for, an
   );
   expect(forged.json.handle.body.verdict).toEqual({ ok: true, proven: true });
 });
+
+it("admits an active sibling scope of the same tenant and app for a proven caller, by the relay's existing policy, and no other", async () => {
+  const sibling = await asked({ tenantId: TENANT, scopeId: SCOPE }, { scopeId: '01JZ0000000000000000000S03' });
+  expect(sibling.json.handle.body.verdict).toEqual({ ok: true, proven: true });
+  // Another app's scope, a scope of this app that is not active, and one the directory does not know are refused.
+  for (const scopeId of ['01JZ0000000000000000000S04', '01JZ0000000000000000000S05', OTHER_SCOPE]) {
+    const out = await asked({ tenantId: TENANT, scopeId: SCOPE }, { scopeId });
+    expect(out.json.handle.body.verdict, scopeId).toMatchObject({ ok: false });
+  }
+});
