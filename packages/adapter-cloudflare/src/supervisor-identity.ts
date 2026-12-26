@@ -47,12 +47,23 @@ import {
   entityObjectRef,
   scopeLifecycle,
   importCursorMoveAt,
+  readScopeTableInput,
+  entityHistoryInput,
+  eventEffectsInput,
+  invocationEventsInput,
+  eventCauseInput,
+  eventFacetInput,
+  lifecycleFlowInput,
+  operationSeriesShape,
+  operationSeriesWindow,
+  deadLettersInput,
 } from '@substrat-run/contracts';
-import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
+import { recordedOffFromWire, samePeerVertical, undrainedOffsetOf, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
 import {
   decodeWireEnvelope,
   verifyWireEnvelope,
+  wireReplayOf,
   wireVerificationKeys,
   WIRE_ENVELOPE_HEADER,
   WIRE_SIGNATURE_HEADER,
@@ -355,6 +366,21 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/tables': ['introspectTablesIfHeldPlatform'],
+  '/internal/tables/:table': ['introspectTableIfHeldPlatform'],
+  '/internal/query': ['introspectQueryIfHeldPlatform'],
+  '/internal/history': ['entityHistoryIfHeldPlatform'],
+  '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
+  '/internal/database-size': ['databaseSizeIfHeldPlatform'],
+  '/internal/invocation': ['invocationEventsIfHeldPlatform'],
+  '/internal/cause': ['eventCauseIfHeldPlatform'],
+  '/internal/facets': ['facetEventsIfHeldPlatform'],
+  '/internal/lifecycle-flow': ['lifecycleFlowIfHeldPlatform'],
+  '/internal/operation-series': ['operationSeriesIfHeldPlatform'],
+  '/internal/bookmarks': ['migrationBookmarksIfHeldPlatform'],
+  '/internal/effects': ['eventEffectsIfHeldPlatform'],
+  '/internal/dead-letters': ['deadLettersIfHeldPlatform'],
+  '/internal/undrained-events': ['undrainedEventsReadIfHeldPlatform'],
   '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
   '/internal/members/remove': ['revokeScopeRolesBoundedPlatform'],
   '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
@@ -381,6 +407,29 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
  */
 export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.freeze({
   commitStagedDumpJudged: 'commitStagedDumpJudgedPlatform',
+});
+
+/**
+ * The methods a host serving a call of the control plane's makes by another name: a read the platform's
+ * door makes asks for its `…Platform` twin, so the supervisor can hold it. Reads the app's own code makes
+ * keep their plain names.
+ */
+export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.freeze({
+  introspectTablesIfHeld: 'introspectTablesIfHeldPlatform',
+  introspectTableIfHeld: 'introspectTableIfHeldPlatform',
+  introspectQueryIfHeld: 'introspectQueryIfHeldPlatform',
+  entityHistoryIfHeld: 'entityHistoryIfHeldPlatform',
+  appliedMigrationsIfHeld: 'appliedMigrationsIfHeldPlatform',
+  databaseSizeIfHeld: 'databaseSizeIfHeldPlatform',
+  invocationEventsIfHeld: 'invocationEventsIfHeldPlatform',
+  eventCauseIfHeld: 'eventCauseIfHeldPlatform',
+  facetEventsIfHeld: 'facetEventsIfHeldPlatform',
+  lifecycleFlowIfHeld: 'lifecycleFlowIfHeldPlatform',
+  operationSeriesIfHeld: 'operationSeriesIfHeldPlatform',
+  migrationBookmarksIfHeld: 'migrationBookmarksIfHeldPlatform',
+  eventEffectsIfHeld: 'eventEffectsIfHeldPlatform',
+  deadLettersIfHeld: 'deadLettersIfHeldPlatform',
+  undrainedEventsReadIfHeld: 'undrainedEventsReadIfHeldPlatform',
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -722,6 +771,91 @@ export function signedArguments(
         writer.actor === body.caller,
       );
     }
+    case 'migrationBookmarksIfHeldPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'eventEffectsIfHeldPlatform': {
+      const asked = eventEffectsInput.safeParse({
+        eventId: query.get('eventId') ?? undefined,
+        maxNodes: query.get('maxNodes') ? Number(query.get('maxNodes')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'deadLettersIfHeldPlatform': {
+      const asked = deadLettersInput.safeParse({
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        cursor: query.get('cursor') ?? undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'undrainedEventsReadIfHeldPlatform': {
+      const limit = Number(query.get('limit') ?? 200);
+      const offset = Number(query.get('offset') ?? 0);
+      return held(
+        args.length === 2 && query.get('scopeId') === scopeId && Number.isInteger(limit) && Number.isInteger(offset) &&
+        args[0] === Math.min(Math.max(limit, 1), 1000) && args[1] === undrainedOffsetOf(offset),
+      );
+    }
+    case 'invocationEventsIfHeldPlatform': {
+      const asked = invocationEventsInput.safeParse({
+        invocationId: query.get('invocationId') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'eventCauseIfHeldPlatform': {
+      const asked = eventCauseInput.safeParse({
+        eventId: query.get('eventId') ?? undefined,
+        maxDepth: query.get('maxDepth') ? Number(query.get('maxDepth')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'facetEventsIfHeldPlatform': {
+      const field = query.get('field');
+      const asked = eventFacetInput.safeParse({
+        groupBy: field !== null ? { kind: 'payload', field } : { kind: query.get('groupBy') ?? undefined },
+        type: query.get('type') ?? undefined,
+        since: query.get('since') ?? undefined,
+        until: query.get('until') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'lifecycleFlowIfHeldPlatform': {
+      const { scopeId: _s, ...rest } = body;
+      const asked = lifecycleFlowInput.safeParse(rest);
+      return held(args.length === 1 && asked.success && same(args[0], asked.data));
+    }
+    case 'operationSeriesIfHeldPlatform': {
+      const { scopeId: _s, ...rest } = body;
+      const asked = operationSeriesShape.superRefine(operationSeriesWindow).safeParse(rest);
+      return held(args.length === 1 && asked.success && same(args[0], asked.data));
+    }
+    case 'introspectTablesIfHeldPlatform':
+    case 'appliedMigrationsIfHeldPlatform':
+    case 'databaseSizeIfHeldPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'introspectTableIfHeldPlatform': {
+      const asked = readScopeTableInput.safeParse({
+        table: decodeURIComponent(path.slice('/internal/tables/'.length)),
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        offset: query.get('offset') ? Number(query.get('offset')) : undefined,
+      });
+      return held(
+        args.length === 3 && asked.success && query.get('scopeId') === scopeId && query.get('held') === '1' &&
+        args[0] === asked.data.table && args[1] === asked.data.limit && args[2] === asked.data.offset,
+      );
+    }
+    case 'introspectQueryIfHeldPlatform':
+      return held(args.length === 1 && typeof body.sql === 'string' && args[0] === body.sql);
+    case 'entityHistoryIfHeldPlatform': {
+      const asked = entityHistoryInput.safeParse({
+        entityType: query.get('entityType') ?? undefined,
+        entityId: query.get('entityId') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        cursor: query.get('cursor') ?? undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
     case 'revokeScopeRolesBoundedPlatform': {
       const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
       return held(
@@ -897,7 +1031,8 @@ export async function admitSignedPlatform(input: {
   } catch {
     return refuse('route');
   }
-  const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, path) ? PLATFORM_SIGNED_SCOPE_CALLS[path]! : [];
+  const route = path.startsWith('/internal/tables/') ? '/internal/tables/:table' : path;
+  const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, route) ? PLATFORM_SIGNED_SCOPE_CALLS[route]! : [];
   if (!reaches.includes(input.method)) return refuse('route');
   // The arguments, against the body the verifier below holds to the envelope's digest. A body that is
   // not a JSON object binds none (a GET's is empty).
@@ -932,7 +1067,9 @@ export async function admitSignedPlatform(input: {
       body: proof.body,
       tenantId: lines.tenantId,
       scopeId: serves.scopeId,
-      replay: input.nonces,
+      // A call the wire gate keeps no nonce for (a safe method) keeps none here: it changes nothing, and a replay inside its
+      // window returns what the scope's own code reads anyway. Every other call spends one, settle and mark-drained included.
+      replay: wireReplayOf(proof.method, path) === 'none' ? 'none' : input.nonces,
     },
     nowSeconds: input.nowSeconds,
     clockSeconds: input.clockSeconds,

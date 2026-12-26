@@ -2603,7 +2603,7 @@ export function mountPlatformSurface<Env extends object>(
   // #1237 forward: what one event set off, for a scope THIS vertical holds.
   app.get('/internal/effects', async (c) =>
     c.json(
-      await deps.hostFor(c.env).eventEffectsLocal(
+      await (await signedHostFor(c)).eventEffectsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventEffectsInput.parse({
           eventId: c.req.query('eventId'),
@@ -2617,7 +2617,7 @@ export function mountPlatformSurface<Env extends object>(
   // neither walk reaches. Payloads cross, so the id and the cap are parsed at this door.
   app.get('/internal/invocation', async (c) =>
     c.json(
-      await deps.hostFor(c.env).invocationEventsLocal(
+      await (await signedHostFor(c)).invocationEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         invocationEventsInput.parse({
           invocationId: c.req.query('invocationId'),
@@ -2631,7 +2631,7 @@ export function mountPlatformSurface<Env extends object>(
   // walks reach only one event at a time. Paged, so the cap and cursor are parsed here.
   app.get('/internal/dead-letters', async (c) =>
     c.json(
-      await deps.hostFor(c.env).deadLettersLocal(
+      await (await signedHostFor(c)).deadLettersLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         deadLettersInput.parse({
           limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
@@ -2643,7 +2643,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.get('/internal/cause', async (c) =>
     c.json(
-      await deps.hostFor(c.env).eventCauseLocal(
+      await (await signedHostFor(c)).eventCauseLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventCauseInput.parse({
           eventId: c.req.query('eventId'),
@@ -2655,7 +2655,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.get('/internal/facets', async (c) =>
     c.json(
-      await deps.hostFor(c.env).facetEventsLocal(
+      await (await signedHostFor(c)).facetEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventFacetInput.parse({
           groupBy:
@@ -2677,7 +2677,7 @@ export function mountPlatformSurface<Env extends object>(
   // through the platform's tenant-scoped read.
   app.get('/internal/history', async (c) =>
     c.json(
-      await deps.hostFor(c.env).entityHistoryLocal(
+      await (await signedHostFor(c)).entityHistoryLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         entityHistoryInput.parse({
           entityType: c.req.query('entityType'),
@@ -2705,8 +2705,7 @@ export function mountPlatformSurface<Env extends object>(
   // `offset` (#4479) starts the read further in, for a drain stepping past a batch the lake refused;
   // the answer echoes it, which is how the platform tells this deployment from one that predates it.
   app.get('/internal/undrained-events', async (c) => {
-    const events = await deps
-      .hostFor(c.env)
+    const events = await (await signedHostFor(c))
       .undrainedEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         z.coerce.number().int().min(1).max(1000).default(200).parse(c.req.query('limit') ?? undefined),
@@ -2772,7 +2771,7 @@ export function mountPlatformSurface<Env extends object>(
   // #1236: when one scope's migrations actually ran — the schema-change annotation
   // release health reads. Metadata only; no scope bytes cross the boundary.
   app.get('/internal/migrations', async (c) =>
-    c.json(await deps.hostFor(c.env).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   // B5 (owner decision 2026-12-08): the router's ask whether a store call's proof was spent by this
@@ -2840,7 +2839,7 @@ export function mountPlatformSurface<Env extends object>(
   // the platform asks only when a person opens the card and pages what it asks for.
   app.get('/internal/database-size', async (c) => {
     const scope = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.databaseSizeLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read a database size (#1524). Redeploy it');
     }
@@ -2976,7 +2975,7 @@ export function mountPlatformSurface<Env extends object>(
   // #286: the PITR bookmarks one scope recorded before its migration passes — the rewind
   // points a backout offers. Metadata only; no scope bytes cross the boundary.
   app.get('/internal/bookmarks', async (c) =>
-    c.json(await deps.hostFor(c.env).migrationBookmarksLocal(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).migrationBookmarksLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   // #286's backout: rewind one scope's ENTIRE storage — schema and data — to a
@@ -3075,7 +3074,7 @@ export function mountPlatformSurface<Env extends object>(
   // console/dashboard "Data" view reads. The scope's data DO lives HERE (K-31), so the
   // control plane delegates; the scope id is trusted from the gated call.
   app.get('/internal/tables', async (c) =>
-    c.json(await deps.hostFor(c.env).introspectScopeTables(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).introspectScopeTables(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   app.get('/internal/tables/:table', async (c) => {
@@ -3090,7 +3089,7 @@ export function mountPlatformSurface<Env extends object>(
     // Strict: only the literal '1' guards, so a control plane that predates the flag keeps working
     // against this vertical, and the default flips once none can call. The SQL console below has no
     // tombstone reader and is guarded outright.
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     return c.json(
       c.req.query('held') === '1' ? await host.introspectScopeTable(scope, input) : await host.readTombstoneTable(scope, input),
     );
@@ -3103,20 +3102,20 @@ export function mountPlatformSurface<Env extends object>(
   // the process map's data. POST, because the declaration travels in the body.
   app.post('/internal/lifecycle-flow', async (c) => {
     const { scopeId, ...input } = lifecycleFlowInput.extend({ scopeId: scopeIdOf }).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).lifecycleFlowLocal(scopeId, input));
+    return c.json(await (await signedHostFor(c)).lifecycleFlowLocal(scopeId, input));
   });
 
   // #1750: business volumes per bucket over a scope THIS vertical holds — Pulse's
   // business rows. POST, like the process map's read, because the pairs travel in the body.
   app.post('/internal/operation-series', async (c) => {
     const { scopeId, ...input } = operationSeriesShape.extend({ scopeId: scopeIdOf }).superRefine(operationSeriesWindow).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).operationSeriesLocal(scopeId, input));
+    return c.json(await (await signedHostFor(c)).operationSeriesLocal(scopeId, input));
   });
 
   app.post('/internal/query', async (c) => {
     const body = queryScopeInput.extend({ scopeId: scopeIdOf }).parse(await c.req.json());
     try {
-      return c.json(await deps.hostFor(c.env).introspectScopeQuery(body.scopeId, { sql: body.sql }));
+      return c.json(await (await signedHostFor(c)).introspectScopeQuery(body.scopeId, { sql: body.sql }));
     } catch (e) {
       // The read-only gate's refusal is the caller's mistake (`validation_failed`, #113) —
       // read by its code, so its sentence is free to change.
