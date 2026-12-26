@@ -2,6 +2,7 @@ import type { EntityGrantShape, FacetMoveRunProgress, RoleDefinition } from '@su
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
+import { MIGRATION_PROOF_KEY, parseProofStamp, proofDigestInput, proofHolds, type MigrationProofStamp } from './migration-proof.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
   PRODUCTION_ENVIRONMENT,
@@ -261,6 +262,7 @@ import {
   migrationFailedError,
   migrationSetDivergence,
   migrationSteps,
+  migrationDigest,
   planMigrations,
   type MigrationStep,
   // #2993 part 3: the scope's type, recorded here and read at wake, decides which modules it runs.
@@ -1127,6 +1129,9 @@ interface RegisteredModule {
   steps: Promise<readonly MigrationStep[]>;
   consumers: { eventType: string; handler: ConsumerHandler }[];
 }
+
+/** The journal's digest column (#2066), named so the one wake that adds it can be told from every later one. */
+const ADD_SQL_DIGEST_COLUMN = 'ALTER TABLE _substrat_migrations ADD COLUMN sql_digest TEXT';
 
 /** A scope's migration journal: `module@version` → the SQL digest it recorded (#2066). */
 function readAppliedMigrations(sql: SqlStorage): Map<string, string | null> {
@@ -3151,7 +3156,14 @@ function scopeClass(
      */
     private readonly mintIntentId: UlidMint = createUlid();
     /** `module@version` → the SQL digest its journal row recorded, null for a row from before #2066. */
-    private applied = new Map<string, string | null>();
+    private appliedMap?: Map<string, string | null>;
+    /** Read on first use, not at construction: a wake with a standing proof (`migration-proof.ts`) never reads the journal. */
+    private get applied(): Map<string, string | null> {
+      return (this.appliedMap ??= readAppliedMigrations(this.sql));
+    }
+    private set applied(next: Map<string, string | null>) {
+      this.appliedMap = next;
+    }
     private migrationPromise?: Promise<boolean>;
     /** Latch: the applied count is reported to the directory once per DO instance. */
     private schemaVersionReported = false;
@@ -3369,8 +3381,7 @@ function scopeClass(
       for (const registration of modules) this.registerModule(registration);
       for (const [name, handler] of Object.entries(bareOps)) this.defineOperation(name, handler);
 
-      // Which migrations have already run (a warm DO wakes with rows here).
-      this.applied = readAppliedMigrations(this.sql);
+      // Which migrations have already run is read when a pass needs it (`applied`), not here.
       // #4361 row 6: every write from here on may queue a signal pass.
       this.revision.onWrite = () => this.noteWriteForSignals();
 
@@ -3697,6 +3708,7 @@ function scopeClass(
     async retryMigrations(): Promise<number | null> {
       this.migrationPromise = undefined;
       this.lastFailure = null;
+      this.dropMigrationProof();
       // The reported latch is NOT reset: a successful retry returns the fresh
       // count below, and the coordinator records it on this same call.
       const applied = await this.ensureMigrations();
@@ -11761,7 +11773,7 @@ function scopeClass(
       if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
       if (!this.migrationPromise) {
         // K-69: read before the pass, so a scope with nothing applied yet reads as a provision.
-        const upgrade = this.applied.size > 0;
+        const upgrade = this.appliedMap ? this.appliedMap.size > 0 : this.sql.exec('SELECT 1 FROM _substrat_migrations LIMIT 1').toArray().length > 0;
         // #3316: counted as the migration it is, not as whichever entry woke it — the first
         // operation after a promote runs the whole pass.
         const pass = this.scopeWork
@@ -11969,6 +11981,53 @@ function scopeClass(
       for (const stmt of executableSqlStatements(ddl)) this.sql.exec(stmt);
     }
 
+    /** The stamp's check: the registered set's digest, and whether a stamp stands for it and the journal's head. */
+    private async migrationProofState(): Promise<{ holds: boolean; fp: string }> {
+      const steps: string[] = [];
+      for (const mod of this.modulesRun()) for (const step of await mod.steps) steps.push(`${mod.id}@${step.migration.version}:${step.digest}`);
+      const plans = this.derivedPlans();
+      const byKey = (m: ReadonlyMap<string, unknown>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const fp = await migrationDigest(
+        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search)] }),
+      );
+      const stamp = parseProofStamp(this.metaValue(MIGRATION_PROOF_KEY));
+      if (!stamp) return { holds: false, fp };
+      return { holds: proofHolds(stamp, Date.now(), fp, this.journalHead()), fp };
+    }
+
+    /** The journal's highest rowid (one row read), or null for an empty journal. */
+    private journalHead(): number | null {
+      const row = this.sql.exec('SELECT max(rowid) AS head FROM _substrat_migrations').toArray()[0] as { head: number | null } | undefined;
+      return row?.head ?? null;
+    }
+
+    /** Record that this pass found nothing to migrate and repaired what it had to: the next wake may skip both. */
+    private writeMigrationProof(fp: string): void {
+      const head = this.journalHead();
+      if (head === null) return;
+      this.withoutRevision(() => {
+        this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, MIGRATION_PROOF_KEY, JSON.stringify({ v: 1, fp, head, at: Date.now() } satisfies MigrationProofStamp));
+      });
+    }
+
+    /** Forget the stamp: a load into this scope or a retry runs the whole pass. */
+    private dropMigrationProof(): void {
+      this.withoutRevision(() => {
+        this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, MIGRATION_PROOF_KEY);
+      });
+    }
+
+    /** A write that is the platform's own record, not the scope's data: it advances no write revision, as a migration's journal row does not. */
+    private withoutRevision(run: () => void): void {
+      const was = this.revisionSuspended;
+      this.revisionSuspended = true;
+      try {
+        run();
+      } finally {
+        this.revisionSuspended = was;
+      }
+    }
+
     /**
      * #2090: the repair a pass with nothing pending runs, in a transaction of its own. A lost
      * state column fails the scope closed like a failed migration, named by the journaled
@@ -11995,6 +12054,10 @@ function scopeClass(
 
     /** Resolves true if this call applied at least one migration. */
     private async applyPendingMigrations(): Promise<boolean> {
+      // A stamp from a pass that found nothing to migrate or repair, still standing for this script and
+      // this journal: nothing to read, plan or repair (`migration-proof.ts`).
+      const proof = await this.migrationProofState();
+      if (proof.holds) return false;
       // #2993 part 3: a scope applies only its type's migrations, so it carries no other type's tables.
       const { pending, diverged } = await planMigrations(this.modulesRun(), this.applied);
       if (diverged) {
@@ -12007,6 +12070,7 @@ function scopeClass(
         // repair what the kernel derived onto the tables. Their migrations are journaled and will
         // never run again, so this is what reaches a scope stripped before the pass checked.
         await this.queue.enqueue(async () => this.repairDerived());
+        this.writeMigrationProof(proof.fp);
         return false;
       }
       // #2349: before the bookmark and before any SQL, the registered set is held to the one
@@ -13734,12 +13798,13 @@ function scopeClass(
       // Every column here is nullable with no DEFAULT (`attempts` is grandfathered): a restore may
       // have added it bare already, and then this ALTER is skipped as a duplicate (#1883).
       // `lint:spine-ddl` refuses one that is not.
+      let digestColumnAdded = false;
       for (const alter of [
         // #1763: rows written before these fields keep NULL, meaning unrecorded.
         'ALTER TABLE _substrat_migrations ADD COLUMN duration_ms INTEGER',
         'ALTER TABLE _substrat_migrations ADD COLUMN rows_changed INTEGER',
         // #2066: the rows already there get the legacy mark below, never a digest.
-        'ALTER TABLE _substrat_migrations ADD COLUMN sql_digest TEXT',
+        ADD_SQL_DIGEST_COLUMN,
         'ALTER TABLE _substrat_tuples ADD COLUMN revoked_at TEXT',
         // #2444: old projected rows keep NULL, retaining the old role-door decision.
         'ALTER TABLE _substrat_roles ADD COLUMN holder TEXT',
@@ -13847,6 +13912,7 @@ function scopeClass(
       ]) {
         try {
           this.sql.exec(alter);
+          if (alter === ADD_SQL_DIGEST_COLUMN) digestColumnAdded = true;
         } catch (err) {
           if (!/duplicate column name/i.test((err as Error).message)) throw err;
         }
@@ -13865,8 +13931,12 @@ function scopeClass(
       // both adapters by the query-plan test rather than by that gate.
       this.sql.exec('CREATE INDEX IF NOT EXISTS _substrat_outbox_invocation ON _substrat_outbox (invocation_id, id)');
       this.sql.exec(GRANT_CHILDREN_INDEX_DDL);
-      // #2066: what they ran was never measured. KERNEL_DDL's fence keeps any other NULL out.
-      this.sql.exec(MIGRATION_DIGEST_MARK_LEGACY);
+      // #2066: what they ran was never measured. KERNEL_DDL's fence keeps any other NULL out, so
+      // the rows to mark are the ones present when the column arrives, which is this wake: the
+      // alter above and this run in one synchronous constructor, so no wake sees the column
+      // without its mark. Run on every wake it was a scan of the whole journal (no index leads
+      // with the digest), about as many rows as the scope has migrations.
+      if (digestColumnAdded) this.sql.exec(MIGRATION_DIGEST_MARK_LEGACY);
       this.ensureScheduleStateKind();
       this.ensureRefusalsAdmitGuards();
     }
@@ -14369,6 +14439,7 @@ function scopeClass(
       // is complete applies nothing, so there is nothing to report either way.
       this.migrationPromise = undefined;
       this.lastFailure = null;
+      this.dropMigrationProof();
       // The KV key never travels in a SQL dump. A load into this same DO would
       // otherwise retain its old epoch, so explicitly invalidate all old tokens.
       await this.ctx.storage.delete('continuation:keys');
@@ -16435,7 +16506,7 @@ function scopeClass(
       // still here (`deleteAll` takes it); refused, nothing is deleted and the deletion is retried.
       await this.reachFacetCopies('a deletion');
       await this.ctx.storage.deleteAll();
-      this.applied.clear();
+      this.appliedMap = new Map();
       // The tombstone is written AFTER the wipe, on purpose: `deleteAll()` takes
       // everything, so a marker written before would go with it and a reaped DO
       // would be indistinguishable from a fresh one. Which is exactly how a
