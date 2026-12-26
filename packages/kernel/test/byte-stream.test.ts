@@ -268,7 +268,7 @@ describe('a source with a BYOB reader that can read at least n bytes', () => {
       const { done, value } = await reader.read();
       if (done) break;
       await new Promise((r) => setTimeout(r, 2));
-      consumed += value.byteLength;
+      consumed += value?.byteLength ?? 0;
     }
     expect(consumed).toBe(PIECES * PIECE);
     // what has been read from the source but not yet taken by the reader: at most the chunk in the
