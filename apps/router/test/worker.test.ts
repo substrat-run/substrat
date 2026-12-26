@@ -1130,9 +1130,18 @@ describe('router kick (platform-intents)', () => {
       CONTROL_PLANE_KICK: worker_.binding,
       PLATFORM_SECRET: 'sekret',
     } as unknown as Env;
-    expect((await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx)).status).toBe(202);
-    await settle();
-    expect(worker_.calls()).toEqual([]);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect((await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx)).status).toBe(202);
+      await settle();
+      expect(worker_.calls()).toEqual([]);
+      // One bounded line names the scope and why, and no credential (#966: never a silent fifteen minutes).
+      const lines = errors.mock.calls.map(([l]) => String(l)).filter((l) => l.includes('router-kick-failed'));
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ substrat: 'router-kick-failed', scopeId: S, reason: 'TypeError: no such entrypoint' }]);
+      expect(lines.join('')).not.toContain('sekret');
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('does NOT kick when the response carries no platform-intent flag', async () => {
@@ -1211,7 +1220,7 @@ describe('router kick (platform-intents)', () => {
     });
   });
 
-  it('stays silent when the kick is simply not wired (dev / self-host)', async () => {
+  it('writes no error when the kick is simply not wired (dev / self-host / regional)', async () => {
     const { ctx, settle } = collectingCtx();
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = {

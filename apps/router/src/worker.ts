@@ -732,6 +732,12 @@ function record(
   );
 }
 
+/** Whether this isolate has said its router has no kick binding: once, so a router wired without it is not noisy. */
+let kickUnwiredSaid = false;
+
+/** A thrown kick's reason, bounded: its name and the start of its message. It carries no credential, since none travels. */
+const kickFailureOf = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : 'not an Error').slice(0, 200);
+
 /**
  * The router kick (platform-intents.md §"router kick").
  *
@@ -745,7 +751,9 @@ function record(
  * enqueued, and the periodic sweep drains it regardless — so a failed, slow, or
  * unconfigured kick costs latency, never correctness, and never delays the response the
  * user already has. It goes over the binding that names this router (`ROUTER_KICKS`) and
- * carries no credential; with no such binding there is no kick.
+ * carries no credential; with no such binding there is no kick. What drains the scope without
+ * it: its pending intents, the scope's own wake (2 s after the commit, K-69); its exported
+ * events' outgoing edges, the periodic sweep.
  */
 async function kickDrain(
   env: Env,
@@ -765,7 +773,15 @@ async function kickDrain(
   namedScopeId?: string,
 ): Promise<void> {
   const kicks = env.ROUTER_KICKS;
-  if (!kicks) return; // Not wired (dev / self-host / a regional router) — the sweep is the backstop.
+  if (!kicks) {
+    // Not wired (dev / self-host / a regional router): the sweep is the backstop. Said once per
+    // isolate, so a router that should have the binding is not silently up to 15 minutes slow (#966).
+    if (!kickUnwiredSaid) {
+      kickUnwiredSaid = true;
+      console.warn(JSON.stringify({ substrat: 'router-kick-unwired', scopeId: target.scopeId }));
+    }
+    return;
+  }
   const kick = () =>
     new Request(`https://control-plane${SCOPE_PROMPT_PATH}`, {
       method: 'POST',
@@ -779,8 +795,10 @@ async function kickDrain(
     });
   try {
     await kicks.fetch(kick());
-  } catch {
-    // A kick is pure latency optimization; the sweep still drains this scope.
+  } catch (error) {
+    // A kick is pure latency optimization; the sweep still drains this scope. One line per failed kick,
+    // never asked again another way.
+    console.error(JSON.stringify({ substrat: 'router-kick-failed', scopeId: target.scopeId, reason: kickFailureOf(error) }));
   }
 }
 
