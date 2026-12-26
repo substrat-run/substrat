@@ -5791,6 +5791,8 @@ async function requireRetentionCopies(
   if (rec?.status !== 'archived' || !isPrimaryScope(rec)) return;
   if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
   // A scope an earlier try of this reap marked had its copies ended before that try began: its copy may be the only one.
+  // A reap that wiped a scope with no stores to mark, ended its copies and failed leaves it unmarked with only ended copies: the
+  // retention check refuses it daily, recorded for staff, until they finish it by hand (a person's reap goes on, as the route's does).
   const marked = (await deps.host.admin.scopeStoresFencedAt(SWEEP_ACTOR, tenantId, scopeId)) !== null;
   if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked))) throw new RetentionNeedsCopy(scopeId);
 }
