@@ -548,3 +548,16 @@ test('readPassed: a pass older than PASS_DAYS, or without a date, is not reused'
   assert.equal(readPassed(join(dir, 'missing.txt')).size, 0);
   rmSync(dir, { recursive: true, force: true });
 });
+
+// A job's `if:` with no status function gets success(), which fails when any job it needs, however far
+// back, was skipped. ci.yml skips corner jobs on purpose, so a job there that needs another writes its
+// status check out (`!cancelled()` or `always()`, then the result it wants). deploy-test lacked one, and
+// every push to main skipped it while CI stayed green.
+test('every ci.yml job that needs another names a status function in its if', () => {
+  const jobs = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8').split(/^jobs:$/m)[1].split(/^  (?=[a-z][\w-]*:$)/m).slice(1);
+  const offenders = jobs
+    .filter((job) => /^    needs:/m.test(job))
+    .filter((job) => !/\b(always|cancelled|failure|success)\(/.test(/^    if:(.*(?:\n {6,}.*)*)/m.exec(job)?.[1] ?? ''))
+    .map((job) => job.slice(0, job.indexOf(':')));
+  assert.deepEqual(offenders, []);
+});
