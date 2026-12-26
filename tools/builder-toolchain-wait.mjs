@@ -26,6 +26,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { VARIABLE, heldFor, heldLine, releaseVersion } from './builder-hold.mjs';
 
 export const FEATURE = 'source-builder-toolchain';
 export const PACKAGES = /** @type {const} */ ({ cli: 'packages/cli', contracts: 'packages/contracts' });
@@ -69,6 +70,13 @@ export function judge({ status, features, body }, needed) {
 }
 
 async function main() {
+  // The builder's deploy is held for this version (tools/builder-hold.mjs), so the builder will not
+  // catch up: say so at once rather than wait for it, and stop, so no push is built by the earlier one.
+  const version = releaseVersion();
+  if (heldFor(process.env[VARIABLE], version)) {
+    console.error(`::error::${heldLine(version)}. A push now would be built by that earlier builder, so this one stops without waiting.`);
+    process.exit(1);
+  }
   const argv = process.argv.slice(2);
   const flag = (name, fallback) => {
     const i = argv.indexOf(`--${name}`);

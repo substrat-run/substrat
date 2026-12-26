@@ -197,3 +197,42 @@ describe('the app-defined connector OAuth round', () => {
     expect(connectorOAuthClientsOf(JSON.stringify(ok))).toEqual(ok);
   });
 });
+
+/**
+ * #4315: the credential form asks whether the app may upload to a folder when the key it takes rotates a
+ * connection bound in the scope. Read is always checked; uploading is offered only where this form stores the
+ * whole key; a button sets the folder to read only without one. The form still cannot be framed.
+ */
+describe('the credential form’s upload question', () => {
+  const requestId = ulid();
+  const token = 'c'.repeat(32);
+  const form = (upload: { folder: string | null; boundAt: string | null; current: 'read' | 'read-write'; conditionalCreate: boolean; mayAllowUploads: boolean }) =>
+    connectCredentialResponse({ kind: 'form', provider: 'acme.files', label: 'Files', fields: [{ key: 'key', label: 'Key', secret: true }], upload }, { requestId, token });
+
+  it('asks with read checked, names the folder escaped, and cannot be framed', async () => {
+    const res = form({ folder: 'root: <team>', boundAt: '2026-12-01T00:00:00.000Z', current: 'read-write', conditionalCreate: false, mayAllowUploads: true });
+    expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    const html = await res.text();
+    expect(html).toContain('name="_upload" value="read" checked');
+    expect(html).toMatch(/name="_upload" value="read-write">/);
+    expect(html).toContain('root: &lt;team&gt;');
+    expect(html).toContain('name="_bound" value="2026-12-01T00:00:00.000Z"');
+    expect(html).toContain('can replace a file');
+    expect(html).toMatch(/name="_action" value="read-only" formnovalidate/);
+  });
+
+  it('offers no upload where the form cannot store the whole key, and no read-only button for a folder already read', async () => {
+    const html = await form({ folder: null, boundAt: null, current: 'read', conditionalCreate: true, mayAllowUploads: false }).text();
+    expect(html).toMatch(/value="read-write" disabled/);
+    expect(html).toContain('part of its key comes from');
+    expect(html).not.toContain('name="_action"');
+  });
+
+  it('says what the app may do with the folder once the key is stored', async () => {
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read-write' }, { requestId, token }).text()).toContain('The app may upload to the folder.');
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read' }, { requestId, token }).text()).toContain('The app may only read the folder.');
+    // M1: the key is stored and the request settled; setting read-write then failed, and the page says so.
+    expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read', uploadNotSet: true }, { requestId, token }).text()).toContain('Uploads could not be allowed just now');
+  });
+});

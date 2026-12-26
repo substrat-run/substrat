@@ -17,6 +17,7 @@ import {
   type ConnectionProbe,
   type ErrorCode,
   type ConnectionRelayResult,
+  type StoredCredentialGeneration,
   type ConnectionReach,
   type PlatformActorId,
   type Scope,
@@ -25,6 +26,7 @@ import {
   type OutsideConnectorManifest,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
+import { GENERATION_UNREADABLE, confirmCredentialGeneration, isGenerationUnreadable, raiseCredentialGeneration } from './credential-generation.js';
 
 /**
  * The connection relay (connections.md §3.5.2) — the credential half of #574's routed
@@ -172,7 +174,14 @@ export type OutsideConnectorReleaseOf = (
 export type VerticalConnectorDeclarationOf = (
   provider: string,
   context: { tenantId: TenantId; vertical: string },
-) => Promise<{ declaration: Pick<VerticalConnectorDeclaration, 'grants' | 'fields' | 'oauth' | 'webhook'> } | { refused: string }>;
+) => Promise<
+  | {
+      // #4315: `upload` and `presign` let the credential form ask the upload question when it rotates a bound
+      // connection; a source that leaves them out asks nothing, as before.
+      declaration: Pick<VerticalConnectorDeclaration, 'grants' | 'fields' | 'oauth' | 'webhook'> & Partial<Pick<VerticalConnectorDeclaration, 'upload' | 'presign'>>;
+    }
+  | { refused: string }
+>;
 
 /**
  * #5269: the two halves of a connection whose connector declares both `oauth` and `webhook`: what the
@@ -297,6 +306,14 @@ export type ConnectionUpsertOptions = {
      * which the caller may run for that scope (`reconcileEnvironmentOwnScope`).
      */
     onUpserted?: (connection: { tenantId: TenantId; vertical: string; provider: string; ownerScopeId: ScopeId | null }) => void;
+    /**
+     * #4315: told, once the credential is stored, which credential generation the write made (null for a new
+     * connection, which has none yet) and whether every field the stored credential holds came from this call
+     * (`fresh`): false where a half was kept from the connection it renews (#5269) or the platform prepared a
+     * field. The credential form uses both to record a person's choice of upload mode for the key they typed.
+     * Not part of the relay's answer, so an app's server is never told either.
+     */
+    onCredential?: (credential: { generation: StoredCredentialGeneration | null; fresh: boolean }) => void;
   };
 
 export async function relayConnectionUpsert(
@@ -571,7 +588,9 @@ async function upsertConnection(
   // a consent round, a typed credential and the token refresh (`refreshConnectorOAuth`) each write it under
   // the connection's refresh lease, a compare-and-set on its connector state. So nothing writes between
   // another writer's read and its write: no half kept is dropped, and no token already replaced is written back.
-  if (oauthDeclared && live.length === 1) {
+  // #4315 (K1): every app connector's rotation takes it too, typed keys included, so the raise of the
+  // credential generation and the write it is for are one writer's, and no other rotation's lands between.
+  if ((oauthDeclared || isVerticalConnectorProvider(input.provider)) && live.length === 1) {
     const now = options.now ?? (() => Date.now());
     const of = { tenantId: input.tenantId };
     const row = live[0]!.id;
@@ -662,6 +681,7 @@ async function upsertConnection(
 
   let id;
   let created;
+  let generation: StoredCredentialGeneration | null = null;
   if (live.length === 0) {
     id = connectionId.parse(ulid());
     await host.admin.createConnection(actor, {
@@ -701,11 +721,26 @@ async function upsertConnection(
   } else if (live.length === 1) {
     id = live[0]!.id;
     await beforeWrite?.();
+    // #4315 (B3): before the new credential, so a choice of upload mode made for the one it replaces reads
+    // `read` from here on, even if the write below never lands. A token refresh writes elsewhere and never here.
+    if (isVerticalConnectorProvider(input.provider)) {
+      generation = await raiseCredentialGeneration(host, id, { tenantId: input.tenantId }).catch((e: unknown) => {
+        // A refusal the relay's callers answer as one (the key form shows its page); nothing was written.
+        if (isGenerationUnreadable(e)) throw new ConnectionRelayError(GENERATION_UNREADABLE, 409);
+        throw e;
+      });
+      // K1: taken again after the raise, so a lease that lapsed while it ran, and another writer took, refuses
+      // this write instead of letting it land after theirs.
+      await beforeWrite?.();
+    }
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
       tenantId: input.tenantId,
       ...(typedHost !== undefined ? { typedHost: { from: heldHost, to: typedHost } } : {}),
     });
+    // K1: and checked after the write. A raise that still came between (a write slower than the lease) leaves
+    // every choice reading `read`, and this rotation reports no generation to choose with.
+    if (generation) generation = await confirmCredentialGeneration(host, id, generation, { tenantId: input.tenantId });
     created = false;
   } else {
     // Several live connections under one key can only mean distinct external accounts
@@ -755,6 +790,14 @@ async function upsertConnection(
     options.onUpserted?.({ tenantId: input.tenantId, vertical, provider: input.provider, ownerScopeId: owner });
   } catch {
     // The credential is stored; a drain that could not be asked for is the sweep's.
+  }
+
+  // C2: fresh only when every field stored is one this call sent, as it sent it.
+  const fresh = Object.entries(secret).every(([key, value]) => input.secret[key] === value);
+  try {
+    options.onCredential?.({ generation, fresh });
+  } catch {
+    // Only the caller's own bookkeeping.
   }
 
   return { connectionId: id, created, granted: grants, ...(probe ? { probe } : {}) };
