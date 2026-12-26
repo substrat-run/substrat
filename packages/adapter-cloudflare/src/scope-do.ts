@@ -2020,9 +2020,13 @@ type StagedLoadState = {
   keepRowids?: boolean;
   /** The last round of the capture's changes applied to the loaded rows (`applyLoadedChanges`). */
   round?: LoadedRound;
+  /** Why this load takes no rounds of changes, decided when it opened (`roundsRefusalOf`). */
+  roundsRefused?: string;
 };
 /** One round of a capture's changes, as `applyLoadedChanges` takes it: its batch number and the revisions it spans. */
 type LoadedRound = { seq: number; fromRevision: string | null; toRevision: string | null };
+/** `{ roundsRefused }` where there is a reason, nothing otherwise. */
+const optionalRefusal = (reason: string | null): { roundsRefused?: string } => (reason === null ? {} : { roundsRefused: reason });
 /** Whether a dumped table's rows have a rowid a capture names them by: not WITHOUT ROWID, and no column takes the name. */
 const hasRowid = (table: { ddl: string; columns: readonly string[] }): boolean =>
   !/\bWITHOUT\s+ROWID\b/i.test(table.ddl) && !table.columns.some((c) => ROWID_NAMES.has(c.toLowerCase()));
@@ -14440,6 +14444,43 @@ function scopeClass(
      * a row to them. A column the table's own DDL generates is computed again, so a dump naming one (taken
      * before dumps left them out) loads without it.
      */
+    /**
+     * Why a load that keeps rowids can take no rounds of changes (Track B, scope-facets.md §6), or null. A round's
+     * rows carry the columns a table stores, and its key matches read only those, so a key that reads a generated
+     * column would compare the row the target holds with itself, and delete one that never conflicted. So a table
+     * with a generated column takes no rounds where any of its unique indexes is partial, has an expression term
+     * or has a generated column as a term. All of it is read from the table's and its indexes' pragmas, never from
+     * SQL text: a missing name in a WHERE does not fail where SQLite takes a double-quoted name for a string. A
+     * table without a rowid is replaced whole each round, generated columns computed again, so it is not judged.
+     */
+    private roundsRefusalOf(): string | null {
+      for (const { table: t } of this.stagedTableDefs()) {
+        if (isRuntimeTable(t.name) || isSearchIndexTable(t.name.toLowerCase()) || isWireNonceTable(t.name) || !hasRowid(t)) continue;
+        const generated = new Set(
+          (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name.toLowerCase()),
+        );
+        if (generated.size === 0) continue;
+        const indexes = this.sql
+          .exec(`SELECT name, partial FROM pragma_index_list(?) WHERE "unique" = 1`, t.name)
+          .toArray() as { name: string; partial: number }[];
+        for (const index of indexes) {
+          const terms = this.sql
+            .exec(`SELECT cid, name FROM pragma_index_xinfo(?) WHERE key = 1`, index.name)
+            .toArray() as { cid: number; name: string | null }[];
+          const reads =
+            Number(index.partial) === 1
+              ? 'is partial'
+              : terms.some((c) => Number(c.cid) < 0 || c.name === null)
+                ? 'has an expression term'
+                : terms.some((c) => generated.has(String(c.name).toLowerCase()))
+                  ? 'is keyed on a generated column'
+                  : null;
+          if (reads) return `table ${t.name} has a generated column, and its unique index ${index.name} ${reads}`;
+        }
+      }
+      return null;
+    }
+
     private insertShape(t: { name: string; columns: readonly string[] }): {
       table: { name: string; columns: string[] };
       pick: ((row: readonly unknown[]) => unknown[]) | null;
@@ -14979,6 +15020,7 @@ function scopeClass(
       if (state?.stageId !== stageId || head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
       if (state.keepRowids !== true) throw substratError('precondition_failed', 'this load does not keep its rows\' rowids; it takes no round of changes');
       if (state.phase === 'rows') throw substratError('precondition_failed', 'this load\'s rows are not all in yet; it takes no round of changes before they are');
+      if (state.roundsRefused !== undefined) throw substratError('precondition_failed', `this load takes no rounds of changes: ${state.roundsRefused}`);
       const last = state.round?.seq ?? head.nextSeq - 1;
       if (round.seq <= last) return { applied: false };
       if (round.seq > last + 1) throw substratError('precondition_failed', `round ${round.seq} arrived before round ${last + 1}; nothing was applied`);
@@ -15010,6 +15052,9 @@ function scopeClass(
         // The async transaction commits before the finally turns foreign keys back on: SQLite ignores the pragma
         // inside a transaction, and a call that has written holds one until its turn ends, so after a
         // `transactionSync` the ON would be lost, and every later write here would run with foreign keys off.
+        // No other call, alarm or schedule runs here between the OFF and the ON: the only await between them is
+        // this storage transaction, and the input gate holds every other event while it is pending, the finally
+        // running as its continuation. That holds only while nothing in between awaits a timer, a fetch or an RPC.
         return await this.revision.transaction(async () => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
@@ -15029,10 +15074,14 @@ function scopeClass(
             }
             refuseCondemnedInDump(doSpineSql(this.sql), [t]);
             const table = quoteIdent(t.name);
+            // A column the table's own DDL generates is computed again, so each row goes in without it, as the load
+            // puts it in; the key matches below read the stored columns only (`roundsRefusalOf` says why that holds).
+            const { table: shape, pick } = this.insertShape(t);
+            const cellsOf = (row: unknown[]): unknown[] => (pick ? pick(row) : row);
             if (!t.rowids || !hasRowid(held)) {
               this.sql.exec(`DELETE FROM ${table}`);
-              const insert = dumpRowsInsert(held, columnsOf);
-              for (const row of t.rows) this.sql.exec(insert, ...row);
+              const insert = dumpRowsInsert(shape, columnsOf);
+              for (const row of t.rows) this.sql.exec(insert, ...cellsOf(row));
               continue;
             }
             for (let i = 0; i < t.deleted.length; i += CAPTURE_IN_CHUNK) {
@@ -15041,17 +15090,18 @@ function scopeClass(
             }
             // Each key's match binds the incoming row's cells by number (the nth column as ?n), so one statement
             // serves every row; it takes the cells up to the highest number it names, as SQLite counts them.
-            const at = new Map(t.columns.map((c, n) => [c, n + 1]));
-            const keys = this.uniqueKeysOf(t.name, t.columns, { exact: true }).map((key) => {
-              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, t.columns, key, (c) => `?${at.get(c)}`, { incomingInIndex: true })})`;
+            const at = new Map(shape.columns.map((c, n) => [c, n + 1]));
+            const keys = this.uniqueKeysOf(t.name, shape.columns, { exact: true }).map((key) => {
+              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, shape.columns, key, (c) => `?${at.get(c)}`, { incomingInIndex: true })})`;
               return { sql, cells: Math.max(0, ...Array.from(sql.matchAll(/\?(\d+)/g), (m) => Number(m[1]))) };
             });
-            const insert = dumpRowsInsert(held, columnsOf, { rowid: true });
+            const insert = dumpRowsInsert(shape, columnsOf, { rowid: true });
             for (const [n, row] of t.rows.entries()) {
               const rowid = t.rowids[n]!;
+              const cells = cellsOf(row);
               this.sql.exec(`DELETE FROM ${table} WHERE rowid = ?`, rowid);
-              for (const key of keys) this.sql.exec(key.sql, ...row.slice(0, key.cells));
-              this.sql.exec(insert, rowid, ...row);
+              for (const key of keys) this.sql.exec(key.sql, ...cells.slice(0, key.cells));
+              this.sql.exec(insert, rowid, ...cells);
             }
           }
           // A round changes rows already checked: the foreign keys are checked again from the first table.
@@ -15120,13 +15170,17 @@ function scopeClass(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true }> {
+    ): Promise<CheckedLoad & { done?: true; roundsRefused?: string }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
         return [];
       });
-      return out.refused === false && done ? { ...out, done: true } : out;
+      if (out.refused !== false) return out;
+      if (done) return { ...out, done: true };
+      // A load found unable to take rounds of changes when it opened says why at every step, before its first round.
+      const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+      return state?.stageId === stageId && state.roundsRefused !== undefined ? { ...out, roundsRefused: state.roundsRefused } : out;
     }
 
     private async stagedStep(
@@ -15174,6 +15228,7 @@ function scopeClass(
               ...(markCopy !== undefined ? { markCopy } : {}),
               ...(provisionedFor !== undefined ? { provisionedFor } : {}),
               ...(keepRowids === true ? { keepRowids: true } : {}),
+              ...(keepRowids === true ? optionalRefusal(this.roundsRefusalOf()) : {}),
             } satisfies StagedLoadState);
           } finally {
             this.revisionSuspended = false;

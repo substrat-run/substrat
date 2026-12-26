@@ -36,7 +36,7 @@ const write = (s: ScopeId, ...statements: string[]) =>
   runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => {
     for (const sql of statements) state.storage.sql.exec(sql);
   });
-const TABLES = ['fixture_notes', 'fx_keys', 'fx_pairs', 'fx_part', 'fx_parent', 'fx_child', 'fx_fuzz'];
+const TABLES = ['fixture_notes', 'fx_keys', 'fx_pairs', 'fx_part', 'fx_parent', 'fx_child', 'fx_fuzz', 'fx_gen'];
 
 /** Every row of those tables, each led by its rowid where it has one, read through a capture's pages. */
 async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][]>> {
@@ -66,9 +66,11 @@ async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][
  * before its rows are in. `noRevision` stages the pages without the revision they were read at. `cascade` adds a
  * parent table and a child table whose rows are deleted with their parent; `fuzz` adds `fx_fuzz`, a table with a
  * unique key of every kind. `objectTarget` loads into an object form of its own instead of the facet, so a test
- * can read its store.
+ * can read its store. `generated` adds `fx_gen`, whose `g` is generated from `n`, with the unique index and rows given.
  */
-async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true; objectTarget?: true } = {}) {
+async function loadedForRounds(
+  opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true; objectTarget?: true; generated?: { index: string; rows: string } } = {},
+) {
   const t: TenantId = tenantId.parse(ulid());
   const s: ScopeId = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
@@ -93,6 +95,13 @@ async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascad
       'CREATE TABLE fx_child (id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES fx_parent (id) ON DELETE CASCADE)',
       "INSERT INTO fx_parent (id, v) VALUES ('m', 1), ('n', 2)",
       "INSERT INTO fx_child (id, parent) VALUES ('m1', 'm'), ('m2', 'm'), ('n1', 'n')",
+    );
+  if (opts.generated)
+    await write(
+      s,
+      'CREATE TABLE fx_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, k TEXT NOT NULL, v INTEGER, g INTEGER AS (n * 2) VIRTUAL)',
+      opts.generated.index,
+      `INSERT INTO fx_gen (id, n, k, v) VALUES ${opts.generated.rows}`,
     );
   if (opts.fuzz)
     await write(
@@ -125,11 +134,18 @@ async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascad
   } while (cursor !== null);
   const loadOpts = { sourceScopeId: s, exact: true, markCopy: false, provisionedFor: t, expect: expect_, keepRowids: true };
   // The first step opens the load, the second puts every row in (one piece holds them all).
-  for (let step = 0; step < (opts.steps ?? 2); step++) expect((await to.loadStagedStep(stageId, s, loadOpts)).refused).toBe(false);
+  let roundsRefused: string | undefined;
+  for (let step = 0; step < (opts.steps ?? 2); step++) {
+    const out = await to.loadStagedStep(stageId, s, loadOpts);
+    expect(out.refused).toBe(false);
+    roundsRefused = (out as { roundsRefused?: string }).roundsRefused;
+  }
   let batch = 1;
   const pageOpts = opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
   return {
     t, s, from, to, stageId, objectTarget,
+    /** Why the load takes no rounds, as its steps said. */
+    roundsRefused: () => roundsRefused,
     /** The capture's next batch, applied as the next round; whether the capture is drained. */
     async next(): Promise<boolean> {
       const changes = unwrapReply(await from.exportDumpChanges(copyId, batch++, pageOpts));
@@ -138,6 +154,17 @@ async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascad
       seq++;
       revision = changes.revision;
       return changes.final;
+    },
+    /** The capture's next batch, sent as the next round, as the target answers it; the chain moves only if applied. */
+    async nextRaw() {
+      const changes = unwrapReply(await from.exportDumpChanges(copyId, batch, pageOpts));
+      const reply = await to.applyLoadedChanges(stageId, { seq, fromRevision: revision, toRevision: changes.revision }, changes.tables);
+      if ('value' in reply && reply.value?.applied) {
+        batch++;
+        seq++;
+        revision = changes.revision;
+      }
+      return reply;
     },
     /** The round numbers the chain is at, for a test that sends one out of turn. */
     chain: () => ({ seq, revision }),
@@ -366,4 +393,71 @@ it('leaves foreign keys on for the calls after a round', async () => {
   await write(load.s, "UPDATE fx_parent SET v = 10 WHERE id = 'm'");
   expect(await load.next()).toBe(true);
   expect(await foreignKeys()).toBe(1);
+});
+
+/** A call to the object-form target: whether foreign keys are on, and whether a child naming no parent got in. */
+const orphanProbe = (target: DurableObjectStub) =>
+  runInDurableObject(target, (_i, state) => {
+    const on = Number((state.storage.sql.exec('PRAGMA foreign_keys').one() as { foreign_keys: number }).foreign_keys);
+    let accepted = true;
+    try {
+      state.storage.sql.exec("INSERT INTO fx_child (id, parent) VALUES (?, 'gone')", `orphan-${crypto.randomUUID()}`);
+    } catch {
+      accepted = false;
+    }
+    return { on, accepted };
+  });
+
+it('lets no call in while a round has foreign keys off', async () => {
+  const load = await loadedForRounds({ objectTarget: true, cascade: true });
+  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
+  // A round of some hundreds of rows, so it takes long enough for calls to arrive while it runs.
+  await write(load.s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) INSERT INTO fx_parent (id, v) SELECT 'p' || i, i FROM n`);
+  const probes = Array.from({ length: 20 }, (_, n) => new Promise((resolve) => setTimeout(resolve, n * 3)).then(() => orphanProbe(load.objectTarget)));
+  const [final, ...seen] = await Promise.all([load.next(), ...probes]);
+  expect(final).toBe(true);
+  // Between turning them off and on again the round awaits only its storage transaction, so the input gate
+  // holds every other call until they are back on.
+  expect(seen).toEqual(Array.from({ length: 20 }, () => ({ on: 1, accepted: false })));
+});
+
+it('leaves foreign keys on after a round refused inside its transaction', async () => {
+  const load = await loadedForRounds({ objectTarget: true, cascade: true });
+  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
+  const { seq, revision } = load.chain();
+  // A table that is not as staged is refused inside the round's transaction, which rolls back.
+  const changed: ScopeDumpChange = { name: 'fx_keys', ddl: 'CREATE TABLE fx_keys (id TEXT)', columns: ['id'], rows: [], deleted: [] };
+  await expect(
+    load.to.applyLoadedChanges(load.stageId, { seq, fromRevision: revision, toRevision: revision }, [changed]).then(unwrapReply),
+  ).rejects.toThrow('table fx_keys changed since its pages were staged');
+  expect(await orphanProbe(load.objectTarget)).toEqual({ on: 1, accepted: false });
+});
+
+// A row of `fx_gen` inside each index (A) and one outside it, or apart from it (B), equal on the stored key column.
+it.each([
+  ['a partial WHERE over a generated column', 'CREATE UNIQUE INDEX fx_gen_k ON fx_gen (k) WHERE g > 0', 'is partial'],
+  ['the same WHERE with the name in double quotes', 'CREATE UNIQUE INDEX fx_gen_k ON fx_gen (k) WHERE "g" > 0', 'is partial'],
+  ['an expression key over a generated column', 'CREATE UNIQUE INDEX fx_gen_k ON fx_gen (k || g)', 'has an expression term'],
+  ['a unique key on a generated column', 'CREATE UNIQUE INDEX fx_gen_k ON fx_gen (g)', 'is keyed on a generated column'],
+])('takes no rounds into a table with %s, and deletes no row', async (_, index, reads) => {
+  const load = await loadedForRounds({ generated: { index, rows: "('A', 1, 'x', 0), ('B', 0, 'x', 0)" } });
+  // Decided when the load opened, before any round, and said at every step.
+  expect(load.roundsRefused()).toBe(`table fx_gen has a generated column, and its unique index fx_gen_k ${reads}`);
+  // B, outside the index, changes; a round carrying it is refused before it reads a key.
+  await write(load.s, "UPDATE fx_gen SET v = 1 WHERE id = 'B'");
+  await expect(load.nextRaw().then(unwrapReply)).rejects.toThrow('this load takes no rounds of changes: table fx_gen has a generated column');
+  // The load as it was staged: both rows, neither taken by a round.
+  await load.close();
+  expect((await contentOf(load.to)).fx_gen!.map((row) => row[1])).toEqual(['A', 'B']);
+});
+
+it('takes rounds into a table with a generated column and only a plain key on stored columns', async () => {
+  const load = await loadedForRounds({ generated: { index: 'CREATE UNIQUE INDEX fx_gen_k ON fx_gen (k)', rows: "('A', 1, 'x', 0), ('B', 0, 'y', 0)" } });
+  expect(load.roundsRefused()).toBeUndefined();
+  // The key moves from one row to the other, and the generated column follows its row's n.
+  await write(load.s, "UPDATE fx_gen SET k = 'z' WHERE id = 'A'", "UPDATE fx_gen SET k = 'x', n = 5 WHERE id = 'B'", "INSERT INTO fx_gen (id, n, k) VALUES ('C', 2, 'c')");
+  expect(await load.next()).toBe(true);
+  await load.close();
+  const loaded = await contentOf(load.to);
+  expect(loaded).toEqual(await contentOf(load.from));
 });
