@@ -1,5 +1,19 @@
 # @substrat-run/contract-tests
 
+## 0.300.0
+
+### Patch Changes
+
+- 6fee3b0: The next migration pass removes the search index of a searchable the module no longer declares, with its triggers, instead of keeping it after its table is dropped.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+
 ## 0.299.0
 
 ### Patch Changes
