@@ -54,8 +54,11 @@ export interface KickCoalescerConfig<Env> {
    * authority lives: the deployment runs `runCrossVerticalFrom` here with the same reach and
    * gates as its sweep, so this object decides only WHEN, never what or for whom.
    * `returns`: which return in a row (`later`) this pass is, or 0 when a kick asked for it.
+   * `storage`: this object's own storage, for what a pass remembers about its producer between passes
+   * (#3540: the due note the index last took). The keys this object keeps its own state under are
+   * `state` and those of its subclass; a pass keeps to keys of its own.
    */
-  run(env: Env, producer: KickProducer, wants: KickWants, returns: number): Promise<void | KickPassOutcome>;
+  run(env: Env, producer: KickProducer, wants: KickWants, returns: number, storage: DurableObjectStorage): Promise<void | KickPassOutcome>;
   /**
    * #3365: every pass runs from the alarm, never inside the kick. A kick only marks the producer
    * dirty and arms the alarm (at once when no pass started within the window), so a pass is never
@@ -206,7 +209,7 @@ export function defineKickCoalescerDO<Env>(
       await this.ctx.storage.put<KickState>('state', { ...state, lastStartedAt: startedAt, dirty: false, wants: [], ...(later ? { later } : {}) });
       this.#running = (async () => {
         try {
-          const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0);
+          const outcome = await config.run(this.env, state.producer, wants, isReturn ? (later?.returns ?? 0) : 0, this.ctx.storage);
           if (left && outcome?.later === false) {
             const now = await this.ctx.storage.get<KickState>('state');
             if (now) {
