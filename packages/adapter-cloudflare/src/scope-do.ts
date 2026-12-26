@@ -1921,6 +1921,13 @@ type ImportDumpOptions = {
 type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'markCopy' | 'provisionedFor' | 'expect' | 'transitionFence' | 'movedPeerCap' | 'carriesAttachmentText'> & {
   /** At most this many rows a step (`STAGED_LOAD_PIECE_ROWS`). */
   pieceRows?: number;
+  /**
+   * Each row of a table with a rowid keeps the rowid it was staged under, which a capture's pages and changes
+   * name it by in the source (`stageRows`), so the loaded store takes the capture's later changes by rowid before
+   * it closes (`applyLoadedChanges`). Read off the first step and kept with the load. Only for a stage a capture
+   * filled.
+   */
+  keepRowids?: boolean;
 };
 
 /** #2555: the `_substrat_meta` keys a control-plane-full load keeps from the destination. */
@@ -2006,7 +2013,16 @@ type StagedLoadState = {
   phase: 'rows' | 'check' | 'close';
   table: number;
   after: number | null;
+  /** Rows keep their staged rowids (`StagedLoadOptions.keepRowids`). */
+  keepRowids?: boolean;
+  /** The last round of the capture's changes applied to the loaded rows (`applyLoadedChanges`). */
+  round?: LoadedRound;
 };
+/** One round of a capture's changes, as `applyLoadedChanges` takes it: its batch number and the revisions it spans. */
+type LoadedRound = { seq: number; fromRevision: string | null; toRevision: string | null };
+/** Whether a dumped table's rows have a rowid a capture names them by: not WITHOUT ROWID, and no column takes the name. */
+const hasRowid = (table: { ddl: string; columns: readonly string[] }): boolean =>
+  !/\bWITHOUT\s+ROWID\b/i.test(table.ddl) && !table.columns.some((c) => ROWID_NAMES.has(c.toLowerCase()));
 /** How many rows one step of a load in pieces inserts at most. */
 export const STAGED_LOAD_PIECE_ROWS = 5_000;
 const STAGED_LOAD_REFUSAL =
@@ -14860,6 +14876,112 @@ function scopeClass(
     }
 
     /**
+     * Track B (scope-facets.md §6): apply one round of a capture's changes to a load in pieces whose rows are all in
+     * and which has not closed (its foreign keys being checked, or its last step next), so the copy follows a source
+     * that keeps taking writes without staging again. Only for a load that keeps its rows' rowids
+     * (`StagedLoadOptions.keepRowids`), which a capture's changes name rows by.
+     *
+     * Exact, never by a conflict resolution: for each changed row, the row held under its rowid and every row equal
+     * to it on one of the table's unique keys are deleted, then the row is inserted under its rowid; a deleted rowid
+     * is deleted. Each removal is a delete, so the kernel's derived index triggers (a search plan's) see it. A table
+     * whose change names no rowids (WITHOUT ROWID, or a column takes the name) is replaced whole. Foreign keys are
+     * off while the round goes in, as they are for a load's rows; the guards and state triggers come with the load's
+     * last step, after every round.
+     *
+     * Rounds form a chain kept with the load, in its transaction: `seq` follows the stage's last page or change
+     * batch, then the round before it, and `fromRevision` is the revision that round ended at. A round asked again
+     * (a resend after a lost answer) answers `applied: false` and changes nothing; a round after a missing one, or
+     * from another revision than the chain ended at, is refused. Fenced on the move's transition token, as each
+     * step of the load is.
+     */
+    applyLoadedChanges(
+      stageId: string,
+      round: LoadedRound,
+      tables: ScopeDumpChange[],
+      opts: { transitionFence?: number } = {},
+    ): Promise<DoReply<{ applied: boolean }>> {
+      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence));
+    }
+
+    private applyRound(stageId: string, round: LoadedRound, tables: ScopeDumpChange[], transitionFence?: number): { applied: boolean } {
+      if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
+      assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
+      const kv = this.ctx.storage.kv;
+      const state = kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+      const head = this.stageHead();
+      if (state?.stageId !== stageId || head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
+      if (state.keepRowids !== true) throw substratError('precondition_failed', 'this load does not keep its rows\' rowids; it takes no round of changes');
+      if (state.phase === 'rows') throw substratError('precondition_failed', 'this load\'s rows are not all in yet; it takes no round of changes before they are');
+      const last = state.round?.seq ?? head.nextSeq - 1;
+      if (round.seq <= last) return { applied: false };
+      if (round.seq > last + 1) throw substratError('precondition_failed', `round ${round.seq} arrived before round ${last + 1}; nothing was applied`);
+      if (state.round && round.fromRevision !== state.round.toRevision) {
+        throw substratError('precondition_failed', `round ${round.seq} starts from another revision than round ${last} ended at; nothing was applied`);
+      }
+      const defs = new Map(
+        this.stagedTableDefs()
+          .filter(({ table: t }) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name))
+          .map((d) => [d.table.name, d.table]),
+      );
+      this.revisionSuspended = true;
+      this.sql.exec('PRAGMA foreign_keys = OFF');
+      try {
+        const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+        if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a round of changes; nothing was applied');
+        return this.revision.transactionSync(() => {
+          if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
+          const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
+          for (const t of tables) {
+            const held = defs.get(t.name);
+            if (!held || held.ddl !== t.ddl || JSON.stringify(held.columns) !== JSON.stringify(t.columns)) {
+              throw substratError('precondition_failed', `table ${t.name} changed since its pages were staged; nothing was applied`);
+            }
+            if (loadDropsRowsOf(t.name, state.destScopeId as ScopeId, state.sourceScopeId as ScopeId | undefined)) continue;
+            if (t.rowids && t.rowids.length !== t.rows.length) {
+              throw substratError('validation_failed', `${t.name} has ${t.rowids.length} rowids for ${t.rows.length} rows`);
+            }
+            for (const row of t.rows) {
+              if (row.length !== t.columns.length) {
+                throw substratError('validation_failed', `a row of ${t.name} has ${row.length} cells for ${t.columns.length} columns`);
+              }
+            }
+            refuseCondemnedInDump(doSpineSql(this.sql), [t]);
+            const table = quoteIdent(t.name);
+            if (!t.rowids || !hasRowid(held)) {
+              this.sql.exec(`DELETE FROM ${table}`);
+              const insert = dumpRowsInsert(held, columnsOf);
+              for (const row of t.rows) this.sql.exec(insert, ...row);
+              continue;
+            }
+            for (let i = 0; i < t.deleted.length; i += CAPTURE_IN_CHUNK) {
+              const chunk = t.deleted.slice(i, i + CAPTURE_IN_CHUNK);
+              this.sql.exec(`DELETE FROM ${table} WHERE rowid IN (${chunk.map(() => '?').join(', ')})`, ...chunk);
+            }
+            // Each key's match binds the incoming row's cells by number (the nth column as ?n), so one statement
+            // serves every row; it takes the cells up to the highest number it names, as SQLite counts them.
+            const at = new Map(t.columns.map((c, n) => [c, n + 1]));
+            const keys = this.uniqueKeysOf(t.name, t.columns).map((key) => {
+              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, t.columns, key, (c) => `?${at.get(c)}`)})`;
+              return { sql, cells: Math.max(0, ...Array.from(sql.matchAll(/\?(\d+)/g), (m) => Number(m[1]))) };
+            });
+            const insert = dumpRowsInsert(held, columnsOf, { rowid: true });
+            for (const [n, row] of t.rows.entries()) {
+              const rowid = t.rowids[n]!;
+              this.sql.exec(`DELETE FROM ${table} WHERE rowid = ?`, rowid);
+              for (const key of keys) this.sql.exec(key.sql, ...row.slice(0, key.cells));
+              this.sql.exec(insert, rowid, ...row);
+            }
+          }
+          kv.put(STAGED_LOAD_KEY, { ...state, round } satisfies StagedLoadState);
+          return { applied: true };
+        });
+      } finally {
+        this.sql.exec('PRAGMA foreign_keys = ON');
+        this.revisionSuspended = false;
+      }
+    }
+
+    /**
      * Load the dump staged under `stageId` (#2450): `importDump`, its rows read from the stage a
      * batch at a time rather than handed over whole, in the same one transaction with the same
      * fences and refusals. The stage is dropped with the load; a refused load keeps it.
@@ -14925,7 +15047,7 @@ function scopeClass(
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS, keepRowids }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -14966,6 +15088,7 @@ function scopeClass(
               ...(exact !== undefined ? { exact } : {}),
               ...(markCopy !== undefined ? { markCopy } : {}),
               ...(provisionedFor !== undefined ? { provisionedFor } : {}),
+              ...(keepRowids === true ? { keepRowids: true } : {}),
             } satisfies StagedLoadState);
           } finally {
             this.revisionSuspended = false;
@@ -14997,8 +15120,10 @@ function scopeClass(
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
               // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
               refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
-              const insert = dumpRowsInsert(d.table, columnsOf);
-              for (const row of rows) this.sql.exec(insert, ...row.slice(1));
+              // A row keeps its source rowid, the stage's, where the load keeps them and the table has one.
+              const keep = state.keepRowids === true && hasRowid(d.table);
+              const insert = dumpRowsInsert(d.table, columnsOf, { rowid: keep });
+              for (const row of rows) this.sql.exec(insert, ...(keep ? row : row.slice(1)));
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
               // Fewer than asked for: the table is in.

@@ -314,7 +314,7 @@ const KEY_BROKER_GUARD = 'broker_guard';
 /**
  * The forwarded scope methods that bring in other data or older state, and so clear
  * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
- * load in pieces, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * load in pieces and a round of changes applied to it, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
  * `takeAttachmentTextPlatform` is deliberately not listed: it brings in derived search text for
  * attachments of the same bytes, no rows and no deliveries, so there is nothing for the guard to vouch for.
  * A method a deployment adds through `options.forward` clears it too, whatever its name: the
@@ -340,6 +340,7 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'wipeCarriedPlatform',
   'releaseKeptCopyPlatform',
   'loadStagedStep',
+  'applyLoadedChanges',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',
