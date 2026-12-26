@@ -34,7 +34,7 @@ const KEY_ID = 'AKIDPLATFORM';
 const MiB = 1024 * 1024;
 const PLATFORM = ['substrat.test'];
 
-type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number };
+type Mode = { conditionalCreate?: boolean; completeAs?: 'ok' | '200-error' | '200-error-precondition' | '200-garbage' | '409-conflict' | 412 | 403 | 500; redirect?: boolean; huge?: boolean; doctype?: boolean; down?: boolean; pageSize?: number; startAnswer?: { status?: number; body: string } };
 
 /** An S3-compatible server: objects, multipart uploads, every request's SigV4 checked against the key it was given. */
 class SigningS3 {
@@ -142,6 +142,7 @@ class SigningS3 {
       return new Response(null, { status: 200 });
     }
     if (request.method === 'POST' && url.searchParams.has('uploads')) {
+      if (this.mode.startAnswer) return this.xml(this.mode.startAnswer.status ?? 200, this.mode.startAnswer.body);
       const id = `up/${++this.next}+x`;
       this.uploads.set(id, { key, parts: new Map() });
       return this.xml(200, `<?xml version="1.0" encoding="UTF-8"?>\n<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>archive</Bucket><Key>${key}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`);
@@ -301,6 +302,41 @@ describe('the five calls, made and signed by the platform', () => {
     expect(await call({ op: 'status', key: 'team/c', uploadId: 'up/9' })).toEqual({ ok: true, answer: { ok: false, refused } });
     expect(s3.seen).toHaveLength(1);
     expect(uses).toEqual([{ ok: false, error: expect.stringMatching(error) }]);
+  });
+
+  // An S3-compatible server that names the root `InitiateMultipartUpload` is read by content: one UploadId
+  // under a root that is not an error. What is not that is refused, and an error under 200 says what it means.
+  const startWith = (body: string, status = 200) => {
+    const { call } = calls({ startAnswer: { status, body } });
+    return call({ op: 'start', key: 'team/c', size: 12 * MiB, contentType: 'video/mp4', plan: multipart });
+  };
+  it('starts an upload whose answer names the root InitiateMultipartUpload', async () => {
+    const id = '5f21836c-9a1e-4c2b-8d37-0b6e1f4a7c92';
+    const answer = `<?xml version="1.0" encoding="UTF-8"?>\n<InitiateMultipartUpload>\n  <Bucket>archive</Bucket>\n  <Key>plain.bin</Key>\n  <UploadId>${id}</UploadId>\n</InitiateMultipartUpload>`;
+    expect(await startWith(answer)).toEqual({ ok: true, answer: { ok: true, uploadId: id } });
+  });
+
+  it.each<[string, string, 'unreachable' | 'credential']>([
+    ['an Error root under 200 that is not one the answer maps', '<Error><Code>InternalError</Code></Error>', 'unreachable'],
+    ['an Error root under 200 for a refused credential', '<Error><Code>AccessDenied</Code></Error>', 'credential'],
+    ['two UploadIds', '<InitiateMultipartUpload><UploadId>a</UploadId><UploadId>b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['no UploadId', '<InitiateMultipartUpload><Bucket>archive</Bucket></InitiateMultipartUpload>', 'unreachable'],
+    ['an empty UploadId', '<InitiateMultipartUpload><UploadId></UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId past 1024 characters', `<InitiateMultipartUpload><UploadId>${'a'.repeat(1025)}</UploadId></InitiateMultipartUpload>`, 'unreachable'],
+    ['a page of parts, which carries an UploadId', '<ListPartsResult><UploadId>a</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>', 'unreachable'],
+    ['a list of uploads, which carries an UploadId', '<ListMultipartUploadsResult><UploadId>a</UploadId><Upload><UploadId>b</UploadId></Upload></ListMultipartUploadsResult>', 'unreachable'],
+    ['a Part beside the UploadId', '<InitiateMultipartUpload><UploadId>a</UploadId><Part><PartNumber>1</PartNumber></Part></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space', '<InitiateMultipartUpload><UploadId>a b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space around it, which is not trimmed', '<InitiateMultipartUpload><UploadId> a </UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a control character (numeric reference)', '<InitiateMultipartUpload><UploadId>a&#10;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an Error root under 200 whose code means the item exists', '<Error><Code>PreconditionFailed</Code></Error>', 'unreachable'],
+    ['an Error root under 200 whose code means an incomplete upload', '<Error><Code>NoSuchUpload</Code><UploadId>a</UploadId></Error>', 'unreachable'],
+    ['an UploadId with an accented character', '<InitiateMultipartUpload><UploadId>caf&#xe9;</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a non-ASCII character', '<InitiateMultipartUpload><UploadId>a&#x202e;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId that is not a direct child', '<InitiateMultipartUpload><Upload><UploadId>a</UploadId></Upload></InitiateMultipartUpload>', 'unreachable'],
+    ['HTML, which the reader does not take', '<html><body><h1>Welcome</h1><br></body></html>', 'unreachable'],
+  ])('refuses a start answered 200 with %s', async (_name, body, refused) => {
+    expect(await startWith(body)).toEqual({ ok: true, answer: { ok: false, refused } });
   });
 
   it('refuses a call with no usable key without sending anything', async () => {
