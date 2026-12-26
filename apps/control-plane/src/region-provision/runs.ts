@@ -160,10 +160,11 @@ const liveOf = (runs: readonly StoredRun[], except?: string): string[] =>
  * Earlier runs that may still cost. A stopped one comes with its steps that may have made something no list
  * shows yet, and those are reserved. An undone one comes without: ending it took the person's word that
  * what no list showed is not there (an undo going on without it, and revoking anyway), and that releases
- * the reservation.
+ * the reservation. It still counts by what the provider lists while it kept something, or ended with steps
+ * unaccounted for: what such a step made may turn up in a list later.
  */
 const earlierOf = (runs: readonly StoredRun[], deps: RegionRunsDeps): EarlierRun[] =>
-  runs.filter((r) => r.status === 'stopped' || (r.status === 'undone' && (r.kept ?? 0) > 0)).map((r) => {
+  runs.filter((r) => r.status === 'stopped' || (r.status === 'undone' && ((r.kept ?? 0) > 0 || (r.lastUndo?.unaccounted.length ?? 0) > 0))).map((r) => {
     const open = r.status === 'stopped' ? r.record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE)).map((s) => s.key) : [];
     return { runId: r.runId, form: r.record.form, ...(open.length > 0 ? { open } : {}) };
   });
@@ -524,11 +525,14 @@ async function undoHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, run
     ...(result.tokenExpiresAt ? { tokenExpiresAt: result.tokenExpiresAt } : {}),
   };
   const nothingLeft = result.failed.length === 0 && result.remaining.length === 0;
-  const over = nothingLeft && (result.unaccounted.length === 0 || result.token === 'revoked');
+  // With unaccounted steps the run ends once the person asked to revoke anyway and the token is revoked, or
+  // can only expire (some providers revoke nothing): then it ends at its stated expiry, at most a day away.
+  const tokenEnded = result.token === 'revoked' || (input.revokeAnyway === true && result.token === 'expires');
+  const over = nothingLeft && (result.unaccounted.length === 0 || tokenEnded);
   const latest: StoredRun = { ...run, record: result.record, kept: result.kept.length, lastUndo: outcome };
   const reason = result.unaccounted.length === 0
     ? `undone by ${input.actor}`
-    : `undone by ${input.actor}, the token revoked though steps ${result.unaccounted.join(', ')} may have made something no list showed`;
+    : `undone by ${input.actor}, ${result.token === 'revoked' ? 'the token revoked' : `the token not revocable and expiring at ${result.tokenExpiresAt}`} though steps ${result.unaccounted.join(', ')} may have made something no list showed`;
   const saved = over ? await end(storage, deps, latest, 'undone', reason) : (await storage.put(runKey(runId), latest), latest);
   return { ok: true, run: viewOf(saved), outcome };
 }

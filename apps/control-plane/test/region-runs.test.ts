@@ -4,8 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { masterBinding, regionCredential } from '../src/region-credentials.js';
-import { provisionForm, resourceName } from '../src/region-provision/plan.js';
-import type { ProviderClient, ResourceSpec } from '../src/region-provision/provider.js';
+import { diskName, provisionForm, resourceName } from '../src/region-provision/plan.js';
+import { RUN_LABEL, type ProviderClient, type ResourceSpec } from '../src/region-provision/provider.js';
 import { REVOKE_ATTEMPTS, UNCERTAIN_CAP } from '../src/region-provision/run.js';
 import { regionRunRoutes } from '../src/region-provision/routes.js';
 import {
@@ -487,6 +487,39 @@ describe('calls the object admits while another awaits (B1, B2, the undo marker,
       const ended = await drive(storage, w, runId);
       expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/registry holds another region/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    });
+  });
+
+  it('revoking anyway ends a run whose token can only expire; its reservation goes, what turns up later still counts', async () => {
+    const w = world();
+    const regionId = 'run-expires';
+    // A provider that cannot revoke a token: it answers that the token can only expire.
+    const expiring: RegionRunsDeps = { ...w.deps, provider: (token) => ({ ...w.deps.provider(token), revokeToken: async () => 'expires' as const }) };
+    await inObject(regionId, async (storage) => {
+      /** What a new plan for the region counts for earlier runs; the plan is cancelled again. */
+      const plan = async () => {
+        const next = await submit(storage, expiring, { form: formFor(regionId, '200'), token: TOKEN, tokenExpiresAt: new Date(w.clock.t + 2 * 3600_000).toISOString(), actor });
+        if (!next.ok) throw new Error(next.detail);
+        await cancel(storage, expiring, next.run.runId, actor);
+        return next.run.plan.earlierMonthly;
+      };
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, expiring, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
+      w.cloud.failOnce.add(`create:${resourceName(runId, 'server-1')}`); // nothing made, but no list can prove it
+      await alarm(storage, expiring);
+      await cancel(storage, expiring, runId, actor);
+      w.clock.t += 120_000;
+      expect(await plan()).toBe('31.208'); // stopped: server-1 reserved beside the storage
+      const ended = await undoRun(storage, expiring, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true, revokeAnyway: true });
+      expect(ended).toMatchObject({
+        ok: true, outcome: { unaccounted: ['server-1'], failed: [], remaining: 0, token: 'expires', tokenExpiresAt: soon(w) },
+        run: { status: 'undone', reason: expect.stringMatching(/not revocable and expiring at/) },
+      });
+      expect(await plan()).toBe('0'); // undone: the reservation is released
+      w.cloud.plant({ kind: 'server', id: 'late', name: resourceName(runId, 'server-1'), labels: { [RUN_LABEL]: runId }, plan: '2xCPU-4GB' });
+      w.cloud.plant({ kind: 'disk', id: 'late-disk', name: diskName(resourceName(runId, 'server-1')), labels: { [RUN_LABEL]: runId }, parent: 'late', sizeGb: 50 });
+      expect(await plan()).toBe('26.208'); // what the accepted step made turned up: listed, so counted
     });
   });
 
