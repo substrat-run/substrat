@@ -70,7 +70,7 @@ describe('the control plane routes the supervisor holds', () => {
   it('serves every held route with the proof of the call, or the supervisor refuses all of it', () => {
     for (const r of held) {
       // From the route's registration to the next one: the route's own block.
-      const at = [...(source as string).matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) => \\{\\n([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
+      const at = [...(source as string).matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) =>([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
       expect(at.length, r).toBeGreaterThan(0);
       for (const m of at) expect(m[0], r).toContain('signedHostFor(c)');
     }

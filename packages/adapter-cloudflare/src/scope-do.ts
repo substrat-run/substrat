@@ -15396,6 +15396,34 @@ function scopeClass(
 
     importCursorMovePlatform(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved> {
       return this.importCursorMove(input);
+
+    /** The platform's reads of one scope (`PLATFORM_READ_TWINS`): each does what its plain twin does. */
+    introspectTablesIfHeldPlatform(): Promise<ScopeTable[] | null> {
+      return this.introspectTablesIfHeld();
+    }
+
+    introspectTableIfHeldPlatform(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null> {
+      return this.introspectTableIfHeld(table, limit, offset);
+    }
+
+    introspectQueryIfHeldPlatform(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null> {
+      return params === undefined ? this.introspectQueryIfHeld(sql) : this.introspectQueryIfHeld(sql, params);
+    }
+
+    entityHistoryIfHeldPlatform(input: { entityType: string; entityId: string; limit?: number; cursor?: string }): Promise<Page<HistoryEntry> | null> {
+      return this.entityHistoryIfHeld(input);
+    }
+
+    appliedMigrationsIfHeldPlatform(): ReturnType<ScopeDO['appliedMigrationsIfHeld']> {
+      return this.appliedMigrationsIfHeld();
+    }
+
+    databaseSizeIfHeldPlatform(): Promise<number | null> {
+      return this.databaseSizeIfHeld();
+    }
+
+    readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
+      return this.readSubject(subjectId, page);
     }
 
     /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */

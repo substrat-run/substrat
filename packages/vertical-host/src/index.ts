@@ -2675,7 +2675,7 @@ export function mountPlatformSurface<Env extends object>(
   // through the platform's tenant-scoped read.
   app.get('/internal/history', async (c) =>
     c.json(
-      await deps.hostFor(c.env).entityHistoryLocal(
+      await (await signedHostFor(c)).entityHistoryLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         entityHistoryInput.parse({
           entityType: c.req.query('entityType'),
@@ -2770,7 +2770,7 @@ export function mountPlatformSurface<Env extends object>(
   // #1236: when one scope's migrations actually ran — the schema-change annotation
   // release health reads. Metadata only; no scope bytes cross the boundary.
   app.get('/internal/migrations', async (c) =>
-    c.json(await deps.hostFor(c.env).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).appliedMigrationsLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   // B5 (owner decision 2026-12-08): the router's ask whether a store call's proof was spent by this
@@ -2838,7 +2838,7 @@ export function mountPlatformSurface<Env extends object>(
   // the platform asks only when a person opens the card and pages what it asks for.
   app.get('/internal/database-size', async (c) => {
     const scope = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.databaseSizeLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read a database size (#1524). Redeploy it');
     }
@@ -3059,7 +3059,7 @@ export function mountPlatformSurface<Env extends object>(
       })
       .strict()
       .parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.readSubjectLocal) return refuseStatus(c, 501, 'subject access is unavailable in this deployment');
     return c.json(
       await host.readSubjectLocal(body.scopeId, body.subjectId, {
@@ -3073,7 +3073,7 @@ export function mountPlatformSurface<Env extends object>(
   // console/dashboard "Data" view reads. The scope's data DO lives HERE (K-31), so the
   // control plane delegates; the scope id is trusted from the gated call.
   app.get('/internal/tables', async (c) =>
-    c.json(await deps.hostFor(c.env).introspectScopeTables(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).introspectScopeTables(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   app.get('/internal/tables/:table', async (c) => {
@@ -3088,7 +3088,7 @@ export function mountPlatformSurface<Env extends object>(
     // Strict: only the literal '1' guards, so a control plane that predates the flag keeps working
     // against this vertical, and the default flips once none can call. The SQL console below has no
     // tombstone reader and is guarded outright.
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     return c.json(
       c.req.query('held') === '1' ? await host.introspectScopeTable(scope, input) : await host.readTombstoneTable(scope, input),
     );
@@ -3114,7 +3114,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/query', async (c) => {
     const body = queryScopeInput.extend({ scopeId: scopeIdOf }).parse(await c.req.json());
     try {
-      return c.json(await deps.hostFor(c.env).introspectScopeQuery(body.scopeId, { sql: body.sql }));
+      return c.json(await (await signedHostFor(c)).introspectScopeQuery(body.scopeId, { sql: body.sql }));
     } catch (e) {
       // The read-only gate's refusal is the caller's mistake (`validation_failed`, #113) —
       // read by its code, so its sentence is free to change.

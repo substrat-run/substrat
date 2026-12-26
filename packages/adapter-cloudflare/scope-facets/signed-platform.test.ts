@@ -238,6 +238,32 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
     expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
 
+    // The reads of one scope: unsigned refused, the signed arguments answered once, any other refused.
+    const at = (path: string, query = '') => ({ method: 'GET' as const, target: `${path}?scopeId=${s}${query}` });
+    await expect(host.withPlatformProof(null).introspectScopeTables(s)).rejects.toThrow(FOR_NOW);
+    const tablesRead = await signed(t, s, at('/internal/tables'));
+    expect((await host.withPlatformProof(tablesRead).introspectScopeTables(s)).length).toBeGreaterThan(0);
+    const pageOf = (table: string, limit: number, offset: number) => ({ table, limit, offset });
+    const tablePage = await signed(t, s, at('/internal/tables/_substrat_tuples', '&limit=5&offset=0&held=1'));
+    await expect(host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_tuples', 6, 0))).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_outbox', 5, 0))).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(tablePage).introspectScopeTable(s, pageOf('_substrat_tuples', 5, 0))).rows).toBeDefined();
+    const sqlRead = await signed(t, s, post('/internal/query', { scopeId: s, sql: 'SELECT 1 AS one' }));
+    await expect(host.withPlatformProof(sqlRead).introspectScopeQuery(s, { sql: 'SELECT 2 AS two' })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(sqlRead).introspectScopeQuery(s, { sql: 'SELECT 1 AS one' })).rows).toHaveLength(1);
+    const story = await signed(t, s, at('/internal/history', '&entityType=note&entityId=n1&limit=5'));
+    await expect(host.withPlatformProof(story).entityHistoryLocal(s, { entityType: 'note', entityId: 'n2', limit: 5 })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(story).entityHistoryLocal(s, { entityType: 'note', entityId: 'n1', limit: 5 }))).toBeDefined();
+    const applied = await signed(t, s, at('/internal/migrations'));
+    expect(Array.isArray(await host.withPlatformProof(applied).appliedMigrationsLocal(s))).toBe(true);
+    await expect(host.withPlatformProof(applied).databaseSizeLocal(s)).rejects.toThrow(FINALLY);
+    const size = await signed(t, s, at('/internal/database-size'));
+    expect(await host.withPlatformProof(size).databaseSizeLocal(s)).toBeGreaterThan(0);
+    const subject = await signed(t, s, post('/internal/read-subject', { scopeId: s, subjectId: 'person-a', limit: 3 }));
+    await expect(host.withPlatformProof(subject).readSubjectLocal(s, 'person-b', { limit: 3 })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(subject).readSubjectLocal(s, 'person-a', { limit: 4 })).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(subject).readSubjectLocal(s, 'person-a', { limit: 3 })).toBeDefined();
+
     // A member's role move and the take-back of one seat: every argument is the signed one.
     const holder = ulid() as never;
     const caller = ulid() as never;

@@ -47,6 +47,8 @@ import {
   entityObjectRef,
   scopeLifecycle,
   importCursorMoveAt,
+  readScopeTableInput,
+  entityHistoryInput,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
@@ -355,6 +357,13 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/tables': ['introspectTablesIfHeldPlatform'],
+  '/internal/tables/:table': ['introspectTableIfHeldPlatform'],
+  '/internal/query': ['introspectQueryIfHeldPlatform'],
+  '/internal/history': ['entityHistoryIfHeldPlatform'],
+  '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
+  '/internal/database-size': ['databaseSizeIfHeldPlatform'],
+  '/internal/read-subject': ['readSubjectPlatform'],
   '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
   '/internal/members/remove': ['revokeScopeRolesBoundedPlatform'],
   '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
@@ -381,6 +390,21 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
  */
 export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.freeze({
   commitStagedDumpJudged: 'commitStagedDumpJudgedPlatform',
+});
+
+/**
+ * The methods a host serving a call of the control plane's makes by another name: a read the platform's
+ * door makes asks for its `…Platform` twin, so the supervisor can hold it. Reads the app's own code makes
+ * keep their plain names.
+ */
+export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.freeze({
+  introspectTablesIfHeld: 'introspectTablesIfHeldPlatform',
+  introspectTableIfHeld: 'introspectTableIfHeldPlatform',
+  introspectQueryIfHeld: 'introspectQueryIfHeldPlatform',
+  entityHistoryIfHeld: 'entityHistoryIfHeldPlatform',
+  appliedMigrationsIfHeld: 'appliedMigrationsIfHeldPlatform',
+  databaseSizeIfHeld: 'databaseSizeIfHeldPlatform',
+  readSubject: 'readSubjectPlatform',
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -722,6 +746,36 @@ export function signedArguments(
         writer.actor === body.caller,
       );
     }
+    case 'introspectTablesIfHeldPlatform':
+    case 'appliedMigrationsIfHeldPlatform':
+    case 'databaseSizeIfHeldPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'introspectTableIfHeldPlatform': {
+      const asked = readScopeTableInput.safeParse({
+        table: decodeURIComponent(path.slice('/internal/tables/'.length)),
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        offset: query.get('offset') ? Number(query.get('offset')) : undefined,
+      });
+      return held(
+        args.length === 3 && asked.success && query.get('scopeId') === scopeId && query.get('held') === '1' &&
+        args[0] === asked.data.table && args[1] === asked.data.limit && args[2] === asked.data.offset,
+      );
+    }
+    case 'introspectQueryIfHeldPlatform':
+      return held(args.length === 1 && typeof body.sql === 'string' && args[0] === body.sql);
+    case 'entityHistoryIfHeldPlatform': {
+      const asked = entityHistoryInput.safeParse({
+        entityType: query.get('entityType') ?? undefined,
+        entityId: query.get('entityId') ?? undefined,
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        cursor: query.get('cursor') ?? undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'readSubjectPlatform': {
+      const page = { ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}) };
+      return held(args.length === 2 && typeof body.subjectId === 'string' && args[0] === body.subjectId && same(args[1], page));
+    }
     case 'revokeScopeRolesBoundedPlatform': {
       const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
       return held(
@@ -897,7 +951,8 @@ export async function admitSignedPlatform(input: {
   } catch {
     return refuse('route');
   }
-  const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, path) ? PLATFORM_SIGNED_SCOPE_CALLS[path]! : [];
+  const route = path.startsWith('/internal/tables/') ? '/internal/tables/:table' : path;
+  const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, route) ? PLATFORM_SIGNED_SCOPE_CALLS[route]! : [];
   if (!reaches.includes(input.method)) return refuse('route');
   // The arguments, against the body the verifier below holds to the envelope's digest. A body that is
   // not a JSON object binds none (a GET's is empty).
