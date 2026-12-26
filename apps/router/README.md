@@ -86,6 +86,32 @@ per team and app. It starts with empty KV and no directory fallback. An unpublis
 hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
 Rate counters live in memory and reset on eviction.
 
+## Running on workerd (#4643)
+
+`region-workerd/region.test.ts` starts the region bundle on one `workerd serve` instance, over the config
+`tools/local-env/capnp.mjs` writes: the supervisor and the directory object as SQLite-backed Durable Objects, Worker
+Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd one:
+
+- The directory snapshot is kept in `DirectoryPublisher`'s own storage and every reader asks that object, so a
+  publish, a rollback or a withdrawal is seen by the very next request. A KV read in a cluster can be a minute old.
+- Releases are embedded in the bundle (`__REGION_RELEASES__`), as the celld build does; there is no `RELEASES`.
+- `REGION_PLATFORM_SECRET` comes from the instance's own environment: a file only the service user can read
+  (`workerd serve --env-file`, or `EnvironmentFile=` in the unit), mode 0600, never the command line, never the bucket
+  (a KV value in a cluster is stored in the bucket), never a log line. Turn core dumps off for the unit
+  (`LimitCORE=0`), since a dump holds the environment.
+- Bundle first, previous release kept: a directory naming a release the bundle does not hold gets `503` with
+  `Retry-After` before the working facet is touched. The facet and its calls in flight are kept, but new requests get
+  the 503 until the bundle holds the release, so in a rollout publish a release to a region only after every node has
+  the bundle. The directory's owner not answering gives the same `503` for a request and for the health probe.
+- Two nodes: `pnpm --filter @substrat-run/router test:region-cluster` (opt-in, in no CI gate, needs the pinned local MinIO
+  of `tools/local-env`) runs the bundle on two nodes in cluster mode. On one Mac: a publish through one node is seen by
+  the other's next request, both count into one app database, a planned stop of either node under a steady stream loses no
+  acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap.
+- Not built there: the operator-staged adoption row (it lived in KV). App egress is the `REGION_EGRESS` rule below.
+
+A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls
+shorter than the stop timeout.
+
 ## App egress (`REGION_EGRESS`)
 
 An app's facet has no outbound unless the region turns it on. With `REGION_EGRESS=on` its outbound is the `RegionEgress`

@@ -990,6 +990,44 @@ jobs:
           wait "$second" || result=1
           exit "$result"
 
+  # The same scope-host contract against the runtime a region moves to (#4643): one `workerd serve`
+  # instance of the pinned workerd package, no bucket and no cluster, over the config
+  # tools/local-env/capnp.mjs writes. Beside the celld job, which stays until this one carries the whole
+  # suite on every PR; not yet in the `test` verdict below. The takeover case (two instances, MinIO) is
+  # opt-in, never here.
+  workerd-contract:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.outputs.celld == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '@substrat-run/adapter-cloudflare^...' build
+      - name: Run the scope-host contract against workerd serve
+        env:
+          TMPDIR: /dev/shm
+          CONTRACT_RUNTIME: workerd
+        run: |
+          export NODE_OPTIONS="$(node tools/vitest/node-options.mjs)"
+          suite() {
+            pnpm --filter @substrat-run/adapter-cloudflare exec vitest run --config celld/vitest.config.mjs --testNamePattern "$1"
+          }
+          heavy='a version that strands people|one undecodable (intent|spine) row|the stored storage gauge|a copy never runs|the daily (meter snapshot|stale-scopes report)|snapshot retention'
+          suite "$heavy" &
+          first=$!
+          suite "^(?!.*($heavy))" &
+          second=$!
+          result=0
+          wait "$first" || result=1
+          wait "$second" || result=1
+          exit "$result"
+
   # The WooCommerce connector against a real store (#3136): WordPress and WooCommerce at pinned
   # versions in Docker (connectors/woocommerce/docker/), seeded with a small catalogue, two orders,
   # a Read API key and a Read/Write one with records of its own for the write-back case (#3136),
