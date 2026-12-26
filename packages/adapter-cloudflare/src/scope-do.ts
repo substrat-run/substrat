@@ -1894,6 +1894,12 @@ type LoadOpened = {
  * serves nothing (`ensureMigrations`): its tables hold part of a scope.
  */
 const STAGED_LOAD_KEY = 'substrat:staged-load';
+/**
+ * The scope class move's token a stage was opened under (`stagePage`), beside the stage it names: a
+ * stage a superseded move or rollback opened is one a later claim may replace. Key-value storage, so
+ * no table changes; dropped with the stage.
+ */
+const STAGE_FENCE_KEY = 'substrat:stage-fence';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -14352,7 +14358,7 @@ function scopeClass(
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
-            if (held) {
+            if (held && !this.supersededStage(held.stageId, transitionFence)) {
               // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a
               // non-ULID ID cannot prove it has expired, so only its owner may discard it.
               let openedAt: number;
@@ -14366,6 +14372,7 @@ function scopeClass(
             this.dropStage();
             for (const ddl of STAGE_TABLES_DDL) this.sql.exec(ddl);
             this.sql.exec(`INSERT INTO _substrat_stage (stage_id, next_seq) VALUES (?, 0)`, stageId);
+            if (transitionFence !== undefined) this.ctx.storage.kv.put(STAGE_FENCE_KEY, { stageId, fence: transitionFence });
           }
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
@@ -14803,8 +14810,25 @@ function scopeClass(
       return row ? { stageId: row.stage_id, nextSeq: Number(row.next_seq) } : null;
     }
 
-    /** Drop every staging table (#2450). Inside the caller's transaction. */
+    /**
+     * Whether the stage `stageId` was opened by a scope class move or rollback a later claim superseded,
+     * judged for a page 0 under `fence`, already admitted (`admitTransitionFence`): opened under an older
+     * token, so its run's every later write here is refused and nothing can continue it. A run stopped
+     * between staging page 0 and its first progress record leaves one no record names, which would hold
+     * every next rollback off for the stage's whole age-out. Never one the live claim opened (the same
+     * token), one opened with no token (a copy job's), or one whose load in pieces has begun.
+     */
+    private supersededStage(stageId: string, fence: number | undefined): boolean {
+      if (fence === undefined) return false;
+      const kv = this.ctx.storage.kv;
+      const opened = kv.get<{ stageId: string; fence: number }>(STAGE_FENCE_KEY);
+      if (opened?.stageId !== stageId || !(opened.fence < fence)) return false;
+      return kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== stageId;
+    }
+
+    /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
+      this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
