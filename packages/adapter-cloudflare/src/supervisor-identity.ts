@@ -49,8 +49,10 @@ import {
   importCursorMoveAt,
   readScopeTableInput,
   entityHistoryInput,
+  eventEffectsInput,
+  deadLettersInput,
 } from '@substrat-run/contracts';
-import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
+import { recordedOffFromWire, samePeerVertical, undrainedOffsetOf, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
 import {
   decodeWireEnvelope,
@@ -364,6 +366,10 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
   '/internal/database-size': ['databaseSizeIfHeldPlatform'],
   '/internal/read-subject': ['readSubjectPlatform'],
+  '/internal/bookmarks': ['migrationBookmarksIfHeldPlatform'],
+  '/internal/effects': ['eventEffectsIfHeldPlatform'],
+  '/internal/dead-letters': ['deadLettersIfHeldPlatform'],
+  '/internal/undrained-events': ['undrainedEventsReadIfHeldPlatform'],
   '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
   '/internal/members/remove': ['revokeScopeRolesBoundedPlatform'],
   '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
@@ -405,6 +411,10 @@ export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.free
   appliedMigrationsIfHeld: 'appliedMigrationsIfHeldPlatform',
   databaseSizeIfHeld: 'databaseSizeIfHeldPlatform',
   readSubject: 'readSubjectPlatform',
+  migrationBookmarksIfHeld: 'migrationBookmarksIfHeldPlatform',
+  eventEffectsIfHeld: 'eventEffectsIfHeldPlatform',
+  deadLettersIfHeld: 'deadLettersIfHeldPlatform',
+  undrainedEventsReadIfHeld: 'undrainedEventsReadIfHeldPlatform',
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -744,6 +754,30 @@ export function signedArguments(
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.door === 'changeScopeRoleBounded' &&
         writer.actor === body.caller,
+      );
+    }
+    case 'migrationBookmarksIfHeldPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'eventEffectsIfHeldPlatform': {
+      const asked = eventEffectsInput.safeParse({
+        eventId: query.get('eventId') ?? undefined,
+        maxNodes: query.get('maxNodes') ? Number(query.get('maxNodes')) : undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'deadLettersIfHeldPlatform': {
+      const asked = deadLettersInput.safeParse({
+        limit: query.get('limit') ? Number(query.get('limit')) : undefined,
+        cursor: query.get('cursor') ?? undefined,
+      });
+      return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
+    }
+    case 'undrainedEventsReadIfHeldPlatform': {
+      const limit = Number(query.get('limit') ?? 200);
+      const offset = Number(query.get('offset') ?? 0);
+      return held(
+        args.length === 2 && query.get('scopeId') === scopeId && Number.isInteger(limit) && Number.isInteger(offset) &&
+        args[0] === Math.min(Math.max(limit, 1), 1000) && args[1] === undrainedOffsetOf(offset),
       );
     }
     case 'introspectTablesIfHeldPlatform':

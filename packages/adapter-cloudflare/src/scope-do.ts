@@ -15422,6 +15422,22 @@ function scopeClass(
       return this.databaseSizeIfHeld();
     }
 
+    migrationBookmarksIfHeldPlatform(): ReturnType<ScopeDO['migrationBookmarksIfHeld']> {
+      return this.migrationBookmarksIfHeld();
+    }
+
+    eventEffectsIfHeldPlatform(input: { eventId: EventId; maxNodes?: number }): Promise<EffectsTree | null> {
+      return this.eventEffectsIfHeld(input);
+    }
+
+    deadLettersIfHeldPlatform(input: { limit?: number; cursor?: string }): Promise<Page<DeadLetter> | null> {
+      return this.deadLettersIfHeld(input);
+    }
+
+    undrainedEventsReadIfHeldPlatform(limit: number, offset?: number): Promise<UndrainedRead | null> {
+      return this.undrainedEventsReadIfHeld(limit, offset);
+    }
+
     readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
       return this.readSubject(subjectId, page);
     }

@@ -2601,7 +2601,7 @@ export function mountPlatformSurface<Env extends object>(
   // #1237 forward: what one event set off, for a scope THIS vertical holds.
   app.get('/internal/effects', async (c) =>
     c.json(
-      await deps.hostFor(c.env).eventEffectsLocal(
+      await (await signedHostFor(c)).eventEffectsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         eventEffectsInput.parse({
           eventId: c.req.query('eventId'),
@@ -2629,7 +2629,7 @@ export function mountPlatformSurface<Env extends object>(
   // walks reach only one event at a time. Paged, so the cap and cursor are parsed here.
   app.get('/internal/dead-letters', async (c) =>
     c.json(
-      await deps.hostFor(c.env).deadLettersLocal(
+      await (await signedHostFor(c)).deadLettersLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         deadLettersInput.parse({
           limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
@@ -2703,8 +2703,7 @@ export function mountPlatformSurface<Env extends object>(
   // `offset` (#4479) starts the read further in, for a drain stepping past a batch the lake refused;
   // the answer echoes it, which is how the platform tells this deployment from one that predates it.
   app.get('/internal/undrained-events', async (c) => {
-    const events = await deps
-      .hostFor(c.env)
+    const events = await (await signedHostFor(c))
       .undrainedEventsLocal(
         scopeIdOf.parse(c.req.query('scopeId')),
         z.coerce.number().int().min(1).max(1000).default(200).parse(c.req.query('limit') ?? undefined),
@@ -2974,7 +2973,7 @@ export function mountPlatformSurface<Env extends object>(
   // #286: the PITR bookmarks one scope recorded before its migration passes — the rewind
   // points a backout offers. Metadata only; no scope bytes cross the boundary.
   app.get('/internal/bookmarks', async (c) =>
-    c.json(await deps.hostFor(c.env).migrationBookmarksLocal(scopeIdOf.parse(c.req.query('scopeId')))),
+    c.json(await (await signedHostFor(c)).migrationBookmarksLocal(scopeIdOf.parse(c.req.query('scopeId')))),
   );
 
   // #286's backout: rewind one scope's ENTIRE storage — schema and data — to a
