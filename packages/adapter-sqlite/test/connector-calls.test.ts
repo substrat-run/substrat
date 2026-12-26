@@ -127,6 +127,18 @@ describe('connector calls into the recorder (#1691)', () => {
     expect(called).toBe(false);
   });
 
+  it('a use the health line holds back inside its window is still counted, and an unknown connection still settles quietly', async () => {
+    const { records, recorder } = capture();
+    const w = await world(recorder);
+    expect(await w.call('/ok')).toBe('resolved');
+    const first = (await w.health()).lastOkAt;
+    expect(await w.call('/ok')).toBe('resolved');
+    expect((await w.health()).lastOkAt).toBe(first); // held back: the line already said OK
+    expect(records).toHaveLength(2); // and still one data point per call
+    await expect(w.host.admin.recordConnectionUse(connectionId.parse(ulid()), { ok: true })).resolves.toBeUndefined();
+    expect(records).toHaveLength(2);
+  });
+
   describe('no field can carry a secret or a payload', () => {
     it('ok, 5xx, thrown and timed-out calls each hand over one record, and none holds what the call carried', async () => {
       const { records, recorder } = capture();

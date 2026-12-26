@@ -63,12 +63,20 @@ describe('a connection use and a connector state write are written on change', (
     expect(await use('HTTP 500', CONNECTION_USE_STAMP_MS + 3)).toEqual({ rows: 0, touches: 0 }); // the same error again
     expect(await use('HTTP 503', CONNECTION_USE_STAMP_MS + 4)).toEqual({ rows: 1, touches: 1 }); // a different error
     expect(await use(null, CONNECTION_USE_STAMP_MS + 5)).toEqual({ rows: 1, touches: 1 }); // first OK after an error
+    // A held-back use still answers the row's identity (the call's data point is recorded from it), and
+    // an id with no row still answers null: neither depends on whether the UPDATE wrote.
+    const identity = await counted((store) => {
+      const held = recordConnectionUseIn(store, id, null, at(CONNECTION_USE_STAMP_MS + 6));
+      const gone = recordConnectionUseIn(store, ulid(), null, at(CONNECTION_USE_STAMP_MS + 6));
+      if (held?.provider !== 'scrive' || gone !== null) throw new Error(`identity: ${JSON.stringify({ held, gone })}`);
+    });
+    expect(identity).toEqual({ rows: 0, touches: 0 });
     const line = await runInDurableObject(directory(), (_i, state) =>
       state.storage.sql.exec('SELECT status, last_ok_at, last_error FROM _substrat_connections WHERE id = ?', id).one());
     expect(line).toEqual({ status: 'active', last_ok_at: at(CONNECTION_USE_STAMP_MS + 5), last_error: null });
   });
 
-  it('two provider requests in a minute write one health row where they wrote two', async () => {
+  it('two provider requests inside the window write one health row where they wrote two', async () => {
     const { host, t, s } = await world();
     const before = await runInDurableObject(directory(), (_i, state) =>
       (state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_connections WHERE last_ok_at IS NOT NULL`).one() as { n: number }).n);

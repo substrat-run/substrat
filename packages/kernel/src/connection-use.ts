@@ -6,7 +6,7 @@
  * once. Every call is still counted where calls are counted (the connector-call data point); the
  * line's `last_ok_at` and `last_error_at` are at most this much older than the newest call.
  */
-export const CONNECTION_USE_STAMP_MS = 60_000;
+export const CONNECTION_USE_STAMP_MS = 5 * 60_000;
 
 /** The stamp older than which a use writes the line again, for the `?` the clauses below take. */
 export const connectionUseRestampBefore = (at: string): string => new Date(Date.parse(at) - CONNECTION_USE_STAMP_MS).toISOString();
