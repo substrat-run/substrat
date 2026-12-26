@@ -11671,6 +11671,44 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
         if (refusal) return refuse(c, 'conflict', refusal);
       }
+      // A retirement asks for its copy BEFORE the app goes offline: `{ backup: true }` takes and checks the
+      // copy while the scope still serves, and a copy that cannot be taken refuses the archive with the
+      // scope exactly as it was. Nothing is lost between this copy and the wipe: the archive stops every
+      // write, and the reap takes its final copy after it. An archive that asks for nothing is unchanged.
+      // Anything but `backup: true` (a body that is not an object, a non-boolean) is an archive as it always was.
+      // An empty body is a plain archive. A body that is not JSON is refused, never read as "no copy asked":
+      // a client that meant `backup: true` must not archive without one because its body was garbled.
+      let copyFirst = false;
+      if (action === 'archive') {
+        const text = (await c.req.text()).trim();
+        if (text !== '') {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return refuseStatus(c, 400, 'the archive body is not JSON: nothing was archived');
+          }
+          copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
+        }
+      }
+      if (copyFirst) {
+        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+        if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
+          // As the reap does: a copy asked for and no store to put it in is a refusal, never a silent skip.
+          if (!options.scopeBackups) return refuseStatus(c, 501, 'no backup target configured');
+          try {
+            await backupScope(c, tenantId, rec);
+          } catch (e) {
+            if (e instanceof ControlPlaneError) {
+              return relayRefusal(c, e, { reason: e instanceof ReapBackupRefused ? e.reason : 'backup_failed' });
+            }
+            return refuseStatus(c, 502, 'backup failed — the scope was NOT archived and is still serving; retry', {
+              detail: e instanceof Error ? e.message : String(e),
+              reason: 'backup_failed',
+            });
+          }
+        }
+      }
       // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
       // After the transition, so an archive never waits on an auth-server; a failure is answered, and
       // the same request repeated finishes the client instead of being refused as no transition.

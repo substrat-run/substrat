@@ -4365,6 +4365,9 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
             <div>→ members lose access to this app</div>
             <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
             <div style={{ marginTop: 8 }}>
+              A backup is taken first, while the app is still running. If it cannot be taken, nothing changes and the app keeps running. Once it is offline nothing can be written to it, and a last backup is taken just before its data is deleted, so nothing written in between is lost.
+            </div>
+            <div style={{ marginTop: 8 }}>
               What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
             </div>
           </div>
