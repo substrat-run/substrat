@@ -109,6 +109,12 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
   acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap. The same proof has an app reach a declared public host through the
   region's egress (a real call, so it needs this machine's internet), and a declared, allowed name whose public DNS answer is
   loopback, link-local or a private address is refused at connect.
+  With `REGION_CLUSTER_POLICIES=1` the nodes run as a bucket user holding only the node policy (`bucketPolicies` in
+  `tools/local-env/cluster.mjs`: everything under `<prefix>/v1/`, but `deploy/` read and list only), `workerd deploy` runs as a second
+  user holding only `<prefix>/v1/deploy/`, and the same proof adds an alarm that fires on the other node after a stop, a publish and a restart
+  onto it, and the refusals (a node writing or deleting under `deploy/`, the publisher reading `nodes/`, `do/` or `alarms/`); the store's own
+  audit of every call it refused is read, and only those checks appear in it. An app running as a facet can not set an alarm
+  (workerd: "Facets currently cannot set alarms"), so the alarm is set by a probe object of the proof's own entry.
 - Not built there: the operator-staged adoption row (it lived in KV). App egress is the `REGION_EGRESS` rule below.
 
 A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls

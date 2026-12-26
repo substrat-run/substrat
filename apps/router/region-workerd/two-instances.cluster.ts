@@ -9,7 +9,7 @@
  *   - kill -9 of a node is survived too, after the lease gap.
  * Loopback only; nothing leaves this machine.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ import { fleetDirectoryKey } from '@substrat-run/contracts';
 // @ts-expect-error plain JS
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 // @ts-expect-error plain JS
-import { clusterEnv } from '../../../tools/local-env/cluster.mjs';
+import { CLUSTER_PREFIX, clusterEnv, s3Call } from '../../../tools/local-env/cluster.mjs';
 // @ts-expect-error plain JS
 import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
 
@@ -35,6 +35,8 @@ const SCOPE = '01JZ0000000000000000000002';
 /** A neutral public name (IANA's), and names whose public DNS answer is an address that must stay shut. */
 const PUBLIC = 'example.com';
 const NAMED_PRIVATE = ['localtest.me', '169.254.169.254.nip.io', '10.0.0.1.nip.io'];
+/** `REGION_CLUSTER_POLICIES=1`: the nodes run as a bucket user that holds the node policy only, and the rest of this file's checks are made under it. */
+const POLICIES = process.env.REGION_CLUSTER_POLICIES === '1';
 const haveMinio = existsSync(join(homedir(), '.substrat-local', 'bin', 'minio')) || Boolean(process.env.LOCAL_ENV_MINIO);
 
 const appSource = `
@@ -58,15 +60,18 @@ export default { fetch: () => new Response('not an entry') };
 const freePort = () => new Promise<number>((ok) => {
   const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); });
 });
+const portFree = (port: number) => new Promise<boolean>((ok) => {
+  const s = createServer().once('error', () => ok(false)).listen(port, '127.0.0.1', () => s.close(() => ok(true)));
+});
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-type Node = { name: 'a' | 'b'; http: number; cluster: number; child?: ChildProcess };
+type Node = { name: 'a' | 'b'; http: number; cluster: number; child?: ChildProcess; log: string };
 let dir = '';
 let stopStore: () => Promise<void> = async () => {};
-let store: { env: Record<string, string> };
+let store: { env: Record<string, string>; users?: { node: { access: string; secret: string }; deploy: { access: string; secret: string } }; rootSecret: string };
 let config = '';
 let envFile = '';
-const nodes: Node[] = [{ name: 'a', http: 0, cluster: 0 }, { name: 'b', http: 0, cluster: 0 }];
+const nodes: Node[] = [{ name: 'a', http: 0, cluster: 0, log: '' }, { name: 'b', http: 0, cluster: 0, log: '' }];
 
 const call = (n: Node, path: string, init: { method?: string; host?: string; body?: string } = {}, timeoutMs = 3000) =>
   new Promise<{ status: number; text: string }>((ok, fail) => {
@@ -82,6 +87,9 @@ const call = (n: Node, path: string, init: { method?: string; host?: string; bod
   });
 
 let storePid = 0;
+let s3Port = 0;
+let auditServer: ReturnType<typeof createServer> | undefined;
+const audit: { api?: { name?: string; object?: string; statusCode?: number; status?: string }; accessKey?: string }[] = [];
 killOnExit(() => {
   for (const n of nodes) if (n.child && n.child.exitCode === null) n.child.kill('SIGKILL');
   if (storePid) try { process.kill(storePid, 'SIGKILL'); } catch { /* already gone */ }
@@ -95,7 +103,7 @@ const start = async (n: Node) => {
   await new Promise<void>((ok, fail) => {
     let log = '';
     const timer = setTimeout(() => fail(new Error(`node ${n.name} did not start: ${log}`)), 60_000);
-    for (const s of [n.child!.stdout!, n.child!.stderr!]) s.on('data', (d) => { log += d; if (log.includes('Listening')) { clearTimeout(timer); ok(); } });
+    for (const s of [n.child!.stdout!, n.child!.stderr!]) s.on('data', (d) => { log += d; n.log += d; if (log.includes('Listening')) { clearTimeout(timer); ok(); } });
     n.child!.once('exit', (code) => fail(new Error(`node ${n.name} exited ${code}: ${log}`)));
   });
 };
@@ -148,7 +156,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     dir = mkdtempSync(join(tmpdir(), 'region-cluster-'));
     const releases = { [JSON.stringify(['todo', 'r1'])]: appSource };
     const bundle = (await build({
-      entryPoints: [resolve(ROOT, 'apps/router/src/region.ts')], bundle: true, minify: true, format: 'esm', platform: 'neutral',
+      entryPoints: [resolve(ROOT, 'apps/router/region-workerd/alarm-probe-entry.ts')], bundle: true, minify: true, format: 'esm', platform: 'neutral',
       target: 'es2022', conditions: ['workerd', 'worker', 'browser'], mainFields: ['module', 'main'],
       external: ['cloudflare:*', 'node:*'], define: { __REGION_RELEASES__: JSON.stringify(releases) }, write: false, logLevel: 'silent',
     })).outputFiles[0]!.contents;
@@ -156,15 +164,29 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       compatibility_date: '2026-01-01',
       vars: { REGION_ID: REGION, REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: [PUBLIC, ...NAMED_PRIVATE].join(','), REGION_CLUSTER_ADDRESSES: '127.0.0.1', RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
       durable_objects: { bindings: [
-        { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
+        { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'PROBE', class_name: 'AlarmProbe' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
       ] },
       worker_loaders: [{ binding: 'LOADER' }],
-      migrations: [{ new_sqlite_classes: ['AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
+      migrations: [{ new_sqlite_classes: ['AlarmProbe', 'AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
     }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true, networks: [{ name: 'EGRESS_NET', allow: ['public'], deny: ['127.0.0.1'], trustBrowserCas: true }] });
     envFile = join(dir, 'region.env');
     writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
-    const s3 = await freePort();
-    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, (state: { s3?: { pid: number } }) => { if (state.s3) storePid = state.s3.pid; }, (stopper: () => Promise<void>) => { stopStore = stopper; });
+    let auditUrl: string | undefined;
+    if (POLICIES) {
+      // The store reports every call it judged; the ones it refused are what this run is read against.
+      auditServer = createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => { res.end(); try { audit.push(JSON.parse(body)); } catch { /* not an event */ } });
+      });
+      await new Promise<void>((ok) => auditServer!.listen(0, '127.0.0.1', ok));
+      auditUrl = `http://127.0.0.1:${(auditServer.address() as { port: number }).port}/`;
+    }
+    // The store's console takes the next port: both must be free.
+    let s3 = await freePort();
+    while (!(await portFree(s3 + 1))) s3 = await freePort();
+    s3Port = s3;
+    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, (state: { s3?: { pid: number } }) => { if (state.s3) storePid = state.s3.pid; }, (stopper: () => Promise<void>) => { stopStore = stopper; }, { policies: POLICIES, auditUrl });
     store = started;
     stopStore = started.stop;
     for (const n of nodes) { n.http = await freePort(); n.cluster = await freePort(); mkdirSync(join(dir, 'do-' + n.name)); }
@@ -175,6 +197,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
   afterAll(async () => {
     for (const n of nodes) if (n.child) await stop(n, 'SIGKILL');
     await stopStore();
+    auditServer?.close();
     storePid = 0; // gone: a later exit must not signal a pid the system has reused
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
@@ -255,5 +278,74 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     console.log(`key change: both stopped after ${stopped} ms, both started after ${started} ms, first answer after ${answered} ms`);
     // The data is the bucket's and survives the key. At least the two counted calls (a timed-out one may also have written).
     expect(await hits(b)).toBeGreaterThanOrEqual(before + 2);
+  });
+
+  describe.skipIf(!POLICIES)('under the two bucket policies', () => {
+    const T = 'substrat-local-cluster';
+    const V1 = `${CLUSTER_PREFIX}/v1`;
+    const asNode = (method: string, key: string, body = '') => s3Call(s3Port, store.users!.node.access, store.users!.node.secret, method, `/${T}/${key}`, { body: Buffer.from(body) });
+    const asDeploy = (method: string, key: string, body = '') => s3Call(s3Port, store.users!.deploy.access, store.users!.deploy.secret, method, `/${T}/${key}`, { body: Buffer.from(body) });
+
+    it('an alarm set on an object moves with it when its node stops, and fires on the other', async () => {
+      for (const [leaving, staying] of [[a, b], [b, a]] as const) {
+        const fired = async () => JSON.parse((await call(staying, '/__alarm/count', {}, 5000)).text).fired as number;
+        const before = await fired();
+        // Set through the node that is about to stop, which then holds the object, and read through the other one.
+        const armed = await call(leaving, '/__alarm/arm?ms=9000');
+        expect(armed.status, armed.text.slice(0, 600)).toBe(200);
+        await stop(leaving, 'SIGTERM');
+        await sleep(11_000);
+        expect(await fired(), `after ${leaving.name} stopped`).toBe(before + 1);
+        await start(leaving);
+      }
+    }, 120_000);
+
+    it('a publisher with the deploy policy publishes, and both nodes restart onto it', async () => {
+      const project = join(dir, 'project');
+      mkdirSync(project);
+      writeFileSync(join(project, 'wrangler.jsonc'), JSON.stringify({ name: 'proof', main: 'index.js', compatibility_date: '2026-01-01' }));
+      writeFileSync(join(project, 'index.js'), "export default { fetch: () => new Response('deployed') };");
+      const published = spawnSync(workerdBin(), ['deploy', '--experimental', project, '--bucket', `s3://${T}/${CLUSTER_PREFIX}`, '--endpoint', `http://127.0.0.1:${s3Port}`, '--verbose'], {
+        encoding: 'utf8', env: { PATH: process.env.PATH ?? '', AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: store.users!.deploy.access, AWS_SECRET_ACCESS_KEY: store.users!.deploy.secret },
+      });
+      console.log(`workerd deploy: exit ${published.status} ${published.stdout.trim()} ${published.stderr.trim().slice(-400)}`);
+      expect(published.status).toBe(0);
+      for (const n of [a, b]) { await stop(n, 'SIGTERM'); }
+      await start(a);
+      await start(b);
+      expect((await call(a, '/')).status).toBe(200);
+      expect((await call(b, '/')).status).toBe(200);
+    }, 120_000);
+
+    it('a node can not write or delete under deploy/, and the publisher can not read anything else', async () => {
+      const planted = await asNode('PUT', `${V1}/deploy/planted`, 'x');
+      expect([planted.status, planted.text.match(/<Code>(\w+)/)?.[1]]).toEqual([403, 'AccessDenied']);
+      const listing = await s3Call(s3Port, store.users!.node.access, store.users!.node.secret, 'GET', `/${T}`, { query: `list-type=2&prefix=${encodeURIComponent(`${V1}/deploy/`)}` });
+      expect(listing.status).toBe(200);
+      const key = [...listing.text.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]!)[0]!;
+      expect(key).toBeTruthy();
+      expect((await asNode('GET', key)).status).toBe(200);
+      expect((await asNode('DELETE', key)).status).toBe(403);
+      // The node's own state is writable by it, and the publisher can not read it.
+      expect((await asNode('PUT', `${V1}/nodes/proof.probe`, 'x')).status).toBe(200);
+      expect((await asNode('DELETE', `${V1}/nodes/proof.probe`)).status).toBe(204);
+      for (const area of ['nodes/a.json', 'do/x', 'alarms/x']) expect((await asDeploy('GET', `${V1}/${area}`)).status, area).toBe(403);
+      const dolist = await s3Call(s3Port, store.users!.deploy.access, store.users!.deploy.secret, 'GET', `/${T}`, { query: `list-type=2&prefix=${encodeURIComponent(`${V1}/do/`)}` });
+      expect(dolist.status).toBe(403);
+      expect((await asDeploy('PUT', `${V1}/deploy/proof.probe`, 'x')).status).toBe(200);
+      expect((await asDeploy('DELETE', `${V1}/deploy/proof.probe`)).status).toBe(204);
+    });
+
+    it('the store refused only what these checks asked it to, and the nodes logged no denial', async () => {
+      await sleep(500);
+      const refused = audit.filter((e) => (e.api?.statusCode ?? 0) >= 400);
+      const summary = refused.map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object ?? ''} ${e.api?.statusCode}`);
+      console.log(`refused by the store (${audit.length} calls judged):\n${summary.join('\n')}`);
+      // 404: a read of what is not there yet. 412: workerd's own check that the store honours conditional writes, which it makes by being refused.
+      const mine = new Set(['region-node PutObject', 'region-node DeleteObject', 'region-deploy GetObject', 'region-deploy ListObjectsV2']);
+      const strays = refused.filter((e) => !mine.has(`${e.accessKey} ${e.api?.name}`) && e.api?.statusCode !== 404 && e.api?.statusCode !== 412);
+      expect(strays.map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object}`)).toEqual([]);
+      for (const n of nodes) expect(n.log, `node ${n.name}`).not.toMatch(/AccessDenied|\b403\b|denied/i);
+    });
   });
 });
