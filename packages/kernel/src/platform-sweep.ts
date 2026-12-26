@@ -5128,7 +5128,10 @@ async function sweepConnections(
     let mine: SweepMarker | null = null;
     if (options.recordSweepAttempt) {
       try {
-        mine = await openSweepMarker(host, c, marker, clock(), SWEEP_MARKER_SPAN_FACTOR * budget.maxMs);
+        const writeAttempt = options.recordSweepAttempt;
+        mine = await openSweepMarker(host, c, marker, clock(), SWEEP_MARKER_SPAN_FACTOR * budget.maxMs, (attempt) =>
+          writeAttempt({ ...attemptOf(c), at: attempt.startedAt, requestId: attempt.holder }),
+        );
       } catch (err) {
         if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
         report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}` });
@@ -5136,9 +5139,11 @@ async function sweepConnections(
         return;
       }
     }
-    // A failed sweep records its outcome and then closes, so a pass that ends between the two leaves an
-    // outcome newer than the attempt (no crash, and the failure kept). Any other closes first: its row
-    // may be held back, and an open attempt with no row after it reads as a crash.
+    // A sweep whose row is always written records it first and then closes, so a pass that ends between
+    // the two leaves an outcome newer than the attempt: finished, and the row kept. Only an OK marked
+    // `mayRepeat` can be held back by the adapter (its `SWEEP_REPEAT_RULES` hold nothing else), and a
+    // held row with an open attempt before it would read as a crash, so that one closes first: a pass
+    // ending between loses at most the hourly repeat, which the next sweep writes, its newest row older.
     const closeAttempt = async (note: SweepCloseNote) => {
       if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString(), note);
     };
@@ -5186,19 +5191,25 @@ async function sweepConnections(
       return;
     }
     if (answer && answer.found === 0) {
+      await record('skipped', { error: NO_BINDING, elapsedMs: Date.now() - started });
       await closeAttempt({ outcome: 'skipped' });
-      record('skipped', { error: NO_BINDING, elapsedMs: Date.now() - started });
     } else if (unsupported.length > 0 && answer?.found === unsupported.length) {
+      await record('unsupported', { error: unsupportedDetail, elapsedMs: Date.now() - started });
       await closeAttempt({ outcome: 'unsupported' });
-      record('unsupported', { error: unsupportedDetail, elapsedMs: Date.now() - started });
     } else {
-      await closeAttempt({ outcome: 'ok', landed: landedCount });
       // An OK that changes nothing a reader needs may stand on the newest identical row for a while
       // (`mayRepeat`): nothing landed by the sweeper's own count (one that says none always writes),
       // nothing granted or bound, and not the first sweep after one that died, whose row is what ends
       // that run of crashes for the readers of attempt rows. The adapter judges the rest.
       const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
-      record('ok', { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) });
+      const row = { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) };
+      if (mayRepeat) {
+        await closeAttempt({ outcome: 'ok', landed: landedCount });
+        await record('ok', row);
+      } else {
+        await record('ok', row);
+        await closeAttempt({ outcome: 'ok', landed: landedCount });
+      }
     }
   });
 

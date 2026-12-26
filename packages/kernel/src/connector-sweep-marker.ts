@@ -76,6 +76,13 @@ const withPending = (m: SweepMarker, pending: SweepAttempt[]): SweepMarker => {
 /** How many times a write races another owner's before it gives up the compare. */
 const SWAP_TRIES = 3;
 
+/**
+ * The most earlier attempts a marker keeps in `pending`. Two owners overlap now and then; more than this
+ * open at once is not a state a deployment reaches, and past it the oldest is written at once as an
+ * attempt row of the kind noted before every sweep (no reason on it), which its readers judge as before.
+ */
+export const SWEEP_PENDING_MAX = 3;
+
 export async function readSweepMarker(host: ScopeHost, c: Conn): Promise<SweepMarkerRead> {
   const raw = await host.admin.getConnectorState(c.id, SWEEP_MARKER_KEY, ofTenant(c));
   return { raw, marker: isMarker(raw) ? raw : null };
@@ -139,13 +146,21 @@ export async function settleCrashes(
  * attempt still open inside its time (another owner's sweep) goes into `pending`; the streak is carried,
  * so a retry that dies again counts on. A write that keeps losing to another owner's falls back to a put.
  */
-export async function openSweepMarker(host: ScopeHost, c: Conn, read: SweepMarkerRead, now: number, spanMs: number): Promise<SweepMarker> {
+export async function openSweepMarker(
+  host: ScopeHost,
+  c: Conn,
+  read: SweepMarkerRead,
+  now: number,
+  spanMs: number,
+  overflow: (attempt: SweepAttempt) => Promise<unknown>,
+): Promise<SweepMarker> {
   let current = read;
   let opening: SweepMarker | null = null;
   for (let i = 0; i < SWAP_TRIES; i++) {
     const m = current.marker;
     const pending = [...(m?.pending ?? [])];
     if (m?.open && now < Date.parse(m.until)) pending.push(attemptOf(m));
+    while (pending.length > SWEEP_PENDING_MAX) await overflow(pending.shift()!);
     const { holder: _h, startedAt: _s, until: _u, open: _o, endedAt: _e, pending: _p, ...carried } = m ?? ({} as Partial<SweepMarker>);
     opening = withPending(
       { ...carried, holder: ulid(), startedAt: new Date(now).toISOString(), until: new Date(now + spanMs).toISOString(), open: true },

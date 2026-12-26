@@ -376,6 +376,39 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(outcomes(w, id)).toEqual(['ok', 'ok', 'ok']);
   });
 
+  it('an earlier owner closing late takes its attempt out of the later one\'s marker', async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    let release: () => void = () => undefined;
+    const pass = runConnectorSweep(w.host, options(w, clock, { acme: () => new Promise<void>((r) => { release = r; }) }));
+    await new Promise((r) => setTimeout(r, 0));
+    clock.now += 5 * MIN;
+    await runConnectorSweep(w.host, options(w, clock, { acme: async () => undefined })); // the later one finishes first
+    expect(w.marker(id)).toMatchObject({ open: false, pending: [expect.anything()] });
+    release();
+    await pass;
+    expect(w.marker(id)).toMatchObject({ open: false });
+    expect(w.marker(id)?.pending).toBeUndefined();
+    clock.now += 60 * MIN;
+    await runConnectorSweep(w.host, options(w, clock, { acme: async () => undefined }));
+    expect(attempts(w, id)).toEqual([]);
+  });
+
+  it('keeps at most three earlier attempts open beside its own, and writes the oldest beyond that as an attempt row', async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    const at = (m: number) => new Date(T0 + m * MIN).toISOString();
+    const entry = (m: number) => ({ holder: `h${m}`, startedAt: at(m), until: at(m + 20) });
+    w.setMarker(id, { ...entry(3), open: true, pending: [entry(0), entry(1), entry(2)] });
+    clock.now = T0 + 4 * MIN;
+    await runConnectorSweep(w.host, options(w, clock, { acme: async () => undefined }));
+    // Written as an attempt row of the kind noted before every sweep: no reason, at its start, once.
+    expect(attempts(w, id)).toEqual([expect.objectContaining({ at: at(0), error: null })]);
+    expect(w.marker(id)?.pending?.map((p) => p.holder)).toEqual(['h1', 'h2', 'h3']);
+  });
+
   it('two owners finding one crashed marker write its attempt row once', async () => {
     const clock = { now: T0 };
     const id = cid();
@@ -387,17 +420,19 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(attempts(w, id)).toHaveLength(1);
   });
 
-  it('an OK sweep closes before its outcome, a failed one after it, and an outcome after an open marker is no crash', async () => {
+  it('a row that may be held back closes first, every other row is written first, and an outcome after an open marker is no crash', async () => {
     const clock = { now: T0 };
     const id = cid();
     const w = world({ [id]: 'acme' }, clock);
     const seen: string[] = [];
     const watching = (sweeper: ConnectorSweepOptions['sweepers'][string]) =>
-      options(w, clock, { acme: sweeper }, { recordSweepRun: (e) => { seen.push(`${e.outcome}:${w.marker(id)?.open ? 'open' : 'closed'}`); w.write(e); } });
-    await runConnectorSweep(w.host, watching(async () => undefined));
+      options(w, clock, { acme: sweeper }, { recordSweepRun: (e) => { seen.push(`${e.outcome}${e.mayRepeat ? '~' : ''}:${w.marker(id)?.open ? 'open' : 'closed'}`); w.write(e); } });
+    await runConnectorSweep(w.host, watching(async () => ({ landed: 0 })));
+    clock.now += 15 * MIN;
+    await runConnectorSweep(w.host, watching(async () => undefined)); // a sweeper that counts nothing always writes
     clock.now += 15 * MIN;
     await runConnectorSweep(w.host, watching(async () => { throw new Error('provider down'); }));
-    expect(seen).toEqual(['ok:closed', 'failed:open']);
+    expect(seen).toEqual(['ok~:closed', 'ok:open', 'failed:open']);
     expect(w.marker(id)?.open).toBe(false);
     // A failed sweep whose pass ended after its row and before its close: open past its time, with an
     // outcome since it started. A finished sweep, so no attempt row and no back-off.
