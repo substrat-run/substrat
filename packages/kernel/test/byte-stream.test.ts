@@ -250,10 +250,11 @@ describe('a source with a BYOB reader that can read at least n bytes', () => {
 
   it('is not used where the runtime has no readAtLeast: a Node byte stream is read as it always was', async () => {
     const bytes = new Uint8Array(300_000).fill(7);
-    const stream = new ReadableStream<Uint8Array>({
-      type: 'bytes',
-      pull(controller) { controller.enqueue(bytes.slice()); controller.close(); },
-    } as UnderlyingByteSource as unknown as UnderlyingSource<Uint8Array>);
+    const ByteSourceStream = ReadableStream as unknown as new (source: {
+      type: 'bytes';
+      pull(controller: { enqueue(chunk: Uint8Array): void; close(): void }): void;
+    }) => ByteStream;
+    const stream = new ByteSourceStream({ type: 'bytes', pull(controller) { controller.enqueue(bytes.slice()); controller.close(); } });
     const witnessed = witnessedStream({ stream, length: bytes.byteLength }, nodeSha256());
     await drain(witnessed.body.stream);
     expect(witnessed.witness()).toEqual({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength });
