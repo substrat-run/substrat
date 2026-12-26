@@ -98,9 +98,9 @@ it('one kicked drain of a pulse writes its rows, per table, within budget', asyn
   expect({ asked: [...new Set(asked)], logged, rows: rows.total() }).toEqual({
     asked: ['/internal/platform-requests', '/internal/platform-requests/settle', '/internal/platform-requests/route-due'],
     logged: ['getScopeRecord', 'getTenant'],
-    // The access log: two reads, four rows each (the row, its key and two indexes). The pulse's own
-    // sweep-run row, which is what the drain is for. The drain object's state, kept and cleared.
-    rows: { 'control-plane:_substrat_access_log': 8, 'control-plane:_substrat_sweep_runs': 6, 'kv:state': 2 },
+    // The access log: two reads, three rows each (the row, its key and its index by tenant). The pulse's
+    // own sweep-run row, which is what the drain is for. The drain object's state, kept and cleared.
+    rows: { 'control-plane:_substrat_access_log': 6, 'control-plane:_substrat_sweep_runs': 6, 'kv:state': 2 },
   });
 });
 

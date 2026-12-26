@@ -113,6 +113,6 @@ it("writes one access row for its sweep, its landing's scope read included", asy
   // The summary counts the scopes it read rather than naming them: the one bound scope, once.
   expect(summary).toMatchObject({ tenants: 1, scopes: 1 });
   expect(summary.reads.getScopeRecord, "the landing's scope read is in the summary").toBeGreaterThanOrEqual(1);
-  // The budget: one access row, four rows with its indexes (`_substrat_access_log` is named in a failure).
-  expect({ '_substrat_access_log': rows.total()['control-plane:_substrat_access_log'] }, JSON.stringify(rows.statements(40))).toEqual({ '_substrat_access_log': 4 });
+  // The budget: one access row, three rows with its indexes now the actor index is gone (`_substrat_access_log` is named in a failure).
+  expect({ '_substrat_access_log': rows.total()['control-plane:_substrat_access_log'] }, JSON.stringify(rows.statements(40))).toEqual({ '_substrat_access_log': 3 });
 });

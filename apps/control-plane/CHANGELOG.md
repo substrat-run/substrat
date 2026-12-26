@@ -1,5 +1,39 @@
 # @substrat-run/control-plane
 
+## 0.22.42
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [01a5799]
+- Updated dependencies [0dc54e1]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [0b24e25]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [b1125b5]
+- Updated dependencies [58d3319]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/control-plane-api@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/vertical-host@0.301.0
+  - @substrat-run/connector-scrive@0.26.0
+
 ## 0.22.41
 
 ### Patch Changes
