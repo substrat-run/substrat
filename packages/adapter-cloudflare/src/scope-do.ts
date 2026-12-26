@@ -1999,6 +1999,8 @@ const STAGED_LOAD_KEY = 'substrat:staged-load';
  * no table changes; dropped with the stage.
  */
 const STAGE_FENCE_KEY = 'substrat:stage-fence';
+/** The revision the stage's last page or change batch ended at, as its stager named it: where a round of changes starts. */
+const STAGE_REVISION_KEY = 'substrat:stage-revision';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -2101,8 +2103,19 @@ type UniqueKey = {
  * which SQLite evaluates in order; a row left out matches nothing. A held row is found by a seek on the
  * index, which holds no row left out. Where another plan is chosen (`uniqueKeysOf` asks), the held row
  * takes the same CASE (`guarded`), at the cost of the seek.
+ *
+ * A key of plain columns holds only the held row to the WHERE: a trigger that logs one row too many loses
+ * nothing. `incomingInIndex` holds the incoming row to it too, for a caller that deletes what matches
+ * (`applyLoadedChanges`): a row the index leaves out conflicts with none, and the row equal to it inside the
+ * index must stay.
  */
-function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, incoming: (column: string) => string): string {
+function heldRowsOn(
+  table: string,
+  columns: readonly string[],
+  key: UniqueKey,
+  incoming: (column: string) => string,
+  opts: { incomingInIndex?: true } = {},
+): string {
   const row = `(SELECT ${columns.map((c) => `${incoming(c)} AS ${quoteIdent(c)}`).join(', ')}) AS ${table}`;
   const inIndex = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
   const match = key.terms.map((term) =>
@@ -2111,7 +2124,8 @@ function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, i
       : // A newline before each bracket: the text may end in a line comment.
         `${key.guarded ? `(${inIndex(term.expression)})` : `(${term.expression}\n)`} = (SELECT ${inIndex(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
   );
-  return `SELECT rowid AS rid FROM ${table} WHERE ${[...(key.where === null ? [] : [`(${key.where}\n)`]), ...match].join(' AND ')}`;
+  const whereOf = key.where === null ? [] : [`(${key.where}\n)`, ...(opts.incomingInIndex ? [`(SELECT (${key.where}\n) FROM ${row})`] : [])];
+  return `SELECT rowid AS rid FROM ${table} WHERE ${[...whereOf, ...match].join(' AND ')}`;
 }
 
 /**
@@ -13553,7 +13567,7 @@ function scopeClass(
      * refuses the capture, and the copy is taken at a quiet moment instead: a trigger holding it would
      * fail the app's own writes.
      */
-    private uniqueKeysOf(name: string, columns: readonly string[]): UniqueKey[] {
+    private uniqueKeysOf(name: string, columns: readonly string[], opts: { exact?: true } = {}): UniqueKey[] {
       const indexes = this.sql
         .exec(
           `SELECT l.name, m.sql FROM pragma_index_list(?) l LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name
@@ -13579,12 +13593,18 @@ function scopeClass(
         if (sql === null) return key;
         try {
           const plan = this.revision.untracked(() =>
-            this.sql.exec(`EXPLAIN QUERY PLAN ${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL')}`).toArray() as { detail: string }[],
+            this.sql
+              .exec(`EXPLAIN QUERY PLAN ${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL', opts.exact ? { incomingInIndex: true } : {})}`)
+              .toArray() as { detail: string }[],
           );
           const seeks = plan.some((step) => step.detail.startsWith('SEARCH') && step.detail.includes(` INDEX ${index} (`));
           if (key.where !== null && !seeks && key.terms.some((t) => 'expression' in t)) return { ...key, guarded: true };
         } catch {
-          // The WHERE only narrows the match, so a key of plain columns is still followed without it.
+          // The WHERE only narrows the match, so a key of plain columns is still followed without it, by a trigger
+          // that only logs. A caller that deletes what matches (`exact`) would delete rows the key leaves alone.
+          if (opts.exact) {
+            throw substratError('precondition_failed', `the unique index ${index} of ${name} cannot be matched exactly; nothing was applied`);
+          }
           if (key.terms.every((t) => 'column' in t)) return { ...key, where: null };
           throw refused();
         }
@@ -14708,14 +14728,23 @@ function scopeClass(
       stageId: string,
       seq: number,
       tables: ScopeDumpPageTable[],
-      /** Track B: a scope class move's token, admitted with the page, so a superseded run stages nothing. */
-      opts: { transitionFence?: number } = {},
+      /**
+       * Track B: a scope class move's token, admitted with the page, so a superseded run stages nothing. `revision`:
+       * the revision the page was read at, kept as where a round of changes (`applyLoadedChanges`) starts.
+       */
+      opts: { transitionFence?: number; revision?: string | null } = {},
     ): Promise<DoReply<{ staged: boolean }>> {
       // Answered as data, so a refusal's code survives the hop (#113).
-      return replyOf(() => this.stagePage(stageId, seq, tables, opts.transitionFence));
+      return replyOf(() => this.stagePage(stageId, seq, tables, opts.transitionFence, opts.revision));
     }
 
-    private stagePage(stageId: string, seq: number, tables: ScopeDumpPageTable[], transitionFence?: number): { staged: boolean } {
+    private stagePage(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpPageTable[],
+      transitionFence?: number,
+      revision?: string | null,
+    ): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a stage page is numbered from 0');
       // The identifiers reach SQL below as text, so they are held to the replay rules first.
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
@@ -14788,6 +14817,7 @@ function scopeClass(
             this.stageRows(held.ord, t);
           }
           this.sql.exec(`UPDATE _substrat_stage SET next_seq = ?`, seq + 1);
+          this.recordStageRevision(stageId, revision);
           return { staged: true };
         });
       } finally {
@@ -14831,12 +14861,19 @@ function scopeClass(
       stageId: string,
       seq: number,
       tables: ScopeDumpChange[],
-      opts: { transitionFence?: number } = {},
+      /** As `stageDumpPage`'s: `revision` is the one the batch ended at. */
+      opts: { transitionFence?: number; revision?: string | null } = {},
     ): Promise<DoReply<{ staged: boolean }>> {
-      return replyOf(() => this.stageChanges(stageId, seq, tables, opts.transitionFence));
+      return replyOf(() => this.stageChanges(stageId, seq, tables, opts.transitionFence, opts.revision));
     }
 
-    private stageChanges(stageId: string, seq: number, tables: ScopeDumpChange[], transitionFence?: number): { staged: boolean } {
+    private stageChanges(
+      stageId: string,
+      seq: number,
+      tables: ScopeDumpChange[],
+      transitionFence?: number,
+      revision?: string | null,
+    ): { staged: boolean } {
       if (!Number.isSafeInteger(seq) || seq < 1) throw substratError('validation_failed', 'a change batch follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       this.revisionSuspended = true;
@@ -14868,6 +14905,7 @@ function scopeClass(
             this.stageRows(held.ord, t);
           }
           this.sql.exec(`UPDATE _substrat_stage SET next_seq = ?`, seq + 1);
+          this.recordStageRevision(stageId, revision);
           return { staged: true };
         });
       } finally {
@@ -14882,14 +14920,17 @@ function scopeClass(
      * (`StagedLoadOptions.keepRowids`), which a capture's changes name rows by.
      *
      * Exact, never by a conflict resolution: for each changed row, the row held under its rowid and every row equal
-     * to it on one of the table's unique keys are deleted, then the row is inserted under its rowid; a deleted rowid
+     * to it on one of the table's unique keys are deleted (on a partial index's key only where the changed row is in
+     * that index too; a key that cannot be matched so refuses the round), then the row is inserted under its rowid; a deleted rowid
      * is deleted. Each removal is a delete, so the kernel's derived index triggers (a search plan's) see it. A table
      * whose change names no rowids (WITHOUT ROWID, or a column takes the name) is replaced whole. Foreign keys are
      * off while the round goes in, as they are for a load's rows; the guards and state triggers come with the load's
      * last step, after every round.
      *
      * Rounds form a chain kept with the load, in its transaction: `seq` follows the stage's last page or change
-     * batch, then the round before it, and `fromRevision` is the revision that round ended at. A round asked again
+     * batch, then the round before it, and `fromRevision` is the revision that one ended at (a stage's, as its stager
+     * named it with `revision`; a stage that kept none takes no round). After each round the foreign keys are checked
+     * again from the first table, as the round may have changed rows already checked. A round asked again
      * (a resend after a lost answer) answers `applied: false` and changes nothing; a round after a missing one, or
      * from another revision than the chain ended at, is refused. Fenced on the move's transition token, as each
      * step of the load is.
@@ -14917,6 +14958,18 @@ function scopeClass(
       if (round.seq > last + 1) throw substratError('precondition_failed', `round ${round.seq} arrived before round ${last + 1}; nothing was applied`);
       if (state.round && round.fromRevision !== state.round.toRevision) {
         throw substratError('precondition_failed', `round ${round.seq} starts from another revision than round ${last} ended at; nothing was applied`);
+      }
+      if (!state.round) {
+        const staged = kv.get<{ stageId: string; revision: string | null }>(STAGE_REVISION_KEY);
+        if (staged?.stageId !== stageId) {
+          throw substratError('precondition_failed', 'this stage kept no revision its last page or change batch ended at; it takes no round of changes');
+        }
+        if (round.fromRevision !== staged.revision) {
+          throw substratError(
+            'precondition_failed',
+            `round ${round.seq} starts from another revision than the stage's last page or change batch ended at; nothing was applied`,
+          );
+        }
       }
       const defs = new Map(
         this.stagedTableDefs()
@@ -14960,8 +15013,8 @@ function scopeClass(
             // Each key's match binds the incoming row's cells by number (the nth column as ?n), so one statement
             // serves every row; it takes the cells up to the highest number it names, as SQLite counts them.
             const at = new Map(t.columns.map((c, n) => [c, n + 1]));
-            const keys = this.uniqueKeysOf(t.name, t.columns).map((key) => {
-              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, t.columns, key, (c) => `?${at.get(c)}`)})`;
+            const keys = this.uniqueKeysOf(t.name, t.columns, { exact: true }).map((key) => {
+              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, t.columns, key, (c) => `?${at.get(c)}`, { incomingInIndex: true })})`;
               return { sql, cells: Math.max(0, ...Array.from(sql.matchAll(/\?(\d+)/g), (m) => Number(m[1]))) };
             });
             const insert = dumpRowsInsert(held, columnsOf, { rowid: true });
@@ -14972,7 +15025,8 @@ function scopeClass(
               this.sql.exec(insert, rowid, ...row);
             }
           }
-          kv.put(STAGED_LOAD_KEY, { ...state, round } satisfies StagedLoadState);
+          // A round changes rows already checked: the foreign keys are checked again from the first table.
+          kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
         });
       } finally {
@@ -15278,6 +15332,15 @@ function scopeClass(
         .map((r) => Boolean(r.has));
     }
 
+    /**
+     * Keep the revision the page or change batch just staged under `stageId` ended at, or forget the last one where
+     * the stager named none: a round of changes then has no revision to start from, and is refused.
+     */
+    private recordStageRevision(stageId: string, revision: string | null | undefined): void {
+      if (revision === undefined) this.ctx.storage.kv.delete(STAGE_REVISION_KEY);
+      else this.ctx.storage.kv.put(STAGE_REVISION_KEY, { stageId, revision });
+    }
+
     /** The staged load this store holds (#2450), or null. */
     private stageHead(): { stageId: string; nextSeq: number } | null {
       const present = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_substrat_stage'`).toArray();
@@ -15307,6 +15370,7 @@ function scopeClass(
     /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
       this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
+      this.ctx.storage.kv.delete(STAGE_REVISION_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];

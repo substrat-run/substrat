@@ -582,16 +582,21 @@ it (`keepRowids`) inserts each row of a table with a rowid under the rowid it wa
 pages and changes name it by in the source. Once its rows are all in and before its last step, such a load takes
 rounds of the capture's later changes (`applyLoadedChanges`), so the copy can follow a source that keeps taking
 writes without staging again. A round is applied exactly, never by a conflict resolution: for each changed row,
-the row held under its rowid and every row equal to it on one of the table's unique keys are deleted, then the
-row is inserted under its rowid; a deleted rowid is deleted. Every removal is a delete, so the kernel's derived
+the row held under its rowid and every row equal to it on one of the table's unique keys are deleted (on a partial
+index's key only where the changed row is in that index too, and a key that cannot be matched so refuses the
+round), then the row is inserted under its rowid; a deleted rowid is deleted. Every removal is a delete, so the kernel's derived
 index triggers see it. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
 Foreign keys are off while a round goes in, as for a piece; the guards and state triggers come with the last step,
-after every round. The rounds form a chain kept with the load, in its transaction: each round follows the stage's
-last batch or the round before it, and starts from the revision that round ended at. A round asked again changes
-nothing; a round after a missing one, or from another revision, is refused. Shown in local workerd
+after every round, and each round sends the foreign key check back to the first table. The rounds form a chain kept
+with the load, in its transaction: each round follows the stage's last batch or the round before it, and starts from
+the revision that one ended at, which a stage keeps as its stager names it. A round asked again changes nothing; a
+round after a missing one, from another revision, on a stage that kept no revision, or before the load's rows are
+all in, is refused. Shown in local workerd
 (`exact-apply.test.ts`): steady writes followed round by round with the loaded rows equal to the source's, rowids
-included; a unique key swapped between two rows that arrive in different rounds; a rowid another row takes; a table
-without a rowid replaced whole; and the chain's refusals. Which move runs rounds, and when it holds the calls, is the
+included; a unique key swapped between two rows that arrive in different rounds; a row outside a partial unique index
+beside an equal row inside it; a rowid another row takes; a table without a rowid replaced whole; a parent changed
+with its cascading children kept; a child naming no parent caught after a round; seeded random writes over every kind
+of unique key; and the chain's refusals. Which move runs rounds, and when it holds the calls, is the
 next step.
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is

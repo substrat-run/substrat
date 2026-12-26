@@ -7,7 +7,8 @@
  *
  * The source is an object form with two tables of its own besides the fixture's (created in its store, so the
  * dump and the capture carry them as any module table): `fx_keys`, a rowid table with a second unique key, and
- * `fx_pairs`, WITHOUT ROWID. The oracle is the whole content of every one of the three tables, rowids included.
+ * `fx_pairs`, WITHOUT ROWID, and `fx_part`, whose key is unique only among its active rows; one test adds `fx_parent` and `fx_child`, whose rows go with their parent's. The
+ * oracle is the whole content of every one of those tables, rowids included.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
@@ -35,9 +36,9 @@ const write = (s: ScopeId, ...statements: string[]) =>
   runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => {
     for (const sql of statements) state.storage.sql.exec(sql);
   });
-const TABLES = ['fixture_notes', 'fx_keys', 'fx_pairs'];
+const TABLES = ['fixture_notes', 'fx_keys', 'fx_pairs', 'fx_part', 'fx_parent', 'fx_child', 'fx_fuzz'];
 
-/** Every row of the three tables, each led by its rowid where it has one, read through a capture's pages. */
+/** Every row of those tables, each led by its rowid where it has one, read through a capture's pages. */
 async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][]>> {
   const copyId = ulid();
   const out: Record<string, unknown[][]> = Object.fromEntries(TABLES.map((n) => [n, []]));
@@ -61,9 +62,12 @@ async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][
 /**
  * A source scope with notes and both tables, its pages staged in the facet under a capture, and the load run
  * past its rows (its foreign keys being checked next): ready for rounds. `next` takes the next round of the
- * capture's changes and applies it; `close` runs the load to its end.
+ * capture's changes and applies it; `close` runs the load to its end. `steps: 1` stops the load once it is open,
+ * before its rows are in. `noRevision` stages the pages without the revision they were read at. `cascade` adds a
+ * parent table and a child table whose rows are deleted with their parent; `fuzz` adds `fx_fuzz`, a table with a
+ * unique key of every kind.
  */
-async function loadedForRounds(opts: { maxBytes?: number } = {}) {
+async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true } = {}) {
   const t: TenantId = tenantId.parse(ulid());
   const s: ScopeId = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
@@ -76,7 +80,30 @@ async function loadedForRounds(opts: { maxBytes?: number } = {}) {
     "DELETE FROM fx_keys WHERE id = 'g'",
     'CREATE TABLE fx_pairs (x TEXT NOT NULL, y TEXT NOT NULL, PRIMARY KEY (x, y)) WITHOUT ROWID',
     "INSERT INTO fx_pairs (x, y) VALUES ('p', '1'), ('p', '2')",
+    'CREATE TABLE fx_part (id TEXT PRIMARY KEY, k TEXT NOT NULL, active INTEGER NOT NULL, v INTEGER)',
+    'CREATE UNIQUE INDEX fx_part_k ON fx_part (k) WHERE active = 1',
+    // Equal on the key, and both legal: only the first is in the index.
+    "INSERT INTO fx_part (id, k, active, v) VALUES ('A', 'x', 1, 0), ('B', 'x', 0, 0)",
   );
+  if (opts.cascade)
+    await write(
+      s,
+      'CREATE TABLE fx_parent (id TEXT PRIMARY KEY, v INTEGER)',
+      'CREATE TABLE fx_child (id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES fx_parent (id) ON DELETE CASCADE)',
+      "INSERT INTO fx_parent (id, v) VALUES ('m', 1), ('n', 2)",
+      "INSERT INTO fx_child (id, parent) VALUES ('m1', 'm'), ('m2', 'm'), ('n1', 'n')",
+    );
+  if (opts.fuzz)
+    await write(
+      s,
+      // Unique keys: a plain nullable column, a NOCASE column, a composite nullable pair, a partial index on a plain
+      // column and an index on an expression.
+      'CREATE TABLE fx_fuzz (id TEXT PRIMARY KEY, a TEXT UNIQUE, b TEXT COLLATE NOCASE UNIQUE, c INTEGER, d TEXT, active INTEGER NOT NULL, j TEXT, UNIQUE (c, d))',
+      'CREATE UNIQUE INDEX fx_fuzz_d ON fx_fuzz (d) WHERE active = 1',
+      'CREATE UNIQUE INDEX fx_fuzz_j ON fx_fuzz (lower(j))',
+      // Eight rows, every key distinct; an even row active, so its d is in the partial index.
+      `INSERT INTO fx_fuzz (id, a, b, c, d, active, j) VALUES ${Array.from({ length: 8 }, (_, n) => `('i${n}', 'a${n}', 'b${n}', ${n % 3}, 'd${n}', ${(n + 1) % 2}, 'j${n}')`).join(', ')}`,
+    );
   const from = source(s);
   const to = target(s);
   const sourceNow = unwrapReply(await from.moveCheck());
@@ -87,16 +114,17 @@ async function loadedForRounds(opts: { maxBytes?: number } = {}) {
   const stageId = ulid();
   let seq = 0;
   let cursor: string | null = null;
+  let revision: string | null = null;
   do {
     const page: ScopeDumpPage = unwrapReply(await from.exportDumpPage(cursor, { stamp: true, capture: copyId }));
-    unwrapReply(await to.stageDumpPage(stageId, seq++, page.tables));
+    unwrapReply(await to.stageDumpPage(stageId, seq++, page.tables, opts.noRevision ? {} : { revision: page.revision }));
+    revision = page.revision;
     cursor = page.next;
   } while (cursor !== null);
   const loadOpts = { sourceScopeId: s, exact: true, markCopy: false, provisionedFor: t, expect: expect_, keepRowids: true };
   // The first step opens the load, the second puts every row in (one piece holds them all).
-  for (let step = 0; step < 2; step++) expect((await to.loadStagedStep(stageId, s, loadOpts)).refused).toBe(false);
+  for (let step = 0; step < (opts.steps ?? 2); step++) expect((await to.loadStagedStep(stageId, s, loadOpts)).refused).toBe(false);
   let batch = 1;
-  let revision: string | null = null;
   const pageOpts = opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
   return {
     t, s, from, to, stageId,
@@ -111,6 +139,14 @@ async function loadedForRounds(opts: { maxBytes?: number } = {}) {
     },
     /** The round numbers the chain is at, for a test that sends one out of turn. */
     chain: () => ({ seq, revision }),
+    /** One more step of the load, which must not refuse; whether it closed it. */
+    async step(): Promise<boolean> {
+      const out = await to.loadStagedStep(stageId, s, loadOpts);
+      expect(out.refused).toBe(false);
+      return 'done' in out && out.done === true;
+    },
+    /** One more step of the load, as it answers. */
+    rawStep: () => to.loadStagedStep(stageId, s, loadOpts),
     async close(): Promise<void> {
       for (let step = 0; step < 50; step++) {
         const out = await to.loadStagedStep(stageId, s, loadOpts);
@@ -199,4 +235,121 @@ it('deletes the row the target holds under a rowid that another row takes in the
   const loaded = await contentOf(load.to);
   expect(loaded).toEqual(await contentOf(load.from));
   expect(loaded.fx_keys!.map((row) => row[1])).toEqual(['a', 'b', 'c', 'e']);
+});
+
+it('changes a parent row in a round without taking its children with it', async () => {
+  const load = await loadedForRounds({ cascade: true });
+  // Applied as a delete and an insert, the parent's change would delete its children were foreign keys on.
+  await write(load.s, "UPDATE fx_parent SET v = 10 WHERE id = 'm'");
+  expect(await load.next()).toBe(true);
+  await load.close();
+  const loaded = await contentOf(load.to);
+  expect(loaded).toEqual(await contentOf(load.from));
+  expect(loaded.fx_child!.map((row) => row[1])).toEqual(['m1', 'm2', 'n1']);
+});
+
+it('refuses a round while the load is still putting its rows in', async () => {
+  const load = await loadedForRounds({ steps: 1 });
+  const { seq, revision } = load.chain();
+  await expect(
+    load.to.applyLoadedChanges(load.stageId, { seq, fromRevision: revision, toRevision: revision }, []).then(unwrapReply),
+  ).rejects.toThrow("this load's rows are not all in yet");
+});
+
+it('keeps a row equal on a partial unique key when the changed row is outside that index', async () => {
+  const load = await loadedForRounds();
+  // B is outside the index, so it conflicts with nothing; A, inside it and unchanged, is never logged again.
+  await write(load.s, "UPDATE fx_part SET v = 1 WHERE id = 'B'");
+  expect(await load.next()).toBe(true);
+  await load.close();
+  const loaded = await contentOf(load.to);
+  expect(loaded).toEqual(await contentOf(load.from));
+  expect(loaded.fx_part!.map((row) => row[1])).toEqual(['A', 'B']);
+});
+
+it.each([
+  ['from another revision than the stage ended at', {}, "than the stage's last page or change batch ended at"],
+  ['on a stage that kept no revision', { noRevision: true as const }, 'this stage kept no revision'],
+])('refuses a first round %s', async (_, opts, refusal) => {
+  const load = await loadedForRounds(opts);
+  const { seq } = load.chain();
+  await expect(
+    load.to.applyLoadedChanges(load.stageId, { seq, fromRevision: 'not-a-revision', toRevision: 'not-a-revision' }, []).then(unwrapReply),
+  ).rejects.toThrow(refusal);
+});
+
+it('checks the foreign keys again from the first table after a round', async () => {
+  const load = await loadedForRounds({ cascade: true });
+  // Every table's foreign keys checked: the next step would close the load.
+  for (let step = 0; step < 2; step++) expect(await load.step()).toBe(false);
+  // A child naming no parent, written in the source with its foreign keys off, comes in a round.
+  await write(load.s, 'PRAGMA foreign_keys = OFF', "INSERT INTO fx_child (id, parent) VALUES ('o1', 'gone')");
+  expect(await load.next()).toBe(true);
+  await expect(() => load.rawStep()).rejects.toThrow('a row of table "fx_child" names a row of "fx_parent" the dump does not hold');
+});
+
+/** A seeded generator of numbers in [0, 1) (mulberry32), so a red seed replays. */
+function seeded(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t = (t + 0x6d2b79f5) >>> 0;
+    let x = Math.imul(t ^ (t >>> 15), 1 | t);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Random writes on `fx_fuzz` over small domains, so keys collide, swap and move; one refused by a key is skipped. */
+function fuzzWrites(rand: () => number, n: number): string[] {
+  const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!;
+  const lit = (v: string | number | null) => (v === null ? 'NULL' : typeof v === 'number' ? String(v) : `'${v}'`);
+  const domains: Record<string, readonly (string | number | null)[]> = {
+    a: ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9', null],
+    b: ['b0', 'B0', 'b1', 'B1', 'b2', 'b3', 'b4', 'b8', null],
+    c: [0, 1, 2, 3, null],
+    d: ['d0', 'd1', 'd2', 'd3', 'd8', null],
+    active: [0, 1],
+    j: ['j0', 'J0', 'j1', 'J1', 'j2', 'j8', null],
+  };
+  const id = () => `'i${Math.floor(rand() * 10)}'`;
+  const or = () => (rand() < 0.3 ? 'OR REPLACE ' : '');
+  return Array.from({ length: n }, () => {
+    const kind = rand();
+    if (kind < 0.25) {
+      const cols = Object.keys(domains);
+      return `INSERT ${or()}INTO fx_fuzz (id, ${cols.join(', ')}) VALUES (${id()}, ${cols.map((c) => lit(pick(domains[c]!))).join(', ')})`;
+    }
+    if (kind < 0.85) {
+      const col = pick(Object.keys(domains));
+      return `UPDATE ${or()}fx_fuzz SET ${col} = ${lit(pick(domains[col]!))} WHERE id = ${id()}`;
+    }
+    return `DELETE FROM fx_fuzz WHERE id = ${id()}`;
+  });
+}
+
+// Each seed: eight rounds of random writes, each followed by one round of one row, then the rest drained one row a
+// round. The rounds stay below the capture's cut (`CAPTURE_CUT_BATCH`), from which it follows no new writes. Of the
+// first 40 seeds, 12, 18, 22 and 28 go red when a round deletes no row equal on a unique key, and 5 when the
+// incoming row is not held to a partial index's WHERE; they are kept for that.
+it.each([1, 2, 3, 5, 12, 18, 22, 28])('follows random writes on every kind of unique key round by round (seed %i)', async (seed) => {
+  const load = await loadedForRounds({ maxBytes: 1, fuzz: true });
+  const rand = seeded(seed);
+  for (let round = 0; round < 8; round++) {
+    const statements = fuzzWrites(rand, 4);
+    await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(load.s)), (_i, state) => {
+      for (const sql of statements) {
+        try {
+          state.storage.sql.exec(sql);
+        } catch {
+          // Refused by a key: the source holds nothing of it, and neither must the load.
+        }
+      }
+      // Three rows logged every round, so a round of one row never drains the capture before the writes end.
+      state.storage.sql.exec('UPDATE fx_keys SET v = v + 1');
+    });
+    expect(await load.next()).toBe(false);
+  }
+  for (let final = false; !final; ) final = await load.next();
+  await load.close();
+  expect(await contentOf(load.to)).toEqual(await contentOf(load.from));
 });
