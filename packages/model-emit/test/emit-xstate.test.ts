@@ -83,3 +83,14 @@ describe('emitXState', () => {
     expect(machine.states.active!.meta).toEqual({ allow: ['shop/note'] });
   });
 });
+
+describe('emitXState — an edge an event consumer performs (#3824)', () => {
+  it('is a transition on the event type, beside the operation edges', () => {
+    const m = emitXState('order', {
+      field: 'status',
+      initial: 'planned',
+      states: { planned: { on: { 'shop/start': 'active' }, onEvent: { 'job.run-ended': 'done' } }, active: {}, done: { terminal: true } },
+    });
+    expect(m.states.planned).toEqual({ on: { 'job.run-ended': 'done', 'shop/start': 'active' } });
+  });
+});
