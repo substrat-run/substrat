@@ -19,7 +19,7 @@
  *   sit in the facet, and a provision there would split one scope into two.
  */
 import type { ControlPlaneRpcMethod } from './control-plane-object.js';
-import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
+import type { ScopeAlarmWork, ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
 
@@ -207,7 +207,10 @@ export interface ScopePlatformSwitches {
   readonly purgeDue?: string;
   /** `SUBSTRAT_CADENCE_DUE` (K-69, #3540). */
   readonly cadenceDue?: string;
-  /** `SUBSTRAT_EXECUTOR_FIRST_DUE` (K-69, K-74). A facet runs no alarm of its own, so it never carries it. */
+  /**
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` (K-69, K-74). A facet's alarm is its supervisor's, and it makes the
+   * facet's retries and first attempts through the sweeper (`ScopePlatformHandle.sweep`'s `work`).
+   */
   readonly executorFirstDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
@@ -252,8 +255,12 @@ export interface ScopePlatformHandle {
    * nor the platform credential).
    */
   broker(environment: string | undefined, method: ScopeBrokerMethod, args: unknown[]): Promise<unknown>;
-  /** #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. */
-  sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer>;
+  /**
+   * #3540: the sweeper's run of this scope's due work (`runScopeDue`), or of its purges alone. `work`
+   * (K-69, K-74): its executor retries and first attempts, and its freshness checks, which a facet has
+   * no host of its own to run; the answer says what the sweeper took (`retriesTaken`, `freshnessTaken`).
+   */
+  sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
   /**
    * The scope's own read of the directory a permission check makes (`ControlPlaneReader`): one of
    * `SCOPE_DIRECTORY_METHODS`, whose first argument is the tenant, pinned like every other request,
@@ -289,6 +296,11 @@ export type ScopeBrokerMethod = (typeof SCOPE_BROKER_METHODS)[number];
 export interface ScopePlatformCall {
   readonly switches: ScopePlatformSwitches;
   readonly handle?: ScopePlatformHandle;
+  /**
+   * K-69: the supervisor's alarm as it stood before this call's pre-arm (null: none set), so a pass's
+   * arm in the facet can tell a lost or late alarm as the object form does. Absent: not judged.
+   */
+  readonly alarmAt?: number | null;
 }
 
 /** The two calls the facet makes back to the supervisor while it fans out. */

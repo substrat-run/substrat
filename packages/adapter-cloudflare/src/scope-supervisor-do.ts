@@ -96,7 +96,7 @@ import {
   noForwardedMethod,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
-import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
+import { SCOPE_SWEEPER_NAME, type ScopeAlarmWork, type ScopePurgeAnswer } from './scope-sweeper-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.js';
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
@@ -156,6 +156,8 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_DELIVERY_HANDOFF?: string;
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_CADENCE_DUE?: string;
+  /** K-69, K-74: forwarded to the facet, whose first attempts the supervisor's alarm then makes through the sweeper. */
+  SUBSTRAT_EXECUTOR_FIRST_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
   SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
@@ -589,15 +591,17 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     return stub[method](...list);
   }
 
-  async sweep(tenantId: string, scopeId: string, schedules: boolean): Promise<ScopePurgeAnswer> {
+  async sweep(tenantId: string, scopeId: string, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
     const tenant = this.#pinned('a sweeper call', tenantId, scopeId);
     const ns = this.#pins.env.SWEEPER;
     if (!ns) throw new Error('scope supervisor: a sweeper call refused: no sweeper is bound');
     const stub = ns.get(ns.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
-      runScopePurges(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
-      runScopeDue(tenantId: string, scopeId: string): Promise<ScopePurgeAnswer>;
+      runScopePurges(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
+      runScopeDue(tenantId: string, scopeId: string, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer>;
     };
-    return schedules === true ? stub.runScopeDue(tenant, scopeId) : stub.runScopePurges(tenant, scopeId);
+    // K-69, K-74: only the two flags, whatever the facet sent, so nothing else reaches the sweeper.
+    const asked: ScopeAlarmWork = { ...(work?.retries === true ? { retries: true } : {}), ...(work?.freshness === true ? { freshness: true } : {}) };
+    return schedules === true ? stub.runScopeDue(tenant, scopeId, asked) : stub.runScopePurges(tenant, scopeId, asked);
   }
 
   /**
@@ -677,6 +681,7 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_DELIVERY_HANDOFF !== undefined ? { deliveryHandoff: env.SUBSTRAT_DELIVERY_HANDOFF } : {}),
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
+    ...(env.SUBSTRAT_EXECUTOR_FIRST_DUE !== undefined ? { executorFirstDue: env.SUBSTRAT_EXECUTOR_FIRST_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
@@ -861,13 +866,16 @@ export function defineScopeSupervisorDO(
      * #3466: what one call carries besides its arguments: the switches, and a handle pinned to this
      * scope when any of them reaches out. Made per call (broker RFC §6.2).
      */
-    #platformCall(callTenant: string | null = null): ScopePlatformCall {
+    #platformCall(callTenant: string | null = null, alarmAt?: number | null): ScopePlatformCall {
       const switches = platformSwitchesOf(this.env);
+      // K-69: the alarm before the pre-arm, only where this call was pre-armed (`#preArm`).
+      const before = alarmAt === undefined ? {} : { alarmAt };
       if (!switches.broker && !switches.sweeper && !switches.wake && switches.directory !== true && switches.scopeWork !== true) {
-        return { switches };
+        return { switches, ...before };
       }
       return {
         switches,
+        ...before,
         handle: new ScopePlatform({
           tenant: () => this.#tenant(),
           callTenant,
@@ -973,12 +981,16 @@ export function defineScopeSupervisorDO(
 
     // -- the alarm --------------------------------------------------------------------------
 
-    /** Arm no later than `prearmMs` from now, and wait until that is durable. */
-    async #preArm(): Promise<void> {
+    /**
+     * Arm no later than `prearmMs` from now, and wait until that is durable. Answers the alarm as it
+     * stood before (K-69: what a pass's arm in the facet is judged against, `ScopePlatformCall.alarmAt`).
+     */
+    async #preArm(): Promise<number | null> {
       const at = Date.now() + prearmMs;
       const current = await this.ctx.storage.getAlarm();
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
       await this.ctx.storage.sync();
+      return current;
     }
 
     /**
@@ -1123,8 +1135,8 @@ export function defineScopeSupervisorDO(
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
       try {
-        await this.#preArm();
-        const platform = this.#platformCall(callTenantOf(method, args));
+        const alarmBefore = await this.#preArm();
+        const platform = this.#platformCall(callTenantOf(method, args), alarmBefore);
         try {
           reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
         } catch (err) {

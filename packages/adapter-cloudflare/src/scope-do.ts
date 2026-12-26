@@ -832,7 +832,7 @@ import {
 } from '@substrat-run/kernel';
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
-import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopeAlarmWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -6691,10 +6691,13 @@ function scopeClass(
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
-    /** K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`); taken once. */
-    private takeOverdueSeen(): boolean {
-      if (runtime === 'facet' || this.ctx.storage.kv.get(OVERDUE_SEEN_KEY) === undefined) return false;
-      this.ctx.storage.kv.delete(OVERDUE_SEEN_KEY);
+    /**
+     * K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`);
+     * taken once. In the storage both runtimes have, so a facet says it too (its alarm is its supervisor's).
+     */
+    private async takeOverdueSeen(): Promise<boolean> {
+      if ((await this.ctx.storage.get(OVERDUE_SEEN_KEY)) === undefined) return false;
+      await this.ctx.storage.delete(OVERDUE_SEEN_KEY);
       return true;
     }
 
@@ -6706,6 +6709,15 @@ function scopeClass(
 
     private async armAlarmBy(at: number, byPass = false): Promise<void> {
       if (runtime === 'facet') {
+        // K-69: a pass's arm is judged against the supervisor's alarm as it stood before this call's
+        // pre-arm, which the call carries; a call that carries none is not judged.
+        const supervisorAlarm = this.#currentPlatformCall()?.alarmAt;
+        if (byPass && supervisorAlarm !== undefined && at <= Date.now() + OVERDUE_SLACK_MS) {
+          const missing = supervisorAlarm === null || supervisorAlarm < Date.now() - OVERDUE_SLACK_MS
+            ? this.#alarmRuns === 0
+            : supervisorAlarm > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+          if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
+        }
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
         if (this.#facetWakeAt === null || this.#facetWakeAt > at) this.#facetWakeAt = at;
@@ -6724,7 +6736,7 @@ function scopeClass(
         stuck = current !== null && current < Date.now() - OVERDUE_SLACK_MS;
         const missing = current === null || stuck ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
         stuck &&= missing;
-        if (missing) this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
+        if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
@@ -7031,11 +7043,11 @@ function scopeClass(
      * object, through its own `SWEEPER`; as a facet, through its supervisor, which holds the binding
      * and names the pair it pinned.
      */
-    private async sweepVia(tenantId: TenantId, scopeId: ScopeId, schedules: boolean): Promise<ScopePurgeAnswer> {
+    private async sweepVia(tenantId: TenantId, scopeId: ScopeId, schedules: boolean, work?: ScopeAlarmWork): Promise<ScopePurgeAnswer> {
       if (runtime === 'facet') {
         const handle = this.platformHandle();
         if (!handle) throw new Error('scope facet: no sweeper reaches this call');
-        return handle.sweep(tenantId, scopeId, schedules);
+        return handle.sweep(tenantId, scopeId, schedules, work);
       }
       const sweeper = this.env.SWEEPER!;
       const stub = sweeper.get(sweeper.idFromName(SCOPE_SWEEPER_NAME)) as unknown as {
@@ -7248,7 +7260,7 @@ function scopeClass(
      * fails the commit: the pass beside it still arms the alarm (`leavesFirstAttempts`).
      */
     private async noteFirstAttemptDue(): Promise<void> {
-      if (runtime === 'facet' || !this.executorFirstDueSwitched()) return;
+      if (!this.executorFirstDueSwitched()) return;
       try {
         const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         const pairs = this.firstAttemptsOnAlarm(held);
@@ -7268,13 +7280,18 @@ function scopeClass(
       }
     }
 
-    /** K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the vertical's own host. */
+    /**
+     * K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the
+     * vertical's own host. A facet has none of its own (`dueRunHost`): its alarm, its supervisor's, asks
+     * the sweeper to run that work (`sweepVia`'s `work`), so a sweeper its supervisor reaches stands in.
+     */
     private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
-        runtime !== 'facet' &&
         state?.passDefers === true &&
         this.cadenceDueByAlarm() &&
-        typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function' &&
+        (runtime === 'facet'
+          ? this.platformSwitches().sweeper
+          : typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function') &&
         // K-69: the scope's own roster gate, so a pass keeps the retries, first attempts and checks it holds.
         !this.ownPathHeld()
       );
@@ -7308,7 +7325,7 @@ function scopeClass(
       | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
     > {
       const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
-      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return probe();
+      if (!this.dueAlarmApplies() || this.isCopyRead()) return probe();
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.alarmTakesPassWork(held)) return probe();
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
@@ -7318,7 +7335,7 @@ function scopeClass(
       }
       const at = this.freshnessDueAt(Date.now(), windows);
       if (at !== null) await this.armAlarmBy(at, handedOver);
-      return { byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
+      return { byAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
     }
 
     /**
@@ -7328,7 +7345,7 @@ function scopeClass(
      * the commit: the heartbeat records the verdict within the hour anyway.
      */
     private async noteFreshnessDue(): Promise<void> {
-      if (runtime === 'facet' || !this.cadenceDueByAlarm()) return;
+      if (!this.cadenceDueByAlarm()) return;
       try {
         const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
         const windows = this.freshnessOnAlarm(held);
@@ -7357,7 +7374,7 @@ function scopeClass(
      * alarm is armed for the earliest retry. A no changes nothing.
      */
     private async leavesExecutorRetries(): Promise<boolean> {
-      if (runtime === 'facet' || !this.dueAlarmApplies() || this.isCopyRead()) return false;
+      if (!this.dueAlarmApplies() || this.isCopyRead()) return false;
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.retriesOnAlarm({ ...held, retries: true })) return false;
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
@@ -7691,6 +7708,20 @@ function scopeClass(
               ...(freshness !== null ? { freshness: true } : {}),
               kickPlatformDrain: () => this.ctx.waitUntil(kickPlatformDrain(this.env, tenantId, scopeId).catch(() => {})),
             });
+          } else if (runtime === 'facet' && (retries || freshness !== null)) {
+            // K-69, K-74: a facet has no host of its own, so its alarm asks the sweeper for the retries, the
+            // first attempts and the checks too. A sweeper that does not say it took them (one older than
+            // the argument) leaves them to the next pass, as below.
+            if (first !== null) {
+              this.#firstAttemptsAsked = new Map();
+              dueSeen = this.firstAttemptNewest(first, new Date(Date.now() - firstAttemptGraceMs).toISOString());
+            }
+            answer = await this.sweepVia(state.tenantId, state.scopeId, schedules, {
+              ...(retries ? { retries: true } : {}),
+              ...(freshness !== null ? { freshness: true } : {}),
+            });
+            if (!('ran' in answer && answer.retriesTaken === true)) retriesKept = false;
+            if (!('ran' in answer && answer.freshnessTaken === true)) freshnessKept = false;
           } else {
             // The sweeper's call drains no retry and judges no freshness: the next pass does both,
             // once the record says so.
@@ -11012,7 +11043,7 @@ function scopeClass(
       // K-69: not where the scope lacks the platform's word that it is served here: the pass runs it.
       if (mode === 'deferrable' && this.purgeDueByEvent() && !this.servedNoteMissing()) {
         await this.armPurgeAlarm(tenantId, scopeId, false, true);
-        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
+        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
       }
       const due = purgeDueOf(
         doSpineSql(this.sql),
@@ -11097,7 +11128,7 @@ function scopeClass(
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
         await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
-        if (row.established || byCadence) return { ...row, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
+        if (row.established || byCadence) return { ...row, byAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
     }
@@ -12160,7 +12191,7 @@ function scopeClass(
       if (firstOnly && (await this.leavesFirstAttempts(deliveryId, eventType))) {
         // The pass reads nothing for this delivery: its retries and its first attempts are the alarm's.
         // K-69: said overdue where the alarm had lost work that was due, which an arm since repaired.
-        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
+        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true, ...((await this.takeOverdueSeen()) ? { overdue: true as const } : {}) };
       }
       let firstBefore: string | null = null;
       if (alarmDrain && !leaveRetries) {
@@ -12173,7 +12204,7 @@ function scopeClass(
       // K-69, K-74: first attempts the alarm held, which this pass takes back (`firstAttemptsTakenBack`).
       const takenBackLate = firstOnly && (await this.firstAttemptsTakenBack(deliveryId, eventType));
       // K-69: a retry the alarm had lost, which `leavesExecutorRetries` re-armed, is this answer's to say.
-      const retryLost = firstOnly && this.takeOverdueSeen();
+      const retryLost = firstOnly && (await this.takeOverdueSeen());
       return {
         ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly, firstBefore),
         ...(firstOnly ? { retriesOnAlarm: true as const } : {}),
