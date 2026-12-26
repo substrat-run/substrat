@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -2626,7 +2626,7 @@ interface ScopeStubRpc {
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -15981,7 +15981,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 
