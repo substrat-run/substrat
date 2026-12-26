@@ -1779,7 +1779,9 @@ export interface ExecutorDrainReport {
   alarmOwned?: true;
   /**
    * K-69: deliveries whose due work the visit found already overdue (more than a minute) with the
-   * scope's alarm unset or set later: a lost or late alarm, which this visit re-armed. Absent when none.
+   * scope's alarm unset, set later or stuck in the past: a lost or late alarm, which this visit re-armed. Also
+   * a first attempt the alarm held and lost, which the visit took back and made itself once
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` was unbound. Absent when none.
    */
   overdue?: number;
 }

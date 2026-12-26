@@ -6708,14 +6708,17 @@ function scopeClass(
       // passed as an argument rather than read off the object: a pass's calls interleave with the
       // alarm's own run, which arms for what it leaves due.
       // Set later is not late where the alarm's own run already met this work and chose to wait (`metAt`).
+      let stuck = false;
       if (byPass && at <= Date.now() + OVERDUE_SLACK_MS) {
         // An alarm set well in the past with no run of it in progress never fired: late as well.
-        const missing = current === null || current < Date.now() - OVERDUE_SLACK_MS
-          ? this.#alarmRuns === 0
-          : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        stuck = current !== null && current < Date.now() - OVERDUE_SLACK_MS;
+        const missing = current === null || stuck ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        stuck &&= missing;
         if (missing) this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
       }
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
+      // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
+      if (current === null || current > at || stuck) await this.ctx.storage.setAlarm(at);
     }
 
     /**
@@ -12157,12 +12160,38 @@ function scopeClass(
           this.#firstAttemptsAsked?.set(deliveryId, eventType);
         }
       }
+      // K-69, K-74: first attempts the alarm held, which this pass takes back (`firstAttemptsTakenBack`).
+      const takenBackLate = firstOnly && (await this.firstAttemptsTakenBack(deliveryId, eventType));
+      // K-69: a retry the alarm had lost, which `leavesExecutorRetries` re-armed, is this answer's to say.
+      const retryLost = firstOnly && this.takeOverdueSeen();
       return {
         ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly, firstBefore),
         ...(firstOnly ? { retriesOnAlarm: true as const } : {}),
-        // K-69: a retry the alarm had lost, which `leavesExecutorRetries` re-armed, is this answer's to say.
-        ...(firstOnly && this.takeOverdueSeen() ? { overdue: true as const } : {}),
+        ...(takenBackLate || retryLost ? { overdue: true as const } : {}),
       };
+    }
+
+    /**
+     * K-69, K-74: a pass that leaves this scope's retries to its alarm but reads this delivery's first
+     * attempts again, though the alarm held them (`firstAttempts`): `SUBSTRAT_EXECUTOR_FIRST_DUE` was
+     * unbound, as a rollback does. The delivery leaves the record, so the pass owns its first attempts
+     * from here and this is judged once. True where one of them was late by more than the grace and
+     * `OVERDUE_SLACK_MS` and the alarm's last run had not met it (`alarmMet`): work the alarm had lost,
+     * which this pass now makes, said `overdue` as a re-armed alarm is. Reached only where the alarm takes
+     * the retries, which a due switch must be bound for; with every switch off, never.
+     */
+    private async firstAttemptsTakenBack(deliveryId: string, eventType: string): Promise<boolean> {
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (held?.firstAttempts?.[deliveryId] !== eventType) return false;
+      const due = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
+      const late = due !== null && due < Date.now() - OVERDUE_SLACK_MS && !(await this.alarmMet(due));
+      const { [deliveryId]: _taken, ...rest } = held.firstAttempts;
+      const { firstAttempts: _first, firstBackoff, ...kept } = held;
+      await this.ctx.storage.put(PURGE_ALARM_KEY, {
+        ...kept,
+        ...(Object.keys(rest).length > 0 ? { firstAttempts: rest, ...(firstBackoff ? { firstBackoff } : {}) } : {}),
+      } satisfies PurgeAlarmState);
+      return late;
     }
 
     /**
