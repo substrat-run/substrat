@@ -224,6 +224,14 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect(await list(t, s)).toHaveLength(1);
   });
 
+  it('an archive whose body is not JSON is refused, and the scope is left serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body: '{"backup":tru' });
+    expect(res.status).toBe(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+  });
+
   it.each([['null', 'null'], ['an array', '[]'], ['a non-boolean', '{"backup":"yes"}']])(
     'an archive whose body is %s is an archive as it always was, not an error',
     async (_case, body) => {

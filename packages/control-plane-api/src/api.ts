@@ -11675,7 +11675,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // scope exactly as it was. Nothing is lost between this copy and the wipe: the archive stops every
       // write, and the reap takes its final copy after it. An archive that asks for nothing is unchanged.
       // Anything but `backup: true` (a body that is not an object, a non-boolean) is an archive as it always was.
-      const copyFirst = action === 'archive' && z.object({ backup: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
+      // An empty body is a plain archive. A body that is not JSON is refused, never read as "no copy asked":
+      // a client that meant `backup: true` must not archive without one because its body was garbled.
+      let copyFirst = false;
+      if (action === 'archive') {
+        const text = (await c.req.text()).trim();
+        if (text !== '') {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            return refuseStatus(c, 400, 'the archive body is not JSON: nothing was archived');
+          }
+          copyFirst = z.object({ backup: z.literal(true) }).safeParse(parsed).success;
+        }
+      }
       if (copyFirst) {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
