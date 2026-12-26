@@ -579,7 +579,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       await state.storage.setAlarm(Date.now());
     });
     await runDurableObjectAlarm(stub);
-    expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: failed });
+    expect(await routed.facetMoveStateLocal(s)).toMatchObject({ class: 'object', registration: failed, progress: { phase: 'waiting', try: 2 } });
     const armed = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
     expect(armed).toBeGreaterThanOrEqual(triedAt + facetMoveBackoffMs(1));
     expect(await count(routed, t, s)).toBe(2);
