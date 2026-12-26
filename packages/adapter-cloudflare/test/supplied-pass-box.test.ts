@@ -225,24 +225,56 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted).toEqual([{ runId: 'r6', host: 'example.com', bytes: 0, requests: 1 }]);
   });
 
-  it('counts each chunk before the container has it, so a pass that commits mid-body has its bytes counted', async () => {
+  it('writes a body\'s bytes once, however many chunks it came in: at its end and on a cancel', async () => {
+    const chunked = (n: number, end: boolean) => async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            for (let i = 0; i < n; i++) c.enqueue(new Uint8Array(1024));
+            if (end) c.close();
+          },
+        }),
+      );
+    // The budget: a 50 MB body is 50 chunks of 1 MiB; before, each was a write. Here 5 000 of 1 KiB
+    // stand for it, the count is what matters. Ended: the request and the bytes, two writes in all.
+    globalThis.fetch = chunked(5_000, true) as typeof fetch;
+    const done = await exit('on', 100_000_000).fetch(new Request('https://example.com/big'));
+    await done.arrayBuffer();
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 5_000 * 1024, requests: 0 },
+    ]);
+
+    // Cancelled mid-body: still once, with what was read.
+    counted.length = 0;
+    globalThis.fetch = chunked(3, false) as typeof fetch;
+    const reader = (await exit('on', 1_000_000).fetch(new Request('https://example.com/big'))).body!.getReader();
+    for (let i = 0; i < 3; i++) await reader.read();
+    expect(counted).toHaveLength(1);
+    await reader.cancel('read enough');
+    await reader.cancel().catch(() => {});
+    expect(counted).toEqual([
+      { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
+      { runId: 'r6', host: 'example.com', bytes: 3 * 1024, requests: 0 },
+    ]);
+  });
+
+  it('still stops a body at its cap, counting in memory, and records once what was handed over', async () => {
     globalThis.fetch = (async () =>
       new Response(
         new ReadableStream<Uint8Array>({
           start(c) {
-            c.enqueue(new TextEncoder().encode('header'));
+            for (let i = 0; i < 10; i++) c.enqueue(new Uint8Array(1024));
+            c.close();
           },
         }),
       )) as typeof fetch;
-    const reader = (await exit('on', 1_000).fetch(new Request('https://example.com/big'))).body!.getReader();
-    expect((await reader.read()).value?.byteLength).toBe(6);
-    // The body is still open: what the pass has read is already on its record.
+    const read = await exit('on', 4 * 1024).fetch(new Request('https://example.com/big'));
+    await expect(read.arrayBuffer()).rejects.toThrow(/maximum/);
     expect(counted).toEqual([
       { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
-      { runId: 'r6', host: 'example.com', bytes: 6, requests: 0 },
+      { runId: 'r6', host: 'example.com', bytes: 4 * 1024, requests: 0 },
     ]);
-    await reader.cancel('read enough');
-    expect(counted).toHaveLength(2);
   });
 });
 

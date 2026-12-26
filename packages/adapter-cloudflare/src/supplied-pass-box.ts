@@ -553,8 +553,20 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     let bytes = 0;
     const reader = upstream.body.getReader();
     // The request is on the record before the container has the answer, so a pass that reads only the
-    // status and commits still carries it; each chunk's bytes are, before the chunk reaches the
-    // container (`requests` 0), so whatever a pass has read is counted by the time it can commit.
+    // status and commits still carries it. The bytes are counted in memory as the body streams and
+    // written ONCE (`requests` 0), when the body ends: whichever of its end, its failure, the cap, the
+    // container cancelling it or the chain's time limit comes first. A write per chunk was a call to the
+    // scope and an upsert each, so a download's writes grew with its size. The cap does not read the
+    // record: it is `total > max`, in memory, before a chunk is handed over, as it always was.
+    let recorded = false;
+    const record = async (): Promise<void> => {
+      if (recorded) return;
+      recorded = true;
+      if (bytes === 0) return;
+      await count(bytes, 0);
+    };
+    // A body nobody ends or cancels is still on the record by the time the chain's limit passes.
+    signal.addEventListener('abort', () => void record(), { once: true });
     const capped = new ReadableStream<Uint8Array>({
       async pull(controller) {
         let next: ReadableStreamReadResult<Uint8Array>;
@@ -566,12 +578,14 @@ export class SubstratPassEgress extends WorkerEntrypoint {
           const detail = signal.aborted
             ? `'${url.hostname}' did not finish this public read within its time limit`
             : `'${url.hostname}' stopped answering this public read before its body ended`;
+          await record();
           await settle(bytes);
           line('failed', { status: upstream.status, bytes, detail });
           controller.error(new Error(detail));
           return;
         }
         if (next.done) {
+          await record();
           await settle(bytes);
           line('public-read', { status: upstream.status, bytes });
           controller.close();
@@ -582,15 +596,16 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         if (total > max) {
           line('capped', { status: upstream.status, bytes: total });
           await reader.cancel().catch(() => {});
+          await record();
           await settle(total);
           controller.error(new Error(`the public read passed its ${max}-byte maximum`));
           return;
         }
         bytes = total;
-        await count(next.value.byteLength, 0);
         controller.enqueue(next.value);
       },
       cancel: async (reason) => {
+        await record();
         await settle(bytes);
         await reader.cancel(reason);
       },
