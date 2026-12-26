@@ -628,6 +628,7 @@ import {
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
+  INTENT_DRAIN_NET_CLEARS,
 } from './constants.js';
 
 /**
@@ -5310,13 +5311,6 @@ export function intentDrainNetFor(env: Pick<Env, 'INTENT_DRAIN_NET' | 'TENANT_DU
   }
   return { state: 'none' };
 }
-
-/**
- * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
- * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
- * is off. Such rows are old and sort first, so left alone they would fill the capped read.
- */
-export const INTENT_DRAIN_NET_CLEARS = 20;
 
 /** The drain object of one scope, for the index's rows the pass corrects or clears. */
 function intentDrainObjectFor(env: Env, t: string, s: string): Pick<PlatformDrainKickDO, 'forwardScopeDue'> | undefined {

@@ -34,6 +34,12 @@ export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   const colon = setting.indexOf(':');
   if (colon < 0) return refused;
   const mode = setting.slice(0, colon).trim();
+  // Before `on` may be allowed: a clear must not be able to remove a note newer than the directory read it
+  // was decided from. Today the pass decides a clear from a directory read and the index takes it later, so
+  // a note written in between (a scope made active again, an app selected again) can be removed with it.
+  // Harmless while only compared, since the walk still drains every scope; with `on` that note is the only
+  // way the scope is reached. The fix is to hand the clear the stamp it saw, and have the index refuse it
+  // under a newer one.
   if (mode === 'on') return { state: 'refused', reason: '`on` is not built yet: only `compare` is, which changes nothing about who is visited' };
   if (mode !== 'compare') return refused;
   const apps = appsNamed(setting.slice(colon + 1));

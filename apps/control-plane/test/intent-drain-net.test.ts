@@ -5,6 +5,7 @@ import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { scopeScriptKey } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
+import { INTENT_DRAIN_NET_CLEARS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -54,6 +55,38 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     expect(await mine()).toBe(false);
     expect(lines(log)[0]).toMatchObject({ gone: expect.any(Number) });
     expect((lines(log)[0]!.gone as number) >= 1).toBe(true);
+  });
+
+  // The cost bounds: a pass clears at most `INTENT_DRAIN_NET_CLEARS` rows, and with the setting off reads no
+  // more than that. Rows older than any other case's sort first, so the cap falls on this case's own rows.
+  it('clears at most its cap of rows a pass, compared or off, and holds the rest for the next', async () => {
+    const plant = async () => {
+      const refs = Array.from({ length: INTENT_DRAIN_NET_CLEARS + 5 }, () => ({ tenantId: ulid(), scopeId: ulid(), script: 'serve-gone|v1' }));
+      const ancient = Date.now() - 400 * 24 * 60 * 60_000;
+      for (const [i, ref] of refs.entries()) await index().noteScope(ref, Date.now(), ancient + i);
+      return async () => {
+        const rows = (await index().overdueScopes({ now: Date.now(), overdueAfterMs: 0, limit: 100 })).scopes;
+        return refs.filter((r) => rows.some((row) => row.scopeId === r.scopeId)).length;
+      };
+    };
+    const compared = await plant();
+    let log = vi.spyOn(console, 'log');
+    await worker.scheduled({} as ScheduledController, compare as never);
+    expect(await compared()).toBe(5);
+    expect(lines(log).find((l) => l.mode === 'compare')).toMatchObject({ gone: INTENT_DRAIN_NET_CLEARS });
+    expect((lines(log).find((l) => l.mode === 'compare')!.clearsHeld as number) >= 5).toBe(true);
+    vi.restoreAllMocks();
+    await worker.scheduled({} as ScheduledController, compare as never);
+    expect(await compared()).toBe(0);
+
+    const off = await plant();
+    log = vi.spyOn(console, 'log');
+    await worker.scheduled({} as ScheduledController, env as never);
+    expect(await off()).toBe(5);
+    expect(lines(log)).toEqual([expect.objectContaining({ mode: 'off', rows: INTENT_DRAIN_NET_CLEARS, capped: true, cleared: INTENT_DRAIN_NET_CLEARS })]);
+    vi.restoreAllMocks();
+    await worker.scheduled({} as ScheduledController, env as never);
+    expect(await off()).toBe(0);
   });
 
   it('drops the row of an archived scope, of a moved one and of an app no longer selected, and with the setting off any row left', async () => {
