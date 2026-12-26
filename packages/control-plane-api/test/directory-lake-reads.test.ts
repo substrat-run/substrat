@@ -272,12 +272,12 @@ describe('the lake retention a prune requires (K-70)', () => {
 
   it('refuses every prune unless the declared retention is none or outlasts the window by 30 days', () => {
     const ready = { archive: true, windowDays: 397 };
-    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures') =>
+    const judge = (retention: string | undefined, dataset: 'admin_log' | 'ops_failures' | 'model_usage') =>
       prunableUnguarded([dataset], 'on', false, ready, parseDirectoryLakeRetention(retention)).refused[0]?.reason ?? 'allowed';
     expect(judge(undefined, 'ops_failures')).toMatch(/retention is not declared/);
     expect(judge('banana', 'ops_failures')).toMatch(/not read as none/);
     expect(judge('34', 'ops_failures')).toMatch(/declared to keep 34 days, less than this window \(35\) plus 30/);
-    expect(judge('65', 'ops_failures')).toBe('allowed');
+    expect(judge('65', 'model_usage')).toBe('allowed');
     // The admin log is held to its own, longer window.
     expect(judge('426', 'admin_log')).toMatch(/less than this window \(397\) plus 30/);
     expect(judge('427', 'admin_log')).toBe('allowed');
