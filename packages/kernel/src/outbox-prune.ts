@@ -178,6 +178,8 @@ export const outboxPruneAlarmAnswer = z.object({
   state: z.enum(['never', 'armed', 'ran', 'overdue']),
   unavailable: z.string().max(300).optional(),
   digestChanged: z.boolean().optional(),
+  /** The pass's subscribers and the alarm's differ now, asked on every compare visit, in the prune hour or not. */
+  subscribersDiffer: z.boolean().optional(),
   compare: z
     .object({
       pass: outboxPruneSummary,

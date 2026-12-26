@@ -4580,17 +4580,26 @@ function scopeClass(
       const alarmIn = await this.alarmPruneSubscribers();
       const now = Date.now();
       let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      const passDigest = await outboxSubscriberDigest(passSubscribers);
       const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
+      // Unknown is never agreement: a visit that cannot name the executors, and a last run that could not.
       if ('unavailable' in alarmIn) answer.unavailable = alarmIn.unavailable;
-      else if (state?.last && state.last.digest !== alarmIn.digest) answer.digestChanged = true;
-      // The first compare visit arms it: an idle scope that never hands anything off is armed here too.
+      else if (state?.unavailable !== undefined) answer.unavailable = `its last run: ${state.unavailable}`.slice(0, 300);
+      if (!('unavailable' in alarmIn)) {
+        if (state?.last && state.last.digest !== alarmIn.digest) answer.digestChanged = true;
+        // On every compare visit, inside the prune hour or not: the pass's subscribers against the alarm's.
+        if (passDigest !== alarmIn.digest) answer.subscribersDiffer = true;
+      }
       if (!state && scope.success && !('unavailable' in alarmIn)) {
+        // The first compare visit arms it: an idle scope that never hands anything off is armed here too.
         // The latest prune hour started at or before now, so the next starts a day after it.
         state = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000 };
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
         await this.armOutboxPrune(state.armedFor);
+      } else if (state) {
+        // A wake lost since is armed again; one still set, or another within the day, writes nothing.
+        await this.armOutboxPrune(state.armedFor);
       }
-      const passDigest = await outboxSubscriberDigest(passSubscribers);
       const alarmBefore = now - OUTBOX_RETENTION_DAYS * 86_400_000;
       const alarmDue = scope.success && now - outboxPruneHourStart(scope.data, now) < 3_600_000;
       const exportTypes = this.crossVertical.exportTypes();

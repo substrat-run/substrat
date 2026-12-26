@@ -64,12 +64,12 @@ export interface LakePassNetVisit {
 
 /**
  * Whether an `on` pass could have skipped this scope: its lake is the broker's, its alarm has judged its
- * prune for its last hour with the subscribers it has now, and where the two prunes were set side by side
- * this visit they took the same rows.
+ * prune for its last hour with the subscribers it has now, which are the pass's too (asked on every visit),
+ * that run could name them, and where the two prunes were set side by side this visit they took the same rows.
  */
 export function lakePassWouldSkip(v: LakePassNetVisit): boolean {
   const a = v.alarm;
-  if (!v.owned || a === undefined || a === 'unreadable' || a.state !== 'ran' || a.unavailable !== undefined || a.digestChanged === true) return false;
+  if (!v.owned || a === undefined || a === 'unreadable' || a.state !== 'ran' || a.unavailable !== undefined || a.digestChanged === true || a.subscribersDiffer === true) return false;
   return a.compare === undefined || (a.compare.onlyPass === 0 && a.compare.onlyAlarm === 0);
 }
 
@@ -93,7 +93,7 @@ export class LakePassNetTally {
     scopes: 0,
     owned: 0,
     wouldSkip: 0,
-    alarm: { never: 0, armed: 0, ran: 0, overdue: 0, unavailable: 0, digestChanged: 0, noAnswer: 0, unreadable: 0 },
+    alarm: { never: 0, armed: 0, ran: 0, overdue: 0, unavailable: 0, digestChanged: 0, subscribersDiffer: 0, noAnswer: 0, unreadable: 0 },
     compare: { judged: 0, same: 0, differ: 0 },
     differences: [] as { scopeId: string; reason: LakePruneDifference; onlyPass: number; onlyAlarm: number }[],
     versionsRead: 0,
@@ -117,6 +117,7 @@ export class LakePassNetTally {
       line.alarm[a.state] += 1;
       if (a.unavailable !== undefined) line.alarm.unavailable += 1;
       if (a.digestChanged) line.alarm.digestChanged += 1;
+      if (a.subscribersDiffer) line.alarm.subscribersDiffer += 1;
       if (a.compare) {
         line.compare.judged += 1;
         const reason = lakePruneDifference(a.compare);

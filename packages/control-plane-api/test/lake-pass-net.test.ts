@@ -52,6 +52,7 @@ describe('the lake-pass-net line', () => {
       { state: 'overdue' as const },
       { ...ran, unavailable: 'no host' },
       { ...ran, digestChanged: true },
+      { ...ran, subscribersDiffer: true },
       { ...ran, compare: compare(0, 1) },
     ]) {
       expect(lakePassWouldSkip({ scopeId: 's', owned: true, ...(alarm === undefined ? {} : { alarm }) }), JSON.stringify(alarm)).toBe(false);

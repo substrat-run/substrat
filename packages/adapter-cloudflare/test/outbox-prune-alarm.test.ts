@@ -42,9 +42,9 @@ afterAll(() => {
  * A provisioned scope whose prune hour is the current one, so the pass's `due` and the alarm's agree, as
  * they do in a real pass outside the minutes around an hour's turn.
  */
-const freshScope = async (): Promise<ScopeId> => {
+const freshScope = async (inHour = true): Promise<ScopeId> => {
   let scope = scopeId.parse(ulid());
-  while (outboxPruneHour(scope) !== new Date().getUTCHours()) scope = scopeId.parse(ulid());
+  while ((outboxPruneHour(scope) === new Date().getUTCHours()) !== inHour) scope = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }], ownerRoleKey: 'boxer' });
   return scope;
 };
@@ -122,7 +122,7 @@ describe("a scope's alarm prune judges beside the pass's and deletes nothing (#3
     expect(await outbox(s)).toEqual(['A1', 'A2', 'B2']);
   });
 
-  it("is armed by a compare visit in the scope's one alarm slot, earliest first, and forgotten by a plain visit", async () => {
+  it('is armed by a compare visit, once, and forgotten by a plain visit', async () => {
     executors = [MAIL];
     const fresh = await freshScope();
     const first = await stub(fresh).pruneDrainedEventsCompared(retention(), 500, [MAIL], true);
@@ -133,6 +133,12 @@ describe("a scope's alarm prune judges beside the pass's and deletes nothing (#3
     expect((await stub(fresh).pruneDrainedEventsCompared(retention(), 500, [MAIL], true)).alarm.state).toBe('armed');
     expect(await alarmAt(fresh)).toBe(armedFor);
 
+    await stub(fresh).pruneDrainedEvents(retention(), 500, [MAIL], true);
+    expect(await pruneState(fresh)).toBeUndefined();
+  });
+
+  it("shares the scope's one alarm slot: no wake of its own while another is due within the day", async () => {
+    executors = [MAIL];
     // Another wake due within the day, even after the prune's hour: the prune asks none of its own (245's
     // rule). One further off than a day: moved earlier, to the prune's hour.
     for (const [other, expected] of [[Date.now() + DAY - 1000, 'other'], [Date.now() + 3 * DAY, 'prune']] as const) {
@@ -141,9 +147,38 @@ describe("a scope's alarm prune judges beside the pass's and deletes nothing (#3
       await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], true);
       expect(await alarmAt(s)).toBe(expected === 'other' ? other : (await pruneState(s))!.armedFor);
     }
+  });
 
-    await stub(fresh).pruneDrainedEvents(retention(), 500, [MAIL], true);
-    expect(await pruneState(fresh)).toBeUndefined();
+  it("says on every visit, in the prune hour or not, when the pass's subscribers are not the alarm's", async () => {
+    executors = [MAIL];
+    for (const inHour of [true, false]) {
+      const s = await freshScope(inHour);
+      await plant(s);
+      // The pass names no executor; the app's own host names one.
+      const { alarm } = await stub(s).pruneDrainedEventsCompared(retention(), 500, [], inHour);
+      expect(alarm.subscribersDiffer, `in the hour: ${inHour}`).toBe(true);
+      expect(alarm.compare === undefined, `in the hour: ${inHour}`).toBe(!inHour);
+      expect((await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], inHour)).alarm.subscribersDiffer).toBeUndefined();
+    }
+  });
+
+  it('reports a last run that could not name the executors, and arms a lost wake again on the next visit', async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], true);
+    const registered = slot[KEY];
+    delete slot[KEY];
+    try {
+      await runAlarmPrune(s);
+    } finally {
+      slot[KEY] = registered;
+    }
+    const after = await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], true);
+    expect(after.alarm).toMatchObject({ state: 'ran', unavailable: expect.stringMatching(/^its last run: .*no scope host/) });
+
+    await runInDurableObject(scopeDo(s), (_i, state) => state.storage.deleteAlarm());
+    await stub(s).pruneDrainedEventsCompared(retention(), 500, [MAIL], true);
+    expect(await alarmAt(s)).toBe((await pruneState(s))!.armedFor);
   });
 
   it('arms nothing where its vertical registers no host to name the executors', async () => {
