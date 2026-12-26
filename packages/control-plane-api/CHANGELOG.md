@@ -1,5 +1,29 @@
 # @substrat-run/control-plane-api
 
+## 0.302.0
+
+### Minor Changes
+
+- 565abf8: An archive may ask for the app's copy first (`{ backup: true }`): it is taken and checked while the app serves, and a copy that cannot be taken refuses the archive with the app as it was.
+- ee65afc: The tenant due index keeps one row per scope with a platform request pending (`noteScope`, `overdueScopes`, capped and oldest first), and a kick's pass is handed its object's storage. `INTENT_DRAIN_NET=compare:<apps>` notes each selected scope's oldest pending request there from its drain object and compares it with the scheduled pass's walk, which it leaves unchanged; `reportOldest` adds the oldest listed and pending request times to a drain's report.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+
+### Patch Changes
+
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- ba2d959: A version published over the API takes a deployment ref only in the form the platform derives for that app and version, and a version that names one has an id in the platform's id format (a ULID).
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
 ## 0.301.0
 
 ### Minor Changes
