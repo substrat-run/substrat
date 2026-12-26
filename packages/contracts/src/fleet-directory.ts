@@ -86,6 +86,8 @@ async function controlKey(purpose: string, regionId: string, secret: string): Pr
 export const REGION_UNAVAILABLE_BINDING = 'SUBSTRAT_REGION_UNAVAILABLE';
 export const REGION_CAPABILITIES = ['ai', 'files', 'mail', 'telemetry'] as const;
 export type RegionCapability = (typeof REGION_CAPABILITIES)[number];
+/** @deprecated The name this type had when it was the lacking list's element; use `RegionCapability`. */
+export type RegionUnavailable = RegionCapability;
 export const REGION_UNAVAILABLE: readonly RegionCapability[] = ['ai', 'files', 'mail', 'telemetry'];
 
 /** The value a region sets on a facet's env: the capabilities it does not offer, comma separated. */
