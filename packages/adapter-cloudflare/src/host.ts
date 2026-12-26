@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -2626,13 +2626,13 @@ interface ScopeStubRpc {
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker, by?: 'wake'): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
   /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
   fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -15998,8 +15998,12 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld }> {
-    return this.objectFormStub(scopeId).facetMoveState();
+  async facetMoveStateLocal(
+    scopeId: ScopeId,
+    /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
+    opts: { wakeRoute?: boolean } = {},
+  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+    return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
   /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */

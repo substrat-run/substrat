@@ -95,6 +95,14 @@ export const FACET_ROUTE_REFUSED = 'facet_route_refused';
 export const facetRouteBackHeld = z.object({ refused: z.string().min(1), state: z.string() });
 export type FacetRouteBackHeld = z.infer<typeof facetRouteBackHeld>;
 
+/**
+ * The last time the scope's own wake moved its route, and to which class. A move or rollback by the platform's
+ * call is in the admin log instead, and clears it. Absent means not known (an older adapter, or no wake has
+ * moved the route since the platform's call last did), never that no wake moved it.
+ */
+export const facetRouteByWake = z.object({ to: scopeClass, at: z.string(), by: z.literal('wake') });
+export type FacetRouteByWake = z.infer<typeof facetRouteByWake>;
+
 /** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
 export const facetMoveState = z.object({
   class: scopeClass,
@@ -102,6 +110,8 @@ export const facetMoveState = z.object({
   progress: facetMoveRunProgress.optional().catch(undefined),
   /** A rollback's route that the object form refuses after the facet's seal (absent from an older adapter). */
   routeBack: facetRouteBackHeld.optional().catch(undefined),
+  /** The route's last move by the scope's own wake (`facetRouteByWake`). */
+  lastWakeRoute: facetRouteByWake.optional().catch(undefined),
 });
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 
