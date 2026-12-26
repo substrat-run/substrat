@@ -20,7 +20,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
-import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_LEDGER, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from '../src/supervisor-identity.js';
@@ -126,8 +126,8 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const nonces = () =>
       runInDurableObject(e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)), async (_i, state) => {
         const sql = state.storage.sql;
-        if (sql.exec(`SELECT 1 FROM sqlite_master WHERE name = '_substrat_wire_nonces'`).toArray().length === 0) return 0;
-        return (sql.exec('SELECT COUNT(*) AS c FROM _substrat_wire_nonces').toArray()[0] as { c: number }).c;
+        if (sql.exec(`SELECT 1 FROM sqlite_master WHERE name = ?`, WIRE_NONCE_LEDGER).toArray().length === 0) return 0;
+        return (sql.exec(`SELECT COUNT(*) AS c FROM ${WIRE_NONCE_LEDGER}`).toArray()[0] as { c: number }).c;
       });
     const before = await nonces();
     // A read twin: admitted again with the same proof, and nothing written either time.
