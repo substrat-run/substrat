@@ -1109,6 +1109,8 @@ import {
   ATTACHMENT_SWEEP_LICENCE_DDL,
   ATTACHMENT_SWEEP_LICENCE_TABLE,
   clearOrphanSweepLicence,
+  readDueExecutorRows,
+  type ExecutorWalkStamps,
   condemnLicensedOrphanAttachments,
   consumeOrphanSweepLicence,
   licensedOrphanIds,
@@ -1670,9 +1672,20 @@ const switchSqlOf = (db: Database.Database): SwitchSql => ({
  */
 const READER_CAP = 32;
 
+/** K-69: a scope runtime's walk stamps, kept on it (`ScopeRuntime.walkStamps`). */
+function walkStampsOf(rt: ScopeRuntime): ExecutorWalkStamps {
+  const held = (rt.walkStamps ??= new Map());
+  return { get: (key) => held.get(key) ?? null, set: (key, at) => void held.set(key, at), drop: (key) => void held.delete(key) };
+}
+
 interface ScopeRuntime {
   tenantId: TenantId;
   scopeId: ScopeId;
+  /**
+   * K-69: the executor walk stamps (`readDueExecutorRows`), in memory: this scope has no `_substrat_meta`.
+   * A runtime opened again starts with none, so its first drains walk everything; a load drops them.
+   */
+  walkStamps?: Map<string, string>;
   /** #4591: this scope's signal sockets and write notes, with signals on; absent otherwise. */
   signals?: ScopeSignals;
   /** The scope's file — what `db` opened, and what `reader` opens beside it. */
@@ -2295,6 +2308,10 @@ const KERNEL_DDL = `
     invocation_id TEXT,
     PRIMARY KEY (event_id, consumer_module)
   );
+  -- K-69: the executor retries still to make, by when they are due. Partial, so it holds those rows alone
+  -- and a delivered or dead row pays nothing: a drain finds the due retries without walking the journal or
+  -- the outbox. IF NOT EXISTS in the spine DDL, so existing scopes get it on open.
+  CREATE INDEX IF NOT EXISTS _substrat_deliveries_retry_due ON _substrat_deliveries (next_attempt_at) WHERE next_attempt_at IS NOT NULL;
   -- Attachment metadata facts (#473): one row per object in the per-tenant blob store,
   -- keyed to the owning entity a module manifest declared as an attachmentTarget. Lives
   -- INSIDE the scope database on purpose — scope pull / restore / PITR carry the rows
@@ -6041,6 +6058,9 @@ export class SqliteScopeHost implements ScopeHost {
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
       // loaded store's next pass is a dry run.
       clearOrphanSweepLicence(spineSql(db));
+      // K-69: a walk stamp says every event here had its journal row when it was written. A dump's events
+      // arrive with their old ids beside whatever journal it carries, so the next drain walks them all.
+      rt.walkStamps?.clear();
       // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
       // says the migrations that made them ran. Put back from the dump, after the rows they judge
       // and before the kernel derives its own. One statement each, as `prepare` compiles one.
@@ -9969,19 +9989,15 @@ export class SqliteScopeHost implements ScopeHost {
     const isInert = (): boolean => (inert ??= !this.isPrimaryInDirectory(rt.scopeId));
     for (const [id, executor] of this.executors) {
       const deliveryId = `executor:${id}`;
-      // Due = never attempted, or retrying and past its next attempt time.
-      // Terminal rows (next_attempt_at IS NULL) are excluded by the join.
-      const rows = rt.db
-        .prepare(
-          `SELECT o.* FROM _substrat_outbox o
-           LEFT JOIN _substrat_deliveries d
-             ON d.event_id = o.id AND d.consumer_module = ?
-           WHERE o.type = ? AND ${emittedHere('o.')}
-             AND (d.event_id IS NULL
-                  OR (d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
-           ORDER BY o.id`,
-        )
-        .all(deliveryId, executor.eventType, now) as OutboxRow[];
+      // Due = never attempted, or retrying and past its next attempt time. Never attempted is read
+      // over the last day's events, all of them once a day (`readDueExecutorRows`); the retries from
+      // the journal's due ones. Event ids are minted by this host's clock, retry times by the wall's.
+      const rows = readDueExecutorRows<OutboxRow>(spineSql(rt.db), walkStampsOf(rt), deliveryId, executor.eventType, {
+        now: Date.parse(this.clock()),
+        retryNow: Date.parse(now),
+        firstOnly: false,
+        firstBefore: null,
+      });
 
       for (const row of rows) {
         if (this.scopeWorkRefusal(rt.tenantId, rt.scopeId)) {
