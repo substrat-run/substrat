@@ -17,7 +17,6 @@
 import { describe, expect, it } from 'vitest';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from './signed-support.js';
-// @ts-expect-error a Vite raw import, which the typecheck has no type for
 import hostSource from '../src/host.ts?raw';
 import { at, ROWS, type Args, type Row } from './signed-rows.js';
 
