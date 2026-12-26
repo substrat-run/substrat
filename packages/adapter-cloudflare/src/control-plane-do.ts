@@ -1979,7 +1979,6 @@ const DIRECTORY_DDL = `
     drained_at   TEXT,
     at           TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
   CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
   -- Per-subject encryption keys (#37). In the DIRECTORY, never in the scope DO whose rows
   -- they protect: these keys seal PII inside platform-retained COPIES of a scope, so a key
@@ -2256,6 +2255,12 @@ const DIRECTORY_DDL = `
  * Checked at module load: it is a constant, so a drift is a build that never works rather
  * than a directory that quietly skips or double-runs a statement.
  */
+/**
+ * K-73: the access log's index by actor, dropped (`ensureDirectoryColumns`, and each directory object's
+ * schema): no read outside the tests filtered on it, and every log row paid an entry in it.
+ */
+export const ACCESS_LOG_ACTOR_INDEX_DROP = 'DROP INDEX IF EXISTS _substrat_access_log_actor';
+
 export const DIRECTORY_DDL_PLAN = assertDirectoryDdlPlan(planDirectoryDdl(DIRECTORY_DDL));
 
 /** The scope columns added after the directory's first shape shipped. */
@@ -4022,6 +4027,10 @@ export class ControlPlaneDO extends DurableObject {
     // external-account leg so one tenant can hold the same provider under
     // several accounts. Existing rows always satisfy the wider key.
     this.sql.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: the access log's index by actor served only a filtered read tests make; the drain to R2
+    // reads by primary key. Each log row paid an index entry for it, at rest several thousand an hour.
+    // Added back by restoring the CREATE in the DDL above (it rebuilds from the rows on the next construction).
+    this.sql.exec(ACCESS_LOG_ACTOR_INDEX_DROP);
     for (const ddl of SCOPE_COLUMNS_ADDED) {
       this.addColumn('scopes', ddl);
     }

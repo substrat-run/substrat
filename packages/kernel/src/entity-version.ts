@@ -102,7 +102,7 @@ export function entityVersionQuery(ref: EntityRef): {
  * spine DDL — kernel-owned, so no vertical carries a migration for it.
  *
  * The outbox had no index at all before this. Every other spine table with a
- * filtered read has one (`_substrat_access_log_actor`, `_substrat_admin_log_scope`,
+ * filtered read has one (`_substrat_access_log_tenant`, `_substrat_admin_log_scope`,
  * and the rest); the outbox was only ever read by drain order, which is its
  * primary key.
  */
