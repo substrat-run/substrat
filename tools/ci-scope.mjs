@@ -818,6 +818,13 @@ function main(argv) {
     const units = mine.map(parseUnit);
     const names = [...new Set(units.map((u) => u.name))];
     outputs.count = String(mine.length);
+    // What the weights say this job's tests take, in seconds: the workflow warns when the real
+    // time is more than half again that, so a weight that has gone stale shows in the run.
+    outputs.weight = String(mine.reduce((sum, unit) => {
+      const { name, script } = parseUnit(unit);
+      const dir = all.find((p) => p.name === name)?.dir;
+      return sum + (WEIGHTS[script === 'test' ? dir : `${dir}#${script}`] ?? DEFAULT_WEIGHT);
+    }, 0));
     // Whole packages, run by their `test` script in one `pnpm -r`.
     outputs.filters = units.filter((u) => u.script === 'test').map((u) => `--filter=${u.name}`).join(' ');
     // Parts of a split package (PARTS), each run by its own script: `<package>#<script>`.
