@@ -128,6 +128,23 @@ platform's version. The generated entry is the app's, at the version it pinned.
   wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
   app declares (`declareScriveConnector`). A route never gets the host; this is not a way to. Refused
   in an entry whose scopes and routes all run as facets, which runs none of the app's code in the script.
+- `mcpApps` (optional): the module exporting `mcpAppRoutes(c)`, this app's register of the apps a
+  person reaches through its MCP endpoint, each `{ app, resource }` (#4532, D-96 step 6). It makes the
+  app a master of the MCP chain: the entry hands `mountOperations` `mcp: { apps: door.mcpApps(mcpAppRoutes) }`,
+  so `/api/mcp` lists `apps_search` and `apps_call`. The register is the app's own code, as it is for an
+  entry written by hand; the door adds the token. For each app a call reaches, the door exchanges the
+  bearer the person presented at this endpoint, at this install's own issuer and as its own client, for
+  a token naming that app's resource (`personToken`, kept a minute per bearer and resource), and the call
+  goes over the platform's MCP line. The bearer exchanged is the person's own at this MCP endpoint, from
+  whichever MCP client holds it, as the team auth server's person exchange takes it: verified here, its
+  audience this endpoint's MCP resource, no `act` (vertical-auth's `presentedMcpBearer`). A person signed
+  in with a session cookie, a delegated caller and a bearer for another audience get no token, so that
+  app answers unavailable. The install must be marked as signing in at the team's shared issuer
+  (`substrat:auth:shared-issuer`), or its verifier knows no MCP resource and records no such bearer, and
+  each target must delegate to this app on both `mcp` and `peer`. The master admits nobody and grants
+  nothing: the target decides each call as it decides one made to it directly, and a delegated caller is
+  offered neither tool. Refused in an entry whose scopes and routes all run as facets, since the register
+  is code.
 - `services` (optional): the key the app's service accounts are recorded under in the tenant's
   identity directory, one per role the provision module exports as `SERVICE_ROLES` (below). Fixed
   for the life of the app: a new key mints a second set and leaves the first holding its keys.
@@ -158,8 +175,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   as the person this app's own directory binds the login to, never admitting, seating or joining
   anyone, and its keys are capped to the ones this version declares for that app. Everywhere else
   the token is refused as before. That app must be in `substrat.calls`, since the door asks it which
-  client it is. The master's half is still open (#4532): the entry cannot yet list `apps_search` and
-  `apps_call` with `mcp.apps`, so a master of the chain is still an app that writes its own entry.
+  client it is. The master's half is `mcpApps`, above.
   For a target to be reached, its install must also be marked as signing in at the team's shared
   issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
   team auth server's person exchange mints no token for it.

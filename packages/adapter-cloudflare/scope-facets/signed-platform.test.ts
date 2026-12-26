@@ -144,7 +144,35 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
       serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
     };
     await expect(() => supervisor.serveSigned('importDumpChecked', [tables.slice(1), s, { provisionedFor: t }], null, restore)).rejects.toThrow(FINALLY);
+    // The load's own option that says the attachment text follows is held to the body too: a call asking for
+    // it when the control plane did not sign it (or the other way) is refused before the nonce is spent.
+    await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).rejects.toThrow(FINALLY);
+    const carrying = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables, carriesAttachmentText: true }));
+    await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+  });
+
+  it("holds the attachment text a carry reads and takes to the control plane's signed call (#5260)", async () => {
+    const { t, s } = await freshScope();
+    const read = (after: string | null) => ({ method: 'GET' as const, target: `/internal/attachment-text?scopeId=${s}${after === null ? '' : `&after=${after}`}` });
+    // Unsigned, the app's own code is refused; the signed read runs once, for the page it was signed for.
+    await expect(host.withPlatformProof(null).exportAttachmentTextPageLocal(s, null)).rejects.toThrow(FOR_NOW);
+    const proof = await signed(t, s, read(null));
+    await expect(host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, 'other')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(proof).exportAttachmentTextPageLocal(s, null)).toEqual({ rows: [], next: null });
+    // The take is held to its signed rows and fence: other rows, or another `last`, are refused before the nonce is spent.
+    const take = await signed(t, s, post('/internal/attachment-text', { scopeId: s, rows: [], first: true, last: true }));
+    await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: false })).rejects.toThrow(FINALLY);
+    const row = { attachmentId: ulid(), status: 'pending' as const, extractor: null, body: null, bodyBytes: null, truncated: false, detail: null, updatedAt: '2026-01-01T00:00:00.000Z' };
+    await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [row], { first: true, last: true })).rejects.toThrow(FINALLY);
+    const marker = { loadStamp: null, revision: null };
+    await expect(host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: true, expect: marker })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).takeAttachmentTextLocal(s, [], { first: true, last: true })).rejects.toThrow(FOR_NOW);
+    expect(await host.withPlatformProof(take).takeAttachmentTextLocal(s, [], { first: true, last: true })).toMatchObject({ taken: 0 });
+    // A route that does not reach the method does not carry it.
+    const other = await signed(t, s, post('/internal/rewind', { scopeId: s, rows: [], first: true, last: true }));
+    await expect(host.withPlatformProof(other).takeAttachmentTextLocal(s, [], { first: true, last: true })).rejects.toThrow(FINALLY);
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

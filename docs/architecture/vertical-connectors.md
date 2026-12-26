@@ -462,7 +462,11 @@ export const connectors = defineConnectors({
   round. Each write reads the half it keeps, merges and writes under the connection's refresh lease
   (`vc:oauth:refresh`, as every write of an OAuth connection's credential does), so a round, a typed secret
   and a token refresh on one connection run one at a time: one that finds the lease held is refused with a
-  503 to try again, and one that outlived its lease writes nothing. The signing secret is held per
+  503 to try again, and one that outlived its lease writes nothing. A first write has no connection to
+  lease: of two first writes for one account at once, the directory keeps the first (one live connection
+  per account), and the second is refused with the same 503, so tried again it renews that connection and
+  keeps its half. A consent round refused this way has spent its authorization code, so trying again
+  means a new round. First writes for different accounts each make their own connection. The signing secret is held per
   connection, never per app: one value per app would make every tenant of the app depend on it. A round-made connection holds no signing secret until
   one is typed, and its webhook is refused as any unverified call is.
 

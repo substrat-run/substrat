@@ -168,6 +168,20 @@ describe('renderEntry', () => {
     expect(() => renderEntry({ ...BASE, mcpDelegations: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/mcpDelegations:/);
   });
 
+  it("mounts the person's other apps at /api/mcp over the register a declared module exports, the master half (#4532)", () => {
+    const before = renderEntry(BASE);
+    expect(before).not.toContain('mcpAppRoutes');
+    expect(before).not.toContain('mcp:');
+    const out = renderEntry({ ...BASE, mcpApps: './mcp-apps.js' });
+    expect(out).toContain("import { mcpAppRoutes } from './mcp-apps.js';");
+    expect(out).toMatch(/^mountOperations\(app, .*, reads: true, mcp: \{ apps: door\.mcpApps\(mcpAppRoutes\) \} \}\);$/m);
+    // Only the import, the comment and the mount change: everything else is the entry as before.
+    const changed = out.split('\n').filter((l) => !before.split('\n').includes(l));
+    expect(changed).toHaveLength(4);
+    expect(() => renderEntry({ ...BASE, mcpApps: 'mcp-apps.ts' })).toThrow(/mcpApps:/);
+    expect(() => renderEntry({ ...BASE, operations: [{ from: './spec/model.js', names: ['mcpAppRoutes'] }] })).toThrow(/a name the entry binds itself/);
+  });
+
   it("hands the door the offers its modules declare, for a bound person use to read with (D-89)", () => {
     expect(renderEntry(BASE)).not.toContain('manifest.offers');
     expect(renderEntry({ ...BASE, offers: true })).toContain('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),\n});');

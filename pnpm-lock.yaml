@@ -2126,6 +2126,9 @@ importers:
 
   packages/app-client:
     devDependencies:
+      '@substrat-run/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@tanstack/query-core':
         specifier: ^5.90.0
         version: 5.108.9
@@ -2873,6 +2876,9 @@ importers:
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../adapter-sqlite
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../app-client
       '@substrat-run/contract-tests':
         specifier: workspace:^
         version: link:../contract-tests
