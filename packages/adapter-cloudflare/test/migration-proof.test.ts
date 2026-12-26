@@ -12,7 +12,7 @@ import { searchMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
 import { purgeDueHost } from './worker.js';
 import { countRowsWritten, useStorage } from './rows-written.js';
-import { MIGRATION_PROOF_KEY, MIGRATION_PROOF_MAX_AGE_MS, type MigrationProofStamp } from '../src/migration-proof.js';
+import { MIGRATION_PROOF_KEY, MIGRATION_PROOF_MAX_AGE_MS, proofHolds, type MigrationProofStamp } from '../src/migration-proof.js';
 
 const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 let ns: DurableObjectNamespace = env.PURGE_DUE_SCOPE;
@@ -81,6 +81,12 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     const before = await stampOf(s);
     expect(await wake(s)).toEqual({ journalRows: 0, catalogueRead: false });
     expect(await stampOf(s)).toEqual(before);
+  });
+
+  it('stops holding at exactly an hour', () => {
+    const stamp: MigrationProofStamp = { v: 1, fp: 'x', head: 1, at: 1000 };
+    expect(proofHolds(stamp, 1000 + MIGRATION_PROOF_MAX_AGE_MS - 1, 'x', 1)).toBe(true);
+    expect(proofHolds(stamp, 1000 + MIGRATION_PROOF_MAX_AGE_MS, 'x', 1)).toBe(false);
   });
 
   it.each([
