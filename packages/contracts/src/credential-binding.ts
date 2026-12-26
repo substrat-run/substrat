@@ -60,26 +60,40 @@ function pathAdmitted(pathname: string, prefix: string): boolean {
 }
 
 /**
- * Whether `pathname` stays inside one of `paths` in every reading: as written, and in each reading of
- * its one normal form (`path-normal-form.ts`: decoded to the bound, a backslash as a slash, `;`
- * parameters stripped, dot segments resolved). A path that does not decode, or still changes at the
- * bound, names nothing certain and is inside none.
+ * Whether `pathname` stays inside `prefix` in every reading, comparing like with like: the target as
+ * written against the prefix as written, and each reading of the target's one normal form
+ * (`path-normal-form.ts`: decoded to the bound, a backslash as a slash, `;` parameters stripped, dot
+ * segments resolved) against the same reading of the prefix's. So a prefix that holds an escape or a
+ * `;` (`/api;v=2`, `/projects/group%2Fproject`) admits the paths under it, as written.
+ *
+ * A target that does not decode, or still changes at the bound, names nothing certain and is refused.
+ * A prefix that does not settle has no readings to compare with: it keeps the plain comparison as
+ * written only for a target whose rest, after the prefix, is already in normal form (normalising it
+ * changes nothing); any other target under it is refused.
  */
-function insideEveryReading(pathname: string, paths: readonly string[]): boolean {
-  const normal = normalPath(pathname);
-  if (normal.cut) return false;
-  return [pathname, ...normal.readings].every((reading) => paths.some((p) => pathAdmitted(reading, p)));
+function insideInEveryReading(pathname: string, prefix: string): boolean {
+  if (!pathAdmitted(pathname, prefix)) return false;
+  const bound = normalPath(prefix);
+  if (bound.readings === null) {
+    const rest = pathname.slice(prefix.endsWith('/') ? prefix.length - 1 : prefix.length) || '/';
+    const normal = normalPath(rest);
+    return normal.readings !== null && normal.decoded === rest && normal.readings.every((reading) => reading === rest);
+  }
+  const target = normalPath(pathname);
+  if (target.readings === null) return false;
+  const [kept, merged] = bound.readings;
+  return pathAdmitted(target.readings[0], kept) && pathAdmitted(target.readings[1], merged);
 }
 
 /**
  * Does `binding` admit a request to this host, with this method, at this path? A binding that names
- * paths admits a path only inside them in every reading ({@link insideEveryReading}); one that names
- * none puts no rule on the path.
+ * paths admits a path only inside one of them in every reading ({@link insideInEveryReading}); one
+ * that names none puts no rule on the path.
  */
 export function credentialBindingAdmits(binding: CredentialBinding, target: CredentialRequestTarget): boolean {
   if (!matchesOutboundHost(target.hostname, binding.hosts)) return false;
   if (binding.methods && !binding.methods.includes(target.method.toUpperCase() as CredentialBindingMethod)) return false;
-  if (binding.paths && !insideEveryReading(target.pathname, binding.paths)) return false;
+  if (binding.paths && !binding.paths.some((p) => insideInEveryReading(target.pathname, p))) return false;
   return true;
 }
 

@@ -56,8 +56,8 @@ function resolved(path: string, merge: boolean): string {
   return `/${out.join('/')}`;
 }
 
-/** {@link normalPath}'s answer. */
-export interface NormalPath {
+/** {@link decodedPath}'s answer. */
+export interface DecodedPath {
   /**
    * The path with each segment percent-decoded until it settles. From the first segment that does
    * not decode, or still changes at {@link PATH_DECODE_BOUND}, the path is cut: only the segments
@@ -66,28 +66,42 @@ export interface NormalPath {
   readonly decoded: string;
   /** Whether the path was cut. */
   readonly cut: boolean;
-  /**
-   * The decoded path as a lenient server could read it: a backslash as a slash, each segment's `;`
-   * parameters stripped, dot segments resolved, once keeping empty segments and once merging them.
-   * Empty when the path was cut, since what it names is not certain.
-   */
-  readonly readings: readonly string[];
 }
 
-/** `pathname` (a URL's path, as sent) in the one normal form above. */
-export function normalPath(pathname: string): NormalPath {
+/**
+ * `pathname` (a URL's path, as sent) decoded to the bound and cut where it does not settle: all a
+ * reader that only needs the decoded segments (the invocation log) takes, without the readings.
+ */
+export function decodedPath(pathname: string): DecodedPath {
   const kept: string[] = [];
   for (const segment of pathname.split('/')) {
     const decoded = settled(segment);
-    if (decoded === null) return { decoded: kept.join('/'), cut: true, readings: [] };
+    if (decoded === null) return { decoded: kept.join('/'), cut: true };
     kept.push(decoded);
   }
-  const decoded = kept.join('/');
-  const lenient = decoded
+  return { decoded: kept.join('/'), cut: false };
+}
+
+/** {@link normalPath}'s answer. */
+export interface NormalPath extends DecodedPath {
+  /**
+   * The decoded path as a lenient server could read it: a backslash as a slash, each segment's `;`
+   * parameters stripped, dot segments resolved, first keeping empty segments and then merging them
+   * (always these two, in this order, so two paths' readings compare position by position). Null
+   * when the path was cut, since what it names is not certain.
+   */
+  readonly readings: readonly [kept: string, merged: string] | null;
+}
+
+/** `pathname` (a URL's path, as sent) decoded to the bound, and its lenient readings. */
+export function normalPath(pathname: string): NormalPath {
+  const path = decodedPath(pathname);
+  if (path.cut) return { ...path, readings: null };
+  const lenient = path.decoded
     .replace(/\\/g, '/')
     .split('/')
     .map((segment) => segment.split(';')[0]!)
     .join('/');
   const rooted = lenient.startsWith('/') ? lenient : `/${lenient}`;
-  return { decoded, cut: false, readings: [...new Set([resolved(rooted, false), resolved(rooted, true)])] };
+  return { ...path, readings: [resolved(rooted, false), resolved(rooted, true)] };
 }

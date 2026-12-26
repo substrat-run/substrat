@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { credentialBindingAdmits, type CredentialBinding } from '../src/credential-binding.js';
-import { normalPath, PATH_DECODE_BOUND } from '../src/path-normal-form.js';
+import { decodedPath, normalPath, PATH_DECODE_BOUND } from '../src/path-normal-form.js';
 
 const binding: CredentialBinding = { hosts: ['api.example.com'], paths: ['/api/v4/projects', '/v1/token/'] };
 const admits = (pathname: string, b: CredentialBinding = binding) => credentialBindingAdmits(b, { hostname: 'api.example.com', method: 'GET', pathname });
@@ -45,7 +45,33 @@ describe('a path is judged in one normal form', () => {
   });
 
   it('cuts a path at the first segment that does not settle, and reads the rest leniently', () => {
-    expect(normalPath('/a/%2561/%E0%A4%A/b')).toEqual({ decoded: '/a/a', cut: true, readings: [] });
-    expect(normalPath('/a/b;x/..%5Cc')).toEqual({ decoded: '/a/b;x/..\\c', cut: false, readings: ['/a/c'] });
+    expect(normalPath('/a/%2561/%E0%A4%A/b')).toEqual({ decoded: '/a/a', cut: true, readings: null });
+    expect(normalPath('/a/b;x/..%5Cc')).toEqual({ decoded: '/a/b;x/..\\c', cut: false, readings: ['/a/c', '/a/c'] });
+    expect(decodedPath('/a/%2561/%E0%A4%A/b')).toEqual({ decoded: '/a/a', cut: true });
+  });
+
+  describe.each([
+    ['a parameter', '/v2/api;v=0002', '/v2/api;v=0002/items', '/v2/api;v=0002/..%2F..%2Fadmin', '/v2/api;v=0003/items'],
+    ['an encoded slash', '/api/v4/projects/group%2Fproject', '/api/v4/projects/group%2Fproject/issues', '/api/v4/projects/group%2Fproject/..%2F..%2Fother', '/api/v4/projects/group%2Fproject2/issues'],
+    ['an escaped letter', '/files/caf%C3%A9', '/files/caf%C3%A9/menu.pdf', '/files/caf%C3%A9/..%2Fsecret', '/files/caf%C3%A9s/menu.pdf'],
+    ['an escape that does not decode', '/raw/%E0%A4%A', '/raw/%E0%A4%A/x', '/raw/%E0%A4%A/..%2Fx', '/raw/%E0%A4%Ax/x'],
+  ])('a bound path holding %s (%s)', (_what, prefix, inside, leaving, sibling) => {
+    const bound: CredentialBinding = { hosts: ['api.example.com'], paths: [prefix] };
+
+    it('admits itself and a path inside it, written the same way', () => {
+      expect(admits(prefix, bound)).toBe(true);
+      expect(admits(inside, bound)).toBe(true);
+    });
+
+    it('refuses a path that leaves it once normalised, and a sibling with a similar name', () => {
+      expect(admits(leaving, bound)).toBe(false);
+      expect(admits(sibling, bound)).toBe(false);
+    });
+  });
+
+  it('under a bound path that does not settle, admits only a rest already in normal form', () => {
+    const bound: CredentialBinding = { hosts: ['api.example.com'], paths: ['/raw/%E0%A4%A'] };
+    expect(admits('/raw/%E0%A4%A/', bound)).toBe(true);
+    for (const pathname of ['/raw/%E0%A4%A/a%2Fb', '/raw/%E0%A4%A/x;y', '/raw/%E0%A4%A/a/../b']) expect(admits(pathname, bound)).toBe(false);
   });
 });
