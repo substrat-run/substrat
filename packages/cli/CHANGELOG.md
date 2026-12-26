@@ -1,5 +1,19 @@
 # @substrat-run/cli
 
+## 0.109.0
+
+### Minor Changes
+
+- 0ff83ca: `substrat preview create --empty --seed` asks for the version's own sample world in a clean room and says who can sign in and where; it is refused without `--empty` and together with `--keep-world` or `--source-scope`.
+
+### Patch Changes
+
+- dd154bd: Where the platform host is packaged, a release whose `@substrat-run/platform-host` is a newer minor or major than the app's own `@substrat-run/adapter-cloudflare` is refused, and the message gives one command, for the app's package manager, that raises every package of the fixed group the app declares to the host's version. A newer patch alone passes. The check runs when the host is packaged, which for an app the platform builds is its build after the upload; it does not run before the upload.
+- f934e95: An app whose routes run in their facet is refused at build when its routes call the platform's relay, naming the helper and what to use, instead of failing at the first request. The helpers (`listBindings`, `mailInAddress`, `listConnectLinks` and the rest) now say what is missing when they have no platform address.
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
 ## 0.108.1
 
 ### Patch Changes

@@ -1,5 +1,24 @@
 # @substrat-run/platform-host
 
+## 0.299.0
+
+### Minor Changes
+
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/vertical-host@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/kernel@0.299.0
+
 ## 0.298.0
 
 ### Patch Changes
