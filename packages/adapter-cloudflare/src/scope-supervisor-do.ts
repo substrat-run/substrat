@@ -431,7 +431,7 @@ export function facetEntrySource(mainModule: string, className: string, constant
 
 /** The stub the supervisor holds for its facet: the doors `defineScopeFacet` adds. */
 interface FacetStub {
-  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
+  supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number): Promise<SupervisedReply>;
   liveCatchUp(sockets: SupervisedLiveSocket[], handle: LiveSocketsHandle, platform?: ScopePlatformCall): Promise<LiveCatchUp>;
   readsMessage(held: SupervisedReadsSocket, message: string, platform?: ScopePlatformCall): Promise<ReadsMessageAnswer>;
   readsPass(held: SupervisedReadsSocket[], since: number | null, platform?: ScopePlatformCall): Promise<ReadsPassAnswer>;
@@ -1046,14 +1046,16 @@ export function defineScopeSupervisorDO(
     /**
      * One call, run only while the route the caller remembers still stands (`servingScopeStub`): a
      * facet sealed or loaded by a later rollback or move than the one that moved the route
-     * (`routedUnder`) answers that the scope moved, and nothing ran.
+     * (`routedUnder`) answers that the scope moved, and nothing ran. Without a remembered route, under
+     * the object form's word that the facet serves (`upTo`, `ServedCall`): a facet loaded under a token
+     * issued after that word answers that the scope moved.
      */
-    async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
+    async serveCall(method: string, args: unknown[], routedUnder: number | undefined, upTo?: number): Promise<ServedCall> {
       if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
       return this.#door.through(async () => {
-        const answer = await this.#forward(method, args, routedUnder);
+        const answer = await this.#forward(method, args, routedUnder, undefined, upTo);
         return answer.moved ? { moved: true } : { served: answer.value };
       });
     }
@@ -1091,7 +1093,7 @@ export function defineScopeSupervisorDO(
       return this.#door.release(holdId);
     }
 
-    async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
+    async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown, upTo?: number): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       // A method the platform holds under a name of its own is not served by its plain name while the relay is on.
@@ -1126,7 +1128,7 @@ export function defineScopeSupervisorDO(
         await this.#preArm();
         const platform = this.#platformCall(callTenantOf(method, args));
         try {
-          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder, upTo));
         } catch (err) {
           // A held method this scope's code does not have yet: its code predates the held transfer
           // routes. Refused for now and retryable, and never sent again under the plain method's name. The

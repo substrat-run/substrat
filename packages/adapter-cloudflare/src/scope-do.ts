@@ -7031,11 +7031,14 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
+    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, upTo?: number): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
       // A caller that remembered this facet as the scope's (`servingScopeStub`): a seal or a load since
       // the route moved here was admitted under a later token, whether or not the route came back.
       if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
+      // A caller sent here by the object form's record (`upTo`, the last token it had issued then): a load
+      // under a token issued since, a later move's into this facet wiped since, answers that it moved.
+      if (upTo !== undefined && this.admittedTransitionFence() > upTo) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -15829,7 +15832,7 @@ function scopeClass(
         // Reaching the copy may have moved the route back here (the facet was sealed toward this copy).
         if ((await this.scopeClassHere()) === 'supervised') {
           const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
-          return { moved: true, ...(under !== undefined ? { under } : {}) };
+          return { moved: true, ...(under !== undefined ? { under } : {}), upTo: this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0 };
         }
       }
       return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };

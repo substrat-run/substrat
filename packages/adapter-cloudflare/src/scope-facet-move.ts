@@ -476,8 +476,9 @@ export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
- *  (from the object form, with the token its record names: `ScopeClassRecord.under`). */
-export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number };
+ *  (from the object form, with the token its record names: `ScopeClassRecord.under`, and the last token it had
+ *  issued when it said so: `upTo`, absent from an object form older than the field). */
+export type ServedCall<T = unknown> = { served: T } | { moved: true; under?: number; upTo?: number };
 
 /**
  * Methods the object form answers first even for a scope a facet serves, never under a moved hint: an
@@ -579,6 +580,12 @@ export function servingScopeStub<T extends object>(
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
+    // Under the record's word: a facet loaded since under a later token (a rollback came back and another
+    // move began) answers that it moved, and nothing ran. An object form that sends no `upTo` is followed
+    // as before.
+    if (answer.upTo !== undefined && !REACHES_OBJECT_COPY.has(method)) {
+      return served((await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall, method);
+    }
     return supervisor()[method]!(...args);
   };
   return new Proxy(
