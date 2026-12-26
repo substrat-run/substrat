@@ -335,6 +335,9 @@ import {
   sessionPlatformAuth,
   UNSAFE_devPlatformActorAuth,
   drainScopePlatformRequests,
+  fileStaleIntents,
+  staleIntentAfterMs,
+  type StaleIntentsFiled,
   drainAllowancePause,
   verticalConnectorDispatchHandler,
   verticalConnectorInspector,
@@ -4473,6 +4476,9 @@ const drainRouteKey = (s: Scope): string => `${s.servingRef ?? ''}|${s.verticalV
 /** #2544: the active scopes the ledger was found to hold a not-held row for; see `fileNotHeld`. */
 const eventDrainNotHeldRecorded = new Set<string>();
 
+/** The stale platform requests the ledger was found to hold a row for; see `fileStaleIntents`. */
+const staleIntentsFiled: StaleIntentsFiled = new Set<string>();
+
 /**
  * The Tier-2 drain's platform half (#1334): the sweep's `readUndrainedEvents` and
  * `markEventsDrained` land on the host below, whose own `SCOPE` namespace is the
@@ -7016,9 +7022,20 @@ async function drainOneScope(
       ...(brokerPeerHold ? { brokerPeerHold } : {}),
       ...(delivery.issuerMail ? { issuerMailBroker: true } : {}),
       ...(backgroundPause ? { backgroundPause } : {}),
+      // A request pending past what its kind waits for is named in the report, read off the rows the
+      // drain listed anyway, and filed once per scope and kind below. Nothing is read when none is.
+      staleAfter: staleIntentAfterMs,
       attempted,
     },
   );
+  await fileStaleIntents({
+    list: (filter) => host.admin.listOpsFailures(SWEEP_ACTOR, filter),
+    record: (entry) => host.admin.recordOpsFailure({ actor: SWEEP_ACTOR, ...entry }),
+    scope: { scopeId: s, vertical, versionId: rec.verticalVersionId ?? null },
+    stale: report.stale,
+    filed: staleIntentsFiled,
+    ...(backgroundPause ? { pausedUntil: () => backgroundPause.pausedUntil() } : {}),
+  });
   if (report.brokerOverdue && env.PLATFORM_DRAIN_KICK) {
     const ns = env.PLATFORM_DRAIN_KICK;
     await (ns.get(ns.idFromName(kickCoalescerName(t, s))) as unknown as Pick<PlatformDrainKickDO, 'keepIntents'>)
