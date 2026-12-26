@@ -300,6 +300,7 @@ import {
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
+  wholeCopySinceArchive,
   type ScopeBackupStore,
   createR2DirectoryBackupStore,
   removeScopeEndingBackups,
@@ -5689,7 +5690,15 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       const due = retentionReapDueAt(record, days);
       if (due === null || days === undefined) return 'done';
       if (!isRetentionReapDue(record, days, nowMs)) return { at: Date.parse(due) };
-      await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
+      try {
+        await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
+      } catch (e) {
+        if (!(e instanceof RetentionNeedsCopy)) throw e;
+        // Staff see it as one failure class, and it is asked again tomorrow: no copy is taken here, so a
+        // scope waiting for one costs a listing a day.
+        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: 'no-copy', tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch(() => undefined);
+        return { at: nowMs + 24 * 3_600_000 };
+      }
     }
     return 'done';
   },
@@ -5745,6 +5754,14 @@ export async function reapExpiredSnapshot(
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
 
+/** A scope past its retention that no whole copy taken since its archive holds: left archived, with its data, until one is. */
+export class RetentionNeedsCopy extends Error {
+  constructor(readonly scopeId: ScopeId) {
+    super(`scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`);
+    this.name = 'RetentionNeedsCopy';
+  }
+}
+
 /**
  * The sweep's reap of a scope past its retention (control-plane.md §4.4), which the tenant reap
  * composes (§4.8): every refusal that can be decided up front, as `reapExpiredSnapshot` takes them, the
@@ -5767,8 +5784,11 @@ export async function reapRetainedScope(
     removeManagedSignIn?: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) => Promise<unknown>;
     /** D-94: where a scope's studio workspace is deleted (`reapedWorkspaceOf`). A throw leaves the scope to the next pass. */
     sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'scopeWorkspace'>;
-    /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
-    backups?: Pick<ScopeBackupStore, 'endAll'>;
+    /**
+     * Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none.
+     * Present, a retention reap wipes a scope only on a whole copy taken since its archive (`RetentionNeedsCopy`).
+     */
+    backups?: Pick<ScopeBackupStore, 'endAll' | 'list' | 'get'>;
     /** Removes a custom domain's Cloudflare object with its row. A throw keeps the row, and the next pass retries. */
     provisioner?: Pick<CustomHostnameProvisioner, 'remove'>;
   },
@@ -5787,6 +5807,13 @@ export async function reapRetainedScope(
     await reapRetainedScope(deps, tenantId, child.id, opts);
   }
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
+  // A retention reap wipes only what a whole copy holds, taken since the archive. It takes none itself: a pass that
+  // took one for every archived scope, every time, would be the cost this refusal avoids, and a copy that failed or
+  // is still running is listed by no store, so it is not a copy. Where the platform has no store there is no copy
+  // to wait for, and a fork or preview is not an app's data. A tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
+  if (rec && deps.backups && !opts.whileTenantDeleting && isPrimaryScope(rec) && !(await wholeCopySinceArchive(deps.backups, tenantId, rec))) {
+    throw new RetentionNeedsCopy(scopeId);
+  }
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);

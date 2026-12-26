@@ -4,7 +4,7 @@ import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { unreachablePlatformScopeStores, type PlatformScopeStores, type VerticalClient } from '@substrat-run/control-plane-api';
 import { MCP_RESOURCES_CONFIG_PREFIX, platformActorId, scopeId, tenantId, type StoreDriverRegistration } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { reapExpiredSnapshot, reapRetainedScope } from '../src/worker.js';
+import { reapExpiredSnapshot, reapRetainedScope, RetentionNeedsCopy } from '../src/worker.js';
 
 /**
  * The sweep's reap of an expired snapshot (#2285): it unroutes the fork before it wipes the fork's
@@ -94,6 +94,8 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
         const row = await host.admin.getScopeRecord(staff, tenantId.parse(at.tenantId), scopeId.parse(at.scopeId));
         ended.push({ scopeId: at.scopeId, status: row?.status });
       },
+      list: async () => [],
+      get: async () => null,
     };
     return { backups, ended };
   };
@@ -111,6 +113,36 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     // Before the scope is marked, and once more after, for a backup still being taken.
     expect(ended).toEqual([{ scopeId: scope, status: 'archived' }, { scopeId: scope, status: 'reaped' }]);
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
+  });
+
+  it('a retention reap of an app waits for a whole copy taken since its archive, and takes none itself', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `keep-${t.slice(-8).toLowerCase()}`, name: 'Keep Co' });
+    const app = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: app });
+    await host.admin.activateScope(staff, t, app);
+    await host.admin.archiveScope(staff, t, app);
+    const archivedAt = (await host.admin.getScopeRecord(staff, t, app))!.archivedAt!;
+    let copies: { capturedAt: string }[] = [];
+    const taken: string[] = [];
+    const backups = {
+      endAll: async () => undefined,
+      list: async () => copies,
+      get: async () => ({ entries: 0 }) as never,
+      begin: () => { taken.push('begin'); throw new Error('a retention reap takes no copy'); },
+    };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+
+    await expect(reapRetainedScope(deps, t, app)).rejects.toThrow(/no whole copy has been taken since it was archived, so it was NOT reaped/);
+    copies = [{ capturedAt: new Date(Date.parse(archivedAt) - 1000).toISOString() }];
+    await expect(reapRetainedScope(deps, t, app)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
+    expect(taken).toEqual([]);
+
+    copies = [{ capturedAt: new Date(Date.parse(archivedAt) + 1000).toISOString() }];
+    await reapRetainedScope(deps, t, app);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
   });
 
   it('a retention reap marks the scope before its fence, and one whose fence fails cannot be unarchived (D-71)', async () => {
@@ -283,7 +315,7 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const { stores, seen } = witness(host, () => hostname);
     const { backups, ended } = endsOf(host);
     // K-84: a bucket that cannot be written keeps the row, so the next pass finds the fork again.
-    const down = { endAll: async () => { throw new Error('bucket unavailable'); } };
+    const down = { endAll: async () => { throw new Error('bucket unavailable'); }, list: async () => [], get: async () => null };
     await expect(reapExpiredSnapshot({ host, stores, issuerClient: async () => undefined, drivers: [graph], backups: down }, t, fork)).rejects.toThrow(/bucket unavailable/);
     await reapExpiredSnapshot({ host, stores, issuerClient: async () => undefined, drivers: [graph], backups }, t, fork);
     expect(seen).toEqual(['unrouted', 'unrouted']);

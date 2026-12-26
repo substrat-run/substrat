@@ -2600,6 +2600,30 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
+/**
+ * The newest copy of `scope` taken since it was archived (and by `until`) that holds its data: the
+ * whole of it, as a scope archived takes no more writes. Nothing ever ran in a scope with no version,
+ * so an empty copy is the whole of that one. A copy that did not finish is listed by no store.
+ */
+export async function wholeCopySinceArchive(
+  store: Pick<ScopeBackupStore, 'list' | 'get'>,
+  tenantId: TenantId,
+  scope: Pick<Scope, 'id' | 'archivedAt' | 'verticalVersionId'>,
+  until?: string,
+): Promise<ScopeBackup | null> {
+  const since = scope.archivedAt;
+  if (!since) return null;
+  const key = { tenantId, scopeId: scope.id };
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
+  if (!newest || !held) return null;
+  if (scope.verticalVersionId === null) return newest;
+  for (let at = 0; at < held.entries; at++) {
+    if (holdsScopeData((await held.entry(at)).tables)) return newest;
+  }
+  return null;
+}
+
 /** A reap refused because its backup would not hold what it wipes (`backupScope`). Any other refusal of a reap's backup answers the reason `backup_failed`. */
 class ReapBackupRefused extends ControlPlaneError {
   constructor(
@@ -12450,18 +12474,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /** The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data. */
   const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
-    const since = scope.archivedAt;
-    if (!store || !since) return null;
-    const key = { tenantId, scopeId: scope.id };
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
-    const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
-    if (!newest || !held) return null;
-    // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
-    if (scope.verticalVersionId === null) return newest;
-    for (let at = 0; at < held.entries; at++) {
-      if (holdsScopeData((await held.entry(at)).tables)) return newest;
-    }
-    return null;
+    return store ? wholeCopySinceArchive(store, tenantId, scope, until) : null;
   };
 
   /**

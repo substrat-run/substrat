@@ -118,7 +118,7 @@ transition is validated (an illegal one fails closed) and audited:
   hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
   reaps each of its scopes. Those reaps, and the retention sweep's, release every hostname the scope
   still holds first. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
-  hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it. Without a
+  hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it, and a whole copy of an app taken since its archive stands; one without a copy stays archived and is reported to staff. Without a
   window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A
   deleted tenant has a window of its own (`TENANT_RETENTION_DAYS`), which takes its scopes with it.
   The reap wipes the scope's database, and the directory row stays as a tombstone, with the

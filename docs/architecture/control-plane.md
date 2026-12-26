@@ -405,8 +405,9 @@ seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
 backup window allows removal on the next sweep. The archive window (`SCOPE_RETENTION_DAYS`) is a day at
-least: `0` reads as unset, since the sweep takes no copy first and a scope would be erased on the pass
-after it is archived. A null field means that window is unset. A null
+least: `0` reads as unset. Past it the sweep reaps an app only on a whole copy taken since its archive, and
+takes none itself: an app without one stays archived and is recorded as a failure for staff, asked again a day later, until
+one is taken (a platform with no backup store has none to wait for). A null field means that window is unset. A null
 response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
