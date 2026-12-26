@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ImapSyntaxError, parseFetchItems, type Token } from '../src/index.js';
+import { ImapSyntaxError, MAX_FETCH_ITEMS, MAX_HEADER_FIELDS, parseCommand, parseFetchItems, type Token } from '../src/index.js';
 
 const atom = (v: string): Token => ({ t: 'atom', v });
 
@@ -18,5 +18,32 @@ describe('parseFetchItems', () => {
     const pad = ' '.repeat(60000);
     expect(() => parseFetchItems(atom(`BODY[HEADER.FIELDS${pad}x]`))).toThrow(ImapSyntaxError);
     expect(parseFetchItems(atom(`BODY[${pad}]`))).toHaveLength(1);
+  });
+
+  it('takes MAX_HEADER_FIELDS names and refuses one more', () => {
+    const list = (n: number) => atom(`BODY[HEADER.FIELDS (${Array.from({ length: n }, (_, i) => `h${i}`).join(' ')})]`);
+    expect(parseFetchItems(list(MAX_HEADER_FIELDS))).toHaveLength(1);
+    expect(() => parseFetchItems(list(MAX_HEADER_FIELDS + 1))).toThrow(/too many header fields/);
+  });
+
+  it('takes MAX_FETCH_ITEMS items and refuses one more', () => {
+    const items = (n: number): Token => ({ t: 'list', v: Array.from({ length: n }, () => atom('FLAGS')) });
+    expect(parseFetchItems(items(MAX_FETCH_ITEMS))).toHaveLength(MAX_FETCH_ITEMS);
+    expect(() => parseFetchItems(items(MAX_FETCH_ITEMS + 1))).toThrow(/number of fetch items/);
+  });
+
+  it.each([
+    ['a bare LF in a quoted name', 'a FETCH 1 BODY[HEADER.FIELDS ("x\ny")]'],
+    ['a bare CR in a quoted name', 'a FETCH 1 BODY[HEADER.FIELDS ("x\ry")]'],
+    ['an escaped LF in a quoted name', 'a FETCH 1 BODY[HEADER.FIELDS ("x\\\ny")]'],
+    ['a control character in an unquoted name', 'a FETCH 1 BODY[HEADER.FIELDS (x\u0001y)]'],
+  ])('lets no control character through to the label: %s', (_why, line) => {
+    expect(() => parseFetchItems(parseCommand([line]).args[1])).toThrow(ImapSyntaxError);
+  });
+
+  it('refuses a name that is not printable ASCII even when it did not come through the parser', () => {
+    for (const bad of ['x\ny', 'x\ry', 'x\u0000y', 'x\u00e5y', 'x\u2028y']) {
+      expect(() => parseFetchItems(atom(`BODY[HEADER.FIELDS ("${bad}")]`))).toThrow(ImapSyntaxError);
+    }
   });
 });

@@ -20,6 +20,8 @@ export const MAX_PARAMS = 32;
 /** RFC 2046 §5.1.1: a boundary is 1 to 70 characters. A longer one names no parts. */
 export const MAX_BOUNDARY = 70;
 
+import type { Meter } from './glob.js';
+
 /** What a parse did, for a test that holds its cost to the message's size. */
 export interface ParseMeter {
   parts: number;
@@ -245,13 +247,14 @@ function splitMultipart(text: string, start: number, end: number, boundary: stri
 
 type Address = { name: string | null; mailbox: string; host: string | null };
 
-function splitAddresses(value: string): string[] {
+function splitAddresses(value: string, meter?: Meter): string[] {
   const out: string[] = [];
   let cur = '';
   let q = false;
   let angle = 0;
   let paren = 0;
   for (let i = 0; i < value.length; i++) {
+    if (meter) meter.steps++;
     const c = value[i]!;
     if (c === '\\' && (q || paren)) cur += c + (value[++i] ?? '');
     else if (c === '"' && !paren) (q = !q), (cur += c);
@@ -266,11 +269,12 @@ function splitAddresses(value: string): string[] {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-function stripComments(s: string): string {
+function stripComments(s: string, meter?: Meter): string {
   let out = '';
   let depth = 0;
   let q = false;
   for (let i = 0; i < s.length; i++) {
+    if (meter) meter.steps++;
     const c = s[i]!;
     if (c === '\\' && (q || depth)) {
       if (!depth) out += c + (s[i + 1] ?? '');
@@ -283,10 +287,12 @@ function stripComments(s: string): string {
   return out;
 }
 
-export function parseAddresses(value: string | null): Address[] {
+export function parseAddresses(value: string | null, meter?: Meter): Address[] {
   if (!value) return [];
   const out: Address[] = [];
-  for (const item of splitAddresses(stripComments(value)).slice(0, MAX_ADDRESSES)) {
+  for (const item of splitAddresses(stripComments(value, meter), meter).slice(0, MAX_ADDRESSES)) {
+    // The pattern below reads the item once, front to back.
+    if (meter) meter.steps += item.length;
     const m = /^(.*?)<([^<>]*)>\s*$/s.exec(item);
     const spec = (m ? m[2]! : item).trim();
     let name: string | null = m ? m[1]!.trim() : null;

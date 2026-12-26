@@ -1,4 +1,5 @@
 import { ImapSyntaxError } from './errors.js';
+import type { Meter } from './glob.js';
 import type { Token } from './tokens.js';
 
 export type FetchItem =
@@ -26,7 +27,7 @@ const BODY = /^BODY(\.PEEK)?\[([^\]]*)\](?:<(\d{1,10})\.(\d{1,10})>)?$/i;
 const SECTION = /^((?:\d+\.)*\d+)?(?:\.?(HEADER\.FIELDS\.NOT|HEADER\.FIELDS|HEADER|TEXT|MIME))?$/i;
 
 /** The items of a FETCH, from its second argument. A macro, one item, or a list. */
-export function parseFetchItems(arg: Token | undefined): FetchItem[] {
+export function parseFetchItems(arg: Token | undefined, meter?: Meter): FetchItem[] {
   const atoms = arg?.t === 'list' ? arg.v : arg ? [arg] : [];
   const names: string[] = [];
   for (const a of atoms) {
@@ -34,10 +35,11 @@ export function parseFetchItems(arg: Token | undefined): FetchItem[] {
     names.push(...(MACROS[a.v.toUpperCase()] ?? [a.v]));
   }
   if (names.length === 0 || names.length > MAX_FETCH_ITEMS) throw new ImapSyntaxError('wrong number of fetch items');
-  return names.map(item);
+  return names.map((n) => item(n, meter));
 }
 
-function item(name: string): FetchItem {
+function item(name: string, meter?: Meter): FetchItem {
+  if (meter) meter.steps += name.length;
   const up = name.toUpperCase();
   if (SIMPLE.has(up)) return { kind: 'simple', name: up as never };
   if (up === 'RFC822') return { kind: 'section', label: 'RFC822', section: '', fields: [], marksSeen: true, partial: null };
@@ -53,14 +55,55 @@ function item(name: string): FetchItem {
   if (list) {
     const inner = section.slice(open + 1, -1);
     section = section.slice(0, open).trimEnd();
-    fields = [...inner.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g)].map((x) => (x[1] ?? x[2]!).replace(/\\(.)/g, '$1'));
-    if (fields.length > MAX_HEADER_FIELDS) throw new ImapSyntaxError('too many header fields');
+    fields = splitFields(inner, meter);
   }
   const s = SECTION.exec(section);
   if (!s || (/^HEADER\.FIELDS/i.test(s[2] ?? '') !== list)) throw new ImapSyntaxError('bad section');
   const partial = m[3] === undefined ? null : { start: Number(m[3]), length: Number(m[4]) };
   const label = `BODY[${section}${list ? ` (${fields.map((f) => (/^[^\s"()\\]+$/.test(f) ? f : `"${f.replace(/["\\]/g, '\\$&')}"`)).join(' ')})` : ''}]${partial ? `<${partial.start}>` : ''}`;
   return { kind: 'section', label, section, fields, marksSeen: !m[1], partial };
+}
+
+/**
+ * A header field list's names: atoms and quoted strings, in one pass, refusing the list as soon as it has
+ * more than MAX_HEADER_FIELDS. A pattern with a lazy quoted-string alternative is quadratic on `"\"\"…`.
+ */
+function splitFields(inner: string, meter?: Meter): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    if (meter) meter.steps++;
+    const c = inner[i]!;
+    if (c === ' ') {
+      i++;
+      continue;
+    }
+    let v = '';
+    if (c === '"') {
+      i++;
+      for (;;) {
+        if (i >= inner.length) throw new ImapSyntaxError('unterminated quoted string');
+        if (meter) meter.steps++;
+        const d = inner[i++]!;
+        if (d === '"') break;
+        if (d === '\\') {
+          const e = inner[i++];
+          if (e === undefined) throw new ImapSyntaxError('unterminated quoted string');
+          v += e;
+        } else v += d;
+      }
+    } else {
+      while (i < inner.length && inner[i] !== ' ' && inner[i] !== '"') {
+        if (meter) meter.steps++;
+        v += inner[i++];
+      }
+      if (inner[i] === '"') throw new ImapSyntaxError('bad header field list');
+    }
+    // Echoed in the answer's label: nothing that could start a new line of response.
+    if (/[^\x20-\x7e]/.test(v)) throw new ImapSyntaxError('a header field name is printable ASCII');
+    if (out.push(v) > MAX_HEADER_FIELDS) throw new ImapSyntaxError('too many header fields');
+  }
+  return out;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

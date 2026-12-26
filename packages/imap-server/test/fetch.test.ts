@@ -121,4 +121,14 @@ describe('FETCH on the wire', () => {
     expect(await s.until(/3 BAD/)).toContain('3 BAD wrong number of fetch items');
     s.destroy();
   });
+
+  it('echoes nothing a client sent that could start a line of response', async () => {
+    const s = await session();
+    s.send('2 SELECT INBOX\r\n3 FETCH 1 BODY[HEADER.FIELDS ("x\n9 OK hacked")]\r\n4 NOOP\r\n');
+    const t = await s.until(/4 OK/);
+    expect(t).toContain('3 BAD control character');
+    expect(t).not.toMatch(/^9 OK hacked/m);
+    expect(t).not.toContain('hacked');
+    s.destroy();
+  });
 });
