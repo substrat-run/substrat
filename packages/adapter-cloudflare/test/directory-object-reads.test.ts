@@ -11,7 +11,7 @@ import { countRowsWritten, useStorage } from './rows-written.js';
  * index on (TEST runs both): the rows each statement reads and the rows each table is written. Every
  * mirror apply is such a write, so a statement that reads the object's whole schema per write is paid
  * once per row the directory sends; a table check did, four times a write and six times an alarm (about
- * 200 rows each) before it read `pragma_table_list`.
+ * 200 rows each) before it looked tables up by name (`table-exists.ts`).
  */
 const MINUTE = 60_000;
 /** The most rows any one statement of a write or an alarm may read: the projections read single rows. */
