@@ -899,12 +899,12 @@ export interface FacetMoveSide {
       keepRowids?: boolean;
       sequences?: { name: string; seq: number }[];
     },
-  ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true; roundsRefused?: string }>;
+  ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true; takesText?: true; roundsRefused?: string }>;
   applyLoadedChanges(
     stageId: string,
     round: { seq: number; fromRevision: string | null; toRevision: string | null },
     tables: ScopeDumpChange[],
-    opts?: { transitionFence?: number; sequences?: { name: string; seq: number }[] },
+    opts?: { transitionFence?: number; sequences?: { name: string; seq: number }[]; attachmentText?: ScopeDumpChanges['attachmentText'] },
   ): Promise<DoReply<{ applied: boolean }>>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
@@ -916,7 +916,7 @@ export interface FacetMoveSide {
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
-  moveCheck(opts?: { counts?: boolean }): Promise<DoReply<FacetMoveCheck>>;
+  moveCheck(opts?: { counts?: boolean; textCensus?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
   fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
@@ -926,6 +926,16 @@ export interface FacetMoveSide {
     rows: readonly AttachmentTextCarryRow[],
     opts: { first: boolean; expect: LoadMarker; transitionFence?: number },
   ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>>;
+  /**
+   * A move that follows the text: the target takes one page of it into its load once the rows are all in, each row
+   * under its rowid, fenced on the stage and the claim's token. Absent from an older side, which takes the text after
+   * its load, in the window, as before.
+   */
+  takeLoadedAttachmentText?(
+    stageId: string,
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; transitionFence?: number },
+  ): Promise<DoReply<{ taken: number }>>;
   scopeWorkState(): Promise<ScopeWorkState>;
   takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
@@ -1290,7 +1300,15 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
          *  without it (written before the field) counts again before it holds the calls. */
         let counted = resumed?.counted === true;
         let chainRevision: string | null = resumed?.chainRevision ?? null;
-        let text = resumed?.loaded ? resumed.text : undefined;
+        // The text goes over after the load (in the window), or, where both sides follow it, once the rows are in and
+        // before the rounds: progress holding text before the load closed is that second kind.
+        let text = resumed?.loaded || resumed?.rowsIn ? resumed.text : undefined;
+        /** The text was taken into the load before its rounds, which carry its changes since (scope-facets.md §6). */
+        let textFollowed = frozenWhy === null && text !== undefined && !resumed?.loaded;
+        /** The target's load said it takes the text before its last step (`takesText`). */
+        let takesText = textFollowed;
+        /** The counts were compared without the text's census (a source too old to give it): the window compares it. */
+        let censusInWindow = false;
         let loaded = loadedAs !== undefined;
         let replaced = false;
         let sourceSealed = false;
@@ -1305,7 +1323,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(final ? { final: true as const, revision } : {}),
           ...(loading > 0 ? { loading } : {}),
           ...(loadedAs ? { loaded: loadedAs } : {}),
-          ...(loadedAs && text ? { text } : {}),
+          ...((loadedAs || rowsIn) && text ? { text } : {}),
           ...(restarts > 0 ? { restarts } : {}),
           ...(overruns > 0 ? { overruns } : {}),
           ...(rowsIn ? { rowsIn: true as const } : {}),
@@ -1433,7 +1451,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
             };
             /** One step of the load: its answer, or null when the target was replaced since the attempt read it. */
-            const loadStep = async (): Promise<(CheckedLoadAnswer & { done?: true; rowsIn?: true; roundsRefused?: string }) | null> => {
+            const loadStep = async (): Promise<(CheckedLoadAnswer & { done?: true; rowsIn?: true; takesText?: true; roundsRefused?: string }) | null> => {
               const out = await to.loadStagedStep(stageId, scopeId, loadOpts);
               if (out.refused === 'changed') {
                 // Another move loaded the target, or it served a write, since this attempt read it; or, on
@@ -1445,6 +1463,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                 const message = 'message' in out ? `: ${out.message}` : '';
                 throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
               }
+              if (out.takesText) takesText = true;
               return out;
             };
             if (frozenWhy !== null) {
@@ -1471,7 +1490,29 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               loading++;
               if (out.rowsIn || out.done) rowsIn = true;
               await touchFollowed();
+              // The first page of text is taken before the next boundary: a copy continued from there knows it follows
+              // the text by its progress alone, which the target's answer here does not outlive.
+              if (rowsIn && takesText && to.takeLoadedAttachmentText && text === undefined) break;
               await boundary();
+            }
+            // 2b. The scope's attachment text, where both sides follow it: into the load once its rows are in, before the
+            // rounds and the hold, each row under the rowid the source holds it by. The capture logs the text's changes
+            // since its first page, in the writes' own transactions, so the rounds carry every change made since a row's
+            // page was read, and the window reads no body but those. A source that does not say it logs them, or a target
+            // whose load does not take them, leaves the text to the window, as before.
+            if (frozenWhy === null && !replaced && rowsIn && takesText && to.takeLoadedAttachmentText && !(text && 'done' in text)) {
+              let after: string | null = text && 'after' in text ? text.after : null;
+              for (;;) {
+                const page: AttachmentTextPage = unwrapReply(await from.exportAttachmentTextPage(after, pageOpts));
+                if (!textFollowed && page.followed !== true) break;
+                unwrapReply(await to.takeLoadedAttachmentText(stageId, page.rows, { first: text === undefined, ...fenceOpts }));
+                textFollowed = true;
+                text = page.next === null ? { done: true } : { after: page.next };
+                await touchFollowed();
+                await boundary();
+                if (page.next === null) break;
+                after = page.next;
+              }
             }
             // 3. Rounds: the capture's changes since the pages, applied to the load as they come (`follow`, so a
             // drained round leaves the capture open). Each is chained on the revision the one before ended at.
@@ -1488,7 +1529,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                   stageId,
                   { seq, fromRevision: chainRevision, toRevision: changes.revision },
                   changes.tables,
-                  { ...fenceOpts, ...(changes.sequences ? { sequences: changes.sequences } : {}) },
+                  {
+                    ...fenceOpts,
+                    ...(changes.sequences ? { sequences: changes.sequences } : {}),
+                    ...(textFollowed && changes.attachmentText ? { attachmentText: changes.attachmentText } : {}),
+                  },
                 ),
               );
               if (!applied.applied) throw new CopyBehind('the target holds a round of changes this run had not recorded');
@@ -1509,6 +1554,14 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                     const diff = checkDiff({ ...loaded, tables: at.counts }, loaded);
                     throw new FacetMoveError(`the load does not match its source at revision ${chainRevision} (${diff}); the source still serves the scope`);
                   }
+                  // The text it followed, by its census, here too: the window then reads none of it.
+                  if (textFollowed && at.attachmentTextCensus && loaded.attachmentText) {
+                    if (censusKey(at.attachmentTextCensus) !== censusKey(loaded.attachmentText)) {
+                      throw new FacetMoveError(
+                        `the load's attachment text does not match its source at revision ${chainRevision} (${censusKey(at.attachmentTextCensus)}→${censusKey(loaded.attachmentText)}); the source still serves the scope`,
+                      );
+                    }
+                  } else censusInWindow = true;
                   counted = true;
                 } else if (++windows >= FACET_MOVE_MAX_WINDOWS) {
                   throw new FallBackFrozen(`the source was written after every one of ${FACET_MOVE_MAX_WINDOWS} rounds that caught up with it`);
@@ -1609,7 +1662,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         // count here would read every table under it. Anywhere else it counts, so no move seals without its counts
         // compared: the frozen load, as it always did, and a copy continued after its load from progress that does not
         // say it counted.
-        const factsOnly = frozenWhy === null && counted ? { counts: false } : {};
+        // The text's census likewise, where the text was followed: compared with the counts, at the drained round.
+        const factsOnly = frozenWhy === null && counted ? { counts: false, ...(textFollowed && !censusInWindow ? { textCensus: false } : {}) } : {};
         const a = unwrapReply(await from.moveCheck(factsOnly));
         const b = unwrapReply(await to.moveCheck(factsOnly));
         if (!checksAgree(a, b)) {

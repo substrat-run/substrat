@@ -341,6 +341,7 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'releaseKeptCopyPlatform',
   'loadStagedStep',
   'applyLoadedChanges',
+  'takeLoadedAttachmentText',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',

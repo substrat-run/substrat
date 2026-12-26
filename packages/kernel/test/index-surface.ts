@@ -1522,6 +1522,7 @@ export const INDEX_VALUE_EXPORTS = [
   // Track B: a scope class move carries its text, one page at a time.
   'readAttachmentTextPage',
   'readAttachmentTextRecheckPage',
+  'readAttachmentTextRows',
   'readAuditedOperations',
   'readBecomeLinkStates',
   'readBoundedTenantStorageGauge',

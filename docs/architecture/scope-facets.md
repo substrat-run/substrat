@@ -268,15 +268,25 @@ later claim wrote, seal one, or move the route:
    The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
    dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
    back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
-   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
-   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
-   boundary like a load step, the target held to the load from page to page. A text write on the source
-   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   the same scope beside the same bytes. A move that follows its source takes the text rows into the load
+   once its rows are in, before the rounds (`exportAttachmentTextPage`, `takeLoadedAttachmentText`), each
+   row under the rowid the source holds it by and each page a boundary like a load step. The capture logs the
+   text table beside the dumped ones, so each round carries the text written, changed or deleted since its
+   page was read, by rowid (`ScopeDumpChanges.attachmentText`), and the window reads no text at all. The
+   first page is taken before the boundary after the rows, so a copy continued from any later one knows it
+   follows the text by its progress. A source that does not say it logs the text (`followed` on its page), a
+   target whose load does not say it takes it (`takesText`), and the frozen load, carry it as before: after the
+   load, in pages read after the final batch (`takeAttachmentTextPage`), the target held to the load from page
+   to page. A text write on the source moves its revision, so one after the read is a write after the batch
+   (5, 6). Until this was built a
    move's load queued a run per attachment, which the check refused, and an attempt that copied again
    loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
    second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
 5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
-   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A move
+   that followed the text compares that census at the drained round, beside the counts
+   (`attachmentTextCensus`), since it reads every body's pages, and its window's check leaves it out
+   (`textCensus: false`). A mismatch read at another revision than the final batch's is a write after the
    batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
    things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
    delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
@@ -623,8 +633,9 @@ capture round by round (`follow`, so a round that leaves the capture's log empty
 round to the load as it comes. The rows are counted once, on both sides, when a round first drains the log, in
 the source's turn that serves that round: a difference at the same revision is a fault of the copy and fails the
 try; a write since is one more round. Only then does the window begin. On a drained round the calls are held,
-and a source still at the revision that round ended at has caught up: the load's last steps, the attachment
-text, the check (facts only, since the counts were compared) and the fenced seal follow, under the hold. A source
+and a source still at the revision that round ended at has caught up: the load's last steps, the check (facts
+only, since the counts and the text's census were compared) and the fenced seal follow, under the hold. The
+attachment text came into the load before the rounds, which carried its changes. A source
 written since is one more round under the same hold. The copy's progress carries what a continuing run needs
 (`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
 there, and a copy that starts over counts again. An AUTOINCREMENT table's counter, which no row carries, moves too:

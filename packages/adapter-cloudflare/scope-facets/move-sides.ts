@@ -8,7 +8,7 @@ import type { FacetMoveCopyProgress, FacetMoveSide } from '../src/scope-facet-mo
 export const SIDE_METHODS: (keyof FacetMoveSide)[] = [
   'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
   'loadStagedStep', 'applyLoadedChanges', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-  'loadMarker', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
+  'loadMarker', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'takeLoadedAttachmentText', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
   'noteFacetCopy', 'noteObjectCopy', 'holdCalls', 'releaseCalls',
 ];
 
