@@ -2850,7 +2850,7 @@ export function mountPlatformSurface<Env extends object>(
 
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, as the
   // platform runs it on a deployed app. A registration is run by the scope's own wake (K-69), where the
-  // uploader set the move switch beside the supervisor class; a withdrawal stops one not yet run; a
+  // uploader set the move switch beside the supervisor class; a withdrawal stops one before its seal; a
   // rollback runs here and now. Each answers the scope's own word, parsed by the shared vocabulary.
   // Behind the one gate above, as every route here is.
   const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal'>(

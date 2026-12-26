@@ -3540,7 +3540,7 @@ export class VerticalClient {
     );
   }
 
-  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  /** Withdraw a move registered on one scope, under way included, before its seal. Idempotent. */
   async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
     return this.facetMoveAnswer(
       'facet-move withdraw',

@@ -26,6 +26,7 @@ import {
   FacetMoveError,
   FacetMovePaused,
   SCOPE_CLASS_KEY,
+  SCOPE_TRANSITION_ISSUED_KEY,
   SCOPE_TRANSITION_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
@@ -553,8 +554,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // Before its seal, the move under way loses: its claim is taken with the next token.
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
     expect(await transition()).toBeUndefined();
-    const after = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
-    expect('fence' in after && 'fence' in again && after.fence > again.fence).toBe(true);
+    // The withdrawal itself issues that token (nothing was copied, so its cleanup claims nothing).
+    const issued = await runInDurableObject(stub, (_i, state) => state.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY));
+    expect('fence' in again && issued === again.fence + 1).toBe(true);
     await objectStub(s).releaseScopeTransition('held-by-a-move');
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'object' });
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
