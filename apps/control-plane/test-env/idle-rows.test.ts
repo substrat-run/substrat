@@ -243,4 +243,49 @@ describe('rows written by an idle directory split (TEST switches)', () => {
       state.storage.sql.exec(`SELECT type, count(*) AS n FROM sqlite_master GROUP BY type`).toArray());
     console.info(`IDLE-PULSE ${JSON.stringify(out, null, 1)}`);
   }, 300_000);
+  it('one push and one promote', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const rows = countRowsWritten();
+    await settle();
+    rows.take();
+    rows.takeReads();
+    const out: Record<string, unknown> = {};
+    const h = host();
+    const id = ulid();
+    // A push as the API stores it, through the audited seam (the upload and the API's own reads around it are not here).
+    await h.admin.publishVersion(actor, {
+      id, verticalSlug: app, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+      deploymentRef: `idle-${id.toLowerCase()}`, manifestJson: JSON.stringify({}),
+    } as never);
+    await directory().settleDirectoryMirror();
+    out.push = { written: rows.take(), read: top(rows.takeReads(), 15) };
+    try {
+      await h.admin.promoteVersion(actor, app, 'prod' as never, id);
+      out.promoteOutcome = 'promoted';
+    } catch (e) {
+      out.promoteOutcome = String(e).slice(0, 200);
+    }
+    await directory().settleDirectoryMirror();
+    out.promote = { written: rows.take(), read: top(rows.takeReads(), 15) };
+    await ageTenantObjects(15 * MINUTE);
+    rows.take();
+    rows.takeReads();
+    out.alarms = { fired: await alarmsWithin(15 * MINUTE), written: rows.take(), read: top(rows.takeReads()) };
+    out.plans = await runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (_i, state) => {
+      const scans: Record<string, unknown> = {};
+      for (const [key, v] of seen) {
+        if (!key.startsWith('directory ')) continue;
+        const q = key.slice('directory '.length);
+        if (!/^\s*(SELECT|WITH|UPDATE|DELETE)/i.test(q) || /LIMIT 1$/.test(q)) continue;
+        try {
+          const plan = (state.storage.sql.exec(`EXPLAIN QUERY PLAN ${q}`, ...Array.from({ length: (q.match(/\?/g) ?? []).length }, () => null)).toArray() as { detail: string }[]).map((r) => r.detail);
+          if (plan.some((d) => /^SCAN (?!json_each|CONSTANT|pragma_)/.test(d) && !/COVERING INDEX|USING INDEX/.test(d))) scans[q.slice(0, 220)] = { ...v, plan };
+        } catch (e) { scans[q.slice(0, 220)] = { ...v, error: String(e).slice(0, 120) }; }
+      }
+      return scans;
+    });
+    console.info(`IDLE-PUSH ${JSON.stringify(out, null, 1)}`);
+  }, 300_000);
 });
