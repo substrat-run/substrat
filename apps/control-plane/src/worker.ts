@@ -1114,11 +1114,11 @@ export function eventDrainBacklogFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): Pla
  * kicked for its events and the pass ships nothing for it. A lost kick is still the object's: the
  * broker retries its ask, and the next pass kicks again, so no two runners ever ship one scope.
  */
-export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise<boolean> {
+export async function delegateLakeToDrainObject(env: Env, scope: Scope, at?: { due: boolean }): Promise<boolean> {
   if (!(await brokerOwnsLakeOf(env, scope))) return false;
   // #3540 (c): under `on`, a marked scope outside its hour and not behind is not visited at all: its own
   // wake asks for this kick (`lakeBackstopSelects`), and its hour's visit kicks it.
-  if (await passLakeKickSkipped(env, scope)) return true;
+  if (await passLakeKickSkipped(env, scope, at?.due)) return true;
   await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
   return true;
 }
@@ -1137,12 +1137,13 @@ function lakeBackstopSelects(env: Env, vertical: string): boolean {
  * #3540 (c): whether this pass leaves out the drain-object kick for a scope, by the rule its prune is left
  * out by: under `on`, owned, its version marked, outside its own hour and not behind today.
  */
-async function passLakeKickSkipped(env: Env, rec: Scope): Promise<boolean> {
+async function passLakeKickSkipped(env: Env, rec: Scope, due: boolean | undefined): Promise<boolean> {
   const net = env[PASS_LAKE_NET];
   if (!net || net.net.mode !== 'on' || !lakePassNetSelects(net.net, rec.vertical)) return false;
-  // Its own hour is whichever the kernel's `sweptAt` fell in, between the pass's start and now: either keeps the kick.
-  const own = outboxPruneHour(rec.id);
-  if (own === net.startHour || own === new Date().getUTCHours() || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  // Its own hour is the one its prune is judged `due` in, by the phase's one instant: the prune visits it then,
+  // and so does the kick, however late in the pass the clock now reads. A pass that hands no `due` reads its own.
+  const ownHour = due ?? outboxPruneHour(rec.id) === new Date().getUTCHours();
+  if (ownHour || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
   const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
   if (skipped) net.tally.kickSkipped();
   return skipped;
@@ -4607,8 +4608,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
-          // Taken with its lap still open, its hour was not enough: the pass's visits keep it for the day.
-          if (taken?.handedOver && taken.lapDays === undefined) {
+          // Taken with a lap open a whole day or more, the alarm's hourly runs do not keep up: the pass's visits keep it for the day.
+          if (taken?.handedOver && !(taken.lapDays !== undefined && taken.lapDays > 0)) {
             net.behindAdd.delete(a.scopeId);
             net.behindRemove.add(a.scopeId);
           }
@@ -4831,7 +4832,7 @@ async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: 
 const PASS_ACCESS_SUMMARY = Symbol('pass access summary');
 
 /** The env one scheduled pass runs on: the worker's, and the summary its hosts share. */
-function passEnvOf(env: Env): Env {
+export function passEnvOf(env: Env): Env {
   const ns = env.PLATFORM_DRAIN_KICK;
   const keeper = ns
     ? passSummaryKeeper(() => ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as PassSummaryStore)
@@ -4857,8 +4858,6 @@ interface PassLakeNet {
   pruneHour?: number;
   /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
   touched?: boolean;
-  /** The UTC hour the pass began in: with the hour now, it brackets the hour the kernel judges `due` by. */
-  startHour: number;
 }
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
@@ -4869,7 +4868,7 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
   if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
   return net.state === 'selected'
-    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set(), startHour: new Date().getUTCHours() }
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
     : undefined;
 }
 
@@ -7701,7 +7700,7 @@ export default {
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
-        ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
+        ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope, at: { due: boolean }) => delegateLakeToDrainObject(env, scope, at) } : {}),
         // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
         ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
         // K-69: no `eventDrainCheck`. The lake is the pass's (`LAKE_DRAIN_OWNER`), so it ships every scope.

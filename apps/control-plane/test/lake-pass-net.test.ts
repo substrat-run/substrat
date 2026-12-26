@@ -5,7 +5,7 @@ import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
 import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
 import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
-import worker, { delegateLakeToDrainObject, drainScopeAnswer } from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, drainScopeAnswer, passEnvOf } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -187,15 +187,51 @@ it('under `on`, visits a scope outside its hour while it is behind today, and ke
   expect((await keptBehind())?.scopes.sort()).toEqual([scopes.handIn, scopes.handOut].sort());
 });
 
-it('under `on`, keeps a scope behind for the rest of the day whose hand-over call fails, or leaves its lap open', async () => {
-  for (const [label, answer] of [
-    ['a failing call', () => new Response('down', { status: 500 })],
-    ['a lap still open', { pruned: 500, handedOver: true, lapDays: 0 }],
+it('under `on`, keeps a scope behind for the rest of the day whose hand-over call fails, or whose lap has run a day', async () => {
+  for (const [label, answer, behind] of [
+    ['a failing call', () => new Response('down', { status: 500 }), true],
+    ['a lap open a day', { pruned: 500, handedOver: true, lapDays: 1 }, true],
+    // Under a day, the alarm's hourly runs carry it.
+    ['a lap opened today', { pruned: 500, handedOver: true, lapDays: 0 }, false],
   ] as const) {
     await keepBehind({ hours: EVERY_HOUR });
     const { prunes } = await pass(onSettings(), answer);
     expect(prunes.get(scopes.handIn), label).toEqual([expect.objectContaining({ handOff: expect.anything() })]);
-    expect((await keptBehind())?.scopes, label).toEqual([scopes.handIn]);
+    expect((await keptBehind())?.scopes, label).toEqual(behind ? [scopes.handIn] : []);
+  }
+});
+
+it('under `on`, records in the behind set the hour the pass judged `due` by, not the hour the clock reads after', async () => {
+  await keepBehind({ hours: [] });
+  // The pass's instant is in `handOut`'s hour today; `new Date()` still reads the real one, `handIn`'s.
+  const hour = outboxPruneHour(scopes.handOut);
+  const at = new Date();
+  at.setUTCHours(hour, 30, 0, 0);
+  vi.spyOn(Date, 'now').mockReturnValue(at.getTime());
+  const { prunes } = await pass(onSettings());
+  vi.mocked(Date.now).mockRestore();
+  expect(prunes.get(scopes.handOut)).toEqual([expect.objectContaining({ due: true, handOff: expect.anything() })]);
+  expect((await keptBehind())?.hours).toEqual([hour]);
+});
+
+it("under `on`, kicks a scope's drain object in the hour its prune is due by the pass's one instant, whatever the clock reads by then", async () => {
+  const kicked: string[] = [];
+  const fake = {
+    idFromName: (name: string) => name,
+    get: (id: string) =>
+      id === SCHEDULED_PASS_OBJECT
+        ? { readLakeBehind: async () => ({ day: new Date().toISOString().slice(0, 10), scopes: [], full: false, hours: EVERY_HOUR }) }
+        : { kick: async () => (kicked.push(id), 'ran') },
+  };
+  const passEnv = passEnvOf(baseEnv({ ...onSettings(), PLATFORM_DRAIN_KICK: fake }) as never);
+  const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+  // The pass's instant fell in `handOut`'s hour, which the clock has left by the time its delegate runs, and
+  // before `handIn`'s, which the clock has reached: the kick follows the prune's `due`, never the clock.
+  for (const [kind, due, kicks] of [['handOut', true, true], ['handIn', false, false]] as const) {
+    kicked.length = 0;
+    const rec = await host.admin.getScopeRecord(staff, tenant, scopes[kind]);
+    expect(await delegateLakeToDrainObject(passEnv, rec!, { due }), kind).toBe(true);
+    expect(kicked.length, kind).toBe(kicks ? 1 : 0);
   }
 });
 

@@ -13,7 +13,7 @@ import {
   type InstallsReconciled,
 } from '../src/install-receipts.js';
 import { UNDRAINED_SCAN_FACTOR } from '../src/outbox-event.js';
-import { outboxPruneDue } from '../src/outbox-prune.js';
+import { outboxPruneDue, outboxPruneHour } from '../src/outbox-prune.js';
 import { isPrimaryScope, runningVersionOf } from '../src/scope-identity.js';
 import { exportBreakRefusal, exportBreaksOf, isExportBreakRefusal, isExportBreakUnjudged } from '../src/export-break.js';
 import {
@@ -2635,6 +2635,31 @@ describe('runPlatformSweep · event drain skips (#1636, #1641)', () => {
     expect((await run(false)).eventDrain).toEqual({ scopes: 1, shipped: 1, incomplete: 0 });
     expect(h.shipped).toEqual([[event]]);
     expect(asked).toEqual([scope, scope]);
+  });
+
+  it("#3540: hands the delegate the prune's own `due`, judged once, though the clock crosses the hour after it", async () => {
+    const scope = sid();
+    const h = eventHost(scope, () => []);
+    // The pass runs in the last millisecond of the scope's prune hour, and the hour turns inside the delegate.
+    let t = Date.UTC(2026, 11, 26, outboxPruneHour(scope), 59, 59, 999);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    const seen: boolean[] = [];
+    const pruned: (boolean | undefined)[] = [];
+    h.host.admin.pruneDrainedEvents = async (_a, _t, _s, input) => (pruned.push(input.due), 0);
+    try {
+      await runPlatformSweep(h.host, {
+        actor: ACTOR, fetch: FETCH, sweepers: {}, eventSink: h.eventSink as never,
+        eventDrainDelegate: async (_s, at) => {
+          seen.push(at.due);
+          t += 60_000;
+          return true;
+        },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(seen).toEqual([true]);
+    expect(pruned).toEqual([true]);
   });
 
   it('reports a skip even when nothing behind it could ship', async () => {
