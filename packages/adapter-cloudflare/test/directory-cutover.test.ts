@@ -329,7 +329,7 @@ describe('directory cut-over (K-68 step 3e)', () => {
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
   });
 
-  it('refuses a flip whose comparison was half done when the dual-write was stopped and resumed: a row removed meanwhile is in neither', async () => {
+  it('refuses a flip whose comparison was half done when the dual-write was stopped and resumed, and the refill removes a row the directory deleted meanwhile', async () => {
     const { directory, world } = await verified();
     const owner = `tenant:${world.t}`;
     await runInDurableObject(directory, (_i, state) => {
@@ -355,13 +355,14 @@ describe('directory cut-over (K-68 step 3e)', () => {
     await finished(directory);
     await directory.settleDirectoryMirror();
 
-    // The object still holds the role the directory removed, and the walk had already passed it.
-    expect(await rolesIn(tenantObject(world.t), world.t)).toHaveLength(1);
+    // The refill after the resume read the roles' range whole and removed the role no change would carry; the
+    // walk that had already passed it still does not count as a comparison.
+    expect(await rolesIn(tenantObject(world.t), world.t)).toHaveLength(0);
     expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({ status: 'blocked', reason: 'the comparison has not finished for this tenant' });
     expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/the comparison has not finished/) });
-    // A whole comparison sees it.
+    // A whole comparison finds nothing extra.
     await compareAgain(directory);
-    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: false, extra: 1 });
+    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: true, extra: 0 });
   });
 
   it('a write the object made whose fallback never landed is in flight, and a flip off drains it before reads return', async () => {

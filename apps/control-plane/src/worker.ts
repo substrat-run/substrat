@@ -1604,6 +1604,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_BACKFILL?: string;
   /**
+   * K-68 step 3c: the backfill's refill removes from a tenant's directory object the copies the directory no
+   * longer holds (a row deleted while the dual-write was stopped). Read by `ControlPlaneDO` itself. Exactly
+   * `on` removes; anything else, unset included, removes nothing. It deletes copies: off until the owner says.
+   */
+  DIRECTORY_REFILL_REMOVE?: string;
+  /**
    * K-68 step 3d: the comparison of the directory with the split's objects, per owner, run after run
    * (`directory-mirror-verify.ts`). Read by `ControlPlaneDO` itself, and only beside the mirror. Unset
    * or `off` (the default) compares nothing; `on` compares every mirrored table. It writes a report only.

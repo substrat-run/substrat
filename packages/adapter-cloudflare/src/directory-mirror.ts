@@ -497,7 +497,33 @@ export interface MirrorBatch {
    * and none (a directory from before the second family) means role definitions alone.
    */
   firstTables?: string[];
+  /**
+   * A 3c page only: the key ranges the page read whole, per table. In each, the directory held no key of the
+   * owner's other than the page's own changes when the page took its version, so the object removes the keys
+   * it holds there that the page lacks and that it took at an older version (`directory-mirror-apply.ts`), only
+   * when the batch also says `removes`:
+   * a row the directory deleted while the dual-write was stopped or off, which no change will ever carry. Never
+   * a table the owner writes first (`first`), and never a range the read did not finish.
+   */
+  ranges?: MirrorRange[];
+  /**
+   * `DIRECTORY_REFILL_REMOVE` was on in the directory that sent this batch, a flush batch as much as a 3c page.
+   * A removal the object parked (`directory-mirror-apply.ts`) is retried only after a batch that says so; after
+   * any other, the parked removal is dropped and the copy stays, so off removes nothing, parked or not, and
+   * 3d still reports the copy as extra. Absent from a directory with the switch off, or from before it.
+   */
+  removes?: true;
 }
+
+/** One table's key range a 3c page read whole: `(after, upTo]` in key order, null `after` from the start, null `upTo` to the end. */
+export interface MirrorRange {
+  table: string;
+  after: string | null;
+  upTo: string | null;
+}
+
+/** Keys of a mirrored table an object writes itself and the directory never sends: never compared, never removed. */
+export const MIRROR_OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
 
 /** The `first` fields of a batch or 3c page for an owner whose cut-over tables are `tables` (null: not cut over). */
 export function firstFieldsOf(tables: readonly string[] | null): { first?: true; firstTables?: string[] } {
@@ -517,6 +543,15 @@ export interface MirrorApplyResult {
   rowsWritten: number;
   /** A tenant object's open claim work (part 2, `directory-mirror-claims.ts`), retried after every send. */
   claims?: MirrorClaimWork;
+  /**
+   * A 3c page's `ranges`: keys the object removed for this answer, for the pass's own report only. What staff
+   * read is the object's own count (`MirrorTargetStatus.removed`): an answer can be lost after the removal.
+   */
+  removed?: number;
+  /** A range held more than one page removes or reads: the page must be sent again before its cursor moves. */
+  rangesCut?: true;
+  /** Parked removals this batch dropped because it did not say `removes` (the switch off): their copies stay. */
+  droppedRemovals?: number;
 }
 
 /** What one round of claim work did (`MirrorSender.settleClaims`). */
@@ -651,6 +686,8 @@ export interface DirectoryMirrorOptions {
 
 /** The directory's half, one per `ControlPlaneDO` instance while the switch is on. */
 export class DirectoryMirror {
+  /** `DIRECTORY_REFILL_REMOVE`, set by the backfill attached to this mirror: every batch says whether it is on. */
+  refillRemoves = false;
   private readonly sql: SqlStorage;
   private readonly keys = new Map<string, string[]>();
   private flushing: Promise<unknown> | null = null;
@@ -904,7 +941,9 @@ export class DirectoryMirror {
       const settled = await Promise.allSettled(
         owners.map((owner) => {
           const slot = batch.byOwner.get(owner)!;
-          return this.options.sender.send(owner, { version: batch.version, changes: slot.changes, ...firstFieldsOf(slot.first) });
+          return this.options.sender.send(owner, {
+            version: batch.version, changes: slot.changes, ...firstFieldsOf(slot.first), ...(this.refillRemoves ? { removes: true as const } : {}),
+          });
         }),
       );
       const ack: number[] = [];
