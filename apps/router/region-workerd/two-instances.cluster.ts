@@ -11,7 +11,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,13 @@ const freePort = () => new Promise<number>((ok) => {
 const portFree = (port: number) => new Promise<boolean>((ok) => {
   const s = createServer().once('error', () => ok(false)).listen(port, '127.0.0.1', () => s.close(() => ok(true)));
 });
+/** `REGION_CLUSTER_NUMBERS=<file>`: one JSON line per measurement, for a run repeated many times. */
+const note = (what: string, numbers: Record<string, unknown>) => { if (process.env.REGION_CLUSTER_NUMBERS) appendFileSync(process.env.REGION_CLUSTER_NUMBERS, JSON.stringify({ what, ...numbers }) + '\n'); };
+/** A step that must finish: when it does not, the failure says what it waited for and for how long. */
+const within = <T>(what: string, ms: number, work: Promise<T>) => new Promise<T>((ok, fail) => {
+  const timer = setTimeout(() => fail(new Error(`${what} did not finish in ${ms} ms`)), ms);
+  work.then((v) => { clearTimeout(timer); ok(v); }, (e) => { clearTimeout(timer); fail(e); });
+});
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Node = { name: 'a' | 'b'; http: number; cluster: number; child?: ChildProcess; log: string };
@@ -112,7 +119,7 @@ const stop = async (n: Node, signal: 'SIGTERM' | 'SIGKILL') => {
   if (c.exitCode !== null || c.signalCode !== null) { n.child = undefined; return; }
   const gone = new Promise((r) => c.once('exit', r));
   c.kill(signal);
-  await gone;
+  await within(`node ${n.name} to exit after ${signal}`, 30_000, gone);
   n.child = undefined;
 };
 
@@ -246,15 +253,18 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
   });
 
   it('kill -9 of a node is survived after the lease gap, with the same accounting', async () => {
-    const before = await hits(b);
-    const run = await stream(b, async () => { await sleep(1000); await stop(a, 'SIGKILL'); await sleep(30_000); });
-    const stored = await hits(b);
+    const before = await within('the count read through b before the kill', 10_000, hits(b));
+    const run = await within('the stream through b across the kill', 60_000, stream(b, async () => { await sleep(1000); await stop(a, 'SIGKILL'); await sleep(30_000); }));
+    const stored = await within('the count read through b after the kill', 10_000, hits(b));
     expect(new Set(run.acked).size).toBe(run.acked.length);
     expect(stored - before - 1).toBeGreaterThanOrEqual(run.acked.length);
     expect(stored - before - 1).toBeLessThanOrEqual(run.acked.length + run.failed);
     expect(run.longestGapMs).toBeLessThan(40_000);
     console.log(`kill -9 of a: ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms`);
+    const restarted = Date.now();
     await start(a);
+    console.log(`a started again after ${Date.now() - restarted} ms`);
+    note('kill -9', { acked: run.acked.length, failed: run.failed, kinds: run.kinds, longestGapMs: run.longestGapMs, restartMs: Date.now() - restarted });
   });
 
   it('a changed cluster key means stopping both nodes and starting them again: how long the region is down', async () => {
@@ -284,6 +294,9 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
   describe.skipIf(!POLICIES)('under the two bucket policies', () => {
     const T = 'substrat-local-cluster';
     const V1 = `${CLUSTER_PREFIX}/v1`;
+    /** What the checks below ask the store to refuse, as the store's own audit will name it. */
+    const askedFor: string[] = [];
+    const refusedWrite = (user: 'region-node' | 'region-deploy', api: string, key: string) => askedFor.push(`${user} ${api} ${key} 403`);
     const asNode = (method: string, key: string, body = '') => s3Call(s3Port, store.users!.node.access, store.users!.node.secret, method, `/${T}/${key}`, { body: Buffer.from(body) });
     const asDeploy = (method: string, key: string, body = '') => s3Call(s3Port, store.users!.deploy.access, store.users!.deploy.secret, method, `/${T}/${key}`, { body: Buffer.from(body) });
 
@@ -320,32 +333,48 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
 
     it('a node can not write or delete under deploy/, and the publisher can not read anything else', async () => {
       const planted = await asNode('PUT', `${V1}/deploy/planted`, 'x');
+      refusedWrite('region-node', 'PutObject', `${V1}/deploy/planted`);
       expect([planted.status, planted.text.match(/<Code>(\w+)/)?.[1]]).toEqual([403, 'AccessDenied']);
+      // The exact key `deploy`, without the slash, and anything outside the cluster's own prefix.
+      expect((await asNode('PUT', `${V1}/deploy`, 'x')).status).toBe(403);
+      refusedWrite('region-node', 'PutObject', `${V1}/deploy`);
+      expect((await asNode('PUT', 'elsewhere/x', 'x')).status).toBe(403);
+      refusedWrite('region-node', 'PutObject', 'elsewhere/x');
       const listing = await s3Call(s3Port, store.users!.node.access, store.users!.node.secret, 'GET', `/${T}`, { query: `list-type=2&prefix=${encodeURIComponent(`${V1}/deploy/`)}` });
       expect(listing.status).toBe(200);
       const key = [...listing.text.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]!)[0]!;
       expect(key).toBeTruthy();
       expect((await asNode('GET', key)).status).toBe(200);
       expect((await asNode('DELETE', key)).status).toBe(403);
+      refusedWrite('region-node', 'DeleteObject', key);
       // The node's own state is writable by it, and the publisher can not read it.
       expect((await asNode('PUT', `${V1}/nodes/proof.probe`, 'x')).status).toBe(200);
       expect((await asNode('DELETE', `${V1}/nodes/proof.probe`)).status).toBe(204);
-      for (const area of ['nodes/a.json', 'do/x', 'alarms/x']) expect((await asDeploy('GET', `${V1}/${area}`)).status, area).toBe(403);
+      for (const area of ['nodes/a.json', 'do/x', 'alarms/x']) {
+        expect((await asDeploy('GET', `${V1}/${area}`)).status, area).toBe(403);
+        refusedWrite('region-deploy', 'GetObject', `${V1}/${area}`);
+      }
+      // The dangerous direction: the publisher writing or deleting what is not deploy/, which would forge a lease or an app's data.
+      expect((await asDeploy('PUT', `${V1}/do/x`, 'x')).status).toBe(403);
+      refusedWrite('region-deploy', 'PutObject', `${V1}/do/x`);
+      expect((await asDeploy('DELETE', `${V1}/nodes/a.json`)).status).toBe(403);
+      refusedWrite('region-deploy', 'DeleteObject', `${V1}/nodes/a.json`);
       const dolist = await s3Call(s3Port, store.users!.deploy.access, store.users!.deploy.secret, 'GET', `/${T}`, { query: `list-type=2&prefix=${encodeURIComponent(`${V1}/do/`)}` });
       expect(dolist.status).toBe(403);
+      askedFor.push('region-deploy ListObjectsV2  403');
       expect((await asDeploy('PUT', `${V1}/deploy/proof.probe`, 'x')).status).toBe(200);
       expect((await asDeploy('DELETE', `${V1}/deploy/proof.probe`)).status).toBe(204);
     });
 
-    it('the store refused only what these checks asked it to, and the nodes logged no denial', async () => {
+    it('the store refused exactly what these checks asked it to, object by object, and the nodes logged no denial', async () => {
       await sleep(500);
       const refused = audit.filter((e) => (e.api?.statusCode ?? 0) >= 400);
-      const summary = refused.map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object ?? ''} ${e.api?.statusCode}`);
-      console.log(`refused by the store (${audit.length} calls judged):\n${summary.join('\n')}`);
+      console.log(`refused by the store (${audit.length} calls judged):\n${refused.map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object ?? ''} ${e.api?.statusCode}`).join('\n')}`);
       // 404: a read of what is not there yet. 412: workerd's own check that the store honours conditional writes, which it makes by being refused.
-      const mine = new Set(['region-node PutObject', 'region-node DeleteObject', 'region-deploy GetObject', 'region-deploy ListObjectsV2']);
-      const strays = refused.filter((e) => !mine.has(`${e.accessKey} ${e.api?.name}`) && e.api?.statusCode !== 404 && e.api?.statusCode !== 412);
-      expect(strays.map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object}`)).toEqual([]);
+      const strays = refused.filter((e) => e.api?.statusCode !== 404 && e.api?.statusCode !== 412).map((e) => `${e.accessKey} ${e.api?.name} ${e.api?.object ?? ''} ${e.api?.statusCode}`).sort();
+      // Every refusal that is not one of those two is one a check above made on purpose, by user, call AND object: a denied write of a
+      // node during a failover would not be in this list, and fails here.
+      expect(strays).toEqual([...askedFor].sort());
       for (const n of nodes) expect(n.log, `node ${n.name}`).not.toMatch(/AccessDenied|\b403\b|denied/i);
     });
   });

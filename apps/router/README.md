@@ -115,6 +115,7 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
   onto it, and the refusals (a node writing or deleting under `deploy/`, the publisher reading `nodes/`, `do/` or `alarms/`); the store's own
   audit of every call it refused is read, and only those checks appear in it. An app running as a facet can not set an alarm
   (workerd: "Facets currently cannot set alarms"), so the alarm is set by a probe object of the proof's own entry.
+  All nodes of a region use one bucket user, so a node can read and change any app data in its cluster: a known limit, since a user per node would need workerd to partition its keys, which it does not.
 - Not built there: the operator-staged adoption row (it lived in KV). App egress is the `REGION_EGRESS` rule below.
 
 A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls

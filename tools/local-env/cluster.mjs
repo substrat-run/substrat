@@ -67,7 +67,7 @@ export function bucketPolicies(bucket = BUCKET, prefix = CLUSTER_PREFIX) {
     node: doc([
       { Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/*`] },
       list(`${v1}/*`),
-      { Effect: 'Deny', Action: ['s3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/deploy/*`] },
+      { Effect: 'Deny', Action: ['s3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/deploy`, `arn:aws:s3:::${bucket}/${v1}/deploy/*`] },
     ]),
     deploy: doc([
       { Effect: 'Allow', Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], Resource: [`arn:aws:s3:::${bucket}/${v1}/deploy/*`] },
