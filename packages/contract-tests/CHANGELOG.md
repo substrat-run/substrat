@@ -1,5 +1,20 @@
 # @substrat-run/contract-tests
 
+## 0.301.0
+
+### Patch Changes
+
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+
 ## 0.300.0
 
 ### Patch Changes

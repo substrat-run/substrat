@@ -61,6 +61,7 @@ export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
   {"digest":"724c174bf1e23a023bede7e1681437858e2efd0b5714b3eb0c7571390cc38b39","version":"0.298.0","state":"trusted"},
   {"digest":"d84851e890b174cc1f48f6a60826941198e0697c811722ab4eaae88516c9b9db","version":"0.299.0","state":"trusted"},
   {"digest":"a26abae374bab111553c348c925f105a550e8c2314b3fdac13d5a00bc4d2fc11","version":"0.300.0","state":"trusted"},
+  {"digest":"70f2772ebcf42858bb612aae9bde9730dc73ce39d1e2d2d045570aab1e3f2877","version":"0.301.0","state":"trusted"},
   // platform-host-builds: end
 ];
 
