@@ -168,9 +168,12 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     const fresh = await lose(s, 0);
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     expect(await held(s)).toMatchObject({ firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    const before = await facet(s).fixtureInstance();
+    // A call's pre-arm stands until it runs; its run makes nothing yet and settles the alarm at the grace's end.
+    await fire(s);
+    expect(deliveredTimes(fresh)).toBe(0);
     const armed = (await alarmOf(s))!;
     expect(armed).toBeGreaterThan(Date.now() + GRACE - 30_000);
-    const before = await facet(s).fixtureInstance();
     await runInDurableObject(supervisor(s), (_i, state) =>
       what === 'the object' ? state.abort('first-due test: reset') : state.facets.abort('scope', new Error('first-due test: reset')),
     ).catch(() => undefined);
@@ -202,6 +205,20 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     expect(deliveredTimes(lost)).toBe(1);
     expect(await attempts(s, lost)).toMatchObject({ attempts: 1, error: null });
+  });
+
+  it('a wake a pre-arm already covers is no lost alarm: the next pass finds it covered, not overdue', async () => {
+    const s = await handedOver();
+    await unarm(s);
+    // Its grace ends ten seconds out: due soon enough to be judged, later than the pass's pre-arm over no
+    // alarm, so the alarm is not moved for it.
+    const fresh = await lose(s, GRACE - 10_000);
+    expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).overdue).toBeUndefined();
+    // The next pass inside the pre-arm's window judges the wake against the alarm as it stands without the
+    // pre-arm: the wake it asked for. (Should the short pre-arm fire first, its run settles the alarm at that
+    // wake, which reads as covered as well.)
+    expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).overdue).toBeUndefined();
+    expect(deliveredTimes(fresh)).toBe(0);
   });
 
   it.each(['compare', 'on'] as const)('%s: a retry due while a new version is served is made exactly once', async (mode) => {
@@ -370,10 +387,10 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
    */
   const PULSE = { _substrat_platform_requests: 3, _substrat_meta: 1 };
   it.each([
-    ['compare, in the pulse window, mark held', 'compare', true, false, PULSE, { alarm: 28 }, { alarm: 1 }],
-    ['compare, outside the pulse window', 'compare', false, false, {}, { alarm: 26 }, { alarm: 1 }],
+    ['compare, in the pulse window, mark held', 'compare', true, false, PULSE, {}, { alarm: 1 }],
+    ['compare, outside the pulse window', 'compare', false, false, {}, {}, { alarm: 1 }],
     ['on, the scope left', 'on', true, false, {}, {}, { alarm: 1 }],
-    ['on, the net due: visited and marked again', 'on', true, true, PULSE, { alarm: 28 }, { kv: 1, alarm: 1 }],
+    ['on, the net due: visited and marked again', 'on', true, true, PULSE, {}, { kv: 1, alarm: 1 }],
   ] as const)('budget: one idle pass, %s, writes in the facet what the object form writes', async (name, mode, pulse, due, facetRows, supervisorRows, netRows) => {
     const { s, net, netPass } = await provenIn(mode);
     if (due) await netDue(net, s);
@@ -389,13 +406,12 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     // The supervisor's and the net's first: reading the facet's tally is a forwarded call of its own.
     const supervisorTally = tallyOf(`supervisor-${name}`);
     const netTally = tallyOf(`net-${name}`);
-    // The supervisor's alarm writes are two per forwarded call: held to the figure or one call more, as a
-    // loaded machine has been seen to forward (move-pins-tenant.test.ts); every other table exactly.
+    // The supervisor's alarm: an idle pass's calls find one due within the pre-arm and write none (they were
+    // two per forwarded call before it). A loaded runner can reach the pass after the fixture's short pre-arm
+    // has fired and been settled away, and then one pre-arm and its settle are written: at most two.
     const { alarm: supervisorAlarm, ...supervisorRest } = supervisorTally;
-    const { alarm: expectedAlarm, ...expectedRest } = supervisorRows as { alarm?: number };
-    expect({ facet: await facet(s).fixtureTallyOf(), supervisor: supervisorRest, net: netTally }).toEqual({ facet: facetRows, supervisor: expectedRest, net: netRows });
-    expect(supervisorAlarm ?? 0).toBeGreaterThanOrEqual(expectedAlarm ?? 0);
-    expect(supervisorAlarm ?? 0).toBeLessThanOrEqual(expectedAlarm === undefined ? 0 : expectedAlarm + 2);
+    expect({ facet: await facet(s).fixtureTallyOf(), supervisor: supervisorRest, net: netTally }).toEqual({ facet: facetRows, supervisor: supervisorRows, net: netRows });
+    expect(supervisorAlarm ?? 0).toBeLessThanOrEqual(2);
   });
 
   describe('the supervisor\'s alarm is never set later by a back-off', () => {
