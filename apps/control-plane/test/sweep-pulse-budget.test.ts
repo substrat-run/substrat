@@ -91,3 +91,39 @@ it('a scope that pulses on after one real run is never read as silent: its newes
   });
   expect(out.at).toBe(new Date(HOUR_START + 6 * 3_600_000 + 40 * 60_000).toISOString());
 });
+
+it('a scope with a tenant that pulses on after one real run is never read as silent: its newest row by id is a pulse of the last window', async () => {
+  const out = await inCp(async (cp, state) => {
+    const scope = '01SCOPELIVENESS0000000002';
+    const t = HOUR_START + 6 * 3_600_000;
+    await cp.recordSweepRun({ ...pulse(scope, t), tenant_id: 't1' });
+    await cp.recordSweepRun({ ...pulse(scope, t + 60_000), tenant_id: 't1', id: `${t + 60_000}-${scope}-run`, outcome: 'ok', unit: `${scope}:other`, operation: 'other' });
+    for (let m = 10; m <= 40; m += 10) await cp.recordSweepRun({ ...pulse(scope, t + m * 60_000), tenant_id: 't1' });
+    // What the dashboard's liveness read asks: the scope's newest schedule row by id.
+    return state.storage.sql.exec(`SELECT at FROM _substrat_sweep_runs WHERE kind = 'schedule' AND scope_id = ? ORDER BY id DESC LIMIT 1`, scope).toArray()[0] as { at: string };
+  });
+  expect(out.at).toBe(new Date(HOUR_START + 6 * 3_600_000 + 40 * 60_000).toISOString());
+});
+
+it('the look for a later row of the scope (the statement `recordSweepRunIn` runs, written out here) reads one row however many schedule rows the scope has', async () => {
+  const out = await inCp(async (cp, state) => {
+    const scope = '01SCOPEBUSY00000000000001';
+    const t = HOUR_START + 7 * 3_600_000;
+    // A few hundred runs of the scope's, all older than the pulse: its newest row is still the pulse.
+    for (let i = 0; i < 300; i++) {
+      await cp.recordSweepRun({ ...pulse(scope, t - (400 - i) * 60_000), tenant_id: 't1', id: `${t - (400 - i) * 60_000}-${scope}-run`, outcome: 'ok', unit: `${scope}:other${i % 5}`, operation: 'other' });
+    }
+    await cp.recordSweepRun({ ...pulse(scope, t), tenant_id: 't1' });
+    const sql = `SELECT 1 FROM _substrat_sweep_runs WHERE tenant_id = ? AND id > ? AND +kind = 'schedule' AND +unit >= ? AND +unit < ? LIMIT 1`;
+    const args = ['t1', `${t}-${scope}`, `${scope}:`, `${scope};`];
+    const cursor = state.storage.sql.exec(sql, ...args);
+    const found = cursor.toArray().length;
+    const plan = state.storage.sql.exec(`EXPLAIN QUERY PLAN ${sql}`, ...args).toArray().map((r) => String(r['detail'])).join(' | ');
+    const old = state.storage.sql.exec(`SELECT id FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND scope_id = ? ORDER BY id DESC LIMIT 1`, args[2], args[3], scope);
+    old.toArray();
+    return { found, rowsRead: cursor.rowsRead, plan, oldRows: old.rowsRead };
+  });
+  expect(out.found).toBe(0);
+  expect(out.plan).toMatch(/_substrat_sweep_runs_tenant/);
+  expect(out.rowsRead, `the scope's own 300 rows are not read; the scope-wide read the pulse used to make read ${out.oldRows}`).toBeLessThanOrEqual(2);
+});

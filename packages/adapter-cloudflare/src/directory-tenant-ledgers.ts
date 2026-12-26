@@ -194,16 +194,29 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
     // pulse (the time of the scope's newest row) reads it from the same row, so an older reader is unaffected.
     // Only while it is also the scope's newest schedule row by id, whatever the operation or outcome: the dashboard's
     // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
-    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index, and a later id in it is one covering-index read that stops at its first hit.)
+    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
+    // The unary plus keeps the planner on the tenant's own (tenant_id, id) index: it seeks to the pulse's id and reads
+    // what the tenant wrote after it, which is a few rows, not the scope's whole fourteen days. A row with no tenant has
+    // no such index to use, and takes the unit's range.
     const laterRow = newest
-      ? store.sql
-          .exec(
-            `SELECT 1 FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND id > ? LIMIT 1`,
-            `${row.scope_id}:`,
-            `${row.scope_id};`,
-            newest.id,
-          )
-          .toArray().length > 0
+      ? (row.tenant_id !== null
+          ? store.sql
+              .exec(
+                `SELECT 1 FROM _substrat_sweep_runs WHERE tenant_id = ? AND id > ? AND +kind = 'schedule' AND +unit >= ? AND +unit < ? LIMIT 1`,
+                row.tenant_id,
+                newest.id,
+                `${row.scope_id}:`,
+                `${row.scope_id};`,
+              )
+              .toArray().length > 0
+          : store.sql
+              .exec(
+                `SELECT 1 FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND id > ? LIMIT 1`,
+                `${row.scope_id}:`,
+                `${row.scope_id};`,
+                newest.id,
+              )
+              .toArray().length > 0)
       : true;
     if (newest && !laterRow && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
       store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
