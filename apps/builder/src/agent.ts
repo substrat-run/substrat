@@ -98,7 +98,7 @@ import { eraseSenderInChat, plainHistory, senderInChat, type HistoryEntry } from
 import { noteAgentForErasure, type AgentErasure } from './sender-erasure.js';
 import { deleteProject, deleteWorkspace, RemovalGate, workspaceContents, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
-import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, PLATFORM_SWITCHES_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -108,7 +108,7 @@ import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './b
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
 import { studioPlaneClient } from './teams.js';
-import { buildsPlatformHost, buildsRoutesFacets, buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
+import { buildsPlatformHost, buildsRoutesFacets, buildsScopeFacets, studioDeclaresSupervisedScopes, switchesDisagree } from './scope-facets-switch.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
 
 const REPO = '/workspace';
@@ -272,7 +272,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				// A start lost while it kept its release leaves part of one, a scope builder's login in it (#4443).
 				// Before this start and not after it: a build that has ended may not throw, or it is built again.
 				if (build.attempts > 1) await dropRelease(this.ctx.storage, build.buildId);
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login }, undefined, false, build.planeSwitches);
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
 					void this.#flushCheckRuns();
@@ -794,7 +794,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false, planeSwitches?: string): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -913,6 +913,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					// RFC §6.4: and the routes facet's and the platform host's, each only beside the one before it.
 					...(buildsRoutesFacets(this.env) ? { routesFacets: true } : {}),
 					...(buildsPlatformHost(this.env) ? { platformHost: true } : {}),
+					// Where the control plane's switches and this builder's part company, said by the one build that declares such a form.
+					...(switchesDisagree(this.env, planeSwitches) ? { platformSettings: switchesDisagree(this.env, planeSwitches) } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
@@ -1647,7 +1649,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					const slot = this.#accepted.claimSlot(buildId);
 					if (!slot) return busyRefusal({ what: `${this.#accepted.tenantLimit} builds of this team` }, Date.now());
 					try {
-						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER), req.headers.get(PLATFORM_SWITCHES_HEADER) ?? undefined);
 					} finally {
 						slot();
 					}
@@ -1687,7 +1689,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
 					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
-					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					const planeSwitches = req.headers.get(PLATFORM_SWITCHES_HEADER) ?? undefined;
+					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...(planeSwitches !== undefined ? { planeSwitches } : {}), ...build }, streamed);
 					// D-66: an id is accepted once, and a repeat is answered with the build it became.
 					if (!fresh) return json(202, { buildId });
 				} catch (error) {

@@ -246,4 +246,15 @@ describe('a push asks the plane whether it ships the routes facet', () => {
     plane(`${PLATFORM_FEATURE_ROUTES_FACET}, ${PLATFORM_FEATURE_PLATFORM_HOST}`);
     await expect(assertPlaneShipsPlatformHost(opts)).resolves.toBeUndefined();
   });
+
+  it("answers a platform whose build service and control plane differ only to an app that declares what they decide", async () => {
+    const said = 'the control plane has ROUTES_FACETS on and this build service does not: that is a setting of the platform, not a fault in the app.';
+    // The routes facet declared: refused with the platform's sentence alone, told or not.
+    expect((await entryVerdict(root, () => undefined, { scopeFacets: true, platformSettings: said }))?.refusal).toBe(said);
+    expect((await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformSettings: said }))?.refusal).toBe(said);
+    // An ordinary app, whatever the settings say: judged as before, so a mistake in them stops no ordinary push.
+    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { routes: 'src/routes.ts' } } }));
+    const ordinary = await entryVerdict(root, () => undefined, { scopeFacets: true, platformSettings: said });
+    expect(ordinary?.refusal ?? '').not.toContain(said);
+  });
 });

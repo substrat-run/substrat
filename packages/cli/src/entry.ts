@@ -1199,11 +1199,16 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: string } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
+  // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder)
+  // refuses only the app that declares what the settings decide, and says it is the platform's setting, not the app's.
+  if (options.platformSettings && (decl.platformHost !== undefined || routesFacetRefusal(decl) || supervisedBrokerRefusal(decl) || supervisedScopesRefusal(decl))) {
+    return { line: 'entry: refused\n  ✗ the platform is not set to build this entry', refusal: options.platformSettings };
+  }
   // RFC §6.4: the platform's own host as the main module rides a switch of its own (`platformHost`), as a
   // push asks the plane for it apart from the routes facet. First, since such an entry declares the facets too.
   if (!options.platformHost && decl.platformHost !== undefined) {

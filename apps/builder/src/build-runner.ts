@@ -13,7 +13,7 @@ import { SURFACE_REFUSAL_PATH, SURFACE_REFUSED_EXIT } from './surface-refusal.js
 import { dependencyBuildArgs } from './workspace-build.js';
 
 const input = JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as {
-  root: string; slug: string; request: unknown; scopeFacets?: boolean; routesFacets?: boolean; platformHost?: boolean;
+  root: string; slug: string; request: unknown; scopeFacets?: boolean; routesFacets?: boolean; platformHost?: boolean; platformSettings?: string;
 };
 const request = sourceBuildRequest.parse(input.request);
 const dir = resolve(input.root);
@@ -45,6 +45,7 @@ try {
 // (RFC §6.4). Whatever this says, the control plane judges the upload again behind its own switches.
 const entry = await entryVerdict(dir, committedRevision(dir), {
   scopeFacets: input.scopeFacets === true, routesFacets: input.routesFacets === true, platformHost: input.platformHost === true,
+  ...(typeof input.platformSettings === 'string' ? { platformSettings: input.platformSettings } : {}),
 });
 if (entry) console.log(entry.line);
 if (entry?.refusal) refusal = refusal ? `${refusal} ${entry.refusal}` : entry.refusal;
