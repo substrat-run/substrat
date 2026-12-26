@@ -1120,15 +1120,17 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
     };
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      // A busy scope (`holdCallsMs`): from this try's first copy again, the calls at the source's door wait through
-      // the window (from the round that found the source caught up; on the frozen load, from the last page) to the
-      // seal. Ended here whatever the attempt does, and by the source at its bound. While it stands the source's
-      // alarm runs nothing (decision (a), `CallDoor.unlessHeld`).
+      // A busy scope (`holdCallsMs`): the calls at the source's door wait through the window to the seal. Following
+      // rounds, from the first attempt, and only from a round that came back drained (it left the capture's log empty),
+      // never while a backlog is left: so the window is that round's check, the load's last steps and the seal. On the
+      // frozen load, from the last page, and only from this try's first copy again. Ended here whatever the attempt
+      // does, and by the source at its bound, past which the calls go in and the try goes on (a write then copies
+      // again). While it stands the source's alarm runs nothing (decision (a), `CallDoor.unlessHeld`).
       const holdId = ulid();
       let holdUntil = 0;
       const holdCalls = async (): Promise<void> => {
         const ms = input.holdCallsMs ?? 0;
-        if (ms <= 0 || restarts === 0 || holdUntil !== 0 || !from.holdCalls) return;
+        if (ms <= 0 || (restarts === 0 && frozenWhy !== null) || holdUntil !== 0 || !from.holdCalls) return;
         const asked = Date.now();
         holdUntil = (await from.holdCalls(holdId, ms)).held ? asked + ms : -1;
       };

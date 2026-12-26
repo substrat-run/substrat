@@ -51,14 +51,29 @@ const objectForm = (s: ScopeId) => e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(
 const setClass = (s: ScopeId) =>
   (objectForm(s) as unknown as { setScopeClassHere(to: 'supervised'): Promise<unknown> }).setScopeClassHere('supervised');
 
-/** An object-form scope with two notes, each touched once. */
-async function existingScope() {
+/**
+ * An object-form scope with two notes, each touched once. `frozen`: its store also holds a table whose unique key is
+ * on a generated column, so a move cannot follow it round by round and takes the frozen load (`roundsRefused`).
+ */
+async function existingScope(mode: Mode = 'rounds') {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
   for (const noteId of ['a', 'b']) await touch(t, s, noteId);
+  if (mode === 'frozen') {
+    await runInDurableObject(objectForm(s), (_i, state) => {
+      state.storage.sql.exec('CREATE TABLE fx_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)');
+      state.storage.sql.exec('CREATE UNIQUE INDEX fx_gen_g ON fx_gen (g)');
+    });
+  }
   return { t, s };
 }
+/**
+ * A move following its source round by round holds the calls through its window from its first attempt; the frozen
+ * load holds them only from a try's first copy again. Each case that turns on which attempt holds runs both ways.
+ */
+type Mode = 'rounds' | 'frozen';
+const MODES: Mode[] = ['rounds', 'frozen'];
 
 /**
  * The source as a move reads it, with a person writing through the route just before every seal. Decided
@@ -88,21 +103,23 @@ function writtenBeforeEverySeal(t: TenantId, s: ScopeId) {
 }
 
 describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
-  it('seals once a try holds its calls at the seal, and applies the held write once, in the facet', async () => {
-    const { t, s } = await existingScope();
+  it.each(MODES)('seals once a try holds its calls at the seal, and applies the held write once, in the facet (%s)', async (mode) => {
+    const { t, s } = await existingScope(mode);
     const { busy, writes } = writtenBeforeEverySeal(t, s);
     // The longest hold a source admits: the move releases it right after the seal, so it costs nothing, and
     // no slow step between the hold and the seal can outlast it and let the held write in first.
     const sealed = await copyAndSeal({
       scopeId: s, tenantId: t, from: busy, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: FACET_MOVE_CALL_HOLD_MAX_MS,
     });
-    // The first attempt holds nothing, and its write lands first; the second holds the next at the door until the seal.
-    expect(sealed.attempt).toBe(2);
+    // Rounds: the first attempt holds its write at the door until the seal. Frozen: the first holds nothing, and its
+    // write lands first; the second holds the next.
+    const attempts = mode === 'rounds' ? 1 : 2;
+    expect(sealed.attempt).toBe(attempts);
     await Promise.all(writes);
-    expect(writes).toHaveLength(2);
+    expect(writes).toHaveLength(attempts);
     expect(await setClass(s)).toEqual({ class: 'supervised' });
-    expect(await notes(facetOnly, t, s)).toEqual([4, 4]);
-    expect(await notes(routed, t, s)).toEqual([4, 4]);
+    expect(await notes(facetOnly, t, s)).toEqual([2 + attempts, 2 + attempts]);
+    expect(await notes(routed, t, s)).toEqual([2 + attempts, 2 + attempts]);
     await expect(invoke(objectOnly, t, s, 'facets/touch', { noteId: 'stale' })).rejects.toThrow(/routed before the move/);
   });
 
@@ -118,8 +135,8 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(await notes(routed, t, s)).toEqual([2 + writes.length, 2 + writes.length]);
   });
 
-  it('ends the hold at its bound, so a held write waits no longer, and a seal it outlasts gives up with the source whole', async () => {
-    const { t, s } = await existingScope();
+  it.each(MODES)('ends the hold at its bound, so a held write waits no longer, and a seal it outlasts gives up with the source whole (%s)', async (mode) => {
+    const { t, s } = await existingScope(mode);
     const from = side(e.OBJECT_SCOPE, s);
     const holdMs = 100;
     const waited: number[] = [];
@@ -164,10 +181,11 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
         scopeId: s, tenantId: t, from: slow, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: holdMs, attempts: FACET_MOVE_MAX_RESTARTS + 1,
       }),
     ).rejects.toThrow(/copied again from the start 3 times and did not seal/);
-    // Every attempt after the first held the calls, and the bound let each held write in: refused by the
-    // check or by the fenced seal, whichever it reached first, never sealed past.
-    expect(held).toHaveLength(FACET_MOVE_MAX_RESTARTS);
-    expect(waited).toHaveLength(FACET_MOVE_MAX_RESTARTS);
+    // Every attempt held the calls (frozen: every one after the first), and the bound let each held write in:
+    // refused by the check or by the fenced seal, whichever it reached first, never sealed past.
+    const holds = mode === 'rounds' ? FACET_MOVE_MAX_RESTARTS + 1 : FACET_MOVE_MAX_RESTARTS;
+    expect(held).toHaveLength(holds);
+    expect(waited).toHaveLength(holds);
     // Never earlier than the bound: timed from before the move asked, so a slow answer only adds to it.
     for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(holdMs);
     expect(await routed.scopeClassLocal(s)).toBe('object');
@@ -237,8 +255,8 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(await notes(objectOnly, t, s)).toEqual(written);
   });
 
-  it('runs a held write nowhere when the source resets with it held, and a later move and rollback keep the scope whole', async () => {
-    const { t, s } = await existingScope();
+  it.each(MODES)('runs a held write nowhere when the source resets with it held, and a later move and rollback keep the scope whole (%s)', async (mode) => {
+    const { t, s } = await existingScope(mode);
     const from = side(e.OBJECT_SCOPE, s);
     let seals = 0;
     const held: Promise<string>[] = [];
@@ -263,7 +281,9 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     // ran nowhere. The source still serves the scope, whole, and the next move takes it.
     expect(await Promise.all(held)).toEqual(['failed']);
     expect(await routed.scopeClassLocal(s)).toBe('object');
-    const written = 2 + 1;
+    // Rounds: the first attempt holds and is reset before any seal, so no late write was sent. Frozen: the first
+    // attempt's seal met the late write, and the second held and was reset.
+    const written = mode === 'rounds' ? 2 : 2 + 1;
     expect(await notes(routed, t, s)).toEqual([written, written]);
     expect(await routed.moveScopeIntoFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'supervised' });
     expect(await notes(facetOnly, t, s)).toEqual([written, written]);

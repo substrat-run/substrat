@@ -8,7 +8,7 @@
  * write is awaited, so it has landed when the seal is tried; in one that holds the calls it waits at the
  * door, which the rollback opens once the facet is sealed and the route is back.
  */
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
@@ -44,12 +44,28 @@ const invoke = async (h: CloudflareScopeHost, t: TenantId, s: ScopeId, op: strin
   (await h.getScope(owner, t, s)).invoke(op, input);
 const notes = async (t: TenantId, s: ScopeId) => [await invoke(routed, t, s, 'facets/count', {}), await invoke(routed, t, s, 'facets/sum', {})];
 
-/** A scope moved into its facet, with two notes, each touched once, and the route's hint learned. */
-async function movedScope() {
+/**
+ * A rollback following its source round by round holds the calls through its window from its first attempt; the
+ * frozen load holds them only from a try's first copy again. Each case runs both ways.
+ */
+type Mode = 'rounds' | 'frozen';
+const MODES: Mode[] = ['rounds', 'frozen'];
+
+/**
+ * A scope moved into its facet, with two notes, each touched once, and the route's hint learned. `frozen`: its store
+ * also holds a table whose unique key is on a generated column, so its rollback takes the frozen load.
+ */
+async function movedScope(mode: Mode = 'rounds') {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
   for (const noteId of ['a', 'b']) await invoke(routed, t, s, 'facets/touch', { noteId });
+  if (mode === 'frozen') {
+    await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => {
+      state.storage.sql.exec('CREATE TABLE fx_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)');
+      state.storage.sql.exec('CREATE UNIQUE INDEX fx_gen_g ON fx_gen (g)');
+    });
+  }
   await routed.moveScopeIntoFacetLocal(s);
   expect(await notes(t, s)).toEqual([2, 2]);
   return { t, s };
@@ -112,33 +128,38 @@ const routes: [string, (t: TenantId, s: ScopeId) => (n: number) => Promise<unkno
   ['with no hint yet', (t, s) => (n) => unhinted(s).invoke('facets/touch', { noteId: `w${n}` }, owner, t, s)],
 ];
 
+const CASES = routes.flatMap(([label, writer]) => MODES.map((mode) => [`${label} (${mode})`, writer, mode] as const));
+
 describe('a busy scope rolled back out of its facet (scope-facets.md §6)', () => {
-  it.each(routes)('seals once a try holds the calls at the supervisor, moves the route back before it lets them in, and applies the held write once, a write %s', async (_label, writer) => {
-    const { t, s } = await movedScope();
+  it.each(CASES)('seals once a try holds the calls at the supervisor, moves the route back before it lets them in, and applies the held write once, a write %s', async (_label, writer, mode) => {
+    const { t, s } = await movedScope(mode);
     const routeAtRelease: string[] = [];
     const { ns, writes } = writtenBeforeEverySeal(writer(t, s), {
       onRelease: async () => void routeAtRelease.push(await routed.scopeClassLocal(s)),
     });
     const rolled = await hostOver(ns).rollbackScopeFromFacetLocal(s);
-    // The first attempt holds nothing, and its write lands first; the second holds the next at the door
-    // until the facet is sealed and the route is back, and that write then runs where the scope is served.
-    expect(rolled).toMatchObject({ class: 'object', attempt: 2 });
+    // Rounds: the first attempt holds its write at the door until the facet is sealed and the route is back. Frozen:
+    // the first holds nothing, and its write lands first; the second holds the next. The held write then runs where
+    // the scope is served.
+    const attempts = mode === 'rounds' ? 1 : 2;
+    expect(rolled).toMatchObject({ class: 'object', attempt: attempts });
     expect(routeAtRelease).toEqual(['object']);
     await Promise.all(writes);
-    expect(writes).toHaveLength(2);
-    expect(await notes(t, s)).toEqual([4, 4]);
+    expect(writes).toHaveLength(attempts);
+    expect(await notes(t, s)).toEqual([2 + attempts, 2 + attempts]);
   });
 
-  it.each(routes)('holds a write %s at the supervisor until the bound, when the rollback never releases it', async (_label, writer) => {
-    const { t, s } = await movedScope();
+  it.each(CASES)('holds a write %s at the supervisor until the bound, when the rollback never releases it', async (_label, writer, mode) => {
+    const { t, s } = await movedScope(mode);
     const holdMs = 200;
     const { ns, writes, waited } = writtenBeforeEverySeal(writer(t, s), { keepHold: true });
-    expect(await hostOver(ns).rollbackScopeFromFacetLocal(s, { holdCallsMs: holdMs })).toMatchObject({ class: 'object', attempt: 2 });
+    const attempts = mode === 'rounds' ? 1 : 2;
+    expect(await hostOver(ns).rollbackScopeFromFacetLocal(s, { holdCallsMs: holdMs })).toMatchObject({ class: 'object', attempt: attempts });
     await Promise.all(writes);
     // Sent after the hold began, and let in by its bound alone: never sooner. A lower bound, so a slow run
     // can only make it later.
     expect(waited).toHaveLength(1);
     expect(waited[0]).toBeGreaterThanOrEqual(holdMs);
-    expect(await notes(t, s)).toEqual([4, 4]);
+    expect(await notes(t, s)).toEqual([2 + attempts, 2 + attempts]);
   });
 });

@@ -155,6 +155,31 @@ const pruneSeen = (s: string) =>
     alarm: await state.storage.getAlarm(),
   }));
 
+it('defers the source alarm due inside the window, and seals without copying again', async () => {
+  const { t, s } = await existingScope();
+  const holdMs = 5_000;
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const marker = from.loadMarker.bind(from);
+  let window: { ranAt: number | null; alarm: number | null; asked: number } | undefined;
+  // The caught-up check runs under the hold: the source's alarm comes due there.
+  from.loadMarker = async () => {
+    if (!window) {
+      const asked = Date.now();
+      await pruneDue(s);
+      await runDurableObjectAlarm(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)));
+      window = { ...(await pruneSeen(s)), asked };
+    }
+    return marker();
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: holdMs });
+  expect(sealed).toMatchObject({ attempt: 1 });
+  expect(sealed.frozen).toBeUndefined();
+  // It ran nothing, and comes back when the hold ends at the latest.
+  expect(window?.ranAt).toBeNull();
+  expect(window?.alarm).toBeGreaterThan(window!.asked);
+  expect(window?.alarm).toBeLessThanOrEqual(window!.asked + holdMs);
+});
+
 it('runs the alarm a hold deferred exactly once after the hold ends', async () => {
   const { s } = await existingScope();
   const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
