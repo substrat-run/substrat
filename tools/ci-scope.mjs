@@ -280,39 +280,54 @@ export function lockfileScope(baseText, headText) {
 // length of whichever shard it landed in: no amount of balancing the other packages could shorten
 // it. Its files cannot run side by side inside vitest either — every file shares one
 // workerd and its heap, which runs out at two workers — so the split is across jobs. Its
-// contract suites are three files, each a part; every other file is split in two by vitest's own
-// `--shard`. The scripts partition the suite by construction: the contract parts name their files,
+// contract suites are three files, each a part; every other file is split in four by vitest's own
+// `--shard`, and the five extra vitest configs its `test` script runs are a part of their own. The scripts partition the suite by construction: the contract parts name their files,
 // the rest parts exclude exactly those files and take one `--shard` each, so a new test file lands
 // in a rest part and is never lost.
 
 export const PARTS = {
   'packages/adapter-cloudflare': [
-    'test:contract-hosts', 'test:contract-switch', 'test:contract-data', 'test:rest-1', 'test:rest-2',
+    'test:contract-hosts', 'test:contract-switch', 'test:contract-data',
+    'test:rest-1', 'test:rest-2', 'test:rest-3', 'test:rest-4', 'test:extras',
   ],
 };
 
+// The heaviest parts get a shard each, so two of them never queue behind one another; the
+// lighter ones are balanced by weight with everything else.
 export const PINNED = {
   'packages/adapter-cloudflare#test:contract-hosts': 0,
   'packages/adapter-cloudflare#test:contract-switch': 1,
-  'packages/adapter-cloudflare#test:contract-data': 2,
   'packages/adapter-cloudflare#test:rest-1': 3,
   'packages/adapter-cloudflare#test:rest-2': 4,
+  'packages/adapter-cloudflare#test:rest-3': 5,
 };
 
+// Seconds per unit that it adds to its shard, from main's run 51870386292 and, for the adapter-cloudflare parts, PR #5325's run 51877292780 (2026-12-26). A shard runs
+// its whole packages side by side (`pnpm -r`) and then each part alone, so a part weighs its vitest
+// Duration plus ~10 s for its process and workerd, and a whole package 0.5 of its Duration (`pnpm -r` runs two at a time), the
+// overlap measured over the six shards of #5325's run. apps/control-plane is the exception: one package long enough
+// to set the length of that side-by-side phase, so it weighs its whole Duration (435 s in #5325's run).
 export const WEIGHTS = {
-  'packages/adapter-cloudflare#test:contract-hosts': 360, 'packages/adapter-cloudflare#test:contract-switch': 285,
-  'packages/adapter-cloudflare#test:contract-data': 165, 'packages/adapter-cloudflare#test:rest-1': 437,
-  'packages/adapter-cloudflare#test:rest-2': 363,
-  'demos/ticket0': 223, 'apps/control-plane': 126, 'packages/control-plane-api': 69, 'demos/auth-server': 102,
-  'packages/adapter-sqlite': 87, 'apps/dashboard': 63, 'packages/kernel': 60, 'packages/cli': 73,
-  'demos/manyfold': 58, 'packages/attachment-extractors': 57, 'apps/dashboard/web': 25,
-  'packages/vertical-host': 35, 'engines/notifications': 17, 'demos/todo': 12, 'packages/builder-workspace': 22,
-  'connectors/microsoft365': 17, 'engines/booking': 6, 'packages/vertical-auth': 6, 'packages/contracts': 13,
-  'demos/tock': 17, 'engines/invites': 5, 'connectors/scrive': 11,
-  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'engines/workorder': 11,
-  'engines/invoicing': 8, 'engines/assistant': 8, 'engines/absence': 8, 'apps/router': 6, 'engines/metering': 5,
-  'packages/oidc-rp': 6, 'connectors/fortnox': 4, 'connectors/planima': 6, 'packages/model-emit': 3,
-  'apps/vertical-egress': 6,
+  'packages/adapter-cloudflare#test:contract-hosts': 477, 'packages/adapter-cloudflare#test:contract-switch': 423,
+  'packages/adapter-cloudflare#test:contract-data': 303, 'packages/adapter-cloudflare#test:rest-1': 615,
+  'packages/adapter-cloudflare#test:rest-2': 437, 'packages/adapter-cloudflare#test:rest-3': 416,
+  'packages/adapter-cloudflare#test:rest-4': 349, 'packages/adapter-cloudflare#test:extras': 229,
+  'apps/control-plane': 435, 'apps/dashboard': 113, 'packages/control-plane-api': 108, 'demos/auth-server': 140,
+  'demos/ticket0': 92, 'packages/adapter-sqlite': 91, 'apps/builder': 51, 'packages/cli': 51,
+  'demos/todo': 52, 'packages/kernel': 40, 'packages/attachment-extractors': 31, 'packages/builder-workspace': 29,
+  'packages/vertical-host': 27, 'apps/dashboard/web': 23, 'demos/manyfold': 21, 'packages/template-check': 21,
+  'packages/contracts': 20, 'apps/vertical-egress': 17, 'demos/tock': 17, 'connectors/microsoft365': 14,
+  'connectors/fortnox': 14, 'connectors/scrive': 14, 'engines/protocol': 12, 'connectors/woocommerce': 11,
+  'apps/console': 11, 'apps/router': 9, 'connectors/mail-in': 9, 'engines/notifications': 9,
+  'engines/invoicing': 9, 'connectors/stripe': 8, 'engines/metering': 8, 'engines/booking': 8,
+  'engines/absence': 8, 'demos/notes': 8, 'packages/vertical-auth': 7, 'packages/platform-host': 7,
+  'apps/tcp-bridge': 7, 'packages/elements': 6, 'connectors/bolagsverket': 6, 'engines/assistant': 6,
+  'connectors/planima': 5, 'packages/model-emit': 5, 'engines/workorder': 4, 'engines/invites': 4,
+  'connectors/ics': 3, 'connectors/shopify': 3, 'demos/start': 3, 'packages/builder-generator': 3,
+  'packages/app-client': 3, 'packages/dev-issuer': 3, 'apps/billing': 2, 'packages/contract-tests': 2,
+  'packages/control-plane-client': 2, 'packages/model-providers': 2, 'apps/social-relay': 2,
+  'packages/oidc-rp': 2, 'packages/console-data': 2, 'apps/docs': 1, 'packages/model-view': 1,
+  'apps/builder/web': 1, 'packages/imap-server': 1,
 };
 export const DEFAULT_WEIGHT = 3;
 
@@ -803,6 +818,13 @@ function main(argv) {
     const units = mine.map(parseUnit);
     const names = [...new Set(units.map((u) => u.name))];
     outputs.count = String(mine.length);
+    // What the weights say this job's tests take, in seconds: the workflow warns when the real
+    // time is more than half again that, so a weight that has gone stale shows in the run.
+    outputs.weight = String(mine.reduce((sum, unit) => {
+      const { name, script } = parseUnit(unit);
+      const dir = all.find((p) => p.name === name)?.dir;
+      return sum + (WEIGHTS[script === 'test' ? dir : `${dir}#${script}`] ?? DEFAULT_WEIGHT);
+    }, 0));
     // Whole packages, run by their `test` script in one `pnpm -r`.
     outputs.filters = units.filter((u) => u.script === 'test').map((u) => `--filter=${u.name}`).join(' ');
     // Parts of a split package (PARTS), each run by its own script: `<package>#<script>`.
