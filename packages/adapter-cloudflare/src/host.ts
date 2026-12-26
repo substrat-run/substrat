@@ -783,6 +783,7 @@ import {
   assertBoundOperations,
   registerTrashTargets,
   assertModuleDeclared,
+  assertModuleIdNotReserved,
   noteDeclaredKeys,
   noteReservedKeys,
   reservedGrantRefusal,
@@ -6790,6 +6791,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   registerModule(registration: ModuleRegistration): void {
     const manifest = moduleManifest.parse(registration.manifest);
+    // A module may not take the routing's system name: its requests would pass for routed ones.
+    assertModuleIdNotReserved(manifest.id);
     if (this.moduleIds.has(manifest.id)) {
       throw new Error(`module already registered: ${manifest.id}`);
     }
@@ -9481,7 +9484,7 @@ export class CloudflareScopeHost implements ScopeHost {
       // came due meanwhile fires once on the first pass after the scope is live again.
       for (const schedule of schedules) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'lifecycle' });
       }
       report.lifecycleHeld = true;
       return report;
@@ -9502,7 +9505,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (gate.state === 'off' || gate.held) {
       for (const schedule of schedules) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'switched-off' });
       }
       report.switchedOff = true;
       return report;
@@ -9617,15 +9620,16 @@ export class CloudflareScopeHost implements ScopeHost {
               // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
               report.skipped += 1;
               report.deferred = (report.deferred ?? 0) + 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'deferred' });
               continue;
             }
             platformRequests += pass.platformRequests ?? 0;
             purgeRequests += pass.platformRequests ?? 0;
-            // The purges' events, delivered the way each invoke's own tail delivers them.
+            // The purges' events, delivered the way each invoke's own tail delivers them. The deliveries
+            // they route are counted for the kick but not in `purgeRequests`: a routed delivery has a room
+            // of its own, so it never fills the queue a later purge head is refused by (#2517).
             const delivered = await this.drainExecutors(tenantId, scopeId, invocationId);
             platformRequests += delivered.routedToPlatform ?? 0;
-            purgeRequests += delivered.routedToPlatform ?? 0;
             stillDue = purgeStillDue(pass);
             const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
             report.errors.push(...outcome.errors);
@@ -9640,7 +9644,7 @@ export class CloudflareScopeHost implements ScopeHost {
           if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
             report.lifecycleHeld = true;
             report.skipped += 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'lifecycle' });
             continue;
           }
           status = 'failed';
