@@ -6289,6 +6289,8 @@ export function scopeHostContractSuite(
         const [only] = await host.admin.listConnections(staff, { tenantId: t1 });
         expect((await host.admin.listConnections(staff, { tenantId: t1, connectionId: only!.id })).map((c) => c.id)).toEqual([only!.id]);
         expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: connectionId.parse(ulid()) })).toEqual([]);
+        // An empty id names nothing: it is a filter that matches no row, never no filter.
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: '' as never })).toEqual([]);
       });
 
       it('never writes the credential into the append-only audit log', async () => {

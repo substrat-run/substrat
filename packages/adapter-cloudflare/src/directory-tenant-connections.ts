@@ -132,7 +132,7 @@ export function listConnectionsIn(sql: SqlStorage, filter: ConnectionFilter): Co
   const where: string[] = [];
   const params: string[] = [];
   if (filter.tenantId) (where.push('tenant_id = ?'), params.push(filter.tenantId));
-  if (filter.connectionId) (where.push('id = ?'), params.push(filter.connectionId));
+  if (filter.connectionId !== undefined) (where.push('id = ?'), params.push(filter.connectionId));
   if (filter.vertical) (where.push('vertical = ?'), params.push(filter.vertical));
   if (filter.provider) (where.push('provider = ?'), params.push(filter.provider));
   if (filter.externalAccountRef) (where.push('external_account_ref = ?'), params.push(filter.externalAccountRef));

@@ -17322,7 +17322,7 @@ export class SqliteScopeHost implements ScopeHost {
         const where: string[] = [];
         const params: SqlValue[] = [];
         if (f.tenantId) (where.push('tenant_id = ?'), params.push(f.tenantId));
-        if (f.connectionId) (where.push('id = ?'), params.push(f.connectionId));
+        if (f.connectionId !== undefined) (where.push('id = ?'), params.push(f.connectionId));
         if (f.vertical) (where.push('vertical = ?'), params.push(f.vertical));
         if (f.provider) (where.push('provider = ?'), params.push(f.provider));
         if (f.externalAccountRef) (where.push('external_account_ref = ?'), params.push(f.externalAccountRef));
