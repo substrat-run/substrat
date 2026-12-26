@@ -117,12 +117,18 @@ describe('a connection', () => {
     expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
   });
 
-  // About 1 s: the idle limit (800 ms) plus the check interval, which is the thing under test.
+  // About 1.4 s: the idle limit (800 ms) plus the check interval (600 ms), which is the thing under test.
+  // It is judged on this connection's own close, once the app has greeted it: a count of every idle close
+  // in the file also holds any other connection's, and a connection that never reached the app (the
+  // upgrade has its own limit, 300 ms here) ends at once for another reason, which this says.
   it('is closed when both directions stay silent past the idle limit', async () => {
-    const before = closes('idle');
+    const opened = new Set(w.logs().filter((l) => l.event === 'open').map((l) => l.connection));
     const c = await raw();
+    await until(() => c.text().includes('* OK'));
+    const id = await until(() => w.logs().find((l) => l.event === 'open' && !opened.has(l.connection))?.connection);
     await c.ended;
-    await until(() => closes('idle') === before + 1);
+    const closed = await until(() => w.logs().find((l) => l.event === 'close' && l.connection === id));
+    expect(closed.reason).toBe('idle');
   });
 
   // About 1.2 s: 16 MiB has to be appended first, and asked for four times over: loopback buffers can take a lot.
