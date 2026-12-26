@@ -175,10 +175,10 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       compatibility_date: '2026-01-01',
       vars: { REGION_ID: REGION, REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: [PUBLIC, ...NAMED_PRIVATE].join(','), REGION_CLUSTER_ADDRESSES: '127.0.0.1', RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
       durable_objects: { bindings: [
-        { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'PROBE', class_name: 'AlarmProbe' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
+        { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'PROBE', class_name: 'AlarmProbe' }, { name: 'LOAD', class_name: 'LoadProbe' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
       ] },
       worker_loaders: [{ binding: 'LOADER' }],
-      migrations: [{ new_sqlite_classes: ['AlarmProbe', 'AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
+      migrations: [{ new_sqlite_classes: ['AlarmProbe', 'LoadProbe', 'AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
     }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true, networks: [{ name: 'EGRESS_NET', allow: ['public'], deny: ['127.0.0.1'], trustBrowserCas: true }] });
     envFile = join(dir, 'region.env');
     writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
@@ -249,47 +249,127 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     }
   });
 
-  // A cost probe, not a gate (`REGION_CLUSTER_PLANNED=1`): what one node's clean stop costs the region while clients keep calling both
-  // nodes, with and without the router first taking no new work for that node. Numbers go to `REGION_CLUSTER_NUMBERS`.
-  it.skipIf(process.env.REGION_CLUSTER_PLANNED !== '1')('PROBE planned stop: clean, and drained first', async () => {
-    for (const drained of [false, true]) {
-      const leaving = drained ? b : a;
-      const staying = drained ? a : b;
-      // The leaving node leads the object: the first calls land there.
-      for (let i = 0; i < 3; i += 1) await call(leaving, '/');
-      let routing = true; // the router's view: does the leaving node still get new work
-      let toLeaving = 0;
-      let toLeavingFailed = 0;
-      // Clients of the leaving node, as a router would send them, until it takes no new work.
-      const clients = (async () => {
-        while (routing) {
-          try { const r = await call(leaving, '/', {}, 2500); if (r.status === 200) toLeaving += 1; else toLeavingFailed += 1; } catch { toLeavingFailed += 1; }
-          await sleep(100);
-        }
-      })();
-      const stopped = { at: 0, exitMs: 0, drainMs: 0 };
-      const run = await stream(staying, async () => {
-        await sleep(1000);
-        if (drained) {
-          const t = Date.now();
-          routing = false; // no new work; what was in flight finishes
+  // Cost probes, not gates (`REGION_CLUSTER_PLANNED=1`): what one node's planned stop costs the region. Numbers go to `REGION_CLUSTER_NUMBERS`.
+  const probe = describe.skipIf(process.env.REGION_CLUSTER_PLANNED !== '1');
+  probe('planned stop probes', () => {
+    const settle = async (n: Node) => { await start(n); await sleep(3000); };
+    const obj = (n: Node, name: string, tail = 'hit', timeout = 5000) => call(n, `/__obj/${name}/${tail}`, {}, timeout);
+
+    it('PROBE (a) clean and drained, each with either node leading', async () => {
+      for (const leaving of [a, b]) for (const drained of [false, true]) {
+        const staying = leaving === a ? b : a;
+        for (let i = 0; i < 3; i += 1) await call(leaving, '/');
+        let routing = true;
+        let toLeaving = 0;
+        const toLeavingKinds: Record<string, number> = {};
+        const clients = (async () => {
+          while (routing) {
+            try { const r = await call(leaving, '/', {}, 2500); if (r.status === 200) toLeaving += 1; else toLeavingKinds[`status ${r.status}`] = (toLeavingKinds[`status ${r.status}`] ?? 0) + 1; }
+            catch (e) { toLeavingKinds[(e as Error).message] = (toLeavingKinds[(e as Error).message] ?? 0) + 1; }
+            await sleep(100);
+          }
+        })();
+        const at = { stop: 0, exitMs: 0 };
+        const run = await stream(staying, async () => {
           await sleep(1000);
-          stopped.drainMs = Date.now() - t;
-        }
-        stopped.at = Date.now();
-        await stop(leaving, 'SIGTERM');
-        stopped.exitMs = Date.now() - stopped.at;
-        routing = false;
-        await sleep(25_000);
-      });
-      await clients;
-      const restarted = Date.now();
-      await start(leaving);
-      note(drained ? 'planned stop, drained' : 'planned stop, clean', { exitMs: stopped.exitMs, drainMs: stopped.drainMs, failedViaStaying: run.failed, kinds: run.kinds, longestGapMs: run.longestGapMs, toLeaving, toLeavingFailed, restartMs: Date.now() - restarted });
-      console.log(`planned stop ${drained ? 'drained' : 'clean'} of ${leaving.name}: exit after ${stopped.exitMs} ms, via ${staying.name} ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms; to the leaving node ${toLeaving} ok ${toLeavingFailed} failed`);
-      await sleep(3000);
+          if (drained) { routing = false; await sleep(1000); }
+          at.stop = Date.now();
+          await stop(leaving, 'SIGTERM');
+          at.exitMs = Date.now() - at.stop;
+          routing = false;
+          await sleep(6000);
+        });
+        await clients;
+        const restarted = Date.now();
+        await start(leaving);
+        note(`(a) ${drained ? 'drained' : 'clean'} leaving ${leaving.name}`, { exitMs: at.exitMs, failedViaStaying: run.failed, kinds: run.kinds, longestGapMs: run.longestGapMs, toLeaving, toLeavingKinds, restartMs: Date.now() - restarted });
+        await sleep(3000);
+      }
+    }, 240_000);
+
+    for (const count of [50, 500]) {
+      it(`PROBE (b) ${count} objects on the leaving node`, async () => {
+        const names = Array.from({ length: count }, (_, i) => `o${count}-${i}`);
+        const par = async <T>(items: string[], width: number, work: (s: string) => Promise<T>) => {
+          const out: T[] = [];
+          let next = 0;
+          await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) { const k = items[next++]!; out.push(await work(k)); } }));
+          return out;
+        };
+        await par(names, 25, (k) => obj(a, k, 'hit', 30_000)); // the objects start on the leaving node
+        const t0 = Date.now();
+        const leaving = stop(a, 'SIGTERM');
+        const lat: { ms: number; ok: boolean; hits?: number; err?: string }[] = [];
+        await par(names, 25, async (k) => {
+          const began = Date.now();
+          try { const r = await obj(b, k, 'hit', 60_000); lat.push({ ms: Date.now() - began, ok: r.status === 200, hits: r.status === 200 ? (JSON.parse(r.text) as { hits: number }).hits : undefined, err: r.status === 200 ? undefined : `status ${r.status}` }); }
+          catch (e) { lat.push({ ms: Date.now() - began, ok: false, err: (e as Error).message }); }
+        });
+        const allDone = Date.now() - t0;
+        await leaving;
+        const exitMs = Date.now() - t0;
+        // The same objects once the node is gone: each must hold both its writes.
+        const after = await par(names, 25, async (k) => { try { return (JSON.parse((await obj(b, k, 'hit', 60_000)).text) as { hits: number }).hits; } catch { return -1; } });
+        const ms = lat.map((l) => l.ms).sort((x, y) => x - y);
+        note(`(b) ${count} objects`, { exitMs, allAnsweredMs: allDone, failed: lat.filter((l) => !l.ok).length, over1s: ms.filter((m) => m > 1000).length, over8s: ms.filter((m) => m > 8000).length, over15s: ms.filter((m) => m > 15000).length, p50: ms[Math.floor(ms.length / 2)], p99: ms[Math.floor(ms.length * 0.99)], max: ms.at(-1), lostWrites: after.filter((h) => h < 3).length, kinds: lat.filter((l) => !l.ok).map((l) => l.err).slice(0, 3) });
+        await settle(a);
+      }, 300_000);
     }
-  }, 180_000);
+
+    it('PROBE (c) a request of 3 s and one of 10 s in flight when SIGTERM arrives', async () => {
+      await obj(a, 's3', 'hit'); await obj(a, 's10', 'hit'); await obj(a, 'v3', 'hit'); await obj(a, 'v10', 'hit');
+      const result: Record<string, unknown> = {};
+      const timed = (label: string, via: Node, name: string, ms: number) => {
+        const began = Date.now();
+        return obj(via, name, `slow?ms=${ms}`, 60_000).then((r) => { result[label] = { status: r.status, tookMs: Date.now() - began }; }, (e) => { result[label] = { error: (e as Error).message, tookMs: Date.now() - began }; });
+      };
+      const flights = [timed('3s via leaving', a, 's3', 3000), timed('10s via leaving', a, 's10', 10_000), timed('3s via staying', b, 'v3', 3000), timed('10s via staying', b, 'v10', 10_000)];
+      await sleep(300);
+      const t0 = Date.now();
+      await stop(a, 'SIGTERM');
+      const exitMs = Date.now() - t0;
+      await Promise.all(flights);
+      note('(c) in flight at SIGTERM', { exitMs, ...result });
+      await settle(a);
+    }, 120_000);
+
+    it('PROBE (d) an open WebSocket when SIGTERM arrives', async () => {
+      await obj(a, 'ws', 'hit');
+      const opened = (n: Node) => new Promise<WebSocket>((ok, fail) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${n.http}/__obj/ws/socket`);
+        const timer = setTimeout(() => fail(new Error('open timeout')), 3000);
+        ws.addEventListener('open', () => { clearTimeout(timer); ok(ws); });
+        ws.addEventListener('error', () => { clearTimeout(timer); fail(new Error('open error')); });
+      });
+      const ws = await opened(a);
+      const closed = new Promise<{ code: number; clean: boolean; at: number }>((ok) => ws.addEventListener('close', (e) => ok({ code: e.code, clean: e.wasClean, at: Date.now() })));
+      let echoed = 0;
+      ws.addEventListener('message', () => { echoed += 1; });
+      const ping = setInterval(() => { try { ws.send('x'); } catch { /* closed */ } }, 100);
+      await sleep(500);
+      const t0 = Date.now();
+      const leaving = stop(a, 'SIGTERM');
+      const close = await within('the socket to close', 20_000, closed);
+      clearInterval(ping);
+      // Reconnect through the other node as a client would, every 100 ms, until a socket opens and echoes.
+      let attempts = 0;
+      let reconnectedAt = 0;
+      while (!reconnectedAt && Date.now() - t0 < 30_000) {
+        attempts += 1;
+        try {
+          const again = await opened(b);
+          const echo = new Promise<void>((ok) => again.addEventListener('message', () => ok()));
+          again.send('x');
+          await within('an echo', 3000, echo);
+          reconnectedAt = Date.now();
+          again.close();
+        } catch { await sleep(100); }
+      }
+      await leaving;
+      note('(d) websocket', { closeCode: close.code, clean: close.clean, closedAfterMs: close.at - t0, reconnectedAfterMs: reconnectedAt ? reconnectedAt - t0 : null, attempts, echoedBeforeClose: echoed, exitMs: Date.now() - t0 });
+      await settle(a);
+    }, 120_000);
+  });
 
   it('an app reaches a declared public host through the region, and a declared name answering a shut address is refused', async () => {
     const egress = async (u: string) => JSON.parse((await call(a, `/?egress=${encodeURIComponent(u)}`, {}, 15_000)).text) as { status?: number; text?: string; error?: string };
