@@ -57,11 +57,11 @@ function refuseUnlistedApp(root: string, dir: string): void {
 }
 
 /**
- * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
- * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
- * carried, and does not count towards the upload limit, which is on what a push sends.
+ * The app's directory and the pnpm workspace root it is packaged under: the nearest directory above it
+ * holding a `pnpm-workspace.yaml`, unless the app's path inside it is one a snapshot leaves out; the
+ * directory itself when there is none. The one walk a push's source upload and the platform-host remedy share.
  */
-export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet<string>, 'has'>): SourceSnapshot {
+export function workspaceRootOf(directory: string): { dir: string; root: string } {
   const dir = realpathSync.native(resolve(directory));
   let root = dir;
   let parent = dir;
@@ -74,6 +74,16 @@ export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet
     if (next === parent) break;
     parent = next;
   }
+  return { dir, root };
+}
+
+/**
+ * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
+ * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
+ * carried, and does not count towards the upload limit, which is on what a push sends.
+ */
+export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet<string>, 'has'>): SourceSnapshot {
+  const { dir, root } = workspaceRootOf(directory);
   let included: string[] | undefined;
   if (root !== dir) {
     // Resolve the workspace graph without installing or building anything. Include
