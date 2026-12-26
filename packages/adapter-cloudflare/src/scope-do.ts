@@ -841,7 +841,7 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
-import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
+import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_LAP_MS, outboxPruneAlarmStateOf, outboxPruneHandOffRefusal, outboxPruneWakeWanted, type OutboxPruneAlarmState, type OutboxPruneHandOff } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -4504,8 +4504,10 @@ function scopeClass(
     ): Promise<number> {
       const handedOffThrough = await this.pruneHandedOffThrough();
       const pruned = await this.queue.enqueue(() =>
-        this.revision.transactionSync(() =>
-          pruneDrainedOutbox(this.switchSql(), {
+        this.revision.transactionSync(() => {
+          // (c): a pass that prunes here holds the prune itself: a hand-over goes in the same transaction.
+          this.dropOutboxPruneHandOff();
+          return pruneDrainedOutbox(this.switchSql(), {
             drainedBefore,
             limit,
             due,
@@ -4513,8 +4515,8 @@ function scopeClass(
             // Executors run on the coordinator, which names them; the consumers are this DO's own.
             subscribers: [...outboxSubscribersOf(this.modulesRun(), []), ...executors],
             exportTypes: this.crossVertical.exportTypes(),
-          }),
-        ),
+          });
+        }),
       );
       if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
         await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
@@ -4630,11 +4632,67 @@ function scopeClass(
               ...(due !== alarmDue ? { dueDiffers: true } : {}),
             };
           }
+          this.dropOutboxPruneHandOff();
           return { pruned: pruneDrainedOutbox(sql, passInput), compare };
         }),
       );
       if (done.compare) answer.compare = done.compare;
       return { pruned: done.pruned, alarm: answer };
+    }
+
+    /** (c): forget a hand-over, inside the caller's transaction. A facet never holds one. */
+    private dropOutboxPruneHandOff(): void {
+      if (runtime !== 'facet' && this.ctx.storage.kv.get(OUTBOX_PRUNE_HANDOFF_KEY) !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_HANDOFF_KEY);
+    }
+
+    /**
+     * #3540 (c), {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}: the pass hands this scope its outbox prune
+     * (`LAKE_PASS_NET=on`). The scope takes it only where it runs the version the pass saw (`versionId`),
+     * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
+     * `leaseMs` from now and deletes nothing here: its alarm prunes. Anything else and the same call drops
+     * any hand-over and prunes as the pass would, so one of the two prunes, never both and never neither.
+     */
+    async takeOutboxPruneHandOff(
+      versionId: string,
+      leaseMs: number,
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+    ): Promise<{ pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string }> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
+      const passDigest = await outboxSubscriberDigest(passSubscribers);
+      const alarmIn = await this.alarmPruneSubscribers();
+      const now = Date.now();
+      const refusal =
+        runtime === 'facet' ? "a facet's alarm cannot prune"
+        : !scope.success ? 'the scope id does not parse'
+        : !Number.isFinite(leaseMs) || leaseMs <= 0 || leaseMs > 7 * 86_400_000 ? 'the lease is out of range'
+        : 'unavailable' in alarmIn ? alarmIn.unavailable
+        : outboxPruneHandOffRefusal({ versionId, digest: passDigest, leaseUntil: now + leaseMs }, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now });
+      const exportTypes = this.crossVertical.exportTypes();
+      const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
+      const pruned = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          if (refusal === null && !('unavailable' in alarmIn)) {
+            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil: now + leaseMs } satisfies OutboxPruneHandOff);
+            return 0;
+          }
+          this.dropOutboxPruneHandOff();
+          return pruneDrainedOutbox(this.switchSql(), { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
+        }),
+      );
+      if (refusal !== null) return { pruned, handedOver: false, reason: refusal.slice(0, 300) };
+      // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
+      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      if (!state && scope.success) {
+        state = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000 };
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+      }
+      if (state) await this.armOutboxPrune(state.armedFor);
+      return { pruned, handedOver: true };
     }
 
     /**
@@ -4658,17 +4716,36 @@ function scopeClass(
         const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
         if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
         else {
-          const ids = await this.queue.enqueue(() =>
-            prunableOutbox(this.switchSql(), {
-              drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
-              limit: OUTBOX_PRUNE_BATCH,
-              due: true,
-              ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
-              subscribers: alarmIn.subscribers,
-              exportTypes: this.crossVertical.exportTypes(),
+          const input = {
+            drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
+            limit: OUTBOX_PRUNE_BATCH,
+            due: true,
+            ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
+            subscribers: alarmIn.subscribers,
+            exportTypes: this.crossVertical.exportTypes(),
+          };
+          const judged = await this.queue.enqueue(() =>
+            this.revision.transactionSync(() => {
+              const sql = this.switchSql();
+              const ids = prunableOutbox(sql, input);
+              // (c): it deletes only under the pass's hand-over, every check of it made here, in the delete's
+              // own transaction. Without one it judges, and the pass prunes.
+              const refused = outboxPruneHandOffRefusal(this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY), {
+                versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
+                digest: alarmIn.digest,
+                nowMs: now,
+              });
+              if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
+              const deleted = pruneDrainedOutbox(sql, input);
+              return { ids, deleted, lapOpen: outboxPruneLapOpen(sql) };
             }),
           );
-          next.last = outboxPruneSummaryOf(ids, alarmIn.digest);
+          next.last = outboxPruneSummaryOf(judged.ids, alarmIn.digest);
+          if (judged.deleted !== undefined) {
+            next.deleted = judged.deleted;
+            // A lap its cap stopped continues at the next wake that comes, a quarter hour on at the earliest.
+            if (judged.lapOpen) next.armedFor = now + OUTBOX_PRUNE_LAP_MS;
+          }
         }
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
         await this.armOutboxPrune(next.armedFor);

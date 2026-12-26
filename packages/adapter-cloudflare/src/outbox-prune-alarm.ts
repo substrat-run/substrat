@@ -30,7 +30,12 @@ export interface OutboxPruneAlarmState {
   last?: OutboxPruneSummary;
   /** Why the last run could judge nothing. */
   unavailable?: string;
+  /** (c): what the last run deleted, under the pass's hand-over; absent where it held none. */
+  deleted?: number;
 }
+
+/** (c): how soon a lap the batch cap stopped asks to continue, as the pass's cadence did. */
+export const OUTBOX_PRUNE_LAP_MS = 15 * 60_000;
 
 /** What a compare visit reports of the alarm's state (`OutboxPruneAlarmAnswer.state`). */
 export function outboxPruneAlarmStateOf(state: OutboxPruneAlarmState | undefined, nowMs: number): OutboxPruneAlarmAnswer['state'] {
@@ -45,4 +50,32 @@ export function outboxPruneAlarmStateOf(state: OutboxPruneAlarmState | undefined
  */
 export function outboxPruneWakeWanted(current: number | null, nowMs: number): boolean {
   return current === null || current > nowMs + OUTBOX_PRUNE_LATE_MS;
+}
+
+/**
+ * #3540 (c): where a scope keeps the hand-over the pass granted it (`takeOutboxPruneHandOff`), in the
+ * object's synchronous key-value storage, so it is written, read and removed in the same transaction as the
+ * rows a prune deletes. Absent: the pass prunes this scope, as it always has.
+ */
+export const OUTBOX_PRUNE_HANDOFF_KEY = 'substrat:outbox-prune-handoff';
+
+export interface OutboxPruneHandOff {
+  /** The version the pass saw the scope run when it granted this; any other version holds no hand-over. */
+  versionId: string;
+  /** The digest of the subscribers the pass and the alarm agreed on; another digest holds none. */
+  digest: string;
+  /** Past this the hand-over is void until the pass grants it again. */
+  leaseUntil: number;
+}
+
+/** Why a scope's alarm may not delete under this hand-over now, or null when it may. Every check is a refusal. */
+export function outboxPruneHandOffRefusal(
+  handOff: OutboxPruneHandOff | undefined,
+  at: { versionId: string | null; digest: string | null; nowMs: number },
+): string | null {
+  if (!handOff) return 'not handed over';
+  if (at.versionId === null || at.versionId !== handOff.versionId) return 'another version runs than the one handed over';
+  if (at.nowMs >= handOff.leaseUntil) return 'the hand-over lapsed';
+  if (at.digest === null || at.digest !== handOff.digest) return 'its subscribers are not the ones handed over';
+  return null;
 }

@@ -73,7 +73,7 @@ export const SCOPE_WORK_ORIGINS = {
   rewind: ['rewindToBookmark', 'rewindProbe'],
   drain: [
     'undrainedEvents', 'undrainedEventsRead', 'undrainedEventsReadIfHeld', 'markEventsDrained', 'pruneDrainedEvents',
-    'pruneDrainedEventsCompared', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
+    'pruneDrainedEventsCompared', 'takeOutboxPruneHandOff', 'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
     'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',

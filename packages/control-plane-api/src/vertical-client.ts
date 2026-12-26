@@ -3341,6 +3341,33 @@ export class VerticalClient {
   }
 
   /**
+   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`). `handedOver` true: the scope
+   * took it, deleted nothing, and its alarm prunes. False: it refused (`reason`) and pruned as the plain call
+   * does. A deployment older than the field strips it and prunes plainly: no `handedOver`, read as refused.
+   */
+  async takeOutboxPruneHandOff(
+    scopeId: ScopeId,
+    handOff: { versionId: string; leaseMs: number },
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; handedOver: boolean; reason?: string } | null> {
+    try {
+      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown; reason?: unknown }>(
+        '/internal/prune-drained',
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), handOff },
+        'prune-drained',
+      );
+      if (answer.handedOver === true) return { pruned: answer.pruned, handedOver: true };
+      const reason = typeof answer.reason === 'string' ? answer.reason.slice(0, 300) : answer.handedOver === false ? 'refused' : 'this deployment cannot take it';
+      return { pruned: answer.pruned, handedOver: false, reason };
+    } catch (err) {
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
+  }
+
+  /**
    * Reopen rows stamped before `drainedBefore` so the drain ships them again (#1334).
    * Answers how many changed, which is what the platform's receipt is written from.
    *

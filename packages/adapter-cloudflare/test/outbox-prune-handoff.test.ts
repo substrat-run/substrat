@@ -1,0 +1,174 @@
+/**
+ * #3540 (c): the pass hands a scope its outbox prune (`takeOutboxPruneHandOff`, `LAKE_PASS_NET=on`), and the
+ * scope's alarm deletes under that hand-over, with the same kernel function, while every check of it holds.
+ * One of the two prunes at any time: a refused hand-over prunes in the same call, and a plain visit drops the
+ * hand-over in the transaction it prunes in. The executors come from the host its vertical registers.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PLATFORM_LAKE_PRUNE_HANDOFF_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, ulid, type OutboxSubscriber } from '@substrat-run/kernel';
+import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_LAP_MS, type OutboxPruneAlarmState, type OutboxPruneHandOff } from '../src/outbox-prune-alarm.js';
+import { purgeDueHost, ScopeDO } from './worker.js';
+import { warmDurableObject } from './do-warmup.js';
+
+const DAY = 86_400_000;
+/** The version the test worker's scopes run (`SUBSTRAT_VERSION_ID` in wrangler.jsonc). */
+const RUNNING = '01JTESTVRSN0000000000000AA';
+const MAIL: OutboxSubscriber = { deliveryId: 'executor:mail', eventType: 'a.sent' };
+const KEYS = ['box:read', 'box:write'].map((k) => permissionKey.parse(k));
+const host = purgeDueHost(env.PURGE_DUE_SCOPE);
+const tenant = tenantId.parse(ulid());
+const owner = principalId.parse(ulid());
+
+type TakeAnswer = { pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string };
+interface HandOffScope {
+  pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<TakeAnswer>;
+}
+const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+const stub = (s: ScopeId) => scopeDo(s) as unknown as HandOffScope;
+
+let executors: OutboxSubscriber[] = [MAIL];
+const slot = globalThis as unknown as Record<symbol, unknown>;
+const KEY = Symbol.for(SCOPE_DUE_HOST_KEY);
+beforeAll(async () => {
+  slot[KEY] = (e: typeof env) => Object.assign(purgeDueHost(e.PURGE_DUE_SCOPE), { outboxExecutorSubscribers: () => executors });
+  await warmDurableObject(() => runInDurableObject(scopeDo(scopeId.parse(ulid())), (_i, state) => state.storage.getAlarm()));
+});
+afterAll(() => {
+  delete slot[KEY];
+});
+
+const freshScope = async (): Promise<ScopeId> => {
+  const scope = scopeId.parse(ulid());
+  await host.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }], ownerRoleKey: 'boxer' });
+  return scope;
+};
+/** `A1` is owed to the mail executor; `B1` is prunable; `A2` and `B2` are the newest of their type. */
+const plant = (s: ScopeId) =>
+  runInDurableObject(scopeDo(s), (_i, state) => {
+    for (const [id, type, entity] of [['A1', 'a.sent', 'e1'], ['A2', 'a.sent', 'e1'], ['B1', 'b.sent', 'e2'], ['B2', 'b.sent', 'e2']]) {
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, drained_at)
+           VALUES (?, ?, 1, '2020-01-01T00:00:00.000Z', ?, ?, 'a', 'thing', ?, 'none', '2020-01-02T00:00:00.000Z')`,
+        `01J00000000000000000000${id}`, type, tenant, s, entity,
+      );
+    }
+  });
+const outbox = (s: ScopeId) =>
+  runInDurableObject(scopeDo(s), (_i, state) => state.storage.sql.exec<{ id: string }>('SELECT id FROM _substrat_outbox ORDER BY id').toArray().map((r) => r.id.slice(-2)));
+const handOffOf = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY));
+const pruneState = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY));
+/** The alarm prune's run, due now. */
+const runAlarmPrune = async (s: ScopeId) => {
+  await runInDurableObject(scopeDo(s), async (_i, state) => {
+    const held = await state.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+    await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { ...held, armedFor: Date.now() - 1 });
+    if ((await state.storage.getAlarm()) === null) await state.storage.setAlarm(Date.now() + 30 * DAY);
+  });
+  expect(await runDurableObjectAlarm(scopeDo(s))).toBe(true);
+};
+const retention = () => new Date(Date.now() - OUTBOX_RETENTION_DAYS * DAY).toISOString();
+const take = (s: ScopeId, over: { versionId?: string; leaseMs?: number; executors?: OutboxSubscriber[] } = {}) =>
+  stub(s).takeOutboxPruneHandOff(over.versionId ?? RUNNING, over.leaseMs ?? DAY, retention(), 500, over.executors ?? [MAIL], true);
+
+describe("the pass hands a scope its outbox prune, and the scope's alarm deletes under it (#3540 c)", () => {
+  it('names its taking verb by the mark the push route reads', () => {
+    expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_LAKE_PRUNE_HANDOFF_MARK)).toBe('function');
+  });
+
+  it("takes it and deletes nothing in the call; its alarm then deletes what the pass would, and keeps an executor's event", async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    await plant(s);
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B1', 'B2']);
+    expect(await handOffOf(s)).toMatchObject({ versionId: RUNNING });
+    await runAlarmPrune(s);
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B2']);
+    expect(await pruneState(s)).toMatchObject({ deleted: 1, last: { count: 1 } });
+  });
+
+  it('refuses it, and prunes in the same call, for another version, other subscribers, or no host to name them', async () => {
+    executors = [MAIL];
+    for (const [label, over, reason] of [
+      ['another version', { versionId: '01JOTHERVRSN000000000000AA' }, /another version/],
+      ['other subscribers', { executors: [] }, /subscribers/],
+    ] as const) {
+      const s = await freshScope();
+      await plant(s);
+      const answer = await take(s, over);
+      expect(answer, label).toMatchObject({ handedOver: false, reason: expect.stringMatching(reason) });
+      expect(answer.pruned, label).toBeGreaterThan(0);
+      expect(await handOffOf(s), label).toBeUndefined();
+    }
+    const registered = slot[KEY];
+    delete slot[KEY];
+    try {
+      const s = await freshScope();
+      await plant(s);
+      expect(await take(s)).toMatchObject({ pruned: 1, handedOver: false, reason: expect.stringMatching(/no scope host/) });
+    } finally {
+      slot[KEY] = registered;
+    }
+  });
+
+  /** Taken, then changed, then the alarm's run: it deletes nothing. */
+  const deletesNothingAfter = async (cases: [string, (s: ScopeId) => Promise<void>][]) => {
+    for (const [label, change] of cases) {
+      executors = [MAIL];
+      const s = await freshScope();
+      // `due` false: the call takes the hand-over and prunes nothing of its own.
+      expect(await stub(s).takeOutboxPruneHandOff(RUNNING, DAY, retention(), 500, [MAIL], false), label).toEqual({ pruned: 0, handedOver: true });
+      await plant(s);
+      await change(s);
+      await runAlarmPrune(s);
+      expect(await outbox(s), label).toEqual(['A1', 'A2', 'B1', 'B2']);
+      expect((await pruneState(s))?.deleted, label).toBeUndefined();
+    }
+    executors = [MAIL];
+  };
+
+  it('deletes nothing once a plain visit took the prune back, or the lease lapsed', () =>
+    deletesNothingAfter([
+      ['a plain visit', async (s) => {
+        await stub(s).pruneDrainedEvents(retention(), 500, [MAIL], false);
+        expect(await handOffOf(s)).toBeUndefined();
+      }],
+      ['a lapsed lease', (s) => runInDurableObject(scopeDo(s), (_i, state) => {
+        state.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { ...state.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY)!, leaseUntil: Date.now() - 1 });
+      })],
+    ]));
+
+  it('deletes nothing once another version runs, or a promote added an executor', () =>
+    deletesNothingAfter([
+      ['another version', (s) => runInDurableObject(scopeDo(s), (_i, state) => {
+        state.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { ...state.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY)!, versionId: '01JOTHERVRSN000000000000AA' });
+      })],
+      ['a promote', async () => {
+        executors = [MAIL, { deliveryId: 'executor:sms', eventType: 'b.sent' }];
+      }],
+    ]));
+
+  it('continues a lap its cap stopped at the next wake, a quarter hour on', async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
+    // More superseded rows than one batch, in one statement.
+    await runInDurableObject(scopeDo(s), (_i, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, drained_at)
+         SELECT printf('01J000000000000000000%05d', i), 'b.sent', 1, '2020-01-01T00:00:00.000Z', ?, ?, 'a', 'thing', 'e2', 'none', '2020-01-02T00:00:00.000Z' FROM n`,
+        OUTBOX_PRUNE_BATCH + 10, tenant, s,
+      );
+    });
+    const before = Date.now();
+    await runAlarmPrune(s);
+    const state = await pruneState(s);
+    expect(state?.deleted).toBe(OUTBOX_PRUNE_BATCH);
+    expect(state!.armedFor - before).toBeGreaterThanOrEqual(OUTBOX_PRUNE_LAP_MS - 1000);
+    expect(state!.armedFor - before).toBeLessThan(OUTBOX_PRUNE_LAP_MS + 60_000);
+  });
+});

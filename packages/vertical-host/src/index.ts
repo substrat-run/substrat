@@ -692,6 +692,14 @@ export interface VerticalScopeHost {
     limit: number,
     due?: boolean,
   ): Promise<{ pruned: number; alarm: unknown }>;
+  /** #3540 (c): the same prune handed to the scope's own alarm (`handOff`), or done here where the scope refuses it. */
+  takeOutboxPruneHandOffLocal?(
+    scopeId: ScopeId,
+    handOff: { versionId: string; leaseMs: number },
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; handedOver: boolean; reason?: string }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -2781,6 +2789,14 @@ export function mountPlatformSurface<Env extends object>(
     }
     // #3540: a pass that compares asks for the scope's alarm prune beside its own (`alarmCompare`). The
     // kernel's parse drops the field, so it is read here; a deployment older than it prunes plainly.
+    // (c): a pass that hands the prune over (`handOff`); a deployment older than it prunes plainly, and the
+    // answer without `handedOver` tells the pass it did.
+    const handOff = (raw as { handOff?: unknown }).handOff;
+    if (handOff !== undefined && host.takeOutboxPruneHandOffLocal) {
+      const parsed = z.object({ versionId: z.string().min(1).max(64), leaseMs: z.number().int().positive().max(7 * 86_400_000) }).strict().safeParse(handOff);
+      if (!parsed.success) return refuseStatus(c, 400, 'handOff: expected { versionId, leaseMs }');
+      return c.json(await host.takeOutboxPruneHandOffLocal(scope, parsed.data, body.drainedBefore, body.limit, body.due));
+    }
     if ((raw as { alarmCompare?: unknown }).alarmCompare === true && host.pruneDrainedEventsComparedLocal) {
       const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
       return c.json({ pruned, alarm });

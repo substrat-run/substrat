@@ -561,6 +561,7 @@ export {
   platformSweeperDecision,
   platformBrokerDecision,
   platformBrokerSweepHandOffDecision,
+  platformLakePruneHandOffDecision,
   platformHostDecision,
   type PlatformHostSupply,
   TEXT_MODULE,

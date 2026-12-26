@@ -3031,6 +3031,14 @@ interface ScopeStubRpc {
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
   /** #3540: the same prune, with the scope's alarm prune judged beside it and nothing more deleted. */
+  takeOutboxPruneHandOff(
+    versionId: string,
+    leaseMs: number,
+    drainedBefore: string,
+    limit: number,
+    executors: readonly OutboxSubscriber[],
+    due?: boolean,
+  ): Promise<{ pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string }>;
   pruneDrainedEventsCompared(
     drainedBefore: string,
     limit: number,
@@ -6596,6 +6604,14 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   async pruneDrainedEventsLocal(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number> {
     return this.scopeStub(scopeId).pruneDrainedEvents(drainedBefore, limit, this.executorSubscribers(), due);
+  }
+
+  /**
+   * #3540 (c): the pass hands the scope its outbox prune (`LAKE_PASS_NET=on`): taken, the scope's alarm
+   * prunes and this deletes nothing; refused, this prunes as `pruneDrainedEventsLocal` does.
+   */
+  async takeOutboxPruneHandOffLocal(scopeId: ScopeId, handOff: { versionId: string; leaseMs: number }, drainedBefore: string, limit: number, due?: boolean) {
+    return this.scopeStub(scopeId).takeOutboxPruneHandOff(handOff.versionId, handOff.leaseMs, drainedBefore, limit, this.executorSubscribers(), due);
   }
 
   /**
@@ -18336,6 +18352,30 @@ export class CloudflareScopeHost implements ScopeHost {
    * - `leaves`: both recorded.
    */
   async brokerRetirementVerdict(scope: Scope): Promise<BrokerRetirementVerdict> {
+    const running = await this.runningManifestOf(scope);
+    if (typeof running === 'string') return running;
+    const { manifest } = running;
+    const broker = storedDeployManifest.shape.platformBroker.safeParse(Reflect.get(manifest, 'platformBroker'));
+    if (!broker.success || broker.data !== true) return 'withoutBroker';
+    const recorded = storedDeployManifest.shape.platformBrokerSweepHandOff.safeParse(Reflect.get(manifest, 'platformBrokerSweepHandOff'));
+    return recorded.success && recorded.data === true ? 'leaves' : 'withoutSweepHandOff';
+  }
+
+  /**
+   * K-69 (#3540): whether this scope's running version was recorded at push as one whose scopes can take
+   * the outbox prune over from the pass (`platformLakePruneHandOff`), and that version's id, which the
+   * pass hands the scope with the hand-over so a later push or rollback voids it. Read as
+   * {@link brokerRetirementVerdict} reads, so the two place a scope alike; `false` for anything else.
+   */
+  async lakePruneHandOff(scope: Scope): Promise<{ versionId: string } | false> {
+    const running = await this.runningManifestOf(scope);
+    if (typeof running === 'string') return false;
+    const recorded = storedDeployManifest.shape.platformLakePruneHandOff.safeParse(Reflect.get(running.manifest, 'platformLakePruneHandOff'));
+    return recorded.success && recorded.data === true ? { versionId: running.versionId } : false;
+  }
+
+  /** The stored manifest of the version this scope runs, or why it cannot be placed (`brokerRetirementVerdict`). */
+  private async runningManifestOf(scope: Scope): Promise<{ versionId: string; manifest: object } | 'exempt' | 'unreadable'> {
     if (!scope.vertical || scope.vertical.split('/').at(-1) === 'auth-server') return 'exempt';
     const vertical = await this.cp.readVertical(scope.vertical);
     if (!vertical) return 'unreadable';
@@ -18353,10 +18393,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (!version?.manifest_json || version.vertical_slug !== scope.vertical || (!scope.servingRef && !version.deployment_ref)) return 'unreadable';
     const manifest: unknown = JSON.parse(version.manifest_json);
     if (manifest === null || typeof manifest !== 'object') return 'unreadable';
-    const broker = storedDeployManifest.shape.platformBroker.safeParse(Reflect.get(manifest, 'platformBroker'));
-    if (!broker.success || broker.data !== true) return 'withoutBroker';
-    const recorded = storedDeployManifest.shape.platformBrokerSweepHandOff.safeParse(Reflect.get(manifest, 'platformBrokerSweepHandOff'));
-    return recorded.success && recorded.data === true ? 'leaves' : 'withoutSweepHandOff';
+    return { versionId, manifest };
   }
 
   /**
