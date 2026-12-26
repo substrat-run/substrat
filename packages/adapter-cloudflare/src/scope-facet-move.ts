@@ -420,6 +420,15 @@ export interface FacetMoveCopyProgress {
   text?: { after: string } | { done: true };
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
   restarts?: number;
+  /** The load's rows are all in: it takes rounds of the capture's changes (`applyLoadedChanges`). */
+  rowsIn?: true;
+  /** Rounds of changes applied to the load so far. */
+  rounds?: number;
+  /** The last round left the capture's log empty with the source still at the revision it ended at: the load's
+   *  last steps are next, once the source is found there again. */
+  caughtUp?: true;
+  /** The revision the last staged page or applied round ended at: where the next round starts. */
+  chainRevision?: string | null;
   /**
    * Runs that took this record up to continue it (`FACET_MOVE_MAX_STALLS`), counted by the side that keeps
    * it before the run starts. A boundary the copy reaches writes its own progress, which carries none, so
@@ -599,6 +608,13 @@ export function servingScopeStub<T extends object>(
  * carried across the pauses a scope written that often would be copied for ever, with no failure to read.
  */
 export const FACET_MOVE_MAX_RESTARTS = 3;
+/**
+ * How often one attempt finds the source written after its rounds caught up, before it closes the load
+ * (scope-facets.md §6): each costs one more round. A source whose writes the held calls do not stop (its alarm,
+ * a delivery) or a table without a rowid, sent whole each round, can keep it behind; then the attempt fails, and
+ * says so. The rounds themselves are bounded as change batches are (`MAX_BATCHES`).
+ */
+export const FACET_MOVE_MAX_WINDOWS = 20;
 
 /**
  * How long a try that has copied again holds the calls at the source's door, ms (scope-facets.md §6, "A
@@ -779,12 +795,15 @@ export interface FacetMoveSide {
     cursor: string | null,
     opts?: { stamp?: boolean; maxBytes?: number; capture?: string; refuseSealed?: boolean },
   ): Promise<DoReply<ScopeDumpPage>>;
-  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
+  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean; follow?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** `transitionFence`: the claim's token, admitted with the page, so a superseded run stages nothing. */
   stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number; revision?: string | null }): Promise<DoReply<{ staged: boolean }>>;
   stageDumpChanges(stageId: string, seq: number, tables: ScopeDumpChange[], opts?: { transitionFence?: number; revision?: string | null }): Promise<DoReply<{ staged: boolean }>>;
-  /** A move's or a rollback's load, one bounded step a call (`loadStagedStep`): `done` on the last. */
+  /**
+   * A move's or a rollback's load, one bounded step a call (`loadStagedStep`): `done` on the last, `rowsIn` once
+   * its rows are all in, from when it takes rounds of changes (`applyLoadedChanges`).
+   */
   loadStagedStep(
     stageId: string,
     destScopeId: ScopeId,
@@ -798,8 +817,15 @@ export interface FacetMoveSide {
       movedPeerCap?: { value: string | null };
       carriesAttachmentText?: boolean;
       pieceRows?: number;
+      keepRowids?: boolean;
     },
-  ): Promise<CheckedLoadAnswer & { done?: true }>;
+  ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true }>;
+  applyLoadedChanges(
+    stageId: string,
+    round: { seq: number; fromRevision: string | null; toRevision: string | null },
+    tables: ScopeDumpChange[],
+    opts?: { transitionFence?: number },
+  ): Promise<DoReply<{ applied: boolean }>>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
     scopeId: ScopeId,
@@ -1124,6 +1150,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         let final = resumed?.final === true;
         let loadedAs: LoadMarker | undefined = resumed?.loaded;
         let loading = resumed?.loading ?? 0;
+        let rowsIn = resumed?.rowsIn === true;
+        let rounds = resumed?.rounds ?? 0;
+        let caughtUp = resumed?.caughtUp === true;
+        let windows = 0;
+        let chainRevision: string | null = resumed?.chainRevision ?? null;
         let text = resumed?.loaded ? resumed.text : undefined;
         let loaded = loadedAs !== undefined;
         let replaced = false;
@@ -1140,6 +1171,10 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(loadedAs ? { loaded: loadedAs } : {}),
           ...(loadedAs && text ? { text } : {}),
           ...(restarts > 0 ? { restarts } : {}),
+          ...(rowsIn ? { rowsIn: true as const } : {}),
+          ...(rounds > 0 ? { rounds } : {}),
+          ...(caughtUp ? { caughtUp: true as const } : {}),
+          ...(pages > 0 ? { chainRevision } : {}),
         });
         const boundary = async (): Promise<void> => {
           if (input.onProgress) await input.onProgress(progressNow());
@@ -1182,7 +1217,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                   sourceSealed = true;
                   break;
                 }
-                staged(await to.stageDumpPage(stageId, seq, page.tables, fenceOpts));
+                staged(await to.stageDumpPage(stageId, seq, page.tables, { ...fenceOpts, revision: page.revision }));
+                chainRevision = page.revision;
                 seq++;
                 cursor = page.next;
                 pages++;
@@ -1190,27 +1226,14 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               } while (cursor !== null && pages < MAX_PAGES);
               if (!sourceSealed && cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
             }
-            // Every page is staged: from here to the seal, a write is what makes this attempt copy again.
-            if (!sourceSealed) await holdCalls();
-            while (!sourceSealed && !final) {
-              if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
-              const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true }));
-              staged(await to.stageDumpChanges(stageId, seq, changes.tables, fenceOpts));
-              seq++;
-              batches++;
-              final = changes.final;
-              revision = changes.revision;
-              // After the final batch too: the load starts in a wake of its own when this one is spent.
-              await boundary();
-            }
-            // And again once the copy is read: a source sealed while its batches were read is not loaded.
-            // D-83: the same read gives the peer cap the source holds now, after the last batch: the load
-            // takes it as the move's own state, and a seat after this read moves the source's write
-            // revision, so the check or the fenced tombstone below copies again rather than seal a stale cap.
+            // 2. Every page is staged. The load goes in first, its rows only: the target serves nothing, and its
+            // guards and the kernel's state triggers come with its last step, after every round (C1).
+            // D-83: the peer cap the source holds now goes with the load; one seated since moves no row a round
+            // carries, so the check below compares it and copies again.
             const sourceRead = sourceSealed ? null : unwrapReply(await from.moveCheck());
             if (sourceRead && sourceRead.carriedAwayTo !== null) sourceSealed = true;
             if (sourceSealed) throw new SourceSealed();
-            if (input.beforeLoad) await input.beforeLoad();
+            if (input.beforeLoad && !rowsIn) await input.beforeLoad();
             const loadOpts = {
               sourceScopeId: scopeId,
               exact: true,
@@ -1220,35 +1243,81 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               movedPeerCap: { value: sourceRead?.peerCap ?? null },
               // The text goes with the move below, so the load queues no extraction again.
               carriesAttachmentText: true,
+              // Each row under the rowid the capture names it by, so its rounds can follow it (a capture's stage).
+              keepRowids: true,
               ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
+              ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
             };
-            // The load runs in bounded steps either way, each recorded by the target and followed by a
-            // boundary, so a scope of any size loads over as many wakes or requests as it needs. The target
-            // serves nothing until the last step: the facet by refusing, the object form so too, its route
-            // held on the facet by the record until the rollback moves it back.
-            for (;;) {
-              const out = await to.loadStagedStep(stageId, scopeId, {
-                ...loadOpts,
-                ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
-              });
+            /** One step of the load: its answer, or null when the target was replaced since the attempt read it. */
+            const loadStep = async (): Promise<(CheckedLoadAnswer & { done?: true; rowsIn?: true }) | null> => {
+              const out = await to.loadStagedStep(stageId, scopeId, loadOpts);
               if (out.refused === 'changed') {
                 // Another move loaded the target, or it served a write, since this attempt read it; or, on
                 // a continued copy, a run evicted after its load already took the stage.
                 replaced = true;
-                break;
+                return null;
               }
               if (out.refused !== false) {
                 const message = 'message' in out ? `: ${out.message}` : '';
                 throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
               }
-              if (out.done) {
-                loaded = true;
-                loadedAs = await to.loadMarker();
-                await boundary();
-                break;
-              }
+              return out;
+            };
+            while (!rowsIn && !replaced) {
+              const out = await loadStep();
+              if (!out) break;
               loading++;
+              if (out.rowsIn || out.done) rowsIn = true;
               await boundary();
+            }
+            // 3. Rounds: the capture's changes since the pages, applied to the load as they come (`follow`, so a
+            // drained round leaves the capture open). Each is chained on the revision the one before ended at.
+            /**
+             * One round. One that leaves the capture's log empty holds the calls (from the first such round of an
+             * attempt) and asks whether the source is still at the revision it ended at: then it has caught up, and
+             * the load's last steps are next. Asked before the boundary, so a copy paused after it goes on from there.
+             */
+            const round = async (): Promise<void> => {
+              if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
+              const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true, follow: true }));
+              const applied = unwrapReply(
+                await to.applyLoadedChanges(stageId, { seq, fromRevision: chainRevision, toRevision: changes.revision }, changes.tables, fenceOpts),
+              );
+              if (!applied.applied) throw new CopyBehind('the target holds a round of changes this run had not recorded');
+              seq++;
+              batches++;
+              rounds++;
+              chainRevision = changes.revision;
+              if (changes.final) {
+                await holdCalls();
+                caughtUp = (await from.loadMarker()).revision === chainRevision;
+                if (!caughtUp && ++windows >= FACET_MOVE_MAX_WINDOWS) {
+                  throw new FacetMoveError(
+                    `the source was written after every one of ${FACET_MOVE_MAX_WINDOWS} rounds that caught up with it; the source still serves the scope`,
+                  );
+                }
+              }
+              await boundary();
+            };
+            if (!replaced) {
+              // 4. The window, under the held calls: a write since the source was found caught up (a copy paused
+              // there and continued) costs one more round, and so does one before it.
+              if (caughtUp && (await from.loadMarker()).revision !== chainRevision) caughtUp = false;
+              while (!caughtUp) await round();
+              final = true;
+              revision = chainRevision;
+              for (;;) {
+                const out = await loadStep();
+                if (!out) break;
+                if (out.done) {
+                  loaded = true;
+                  loadedAs = await to.loadMarker();
+                  await boundary();
+                  break;
+                }
+                loading++;
+                await boundary();
+              }
             }
           }
           // 1b. The scope's attachment text, which no dump carries, after the load and before the check:
@@ -1286,7 +1355,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         } finally {
           // A paused copy keeps both for the run that continues it, and so does one an error the caller
           // can continue from stopped.
-          if (!final && !paused && !kept) await settle(() => from.endDumpCapture(copyId));
+          // A capture that follows the rounds stays open through its final batch, so it is ended here either way.
+          if (!paused && !kept) await settle(() => from.endDumpCapture(copyId));
           if (!loaded && !paused && !kept) await settle(() => to.discardStagedDump(stageId));
         }
         if (sourceSealed) {
@@ -1310,6 +1380,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           // A write after the final batch is a reason to copy again; anything else is a fault.
           if (a.revision !== revision) {
             copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
+            continue;
+          }
+          // D-83: a peer cap seated since the load opened moves no row a round carries: the next copy takes it.
+          if ((a.peerCap ?? null) !== (b.peerCap ?? null)) {
+            copyAgain(`a peer cap was seated on the source after the load opened (${checkDiff(a, b)})`);
             continue;
           }
           // D-83: a mark as a copy moves no revision, so one since the copy read the source is a reason

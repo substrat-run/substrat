@@ -13676,15 +13676,20 @@ function scopeClass(
      * A copy still behind at batch `CAPTURE_CUT_BATCH` is cut there (`cutCapture`): that batch and the
      * ones after it serve the rows as the cut kept them, and `revision` names the cut. So a copy ends
      * whatever the app writes meanwhile.
+     *
+     * `follow` (a scope class move's rounds of changes into its load, scope-facets.md §6): the capture follows
+     * every write until its copier ends it. A batch that leaves the log empty is still `final`, but the capture
+     * stays open, so a write after it is served by the next batch; and the copy is never cut, since the copier
+     * ends its rounds by holding the calls and by a bound of its own. Idling out and a schema change still end it.
      */
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
       return replyOf(() => {
         if (opts.refuseSealed) this.refuseSealedCapture(copyId);
-        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample);
+        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, opts.follow === true);
       });
     }
 
@@ -13701,7 +13706,7 @@ function scopeClass(
       throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
     }
 
-    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample): ScopeDumpChanges {
+    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample, follow = false): ScopeDumpChanges {
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a change batch is numbered from 0');
       const defs = this.dumpTableDefs();
       this.heldCapture(copyId, defs);
@@ -13714,7 +13719,7 @@ function scopeClass(
         const log = () => (cut ? cutLogOf(copyId) : copyId);
         this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, log(), seq);
         this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, log(), seq);
-        if (!cut && seq >= CAPTURE_CUT_BATCH) {
+        if (!cut && !follow && seq >= CAPTURE_CUT_BATCH) {
           this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
           cut = this.cutOf(copyId);
         }
@@ -13784,7 +13789,7 @@ function scopeClass(
         }
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
-        if (final) this.endCapture(copyId);
+        if (final && !follow) this.endCapture(copyId);
         return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY) };
       });
     }
@@ -15088,19 +15093,24 @@ function scopeClass(
      * to the last this store serves nothing (`STAGED_LOAD_REFUSAL`). A whole load, the wipe of a copy
      * included, replaces the part done; a first step for another stage begins again over it. Foreign
      * keys are off while rows go in, as a child may come in a piece before its parent's, and a row
-     * naming a parent the dump does not hold refuses the load before it is done.
+     * naming a parent the dump does not hold refuses the load before it is done. A step after which the rows are
+     * all in answers `rowsIn`: the load takes rounds of changes from then (`applyLoadedChanges`).
      */
     async loadStagedStep(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true }> {
+    ): Promise<CheckedLoad & { done?: true; rowsIn?: true }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
         return [];
       });
-      return out.refused === false && done ? { ...out, done: true } : out;
+      if (out.refused !== false) return out;
+      if (done) return { ...out, done: true };
+      // Past its rows (the foreign keys being checked, or the last step next): it takes rounds of changes now.
+      const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
+      return state?.stageId === stageId && state.phase !== 'rows' ? { ...out, rowsIn: true } : out;
     }
 
     private async stagedStep(
