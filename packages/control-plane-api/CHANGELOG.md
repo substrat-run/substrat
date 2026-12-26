@@ -1,5 +1,31 @@
 # @substrat-run/control-plane-api
 
+## 0.298.0
+
+### Minor Changes
+
+- 9b3aad2: A scope move into a facet no longer tries for ever. A move whose target would not fit one object (1.8 times the scope's database size, against the object limit) is refused when asked, as `too-large` with the figures, and stopped if its wake finds it over the limit. A move that failed three tries that copied stops by itself, and a try that copied nothing does not count. A stopped move keeps the scope whole and served by its own object, with no copy left in the facet. Its registration says why, with the scope's rows and size, and what a person can do. The wave's progress shows it as `stopped`, and asking again starts the count afresh.
+
+### Patch Changes
+
+- 7f3eedc: A refused carry of a copy marked as carried away discards the stage it made at the target, so the next carry is not blocked. A promote's adoption of an install whose script serves such a copy no longer answers 502 after the serve: it finishes, names the install and why, and leaves an ops row.
+- 4cc6657: The cost rollup no longer loses a whole day, or a row, when Cloudflare answers a name as an empty string (an R2 bucket or action, a script, namespace, object, or container application or instance): it is counted in the platform's own share under `(account)` or `(unnamed)`. An empty bucket, script, object or container name is the platform's own; an unnamed R2 action keeps its bucket's attribution, as class A. Every dataset's first page now has no lower bound, so an empty name is not left out.
+- 2d0d332: A scope move's withdrawal is decided against the move's seal, its one point of no return. Before the seal a withdrawal wins, with the move under way too, and the scope stays in its own object. From the seal on it is refused as `sealed`: the move finishes, and a rollback is the way back. A withdrawal answers what happens.
+- ee7675a: Rolling a scope back out of a facet is no longer refused for an app taken out of `SCOPE_FACET_MOVE_APPS`; a rollback of a scope no facet serves answers 409 `not-moved` or `move-registered` without asking it.
+- e918ab6: A rollback out of a facet of a scope no facet serves now answers `409` with `reason` (`not-moved` or `move-registered`, a move that has not finished) instead of relaying the deployment's `412`, and writes no admin-log row.
+- 2efcdae: adapter-cloudflare: with a due switch bound, a pass that takes back a first attempt the scope's alarm held and lost, once `SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound, says so (`overdue`), once per delivery; a pass that finds the alarm stuck in the past sets it again, as it does an unset one; the net's row says the visit re-armed the alarm or made the work itself (K-69).
+  kernel: `ExecutorDrainReport.overdue` documents both.
+  control-plane-api: the platform entry carries the sweeper's new wording.
+- 386f0db: adapter-cloudflare: with `SUBSTRAT_SWEEP_NET` bound, a scope whose alarm had lost due work, or that `compare` counts missed, writes a `substrat:sweep-net` row with the reason to its sweep record; a net starts only from a visit in the pulse window, so the scope still pulses for the dashboard; the row is written when a scope's reason changes, at most 20 a pass and one summary row; overdue counts on a scope that held a mark when the visit began, whatever its version (a reconcile makes the mark due rather than removing it), and repairs elsewhere are counted apart; an alarm its own run set past work it met is waiting, not late, and one set in the past that never fired is late; the drain says a lost executor retry it re-armed itself, where only the retries are the alarm's; the net's line carries the pass's length (K-69).
+  control-plane-api: the platform entry carries that sweeper.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
 ## 0.297.0
 
 ### Patch Changes

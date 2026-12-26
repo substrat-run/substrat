@@ -91,10 +91,11 @@ const ROUTES_COMPATIBILITY = '__SUBSTRAT_ROUTES_COMPATIBILITY__';
  * It imports nothing but `cloudflare:workers`, contracts' zero-import dispatcher and the routed-node
  * check the entry already carries (9 164 bytes when written, 10 643 once it handed the door's paths on
  * and carried the platform's records to a rebuilt request, 12 071 once it carried the routes' exit
- * to the egress gate, 12 675 once that exit named the caller and the isolate its scope, D-91); this
- * refuses one that grew a dependency.
+ * to the egress gate, 12 675 once that exit named the caller and the isolate its scope, D-91, 14 095
+ * once it judged a path in one normal form, the one the router matches); this refuses one that grew a
+ * dependency.
  */
-const ROUTES_CEILING_BYTES = 13_000;
+const ROUTES_CEILING_BYTES = 14_500;
 /**
  * #3466 (§8 of the target architecture): a supervised scope's exit to the egress gate, adapter-cloudflare's
  * `FacetEgressEntrypoint`, exported by the platform entry for a release carrying a scope facet under the

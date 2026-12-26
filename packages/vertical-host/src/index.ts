@@ -1031,6 +1031,8 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /** `revokeScopeRole`, as the platform's own take-back of a seat asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolePlatform?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
   /**
    * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
    * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
@@ -1056,6 +1058,14 @@ export interface VerticalScopeHost {
   changeScopeRoleBounded?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage>;
+  /** `changeScopeRoleBounded`, as the platform's own member role move asks for it. Optional: a host without it answers 501 there. */
+  changeScopeRoleBoundedPlatform?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage>;
+  /** `revokeScopeRolesBounded`, as the platform's own member removal asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolesBoundedPlatform?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }>;
   revokeScopeRolesBounded?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
@@ -2181,9 +2191,11 @@ export function mountPlatformSurface<Env extends object>(
    * that takes no proof, it is the route's host as before. The body is read once, as text, and the
    * route's own read of it is answered from Hono's cache.
    */
+  const platformSwitchOn = (env: Env): boolean => supervisorSignedRelayOn((env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR]);
+
   async function signedHostFor(c: Context<{ Bindings: Env }>): Promise<VerticalScopeHost> {
     const host = deps.hostFor(c.env);
-    if (!host.withPlatformProof || !supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR])) {
+    if (!host.withPlatformProof || !platformSwitchOn(c.env)) {
       return host;
     }
     const body = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.text();
@@ -3161,8 +3173,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/capabilities/revoke', async (c) => {
     const body = capabilityRevokeRequest.parse(await c.req.json());
     const tenant = c.req.query('tenantId');
-    const before = await deps
-      .hostFor(c.env)
+    const before = await (await signedHostFor(c))
       .revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor, tenant === undefined ? undefined : tenantIdOf.parse(tenant));
     return c.json(capabilityRevokeAnswer.parse({ before }));
   });
@@ -3174,7 +3185,7 @@ export function mountPlatformSurface<Env extends object>(
   // already revoked, is `{ changed: false }`, never a 404, which is how a deployment built before
   // this route (or on a host without the verb) answers.
   app.post('/internal/entity-grants/revoke', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.revokeEntityGrantLocal) return c.notFound();
     const body = entityGrantRevokeRequest.parse(await c.req.json());
     return c.json(entityGrantRevokeAnswer.parse(await host.revokeEntityGrantLocal(body)));
@@ -3192,8 +3203,11 @@ export function mountPlatformSurface<Env extends object>(
   // as on the member routes. The read and the tombstone are two steps, not one scope task, so two
   // take-backs at once could both pass the last-seat check; staff-only and rare, so it is said here
   // rather than closed. One seat per call; there is no bulk form.
-  const seatHost = (env: Env, verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[]) => {
-    const host = deps.hostFor(env);
+  const seatHost = (
+    env: Env,
+    verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[],
+    host: VerticalScopeHost = deps.hostFor(env),
+  ) => {
     if (verbs.some((v) => typeof host[v] !== 'function')) {
       throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     }
@@ -3221,7 +3235,10 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/role-seats/take-back', async (c) => {
     const body = roleSeatTakeBackBody.parse(await c.req.json());
-    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole']);
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole'], await signedHostFor(c));
+    // Off, a host from before the twin serves the take-back by its plain method, as it did.
+    const takeSeat = typeof host.revokeScopeRolePlatform === 'function' ? host.revokeScopeRolePlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRole;
+    if (!takeSeat) throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     const [held, state, owner] = await Promise.all([
       host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
       host.roleStateLocal(body.tenantId, body.scopeId),
@@ -3263,7 +3280,7 @@ export function mountPlatformSurface<Env extends object>(
           '(substrat scope unseat --system-held). Nothing was taken back',
       });
     }
-    await host.revokeScopeRole(body.scopeId, body.principal, body.roleKey);
+    await takeSeat.call(host, body.scopeId, body.principal, body.roleKey);
     return c.json(roleSeatTakeBack.parse({ principal: body.principal, roleKey: body.roleKey, remaining }));
   });
 
@@ -3533,7 +3550,7 @@ export function mountPlatformSurface<Env extends object>(
   // what a deployment built before it answers, and the platform reads it as exactly that.
   app.post('/internal/system-switch', async (c) => {
     const body = systemSwitchBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemSwitchLocal) {
       return refuseStatus(c, 501, 'this deployment cannot switch schedules (#1666) — redeploy it');
     }
@@ -3564,7 +3581,7 @@ export function mountPlatformSurface<Env extends object>(
   // push (`applied: false`, still a 200). 501 is a deployment built before the route.
   app.post('/internal/lifecycle', async (c) => {
     const body = lifecycleBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.setLifecycleLocal) {
       return refuseStatus(c, 501, 'this deployment cannot hold a scope by its lifecycle (#1713) — redeploy it');
     }
@@ -3578,7 +3595,7 @@ export function mountPlatformSurface<Env extends object>(
   // it: a deployment built before this shipped satisfies `VerticalScopeHost` without it.
   app.get('/internal/system-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read schedule switches (#1674) — redeploy it');
     }
@@ -3590,7 +3607,7 @@ export function mountPlatformSurface<Env extends object>(
   // deployment holds no admin log), and a 501 naming the redeploy when the host predates it.
   app.get('/internal/peer-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.peerGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read peer switches (#1706) — redeploy it');
     }
@@ -4549,10 +4566,9 @@ export function mountPlatformSurface<Env extends object>(
   >>;
 
   /** The hook, the host's member verbs and the vertical's directory every member route needs, or a 501. */
-  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) => {
+  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, host: VerticalScopeHost = deps.hostFor(env)) => {
     const members = deps.members;
     if (!members) throw new HTTPException(501, { message: 'this app declares no member roles' });
-    const host = deps.hostFor(env);
     const verbs: (keyof MemberVerbs)[] = [
       'assignScopeRoleBounded', 'listScopeRoleHolders', 'changeScopeRoleBounded', 'revokeScopeRolesBounded', 'revokeScopeRole',
       'mintBecomeCapabilityBounded', 'revokeBecomeCapability', 'becomeLinkStates',
@@ -4679,7 +4695,13 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/members/role', async (c) => {
     const body = memberRoleBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    // Off, a host from before the twin (an older adapter beside this host) serves the move by its plain method, as it did.
+    const change = typeof host.changeScopeRoleBoundedPlatform === 'function' ? host.changeScopeRoleBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.changeScopeRoleBounded;
+    if (!change) {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member role move — update @substrat-run/adapter-cloudflare' });
+    }
     if (!surface.members.roles.includes(body.to)) {
       throw new HTTPException(400, { message: `'${body.to}' is not a role this app lets the dashboard assign` });
     }
@@ -4698,7 +4720,7 @@ export function mountPlatformSurface<Env extends object>(
       });
     }
     // One scope task: both bounds, then the tombstone and the grant together, or nothing.
-    const bound = await surface.host.changeScopeRoleBounded(body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
+    const bound = await change.call(host, body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
     assertCovered(bound, `${body.from}' to '${body.to}`, 'move a member from');
     return c.json({ principal: body.principal, from: body.from, to: body.to });
   });
@@ -4714,7 +4736,12 @@ export function mountPlatformSurface<Env extends object>(
   // A failure after 1 leaves a narrowing behind, and the same call completes it.
   app.post('/internal/members/remove', async (c) => {
     const body = memberRemoveBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    const removeRoles = typeof host.revokeScopeRolesBoundedPlatform === 'function' ? host.revokeScopeRolesBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRolesBounded;
+    if (!removeRoles) {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member removal — update @substrat-run/adapter-cloudflare' });
+    }
     const [held, invite] = await Promise.all([
       manageableRoles(surface, body),
       surface.directory.getInvite(body.scopeId, body.principal),
@@ -4725,7 +4752,7 @@ export function mountPlatformSurface<Env extends object>(
     if (held.length === 0 && !invite) {
       throw new HTTPException(404, { message: `${body.principal} holds no role in this scope and has no open invite` });
     }
-    const taken = await surface.host.revokeScopeRolesBounded(body.tenantId, body.scopeId, body.caller, body.principal);
+    const taken = await removeRoles.call(host, body.tenantId, body.scopeId, body.caller, body.principal);
     assertCovered(taken.coverage, body.principal, 'remove the member');
     if (invite) {
       // The link first, named by the row, then the row (#1686) — vertical-auth's
