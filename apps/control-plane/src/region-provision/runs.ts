@@ -5,7 +5,7 @@ import { base64url } from 'jose';
 import { insertRegion } from '../fleet-regions.js';
 import { openRunSecret, sealRunSecret } from '../region-credentials.js';
 import { plan, resourceName, stillCosting, type EarlierRun, type Plan, type ProvisionForm } from './plan.js';
-import { guardedProvider, ProviderError, type CloudProvider } from './provider.js';
+import { guardedProvider, ProviderError, type CloudProvider, type ProviderClient } from './provider.js';
 import {
   advance, RecordChanged, runState, startRun, stopRun, TOKEN_LIFETIME_MAX_MS, undo, UndoRefused,
   type KeyVault, type LeftAlone, type RegisterInput, type RunDeps, type RunRecord, type UndoOutcome,
@@ -96,7 +96,7 @@ export interface RegionRunsDeps {
   readonly bindings: object;
   readonly db: D1Database | undefined;
   /** The provider's client, made with a token. Throws `NoProviderClient` while none is built. */
-  provider(token: string): CloudProvider;
+  provider(token: string): ProviderClient;
   now(): Date;
   log(line: Record<string, unknown>): void;
   setAlarm(at: number): Promise<void>;
@@ -542,7 +542,7 @@ export interface RegionRunsEnv {
 }
 
 /** No provider client is built yet: every call that would reach one answers 501 until one is. */
-const noProviderClient = (): CloudProvider => {
+const noProviderClient = (): ProviderClient => {
   throw new NoProviderClient('no provider client is built yet');
 };
 

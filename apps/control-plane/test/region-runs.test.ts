@@ -5,7 +5,7 @@ import { platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { masterBinding, regionCredential } from '../src/region-credentials.js';
 import { provisionForm, resourceName } from '../src/region-provision/plan.js';
-import type { CloudProvider, ResourceSpec } from '../src/region-provision/provider.js';
+import type { ProviderClient, ResourceSpec } from '../src/region-provision/provider.js';
 import { REVOKE_ATTEMPTS, UNCERTAIN_CAP } from '../src/region-provision/run.js';
 import { regionRunRoutes } from '../src/region-provision/routes.js';
 import {
@@ -76,7 +76,7 @@ function world(options: { echoToken?: boolean } = {}) {
           if (made.secret) secrets.push(made.secret);
           return made;
         },
-      } satisfies CloudProvider;
+      } satisfies ProviderClient;
     },
     now: () => new Date(clock.t),
     log: (line) => void logs.push(line),
@@ -271,9 +271,10 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       const { runId } = await submitted(storage, w, 'run-stop-version');
       await confirm(storage, w.deps, runId, actor);
       const stored = (await storage.get<StoredRun>(`run:${runId}`))!;
-      await storage.put(`run:${runId}`, { ...stored, version: RUN_RECORD_VERSION + 1 });
+      // A later version whose run record this worker cannot read either: stop() throws, so the fallback write stores the stop.
+      await storage.put(`run:${runId}`, { ...stored, version: RUN_RECORD_VERSION + 1, record: { laterShape: true } });
       await alarm(storage, w.deps);
-      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/does not read: undo it/) });
+      expect(await storage.get<StoredRun>(`run:${runId}`)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/does not read: undo it/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
     });
   });
