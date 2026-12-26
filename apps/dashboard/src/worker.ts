@@ -8514,7 +8514,7 @@ function membershipCopyDeps(env: Env): MembershipCopiesOwedDeps & RedriveCopyDep
       const executorId = membershipCopyExecutorId();
       // First, so the sweeper knows the scope by the time the copy is due.
       await enrollTeamScope(env, at.tenantId, at.scopeId);
-      const moved = await host.retryExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
+      const moved = await host.retryOwnExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
       await host.admin.recordDeliveryRedrive(STAFF, { ...at, eventId, executorId, moved });
       return moved;
     },
