@@ -395,6 +395,8 @@ import {
   entityStateMigrations,
   assertNoCallerPurge,
   assertPlatformRequestRoom,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   isUnreachableParent,
@@ -19665,11 +19667,9 @@ export class SqliteScopeHost implements ScopeHost {
         const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
         const stampText = stamp ? JSON.stringify(stamp) : null;
         if (!this.intentCapsLiftedFor(rt)) {
-          const pending = (
-            rt.db
-              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-              .get() as { c: number }
-          ).c;
+          // The one count, shared with the Durable Object host (`MODULE_INTENT_ROOM_SQL`): a routed
+          // connector delivery and a sweeper's report each have a room of their own.
+          const pending = (rt.db.prepare(MODULE_INTENT_ROOM_SQL).get(...MODULE_INTENT_ROOM_PARAMS) as { c: number }).c;
           assertPlatformRequestRoom(pending);
         }
         const id = platformRequestId.parse(rt.mintIntentId());

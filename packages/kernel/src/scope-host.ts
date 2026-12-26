@@ -1893,8 +1893,10 @@ export interface ScheduleRunReport {
    */
   platformRequests?: number;
   /**
-   * #2517: the part of `platformRequests` the purge horizons' runs enqueued. A sweep running
-   * another module's schedules on the same scope in the same tick passes the running sum on
+   * #2517: the part of `platformRequests` the purge horizons' runs enqueued as module intents, the
+   * rows `MODULE_INTENT_ROOM_SQL` counts toward the cap a later purge head is refused by. Not the
+   * deliveries their events route, which have a room of their own. A sweep running another module's
+   * schedules on the same scope in the same tick passes the running sum on
    * (`ScheduleTick.earlierPurgeRequests`). Absent when zero, and from a host that predates it.
    */
   purgeRequests?: number;

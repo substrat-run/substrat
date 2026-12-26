@@ -9594,10 +9594,11 @@ export class CloudflareScopeHost implements ScopeHost {
             }
             platformRequests += pass.platformRequests ?? 0;
             purgeRequests += pass.platformRequests ?? 0;
-            // The purges' events, delivered the way each invoke's own tail delivers them.
+            // The purges' events, delivered the way each invoke's own tail delivers them. The deliveries
+            // they route are counted for the kick but not in `purgeRequests`: a routed delivery has a room
+            // of its own, so it never fills the queue a later purge head is refused by (#2517).
             const delivered = await this.drainExecutors(tenantId, scopeId, invocationId);
             platformRequests += delivered.routedToPlatform ?? 0;
-            purgeRequests += delivered.routedToPlatform ?? 0;
             stillDue = purgeStillDue(pass);
             const outcome = purgeReportOf(schedule.operation, schedule.purge.entityType, pass);
             report.errors.push(...outcome.errors);

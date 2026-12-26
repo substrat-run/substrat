@@ -44,7 +44,7 @@ import {
   platformRequestId,
   provisionReconcileResult,
 } from '@substrat-run/contracts';
-import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
+import { IS_COPY_SQL, MODULE_INTENT_ROOM_PARAMS, MODULE_INTENT_ROOM_SQL } from '@substrat-run/kernel';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
@@ -141,10 +141,7 @@ export function reconcileOnWake(
   if (!capsLifted) {
     const held = (
       sql
-        .exec(
-          `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-          CONNECTOR_DISPATCH_REQUESTED_BY,
-        )
+        .exec(MODULE_INTENT_ROOM_SQL, ...MODULE_INTENT_ROOM_PARAMS)
         .toArray()[0] as { c: number }
     ).c;
     if (held >= MAX_PENDING_PLATFORM_REQUESTS) return 'full';
