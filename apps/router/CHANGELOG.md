@@ -1,5 +1,14 @@
 # @substrat-run/router
 
+## 0.11.25
+
+### Patch Changes
+
+- 1d91c4f: The router's drain kick goes over the control plane's `RouterKicks` entrypoint only; a router without that binding sends no kick, and the sweep drains the scope.
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+  - @substrat-run/adapter-cloudflare@0.299.0
+
 ## 0.11.24
 
 ### Patch Changes
