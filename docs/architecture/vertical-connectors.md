@@ -369,7 +369,7 @@ call (control-plane-api's `receiveConnectorWebhook`):
 | `github` | `X-Hub-Signature-256: sha256=` HMAC-SHA256 of the body | none signed | the signature, for up to a day |
 | `slack-v0` | `X-Slack-Signature: v0=` HMAC-SHA256 of `v0:<timestamp>:<body>` | at most 300 s either way | timestamp and signature, for up to ten minutes |
 
-Only `slack-v0` signs a time, so only it has an age bound. Before any of it, each source and each
+Only `slack-v0` signs a time, so only it has an age bound. The route reads the one connection the id names (`listConnections` narrowed by `connectionId`), never the tenant's roster. Before any of it, each source and each
 connection id is held to a per-minute limit, and an id the directory did not know is answered from
 memory for ten minutes (`WebhookAdmission`, per isolate), so a refused id costs no body read.
 
