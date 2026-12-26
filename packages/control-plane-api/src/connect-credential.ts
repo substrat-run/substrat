@@ -46,6 +46,7 @@ import type { PlatformRequestHandler } from './platform-drain.js';
 import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { sharedWithScope } from './connection-shares.js';
 import { withdrawSourceUploadPending, writeSourceUploadPending, type SourceUploadWithdrawal } from './source-upload-pending.js';
+import { sourceConnectionLive } from './source-connection-live.js';
 
 /**
  * The platform's form for a pasted connection credential a vertical asked for by WRITING (K-58 step
@@ -439,7 +440,8 @@ async function rotatedUploadQuestion(
 ): Promise<Located['upload']> {
   const owner = of.payload.owner === 'scope' ? of.scopeId : null;
   const rows = (await deps.host.admin.listConnections(deps.actor, { tenantId: of.tenantId, vertical: of.vertical, provider: of.provider, ownerScopeId: owner })).filter(
-    (c) => c.status === 'active' && (of.payload.externalAccountRef === undefined || c.externalAccountRef === of.payload.externalAccountRef),
+    // A connection whose last use failed (`error`) is still the one a rotation writes, and the one most often rotated.
+    (c) => sourceConnectionLive(c) && (of.payload.externalAccountRef === undefined || c.externalAccountRef === of.payload.externalAccountRef),
   );
   if (rows.length !== 1) return null;
   const connection = rows[0]!;

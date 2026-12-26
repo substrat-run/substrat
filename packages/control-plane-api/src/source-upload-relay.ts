@@ -34,6 +34,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { connectionUsableBy, type ScopeHost } from '@substrat-run/kernel';
+import { sourceConnectionLive } from './source-connection-live.js';
 import { effectScope } from './connection-binding-relay.js';
 import type { SourceInstallCap } from './source-item-presign.js';
 import type { SourceUploadPrepared } from './vertical-connectors.js';
@@ -223,7 +224,7 @@ export async function relaySourceUpload<S extends SourceUploadStep>(
     throw sourceUploadRefusal(reason);
   };
 
-  if (connection.status !== 'active' || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
+  if (!sourceConnectionLive(connection) || !connectionUsableBy(scope.reach, scope.id, connection)) return refuse(SOURCE_READ_REASON.disconnected);
   if (!isVerticalConnectorProvider(connection.provider)) return refuse(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.uploader(connection, scope.id);
   if (!prepared.ok) return refuse(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
@@ -652,7 +653,7 @@ export async function endSourceUploads(
   const open: { connection: Connection; record: SourceUploadRecord }[] = [];
   try {
     const connections = (await deps.host.admin.listConnections(deps.actor, { tenantId: ending.tenantId })).filter(
-      (c) => c.status === 'active' && isVerticalConnectorProvider(c.provider) && (ending.connectionId === undefined || c.id === ending.connectionId),
+      (c) => sourceConnectionLive(c) && isVerticalConnectorProvider(c.provider) && (ending.connectionId === undefined || c.id === ending.connectionId),
     );
     for (const connection of connections) {
       for (const row of await deps.host.admin.listConnectorState(connection.id, SOURCE_UPLOAD_RECORD_PREFIX, { tenantId: connection.tenantId })) {

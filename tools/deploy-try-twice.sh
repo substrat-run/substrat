@@ -2,13 +2,14 @@
 # Runs a deploy command with a time limit per try, and tries once more, after a pause of a minute,
 # only when that limit was reached. A command that ends on its own, failing or not, ends the
 # script with its own status, so a deploy that fails for a real reason still fails at once. At
-# most two limits, the grace after each and the pause: 2 x 480 + 2 x 20 + 60 s, under 18 minutes.
+# most two limits, the grace after each and the pause: 2 x 900 + 2 x 20 + 60 s, under 32 minutes.
 #
 #   bash tools/deploy-try-twice.sh <seconds> <command> [args…]
 #
 # Used by the builder's deploy step in ci.yml (deploy-test) and release.yml. That deploy pushes the
-# builder's container image to the registry, and the push has stalled with no error and no
-# progress, holding the step until the job's own limit and every deploy after it.
+# builder's container image to the registry. That push is slow (3 min 36 s for its largest layer on
+# a good run) and has at times made no progress at all, holding the step until the job's own limit
+# and every deploy after it.
 #
 # The limit stops the whole process tree of the try, found before anything is signalled: wrangler
 # starts `docker build` and `docker push` in their own process group and does not stop them when
@@ -94,7 +95,7 @@ for try in 1 2; do
   status=$?
   [ "$stopped" -eq 1 ] || exit "$status"
   echo "::warning::try $try of '$*' reached its limit of ${limit}s and was stopped"
-  # A second push straight after a stalled one has stalled the same way, so it waits a little.
+  # A second push straight after one that made no progress has done the same, so it waits a little.
   [ "$try" -eq 2 ] || sleep "$pause"
 done
 exit 124

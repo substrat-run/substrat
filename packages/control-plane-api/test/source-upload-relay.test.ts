@@ -379,10 +379,21 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     expect(await reasonOf(w.start())).toBe('source_presign_unsupported');
   });
 
-  it('source_disconnected: a connection no longer live', async () => {
-    const w = world({ conn: connection({ status: 'revoked' } as Partial<Connection>) });
+  it.each(['revoked', 'expired'] as const)('source_disconnected: a connection %s', async (status) => {
+    const w = world({ conn: connection({ status }) });
     expect(await reasonOf(w.start())).toBe('source_disconnected');
     expect(w.s3.calls).toEqual([]);
+  });
+
+  // `error` says the connection's last use failed, and closes nothing: the next good use sets it active.
+  it("a connection in error still starts an upload, takes the upload's own abort, and has its open uploads ended", async () => {
+    const w = world({ conn: connection({ status: 'error' }) });
+    expect((await w.start({ size: 40 * MiB })).plan).toMatchObject({ kind: 'multipart' });
+    w.plant('S2');
+    await w.step('abort');
+    expect(w.s3.count('abort')).toBe(1);
+    expect(await w.end()).toEqual({ aborted: 1, left: 0, kept: 0 });
+    expect(w.s3.count('abort')).toBe(2);
   });
 
   it('source_name_refused: a name outside the grammar is never sent to the provider', async () => {
