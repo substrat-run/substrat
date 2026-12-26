@@ -1,0 +1,163 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { migrationDigestOf, PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { MODULES, provisionDashboard } from '../src/index.js';
+import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
+import { dashboardMigrations } from '../src/module.js';
+import { dashboardRoutes } from '../src/routes.js';
+import { exposedReads } from '../src/ask.js';
+import { patchRows, rewrittenPlane, SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
+
+/**
+ * The Apps read routes, declared under `/api/teams/:teamId` (#2170).
+ *
+ * App reads resolve the path team; their cookie routes have been removed.
+ */
+
+const shared = vi.hoisted(() => ({ host: null as unknown }));
+
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
+vi.mock('@substrat-run/adapter-cloudflare', () => ({
+  defineScopeDO: () => class {},
+  defineScopeSweeperDO: () => class {},
+  SCOPE_SWEEPER_NAME: 'scope-sweeper',
+  ControlPlaneDO: class {},
+  CloudflareScopeHost: class {
+    constructor() {
+      const target = shared.host as object;
+      return new Proxy(target, {
+        get(t, key) {
+          if (key === 'registerModule' || key === 'registerExecutor') return () => undefined;
+          const v = Reflect.get(t, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      });
+    }
+  },
+}));
+vi.mock('@substrat-run/oidc-rp', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@substrat-run/oidc-rp')>()),
+  mountOidcRoutes: () => undefined,
+  verifySession: async (_env: unknown, token: string | undefined) => (token ? { id: token } : null),
+}));
+
+// Named through a variable: `tsconfig.json` excludes `src/worker.ts` (see findings-role-gate).
+const workerModule = '../src/worker.js';
+const { default: app } = (await import(/* @vite-ignore */ workerModule)) as {
+  default: { request(path: string, init: RequestInit, env: unknown, ctx?: unknown): Response | Promise<Response> };
+};
+
+const PROVIDER = PLATFORM_IDENTITY_PROVIDER;
+const staff = platformActorId.parse(ulid());
+
+describe('Retry judges the app by what its scope really is', () => {
+  let dir: string;
+  let host: SqliteScopeHost;
+  const tenant = tenantId.parse(ulid());
+  const dashScope = scopeId.parse(ulid());
+  let dash: Awaited<ReturnType<SqliteScopeHost['getScope']>>;
+  let background: Promise<unknown>[];
+  let env: Record<string, unknown>;
+  let plane: ReturnType<typeof tenantPlane>;
+  const slug = 'first/desk';
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'substrat-retry-real-'));
+    host = new SqliteScopeHost({ dir });
+    shared.host = host;
+    for (const m of MODULES) host.registerModule(m);
+    background = [];
+    await host.admin.registerIdentityPool(staff, { provider: PROVIDER, topology: 'central', tenantId: null });
+    const p = principalId.parse(ulid());
+    const node = await provisionDashboard(host, { tenantId: tenant, scopeId: dashScope, owner: p, slug: 'first', name: 'first' });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-owner', principal: p, tenantId: tenant, scopeId: dashScope });
+    dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+    plane = tenantPlane(host, staff);
+    env = {
+      SCOPE: {},
+      CONTROL_PLANE: {},
+      SESSION_SECRET: 'test-session-secret',
+      CP_SERVICE_TOKEN: SERVICE_TOKEN,
+      PLATFORM_BASE_DOMAINS: 'substrat.run',
+      PLATFORM_HOSTNAME_DOMAIN: 'global.substrat.run',
+      CONTROL_PLANE_SVC: { fetch: (url: string | URL | Request, init?: RequestInit) => plane.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) },
+    };
+  });
+
+  afterEach(async () => {
+    await Promise.allSettled(background);
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const request = (path: string, method = 'GET') =>
+    app.request(path, { method, headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' } }, env, {
+      waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined,
+    });
+
+  /** An app that came up: its scope is active and bound to a version, and the dashboard's row says `failed` after the given steps. */
+  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>) => {
+    const id = scopeId.parse(ulid());
+    const version = ulid();
+    await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+    await host.admin.publishVersion(staff, {
+      id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p',
+      migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+    });
+    await host.admin.admitVersion(staff, version);
+    await host.admin.promoteVersion(staff, slug, 'prod', version);
+    await dash.invoke('dashboard/provision-app', { appScopeId: id, verticalSlug: slug, name: 'Desk' });
+    let seq = 0;
+    for (const s of steps) {
+      await dash.invoke('dashboard/record-install-step', { appScopeId: id, step: s.step, seq: ++seq, status: s.status, ...(s.status === 'failed' ? { error: 'interrupted' } : {}) });
+    }
+    await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
+    await host.admin.activateScope(staff, tenant, id);
+    await host.admin.bindScopeVersion(staff, tenant, id, version);
+    return id;
+  };
+
+  const appsOf = async () => ((await (await request(`/api/teams/${tenant}/apps`)).json()) as { entries: Array<{ app_scope_id: string; status: string }> }).entries;
+  const liveScopes = async () => (await host.admin.listScopes(staff, { tenantId: tenant, vertical: slug })).filter((s) => s.status !== 'archived');
+
+  it('an install step that fails late leaves the running scope where it is: Retry does not replace it and names the step that is left', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'identity', status: 'failed' }]);
+    const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(res.status).toBe(409);
+    expect(await res.text()).toMatch(/identity/);
+    expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active' });
+    expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'failed']]);
+  });
+
+  it('a resume that failed late on a running scope is finished in place: the same scope, and the app is active', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'people', status: 'failed' }]);
+    const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'active']]);
+  });
+
+  it('a state that cannot be read changes nothing, and a scope that never became active is still replaced', async () => {
+    const id = scopeId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+    await dash.invoke('dashboard/provision-app', { appScopeId: id, verticalSlug: slug, name: 'Desk' });
+    await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
+    const service = env.CONTROL_PLANE_SVC;
+    env.CONTROL_PLANE_SVC = { fetch: async () => Response.json({ detail: 'unavailable' }, { status: 503 }) };
+    const refused = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(refused.ok).toBe(false);
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'failed']]);
+    env.CONTROL_PLANE_SVC = service;
+    // Readable again, and the scope never became active: the fresh attempt replaces it, as before.
+    const replaced = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(replaced.status).not.toBe(409);
+    expect((await appsOf()).map((a) => a.app_scope_id)).not.toContain(id);
+  });
+});

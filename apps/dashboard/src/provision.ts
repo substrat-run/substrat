@@ -1025,6 +1025,64 @@ export async function resumeApp(
 }
 
 /**
+ * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
+ * and this attempt could not do them. Nothing was replaced.
+ */
+export class InstallStepsLeft extends Error {
+  constructor(readonly steps: readonly string[]) {
+    super(`the app is running, but ${steps.length === 1 ? 'one step is' : 'steps are'} not finished: ${steps.join(', ')}`);
+    this.name = 'InstallStepsLeft';
+  }
+}
+
+/** The steps this attempt can run again from what the platform holds; every other step needs a choice that was not recorded. */
+const RERUNNABLE_STEPS: readonly string[] = ['directory', 'provision', 'activate', 'hostname', 'people', 'contracts'];
+
+/**
+ * Finish a FAILED app whose scope is really running (active, or ever activated), on the SAME scope. The
+ * platform tail is run again only where one of its steps is not done (each is idempotent, as in
+ * {@link resumeApp}), and the people and contract bindings are re-derived. A step that cannot be run again
+ * from what is recorded, such as the identity the person chose, is not guessed: it is named in
+ * {@link InstallStepsLeft} and the row stays `failed`, so an app is never marked whole while a step is undone.
+ * Nothing is archived or created.
+ */
+export async function finishFailedApp(
+  host: ScopeHost,
+  input: Parameters<typeof resumeApp>[1] & { controlPlane: TenantNarrowedControlPlane },
+): Promise<DashboardAppRow> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const recorded = await walkAll(scope, 'dashboard/install-steps', { appScopeId: input.appScopeId });
+  const status = new Map(recorded.map((s) => [s.step, s.status]));
+  const tailDone = ['directory', 'provision', 'activate', 'hostname'].every((name) => status.get(name) === 'done' || (name === 'provision' && !status.has(name)));
+  const step = installStepRecorder(scope, input.appScopeId);
+  let provisioned: ProvisionOutcome = { hostname: null };
+  if (!tailDone) {
+    try {
+      provisioned = await provisionOnPlane(input.controlPlane, {
+        ...input,
+        ...await pendingSettings(host, input, input.appScopeId),
+        issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+        owner: input.node.principal,
+      }, step, true);
+    } catch (e) {
+      if (e instanceof UnsupportedIssuerVersion) throw e;
+      const reason = e instanceof Error ? e.message : String(e);
+      await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, reason }).catch(() => {});
+      throw e;
+    }
+  }
+  await bindPeopleMasterStep(input.controlPlane, input.appScopeId, step, input.peopleMaster);
+  await bindContractsStep(input.controlPlane, input.appScopeId, step, input.contracts);
+  const left = recorded.filter((s) => s.status !== 'done' && !RERUNNABLE_STEPS.includes(s.step)).map((s) => s.step);
+  if (left.length) throw new InstallStepsLeft(left);
+  return scope.invoke('dashboard/mark-app-active', {
+    appScopeId: input.appScopeId,
+    ...(provisioned.hostname ? { hostname: provisioned.hostname } : {}),
+    ...(provisioned.provisionResult ? { provisionResult: provisioned.provisionResult } : {}),
+  });
+}
+
+/**
  * #1756: an Update or a Bind refused for what it would break in this team: other apps here
  * import an event the version no longer exports. Carries the apps, which are all this team's.
  */
