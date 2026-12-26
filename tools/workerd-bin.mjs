@@ -15,3 +15,20 @@ export function workerdBin() {
   const plugin = from(join(root, 'packages/adapter-cloudflare/node_modules/@cloudflare/vitest-plugin'));
   return from(dirname(plugin.resolve('miniflare/package.json')))('workerd').default;
 }
+
+/**
+ * Runs `stop` (synchronously: kill what a suite started) when this process exits or is told to stop, so a
+ * cancelled run, a timeout wrapper or a closed terminal leaves no workerd or store behind. A SIGKILL cannot be
+ * caught. Returns a function that takes the handlers off again.
+ */
+export function killOnExit(stop) {
+  const run = () => { try { stop(); } catch { /* already gone */ } };
+  const onSignal = (signal) => () => { run(); process.exit(128 + (signal === 'SIGINT' ? 2 : 15)); };
+  const handlers = [['SIGINT', onSignal('SIGINT')], ['SIGTERM', onSignal('SIGTERM')]];
+  process.once('exit', run);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
+  return () => {
+    process.off('exit', run);
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  };
+}

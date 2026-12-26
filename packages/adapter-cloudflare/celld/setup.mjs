@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
-import { workerdBin } from '../../../tools/workerd-bin.mjs';
+import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
 // CONTRACT_RUNTIME=workerd runs the same suite against `workerd serve` (one instance, no bucket) over the
@@ -29,7 +29,10 @@ export default async function setup(project) {
   const token = crypto.randomUUID();
   const dir = mkdtempSync(join(tmpdir(), 'celld-contract-'));
   let child;
+  // If the run is cancelled before cleanup runs, the node's whole process group goes with it.
+  const unhook = killOnExit(() => { if (child?.pid && child.exitCode === null) process.kill(-child.pid, 'SIGKILL'); });
   const cleanup = async () => {
+    unhook();
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       // celld dev launches a node of its own. Stop both before removing their state.
       process.kill(-child.pid, 'SIGTERM');
