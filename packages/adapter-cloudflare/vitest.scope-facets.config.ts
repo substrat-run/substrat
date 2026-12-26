@@ -79,6 +79,8 @@ writeFileSync(
         { name: 'SIGNED_MOVE_OBJECT_SCOPE', class_name: 'SignedMoveObjectScopeDO' },
         // `move-wake-reset.test.ts`: the object form whose wake's transition claim is leased for a moment.
         { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
+        // `move-try-bound.test.ts`: the object form whose wake judges a move against a 4 KB object limit.
+        { name: 'OBJECT_SCOPE_SMALL_LIMIT', class_name: 'ObjectScopeSmallLimitDO' },
       ],
     },
     migrations: [
@@ -99,6 +101,7 @@ writeFileSync(
       { tag: 'v15', new_sqlite_classes: ['SignedMoveScopeDO', 'SignedMoveObjectScopeDO'] },
       { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
       { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
+      { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
