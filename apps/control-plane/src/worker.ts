@@ -2625,7 +2625,7 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // `VERTICAL_CADENCE_DUE` switch that held this was retired after its prod soak (on since 2026-12-12);
     // a script uploaded before it keeps what it was bound with, and the sweeper's pass runs its cadences.
     cadenceDue: CADENCE_DUE_BY_ALARM,
-    // D-85: off unless set; no wrangler config sets it.
+    // D-85: on where the environment sets it (production's wrangler config does); off where unset.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),

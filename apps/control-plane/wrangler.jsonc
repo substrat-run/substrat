@@ -196,7 +196,13 @@
 		// Production only: the environments share one Cloudflare account, so the account-wide
 		// Workers AI figure would be filed twice, and only one directory should own it. The staff read
 		// (GET /model-usage/reconciliation) works in both, and sets other directories' tenants aside.
-		"MODEL_RECONCILIATION": "on"
+		"MODEL_RECONCILIATION": "on",
+		// D-85: every pushed app's scopes record each container pass (`SUBSTRAT_PASS_RECORDS`, bound at the
+		// script's next upload or serve): a closed record per pass with its egress by host, and a `job.pass-ended`
+		// event for the lake. Shown in TEST by a real pass (2026-12-24). An app with no container job writes nothing.
+		// Off again: remove this line; a script keeps its binding until its next upload, and a pass opened after that
+		// writes no record. A var, so a secret of the same name must not exist here: the deploy refuses the pair.
+		"VERTICAL_PASS_RECORDS": "on"
 		// Off until set (D-88, #3186): BILLING_ALLOWANCE=on answers a team's month against its free
 		// allowance (GET /tenants/:tenantId/billing/allowance) and Billing shows it. Unset, that route
 		// answers 501 and Billing shows no allowance. TEST checks the route and the models part only: it
