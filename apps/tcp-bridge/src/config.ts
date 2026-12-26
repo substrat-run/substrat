@@ -31,7 +31,7 @@ export interface Limits {
    * The share of `total` connections not yet signed in may hold (0.05 to 1), so they can never fill
    * the node for signed-in users, on listeners whose `signInSignal` is `required`. When it is full a
    * newcomer makes room: the oldest not-signed-in connection of the source holding most is closed (a
-   * newcomer from that source closes one of its own).
+   * newcomer whose own source holds as much is refused).
    */
   preAuthShare: number;
   /**
