@@ -3,7 +3,7 @@ import { BUILDER_LOGIN_FIELD, studioBuilderLogin, type StudioBuilderLogin } from
 import { STILL_MAY_BUILD_RETRY_MS, STILL_MAY_BUILD_TRIES, stillMayBuild, type StudioBuilderDeps } from './studio-builder.js';
 import { readFailingSyncs } from './failing-syncs.js';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { SubstratError, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, SUPERVISED_SCOPE_CLASS, FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type FacetScopesStanding, failingSync, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
@@ -369,7 +369,7 @@ import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallReque
 import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { enforcesOf } from './configure-answer.js';
-import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
+import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTextCarry, beginTransfer, finishTextCarry, connectionEntityGrantsForScope, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
 import { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 import { appMachineClientRemove, appMachineClientSettle } from '@substrat-run/contracts';
@@ -2256,6 +2256,8 @@ function peopleBindingsAnswer(people: PeopleAfterPromote, pin: string | null): {
 
 /** D-81: the connectors a stored manifest declares, read alone, as a promote's pre-check judges them. */
 const storedConnectorsOf = z.object({ connectors: storedDeployManifest.shape.connectors });
+/** Track B: the classes a stored manifest declares, read on their own (`versionClassesOf`). */
+const storedClassesOf = z.object({ doClasses: z.array(z.string()).optional() });
 
 const provisionScopeBody = z.object({
   tenantId: tenantIdSchema,
@@ -7771,7 +7773,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const restoreCarryingSwitches = async (
     admin: HostAdmin, actor: PlatformActorId,
-    dest: Pick<VerticalClient, 'restoreScope'>,
+    dest: Pick<VerticalClient, 'restoreScope' | 'takeAttachmentText' | 'loadMarker'>,
     tenantId: TenantId,
     scopeId: ScopeId,
     tables: Parameters<VerticalClient['restoreScope']>[2],
@@ -7779,7 +7781,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      *  and `exact` when the platform exported them itself rather than a caller supplying them.
      *  #1722: `loadStamp`, the stamp a carry leaves on the copy it lands, and `expect`, the marker
      *  the carry read from `dest`, so a store that moved since is never overwritten. */
-    source: { scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence },
+    source: {
+      scopeId: ScopeId; exact: boolean; loadStamp?: string; expect?: LoadMarker; fence?: CopyRestoreFence;
+      /** #5260: the store the dump was read from, when it is the same scope on another script. Its
+       *  attachment text goes with the load rather than being extracted again, where it can be read. */
+      textFrom?: Pick<VerticalClient, 'exportAttachmentTextPage'>;
+    },
   ): ReturnType<VerticalClient['restoreScope']> => {
     // #2005: every carry, reuse, adopt and governed restore lands here. When the directory says
     // the destination is not primary, the vertical marks it a copy in its own storage — a carry
@@ -7787,7 +7794,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the marker for primacy. Idempotent there; an install is never marked.
     const rec = await admin.getScopeRecord(actor, tenantId, scopeId);
     const markCopy = rec ? copyLineageOf(rec) : undefined;
-    return retryTransient(async () =>
+    // #5260: read after the copy's final batch, before the load. Null where it cannot be carried.
+    const textFirst = source.textFrom && source.scopeId === scopeId
+      ? await beginTextCarry(source.textFrom, scopeId, retryTransient)
+      : null;
+    const restored = await retryTransient(async () =>
       dest.restoreScope(tenantId, scopeId, tables, {
         ...(await switchCarryFor(admin, actor, { tenantId, scopeId })),
         sourceScopeId: source.scopeId,
@@ -7796,8 +7807,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         expect: source.expect,
         ...(source.fence ? { fence: source.fence } : {}),
         ...(markCopy ? { markCopy } : {}),
+        ...(textFirst ? { carriesAttachmentText: true } : {}),
       }),
     );
+    if (textFirst && source.textFrom) await finishTextCarry({ source: source.textFrom, dest }, scopeId, textFirst, retryTransient);
+    return restored;
   };
 
   const adoptScopeOntoServing = async (
@@ -8469,7 +8483,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
         scopeId, exact: true, loadStamp: restoredStamp,
-        ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch) } : {}),
+        ...(moveId ? { fence: copyRestoreFence(moveId, recordedAt, copyLeaseMs, erasureEpoch), textFrom: source } : {}),
       });
       const flip = {
         acknowledge: routeOpts.acknowledge, expectedErasureEpoch: erasureEpoch,
@@ -9003,6 +9017,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(destMarker === 'unfenced' ? {} : { expect: destMarker }),
         // The store refuses this load once the move's lease can have run out (#1722).
         fence: copyRestoreFence(moveId, move.leasedAt, copyLeaseMs, erasureEpoch),
+        textFrom: source,
       });
       return {
         moveId,
@@ -10424,6 +10439,43 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // while the request waits. Registering and rolling back are refused for an app the selection does not
   // name; reading and withdrawing are not, so staff can always see and stop what was registered. Each
   // write lands in the admin log with the scope's own answer.
+  /**
+   * Track B: the version that serves `scope`, or is about to, when it has no supervisor class, said as
+   * the reason a move into a facet is refused; null when every one of them declares it. Read from the
+   * records a serving door moves first: the app's serving record and its prod channel (a promote moves
+   * the channel before it uploads), an earlier major's or an environment's record, or the version the
+   * scope is bound to.
+   */
+  const facetMoveIntentRefusal = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<string | null> => {
+    if (!scope.vertical) return null;
+    const slug = scope.vertical;
+    const versions = new Set<string>();
+    if (scope.servingRef) {
+      const ref = scope.servingRef;
+      const serving = await admin.verticalServing(actor, slug);
+      if (serving?.ref === ref) {
+        versions.add(serving.versionId);
+        const prod = (await admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod')?.versionId;
+        if (prod) versions.add(prod);
+      } else {
+        const major = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.ref === ref);
+        if (major) versions.add(major.versionId);
+        for (const env of await admin.listEnvironments(actor, scope.tenantId, slug)) {
+          if (env.serving?.ref === ref) versions.add(env.serving.versionId);
+        }
+      }
+    } else if (scope.verticalVersionId) {
+      versions.add(scope.verticalVersionId);
+    }
+    for (const versionId of versions) {
+      if (!declaresSupervisedClass(await versionClassesOf(admin, actor, slug, versionId))) {
+        return `version ${versionId}, which serves this scope or is about to, has no supervisor class (SupervisedScopeDO): ` +
+          'a version without the class cannot serve scopes that live in facets, so a move now would leave this one unanswered';
+      }
+    }
+    return null;
+  };
+
   const facetMoveScope = async (c: Context<{ Variables: Vars }>, verb: string) => {
     if (confinedTenant(c.get('principal')) !== null) return { refused: refuse(c, 'forbidden', `forbidden: ${verb} is staff-only`) } as const;
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -10463,6 +10515,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       console.error(
         JSON.stringify({ substrat: 'facet-move-outcome-unrecorded', tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, error: e instanceof Error ? e.message : String(e) }),
       );
+    // Track B: a move is not registered on a scope that a version without the supervisor class serves
+    // or is about to (the refusal the serving doors make, from the other side). Read before the
+    // registration and again after it: a promote moves its channel before it judges the scopes and
+    // uploads, so either it sees this registration or this door sees its channel, and a registration
+    // that loses is withdrawn. On a named environment's preview the environment's serve lease is held
+    // around the registration, as a serve holds it from its check to its bind.
+    const scope = action === 'request' ? await c.var.admin.getScopeRecord(c.get('actor'), at.tenantId, at.scopeId) : null;
+    const strandedBy = async () => (scope ? facetMoveIntentRefusal(c.var.admin, c.get('actor'), scope) : null);
+    if (scope) {
+      const before = await strandedBy();
+      if (before) return { ok: false, outcome: 'serving-without-class', error: new ControlPlaneError(409, `${before}; nothing was registered`) };
+    }
+    const environment = scope ? await brokerEnvironmentOf(c.var.admin, c.get('actor'), scope) : undefined;
+    const lease = environment && scope?.vertical ? { input: { tenantId: at.tenantId, vertical: scope.vertical, name: environment }, claim: ulid() } : null;
+    if (lease && !(await c.var.admin.claimEnvironmentServe(c.get('actor'), lease.input, lease.claim, ENVIRONMENT_SERVE_LEASE_MS))) {
+      return { ok: false, outcome: 'environment-serving', error: new ControlPlaneError(409, `a serve of the environment '${environment}' is in progress: ask again once it finishes; nothing was registered`) };
+    }
+    try {
+      return await facetMoveStepAsked(c, at, action, record, unwritten, strandedBy);
+    } finally {
+      if (lease) await c.var.admin.releaseEnvironmentServe(c.get('actor'), lease.input, lease.claim).catch(() => undefined);
+    }
+  };
+  /** `facetMoveStep` from its `asked` row on, under the environment's lease when it takes one. */
+  const facetMoveStepAsked = async (
+    c: Context<{ Variables: Vars }>,
+    at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
+    action: FacetMoveWaveInput['action'],
+    record: (outcome: string, cls?: ScopeClassName) => Promise<void>,
+    unwritten: (outcome: string) => (e: unknown) => void,
+    strandedBy: () => Promise<string | null>,
+  ): Promise<FacetMoveStep> => {
     await record('asked');
     let answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack;
     try {
@@ -10482,6 +10566,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let cls: ScopeClassName | undefined;
     if (action === 'request') {
       outcome = 'registered' in answer ? 'registered' : (answer as { refused: string }).refused;
+      const after = outcome === 'registered' ? await strandedBy() : null;
+      if (after) {
+        // Lost to a change of what serves the scope: withdrawn, or held if its wake already runs it,
+        // where the serving door's own check finds it registered and refuses.
+        const w = await at.vertical.withdrawFacetMove(at.scopeId).catch(() => ({ refused: 'unreachable' as const }));
+        const gone = !('refused' in w);
+        const lost = gone ? 'withdrawn-serving-without-class' : 'held-serving-without-class';
+        await record(lost).catch(unwritten(lost));
+        return {
+          ok: false,
+          outcome: lost,
+          error: new ControlPlaneError(409, gone
+            ? `${after}; the move was registered and withdrawn again`
+            : `${after}; the move was registered and could not be withdrawn (${w.refused}), so the change to what serves it is refused while the move stands`),
+        };
+      }
     } else if (action === 'withdraw') {
       const w = answer as FacetMoveWithdrawn;
       outcome = 'refused' in w ? w.refused : w.withdrawn ? 'withdrawn' : 'not-registered';
@@ -16303,6 +16403,153 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   };
 
+  // -- Track B: a version without the supervisor class never serves a scope a facet holds ----------
+  // The serving record keeps the union of every class a script has run, and an upload declares only
+  // the classes it adds, so serving a version whose bundle does not export `SupervisedScopeDO` deletes
+  // nothing: the scopes a facet holds simply stop answering. So every door that changes what serves a
+  // scope asks, before it uploads, binds or copies anything, where those scopes stand, and refuses
+  // (409, `FACET_SCOPES_NEED_CLASS_REASON`) while any is supervised, moving into a facet or rolling
+  // back out of one, or cannot be read (fail closed). There is no override. A target that declares the
+  // class, and a scope whose script never ran it, are not asked about at all: no deployment is called,
+  // and the door behaves exactly as before.
+
+  const declaresSupervisedClass = (classes: readonly string[] | null | undefined): boolean => !!classes?.includes(SUPERVISED_SCOPE_CLASS);
+
+  /**
+   * The Durable Object classes a version's stored manifest declares; null when it cannot be read. A
+   * version that retained no manifest was pushed before manifests were kept (#286), long before the
+   * supervisor class existed, so it declares none of it: an empty set, not an unknown.
+   */
+  const versionClassesOf = async (admin: HostAdmin, actor: PlatformActorId, slug: string, versionId: string): Promise<readonly string[] | null> => {
+    try {
+      const json = await admin.versionManifest(actor, slug, versionId);
+      if (!json) return [];
+      // Only the classes are read: a manifest declaring none declares no supervisor class.
+      const parsed = storedClassesOf.safeParse(JSON.parse(json));
+      return parsed.success ? (parsed.data.doClasses ?? []) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * The classes the script a scope lives on now has run: its serving record's (the app's, an earlier
+   * major's or an environment's) when it is pinned to one, else its bound version's. `unread` when a
+   * script or version is recorded and its classes cannot be read; null when nothing is recorded, so no
+   * code is known to have run the scope anywhere.
+   */
+  const liveScriptClassesOf = async (admin: HostAdmin, actor: PlatformActorId, scope: Scope): Promise<readonly string[] | 'unread' | null> => {
+    if (!scope.vertical) return null;
+    if (scope.servingRef) {
+      const ref = scope.servingRef;
+      const serving = await admin.verticalServing(actor, scope.vertical);
+      if (serving?.ref === ref) return serving.doClasses;
+      const major = (await verticalOf(admin, actor, scope.vertical))?.earlierMajors?.find((m) => m.ref === ref);
+      if (major) return major.doClasses;
+      for (const env of await admin.listEnvironments(actor, scope.tenantId, scope.vertical)) {
+        if (env.serving?.ref === ref) return env.serving.doClasses;
+        const left = env.earlierMajors?.find((m) => m.ref === ref);
+        if (left) return (await versionClassesOf(admin, actor, scope.vertical, left.versionId)) ?? 'unread';
+      }
+    }
+    if (!scope.verticalVersionId) return scope.servingRef ? 'unread' : null;
+    return (await versionClassesOf(admin, actor, scope.vertical, scope.verticalVersionId)) ?? 'unread';
+  };
+
+  /**
+   * Where each scope stands, asked of its own deployment (`facetMoveState`, the read the move doors and
+   * their progress use). In a facet: supervised, or a move registered (moving in), or a rollback still
+   * running (the class stays supervised until it ends). A scope whose deployment cannot be resolved or
+   * does not answer is unread.
+   */
+  const facetStandingOf = async (admin: HostAdmin, actor: PlatformActorId, scopes: readonly Scope[]): Promise<FacetScopesStanding> => {
+    const ladder = { ...deploymentLadder({ get: () => actor, var: { admin } } as unknown as ReqCtx) };
+    let inFacets = 0;
+    let unread = 0;
+    await mapConcurrent(scopes, FACET_MOVE_WAVE_CONCURRENCY, async (scope) => {
+      const state = await scopeDeployment(ladder, actor, scope)
+        .then((d) => (d ? d.client.facetMoveState(scope.id) : null))
+        .catch(() => null);
+      if (!state) unread += 1;
+      else if (state.class === 'supervised' || state.registration) inFacets += 1;
+    });
+    return { inFacets, unread };
+  };
+
+  /** The refusal for a standing, or null when nothing is refused. */
+  const facetClassRefusalFor = (standing: FacetScopesStanding): SubstratError | null => {
+    const text = facetScopesWithoutClassRefusal(standing);
+    return text ? substratError('conflict', text, { reason: FACET_SCOPES_NEED_CLASS_REASON }) : null;
+  };
+
+  /** Whether a throw is this guard's refusal, wherever it was thrown from. */
+  const isFacetClassRefusal = (e: unknown): e is SubstratError =>
+    e instanceof SubstratError && e.extensions['reason'] === FACET_SCOPES_NEED_CLASS_REASON;
+
+  /**
+   * An in-place serve onto `ref`, which has run `scriptClasses`, of a version declaring `targetClasses`:
+   * judged over every install that keeps its data on that script (`servingRef`), reaped ones aside.
+   */
+  const inPlaceFacetRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    ref: string,
+    scriptClasses: readonly string[] | null | undefined,
+    targetClasses: readonly string[] | null | undefined,
+  ): Promise<SubstratError | null> => {
+    if (declaresSupervisedClass(targetClasses) || !declaresSupervisedClass(scriptClasses)) return null;
+    const scopes = (
+      await admin.listScopes(actor, { vertical: slug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
+    ).filter((s) => s.servingRef === ref);
+    return facetClassRefusalFor(await facetStandingOf(admin, actor, scopes));
+  };
+
+  /**
+   * A promote to prod, judged before anything moves (its channel included): the script the serve would
+   * replace (the app's serving script, or an earlier major's for a release into it), never a new major's
+   * fresh script, which no install is on yet. `serveVersionInPlace` judges the same again right before
+   * its upload, after the channel moved, which is what holds against a move registered meanwhile.
+   */
+  const promoteFacetRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    slug: string,
+    versionId: string,
+    earlierMajor?: number,
+  ): Promise<SubstratError | null> => {
+    const target = await versionClassesOf(admin, actor, slug, versionId);
+    if (declaresSupervisedClass(target)) return null;
+    let script: { ref: string; doClasses: readonly string[] } | null;
+    if (earlierMajor !== undefined) {
+      script = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === earlierMajor) ?? null;
+    } else {
+      const serving = await admin.verticalServing(actor, slug);
+      script = serving && !(await newMajorOf(admin, actor, slug, versionId, serving)) ? serving : null;
+    }
+    return script ? inPlaceFacetRefusal(admin, actor, slug, script.ref, script.doClasses, target) : null;
+  };
+
+  /**
+   * Scopes about to run a version declaring `targetClasses` on a script of their own (an environment's
+   * preview and the children that follow it): refused while one stands in a facet, when that version does
+   * not declare the class and the script the scope lives on has run it (or that script cannot be read).
+   */
+  const scopesFacetRefusal = async (
+    admin: HostAdmin,
+    actor: PlatformActorId,
+    scopes: readonly Scope[],
+    targetClasses: readonly string[] | null,
+  ): Promise<SubstratError | null> => {
+    if (declaresSupervisedClass(targetClasses)) return null;
+    const asked: Scope[] = [];
+    for (const scope of scopes) {
+      const live = await liveScriptClassesOf(admin, actor, scope);
+      if (live === 'unread' || declaresSupervisedClass(live)) asked.push(scope);
+    }
+    return asked.length ? facetClassRefusalFor(await facetStandingOf(admin, actor, asked)) : null;
+  };
+
   /**
    * Serve a version IN PLACE (#286): upload its bundle onto the vertical's ONE stable
    * serving script, where every scope's data DO lives — this is the step that makes a
@@ -16435,6 +16682,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     if (opts.whileServed && (!prior || doClasses.some((cls) => !prior.doClasses.includes(cls)))) {
       throw new ControlPlaneError(409, `serving version ${versionId} of '${slug}' again would add a Durable Object class to '${ref}': nothing was uploaded; promote it instead`);
+    }
+    // Track B: never over scopes a facet holds, when this version has no supervisor class. Judged here,
+    // right before anything is created or uploaded, so a move registered after a door's own earlier
+    // check (the promote moved the channel first, and the move doors read it after registering) is
+    // seen. A re-serve of the version that already runs changes no code, and a new major's fresh
+    // script holds no install yet.
+    if (!opts.whileServed && !newMajor) {
+      const held = await inPlaceFacetRefusal(admin, actor, slug, ref, prior?.doClasses, doClasses);
+      if (held) throw held;
     }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -16811,6 +17067,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       await assertCopyFits(childSource, child.id, copyMaxBytes, retryTransient);
       childSources.set(child.id, childSource);
     }
+    // Track B: the preview and the children that follow it run this version from the upload (or from
+    // their move onto a fresh script): refused before anything is deleted, uploaded or moved while one
+    // stands in a facet and this version has no supervisor class. Under the environment's serve lease,
+    // which a move registered on one of these scopes takes too, so no move starts between here and the bind.
+    const held = await scopesFacetRefusal(admin, actor, [scope, ...following], manifest.doClasses);
+    if (held) throw held;
     const supplyBroker = manifest.platformBroker === true || (prior?.doClasses.includes(PLATFORM_BROKER_CLASS) ?? false);
     // D-83 with K-65: an earlier major's script goes once the scope has left it and its rollback point
     // has expired (the guard finds no scope and no copy on it). Before the upload, so nothing about an
@@ -17569,6 +17831,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
     const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
     if (undigested) throw undigested;
+    // Track B: a version without the supervisor class is refused while installs on the script it would
+    // replace live in facets, before any copy is taken and before the channel moves. No acknowledgement
+    // passes it. A version of another app is the host's to refuse, below. Judged again right before the upload (`serveVersionInPlace`).
+    if (channel === 'prod' && incoming) {
+      const held = await promoteFacetRefusal(c.var.admin, c.get('actor'), slug, versionId, earlierMajor);
+      if (held) return refuse(c, 'conflict', held.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+    }
     // A version whose archive script the retention deleted has no bundle to serve: a promote, or a backout
     // to it, is refused before anything moves, rather than moving the channel onto code no upload can carry.
     const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
@@ -17774,6 +18043,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // have filed it under reads only the sentence.
         // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
         // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
+        // Track B: refused right before the upload (a move registered after the promote's own check):
+        // nothing was uploaded, and the old code still serves, so it is the same 409 as the early refusal.
+        if (!served && isFacetClassRefusal(e)) {
+          const said = e.message.replace(
+            'Nothing was moved or changed.',
+            'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
+          );
+          return refuse(c, 'conflict', said, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+        }
         if (!served && e instanceof UnrecordedServingScript) {
           const said = e.message;
           const withheld = withheldFailure(c, {

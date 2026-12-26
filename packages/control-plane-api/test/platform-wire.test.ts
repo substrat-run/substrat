@@ -360,6 +360,8 @@ describe('every call a client makes, resolved for a scope', () => {
     restoreScope: [T, S, []],
     exportScopePage: [S, null],
     exportScopeChanges: [S, X, 0],
+    exportAttachmentTextPage: [S, null],
+    takeAttachmentText: [S, [], { first: true, last: true }],
     undrainedEvents: [S, 5],
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],

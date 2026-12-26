@@ -1,0 +1,182 @@
+/**
+ * The app's side of an upload straight to the customer's own storage (#4315, `docs/rfc/source-item-presign.md`
+ * §5.1), in one mount beside {@link mountSourceItemOpen}, so no app writes five near-identical routes
+ * and gets one rule wrong:
+ *
+ *   POST <path with :step>     e.g. /api/files/upload/start, …/parts, …/status, …/complete, …/abort
+ *
+ * Each call runs the app's own operation for that step AS the signed-in person (which checks the key
+ * the app declared, `sourceWrites`, and mints a proof: `ctx.sourceItems.mintUpload` for `start`,
+ * `continueUpload` for the rest), hands the proof to the platform (`uploadSourceItem`) and answers what
+ * the platform answered, as JSON with `Cache-Control: no-store`. The helper adds no permission and no
+ * switch: the operations check, and the platform's own switch decides whether anything answers.
+ *
+ * Refused before any operation runs, so nothing is minted and no cap is spent:
+ * - an `Authorization` header: a browser session only, never a token an agent or a script holds (403,
+ *   `source_link_delegation`);
+ * - anything but `Sec-Fetch-Site: same-origin`, a missing header included. A `GET` the person types may
+ *   have no such header and take a one-use token; a `POST` from the app's own page always has one, and
+ *   has no token to fall back on (403, `source_open_cross_site`);
+ * - a person who is not signed in (401), before the body is read, so an anonymous caller makes the host read nothing;
+ * - a body that is not JSON, or larger than `maxBodyBytes` (400 `validation_failed`, `body_too_large`), counted as
+ *   it is read, so a body sent in chunks with no length is stopped at the cap too;
+ * - a `parts` or `complete` body outside the platform's schema, and an unknown step.
+ *
+ * The operations take `{ sessionId }` for every step but `start`, which takes the body the browser sent
+ * (the app's own shape: the folder, the name, the size, the type). Declare all five `mcp: false`: an
+ * upload proof is for the browser's own session, and the MCP mount withholds an answer carrying one.
+ *
+ * A refusal is a problem document with the platform's code and its `source_*` reason (and `Retry-After`
+ * over a cap). Never a link, and never the platform's detail text.
+ */
+import type { Context, Env, Hono } from 'hono';
+import {
+  PROBLEM_CONTENT_TYPE,
+  SOURCE_READ_REASON,
+  sourceUploadRelayRequest,
+  sourceUploadStep,
+  substratError,
+  type SourceUploadProof,
+  type SourceUploadStep,
+} from '@substrat-run/contracts';
+import { uploadSourceItem, ConnectionRequestError, type ConnectionReadAccess } from './connections.js';
+import { reaching } from './platform-reach.js';
+import { problemFor, withRequestIdMember } from './errors.js';
+import type { SourceOpenPerson } from './source-open.js';
+
+type Awaitable<T> = T | Promise<T>;
+
+export interface SourceUploadMountOptions<E extends Env = Env> {
+  /** The route's path. Must name `:step`. */
+  path: string;
+  /** The signed-in person from the browser session, or null (401). Never from a bearer token. */
+  person: (c: Context<E>) => Awaitable<SourceOpenPerson | null>;
+  /** The app's operation for each step. `start` answers a mint's proof; the rest a `continueUpload` proof. */
+  operations: Record<SourceUploadStep, string>;
+  /** How the worker reaches the platform (`CONTROL_PLANE_URL`). */
+  access: (c: Context<E>) => ConnectionReadAccess;
+  /** The largest body accepted, in bytes. 1 MiB by default: a completion may report 10 000 ETags. */
+  maxBodyBytes?: number;
+}
+
+/** The default `maxBodyBytes`. */
+export const SOURCE_UPLOAD_BODY_MAX_BYTES = 1024 * 1024;
+
+const proofOf = (answer: unknown, step: SourceUploadStep): SourceUploadProof => {
+  const p = answer as Partial<SourceUploadProof> | null;
+  if (!p || typeof p.proof !== 'string' || typeof p.sessionId !== 'string' || typeof p.connectionId !== 'string' || (step === 'start' && !p.target)) {
+    throw substratError('internal', `the ${step} operation did not answer an upload proof (ctx.sourceItems.${step === 'start' ? 'mintUpload' : 'continueUpload'})`);
+  }
+  return p as SourceUploadProof;
+};
+
+/** Mount the upload route (§5.1). */
+export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUploadMountOptions<E>): void {
+  if (!options.path.includes(':step')) {
+    throw new Error(`mountSourceUpload: the path '${options.path}' names no :step — the route is named by the upload's step`);
+  }
+  const maxBytes = options.maxBodyBytes ?? SOURCE_UPLOAD_BODY_MAX_BYTES;
+  app.post(options.path, async (c) => {
+    const headers: Record<string, string> = { 'cache-control': 'no-store' };
+    try {
+      if (c.req.header('authorization') !== undefined) {
+        throw substratError('forbidden', 'Uploading takes a browser session, not a token.', { reason: SOURCE_READ_REASON.linkDelegation });
+      }
+      if (c.req.header('sec-fetch-site') !== 'same-origin') {
+        throw substratError('forbidden', 'An upload is made from this app, not from another site.', { reason: SOURCE_READ_REASON.openCrossSite });
+      }
+      const step = sourceUploadStep.safeParse(c.req.param('step' as never));
+      if (!step.success) throw substratError('not_found', 'No such step.');
+      if (!/^application\/json(\s*;|$)/i.test(c.req.header('content-type') ?? '')) {
+        throw substratError('validation_failed', 'The body is JSON.');
+      }
+      const person = await options.person(c);
+      if (!person) throw substratError('unauthenticated', 'Sign in to upload a file.');
+      const declared = Number(c.req.header('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) throw substratError('validation_failed', 'The body is too large.', { reason: 'body_too_large' });
+      const raw = await readCapped(c.req.raw, maxBytes);
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
+        body = parsed as Record<string, unknown>;
+      } catch {
+        throw substratError('validation_failed', 'The body is a JSON object.');
+      }
+      // The shapes the platform takes, judged before anything is minted: a bad body spends nothing.
+      const sessionId = body.sessionId;
+      if (step.data !== 'start' && (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 64)) {
+        throw substratError('validation_failed', 'Name the upload by its sessionId.');
+      }
+      const parts = step.data === 'parts' ? sourceUploadRelayRequest.parts.shape.parts.safeParse(body.parts) : undefined;
+      if (parts && !parts.success) throw substratError('validation_failed', 'parts is a list of up to 100 part numbers.');
+      const etags = step.data === 'complete' && body.etags !== undefined ? sourceUploadRelayRequest.complete.shape.etags.safeParse(body.etags) : undefined;
+      if (etags && !etags.success) throw substratError('validation_failed', 'etags is a list of part numbers and ETags.');
+
+      const proof = proofOf(await person.invoke<unknown>(options.operations[step.data], step.data === 'start' ? body : { sessionId }), step.data);
+      const common = { ...options.access(c), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
+      const answer = await reaching(() => relayStep(step.data, common, {
+        sessionId: proof.sessionId,
+        target: proof.target,
+        parts: parts?.success ? parts.data : undefined,
+        etags: etags?.success ? etags.data : undefined,
+      }));
+      return c.json(answer as object, 200, headers);
+    } catch (err) {
+      // The platform's refusal is answered by its code and reason alone: no detail text, no link.
+      let answered: unknown = err;
+      if (err instanceof ConnectionRequestError) {
+        answered = substratError(err.problemCode ?? 'unavailable', 'The upload step was refused.', err.problemReason === undefined ? undefined : { reason: err.problemReason });
+        if (err.retryAfterSeconds !== undefined) headers['retry-after'] = String(Math.ceil(err.retryAfterSeconds));
+      }
+      const { status, body } = problemFor(answered, c.req.path.replace(/\/[^/]*$/, '/…'));
+      return c.body(JSON.stringify(withRequestIdMember(body, c)), status, { ...headers, 'content-type': PROBLEM_CONTENT_TYPE });
+    }
+  });
+}
+
+/** The request's body, read as it arrives and stopped at `max` bytes, with or without a declared length. */
+async function readCapped(request: Request, max: number): Promise<Uint8Array> {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw substratError('validation_failed', 'The body is too large.', { reason: 'body_too_large' });
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+type Common = ConnectionReadAccess & { tenantId: never; scopeId: never; proof: string; connectionId: string };
+async function relayStep(
+  step: SourceUploadStep,
+  common: object,
+  more: { sessionId: string; target: SourceUploadProof['target']; parts: unknown; etags: unknown },
+): Promise<unknown> {
+  const base = { ...(common as Common), sessionId: more.sessionId };
+  switch (step) {
+    case 'start':
+      return uploadSourceItem('start', { ...base, target: more.target as NonNullable<typeof more.target> });
+    case 'parts':
+      return uploadSourceItem('parts', { ...base, parts: more.parts as { number: number; sha256?: string }[] });
+    case 'status':
+      return uploadSourceItem('status', base);
+    case 'complete':
+      return uploadSourceItem('complete', { ...base, ...(more.etags ? { etags: more.etags as { number: number; etag: string }[] } : {}) });
+    case 'abort':
+      return uploadSourceItem('abort', base);
+  }
+}

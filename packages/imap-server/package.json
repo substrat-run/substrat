@@ -1,0 +1,35 @@
+{
+  "name": "@substrat-run/imap-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The IMAP4rev1 protocol for the inbound-connection contract (apps/tcp-bridge): framing with hard limits, tokens, commands, over a store and a password check it is handed. Knows no app, no mailbox table and no deployment (#5228)",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/substrat-run/substrat.git",
+    "directory": "packages/imap-server"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "imapflow": "^1.0.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

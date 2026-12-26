@@ -308,6 +308,7 @@ import {
   enqueueAttachmentText,
   reconcileAttachmentText,
   readAttachmentTextPage,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
@@ -991,6 +992,17 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+/**
+ * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
+ * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
+ * alarm about to fire is not one.
+ */
+export const OVERDUE_SLACK_MS = 30_000;
+/**
+ * K-69: where a pass's arm found work due that the alarm did not cover (`armAlarmBy`), until a pass's
+ * answer takes it (`takeOverdueSeen`). KV, so it is the object's alone.
+ */
+export const OVERDUE_SEEN_KEY = 'substrat:alarm-overdue-seen';
 
 /** #3540: what `PURGE_ALARM_KEY` holds. */
 export interface PurgeAlarmState {
@@ -1080,6 +1092,8 @@ export interface DueScheduleGate {
   readonly dueAt: number | null;
   /** The pass runs nothing: the scope's alarm runs it, and was armed for it. */
   readonly byAlarm?: true;
+  /** K-69: with `byAlarm`, the alarm's work was already overdue and the alarm unset or later: the pass re-armed it. */
+  readonly overdue?: true;
   /** To the scope's alarm: this schedule is the alarm's, and its cadence says when (`CADENCE_DUE_BINDING`). */
   readonly byCadence?: true;
 }
@@ -1819,8 +1833,9 @@ type ImportDumpOptions = {
   /**
    * Track B: a scope class move only (`copyAndSeal`). The scope's attachment text goes with the move
    * (`takeAttachmentTextPage`, after the load), so the load queues no extraction for the attachments
-   * it brings back: it only drops the text of attachments it did not. Absent (a restore, a fork, a
-   * carry) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
+   * it brings back: it only drops the text of attachments it did not. #5260: so does a carry onto
+   * another script, whose text pages end with a take that queues what no row stood for. Absent (a
+   * restore, a fork) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
    */
   carriesAttachmentText?: boolean;
 };
@@ -1894,6 +1909,12 @@ type LoadOpened = {
  * serves nothing (`ensureMigrations`): its tables hold part of a scope.
  */
 const STAGED_LOAD_KEY = 'substrat:staged-load';
+/**
+ * The scope class move's token a stage was opened under (`stagePage`), beside the stage it names: a
+ * stage a superseded move or rollback opened is one a later claim may replace. Key-value storage, so
+ * no table changes; dropped with the stage.
+ */
+const STAGE_FENCE_KEY = 'substrat:stage-fence';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -2971,6 +2992,9 @@ function scopeClass(
     #alarmByCadence = false;
     /** K-69, K-74: the deliveries the alarm's own drain asked about this run (`pendingExecutorDeliveries`), else null. */
     #firstAttemptsAsked: Map<string, string> | null = null;
+    /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
+    /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
+    #alarmRuns = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -6650,7 +6674,14 @@ function scopeClass(
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
-    private async armAlarmBy(at: number): Promise<void> {
+    /** K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`); taken once. */
+    private takeOverdueSeen(): boolean {
+      if (runtime === 'facet' || this.ctx.storage.kv.get(OVERDUE_SEEN_KEY) === undefined) return false;
+      this.ctx.storage.kv.delete(OVERDUE_SEEN_KEY);
+      return true;
+    }
+
+    private async armAlarmBy(at: number, byPass = false): Promise<void> {
       if (runtime === 'facet') {
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
@@ -6658,6 +6689,15 @@ function scopeClass(
         return;
       }
       const current = await this.ctx.storage.getAlarm();
+      // K-69: a pass arming for work due now that the alarm does not cover (unset while no run is in
+      // progress, or set well after it): a lost or late alarm, which this arm repairs. Noted until a
+      // pass's answer takes it, so its sweeper sees what it rescued. Only a pass's arms are judged, and
+      // passed as an argument rather than read off the object: a pass's calls interleave with the
+      // alarm's own run, which arms for what it leaves due.
+      const missing = current === null ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS;
+      if (byPass && at <= Date.now() + OVERDUE_SLACK_MS && missing) {
+        this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
+      }
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
 
@@ -6672,10 +6712,15 @@ function scopeClass(
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
-      await this.armLiveExpiry();
-      await this.runScopeWake();
-      await this.retryHandoff();
-      await this.runPurgeAlarm();
+      this.#alarmRuns++;
+      try {
+        await this.armLiveExpiry();
+        await this.runScopeWake();
+        await this.retryHandoff();
+        await this.runPurgeAlarm();
+      } finally {
+        this.#alarmRuns--;
+      }
     }
 
     // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
@@ -7153,14 +7198,16 @@ function scopeClass(
     private async leavesFirstAttempts(deliveryId: string, eventType: string): Promise<boolean> {
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.firstAttemptsMayBeAlarms(held)) return false;
-      if (held.firstAttempts?.[deliveryId] !== eventType) {
+      const handedOver = held.firstAttempts?.[deliveryId] === eventType;
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           ...held,
           firstAttempts: { ...(held.firstAttempts ?? {}), [deliveryId]: eventType },
         } satisfies PurgeAlarmState);
       }
       const at = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
-      if (at !== null) await this.armAlarmBy(at);
+      // K-69: judged only where the alarm held it already; a first handover is not a lost alarm.
+      if (at !== null) await this.armAlarmBy(at, handedOver);
       return true;
     }
 
@@ -7227,7 +7274,7 @@ function scopeClass(
      * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
      */
     async freshnessByAlarm(windows: Record<string, number>): Promise<
-      | { byAlarm: true }
+      | { byAlarm: true; overdue?: true }
       | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
     > {
       const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
@@ -7235,12 +7282,13 @@ function scopeClass(
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.alarmTakesPassWork(held)) return probe();
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
-      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+      const handedOver = JSON.stringify(held.freshness) === JSON.stringify(windows);
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
       }
       const at = this.freshnessDueAt(Date.now(), windows);
-      if (at !== null) await this.armAlarmBy(at);
-      return { byAlarm: true };
+      if (at !== null) await this.armAlarmBy(at, handedOver);
+      return { byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
     }
 
     /**
@@ -7285,7 +7333,7 @@ function scopeClass(
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
       if (!held.retries) await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
       const at = this.executorRetryDueAt();
-      if (at !== null) await this.armAlarmBy(at);
+      if (at !== null) await this.armAlarmBy(at, held.retries === true);
       return true;
     }
 
@@ -7349,7 +7397,8 @@ function scopeClass(
       const lifted = cadenceAt !== undefined && held?.untilPass === true;
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted) {
+      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
@@ -7362,7 +7411,8 @@ function scopeClass(
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
-      await this.armAlarmBy(Math.max(at, notBefore ?? 0));
+      // K-69: a pass's arm is judged only where the alarm held this work already.
+      await this.armAlarmBy(Math.max(at, notBefore ?? 0), fromPass && !handover);
       return true;
     }
 
@@ -10930,7 +10980,7 @@ function scopeClass(
       // K-69: not where the scope lacks the platform's word that it is served here: the pass runs it.
       if (mode === 'deferrable' && this.purgeDueByEvent() && !this.servedNoteMissing()) {
         await this.armPurgeAlarm(tenantId, scopeId, false, true);
-        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true };
+        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       const due = purgeDueOf(
         doSpineSql(this.sql),
@@ -11015,7 +11065,7 @@ function scopeClass(
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
         await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
-        if (row.established || byCadence) return { ...row, byAlarm: true };
+        if (row.established || byCadence) return { ...row, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
     }
@@ -12072,11 +12122,13 @@ function scopeClass(
       undecodable: { eventId: string; error: string }[];
       retriesOnAlarm?: true;
       firstAttemptsOnAlarm?: true;
+      overdue?: true;
     }> {
       const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
       if (firstOnly && (await this.leavesFirstAttempts(deliveryId, eventType))) {
         // The pass reads nothing for this delivery: its retries and its first attempts are the alarm's.
-        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true };
+        // K-69: said overdue where the alarm had lost work that was due, which an arm since repaired.
+        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       let firstBefore: string | null = null;
       if (alarmDrain && !leaveRetries) {
@@ -13827,6 +13879,7 @@ function scopeClass(
         keepPermissionFlags,
         onObjects,
         movedPeerCap,
+        carriesAttachmentText,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13888,7 +13941,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
             repair,
             directory,
             stageId,
@@ -14352,7 +14405,7 @@ function scopeClass(
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
-            if (held) {
+            if (held && !this.supersededStage(held.stageId, transitionFence)) {
               // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a
               // non-ULID ID cannot prove it has expired, so only its owner may discard it.
               let openedAt: number;
@@ -14366,6 +14419,7 @@ function scopeClass(
             this.dropStage();
             for (const ddl of STAGE_TABLES_DDL) this.sql.exec(ddl);
             this.sql.exec(`INSERT INTO _substrat_stage (stage_id, next_seq) VALUES (?, 0)`, stageId);
+            if (transitionFence !== undefined) this.ctx.storage.kv.put(STAGE_FENCE_KEY, { stageId, fence: transitionFence });
           }
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
@@ -14803,8 +14857,25 @@ function scopeClass(
       return row ? { stageId: row.stage_id, nextSeq: Number(row.next_seq) } : null;
     }
 
-    /** Drop every staging table (#2450). Inside the caller's transaction. */
+    /**
+     * Whether the stage `stageId` was opened by a scope class move or rollback a later claim superseded,
+     * judged for a page 0 under `fence`, already admitted (`admitTransitionFence`): opened under an older
+     * token, so its run's every later write here is refused and nothing can continue it. A run stopped
+     * between staging page 0 and its first progress record leaves one no record names, which would hold
+     * every next rollback off for the stage's whole age-out. Never one the live claim opened (the same
+     * token), one opened with no token (a copy job's), or one whose load in pieces has begun.
+     */
+    private supersededStage(stageId: string, fence: number | undefined): boolean {
+      if (fence === undefined) return false;
+      const kv = this.ctx.storage.kv;
+      const opened = kv.get<{ stageId: string; fence: number }>(STAGE_FENCE_KEY);
+      if (opened?.stageId !== stageId || !(opened.fence < fence)) return false;
+      return kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== stageId;
+    }
+
+    /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
+      this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
@@ -15090,6 +15161,47 @@ function scopeClass(
           return { taken, marker: this.loadMarker() };
         }),
       );
+    }
+
+    /**
+     * #5260: `exportAttachmentTextPage` as the control plane's carry onto another script asks for it
+     * (`/internal/attachment-text`), a method of its own so a supervisor can hold it to the control
+     * plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding a move's own calls. A page is
+     * at most `SCOPE_DUMP_PAGE_MAX_BYTES`, whatever is asked.
+     */
+    exportAttachmentTextPlatform(after: string | null, opts: { maxBytes?: number } = {}): Promise<DoReply<AttachmentTextCarryPage>> {
+      const maxBytes = opts.maxBytes;
+      return this.exportAttachmentTextPage(after, {
+        maxBytes: maxBytes === undefined ? SCOPE_DUMP_PAGE_MAX_BYTES : Math.min(maxBytes, SCOPE_DUMP_PAGE_MAX_BYTES),
+      });
+    }
+
+    /**
+     * #5260: `takeAttachmentTextPage` as that carry takes a page: always verified against the digests,
+     * and at most `ATTACHMENT_TEXT_TAKE_MAX_ROWS` rows (a page the export can serve is never more).
+     */
+    takeAttachmentTextPlatform(
+      rows: readonly AttachmentTextCarryRow[],
+      opts: { first: boolean; last: boolean; expect?: LoadMarker },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
+      return replyOf(() => {
+        if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
+          throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
+        }
+        return this.revision.transactionSync(() => {
+          const now = this.loadMarker();
+          const { expect } = opts;
+          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
+            return { refused: 'changed' as const };
+          }
+          const spine = doSpineSql(this.sql);
+          const taken = takeAttachmentTextPage(spine, rows, opts.first, { verified: true });
+          // What no carried row stood for is extracted here, as a load that carried nothing would; and a
+          // row left pending whose run finished here meanwhile, which nothing else would extract again.
+          const queued = opts.last ? reconcileAttachmentText(spine, ulid, new Date().toISOString(), { orphans: true }).queued : undefined;
+          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
+        });
+      });
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */
