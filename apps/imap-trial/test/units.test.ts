@@ -19,6 +19,10 @@ describe('settings', () => {
     expect(readSettings(ALL)).toMatchObject({ url: ALL.IMAP_URL, path: '/imap-bridge', user: 'trial@example.test', hash: 'ab'.repeat(32), keys: [{ keyId: 'node-a' }] });
   });
 
+  it('takes plain http to this machine, which is how the tests run', () => {
+    expect(readSettings({ ...ALL, IMAP_URL: 'http://127.0.0.1:8787/x' })).not.toBeNull();
+  });
+
   it.each(Object.keys(ALL))('leave the trial off when %s is missing, empty or blank', (name) => {
     expect(readSettings({ ...ALL, [name]: undefined })).toBeNull();
     expect(readSettings({ ...ALL, [name]: '' })).toBeNull();
@@ -30,6 +34,7 @@ describe('settings', () => {
     ['a URL that is not a URL', { IMAP_URL: 'imap-bridge' }],
     ['a URL with no path', { IMAP_URL: 'https://app.example.test/' }],
     ['a URL with a query', { IMAP_URL: 'https://app.example.test/x?a=1' }],
+    ['a URL that is plain http to another machine', { IMAP_URL: 'http://app.example.test/x' }],
     ['a URL that is not http', { IMAP_URL: 'ftp://app.example.test/x' }],
     ['keys that are not JSON', { IMAP_BRIDGE_KEYS: 'nope' }],
     ['no keys', { IMAP_BRIDGE_KEYS: '[]' }],

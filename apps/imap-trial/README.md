@@ -16,7 +16,9 @@ sessions open: five at most.
 
 ## Settings
 
-Off unless all five are present and well formed.
+Off unless all five are present and well formed. The URL is `https`, or `http` to this machine for the tests.
+
+No log line carries a client address, a password or a message.
 
 | Setting | Holds |
 |---|---|
@@ -26,7 +28,7 @@ Off unless all five are present and well formed.
 | `IMAP_ACCOUNT` | the user name a mail client types |
 | `IMAP_PASSWORD_SHA256` | the SHA-256 of the app password, in hex |
 
-**There is no password table.** The password is made by its owner and only its hash is ever set
+**There is no password table.** The password is made by its owner, from at least 256 random bits (the hash is unsalted and fast, which is sound only for that), and only its hash is ever set
 here. Changing or clearing the hash is the revoke: each session asks, before each command and every
 few seconds while it waits, whether its account (the user name and the start of the hash) is still
 the current one, and a session that is not is closed with a goodbye.

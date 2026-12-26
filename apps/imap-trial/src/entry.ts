@@ -120,10 +120,6 @@ export class ImapSession extends DurableObject<Env> {
     return this.host.accept(info, features);
   }
 
-  async notify(topic: string, payload: unknown): Promise<void> {
-    await this.host.notify(topic, payload);
-  }
-
   async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer): Promise<void> {
     await this.host.message(ws, msg);
   }
@@ -173,11 +169,6 @@ export class TrialState extends DurableObject<Env> {
 
   async release(connection: string): Promise<void> {
     this.sessions.release(connection);
-  }
-
-  /** Places held now. */
-  async open(now: number): Promise<number> {
-    return this.sessions.open(now);
   }
 
   /** An alarm to forget what has run out without another call to do it: a name tried once is not kept. */

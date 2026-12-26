@@ -2,7 +2,7 @@
  * The trial's handler, deps and the object's logic with a real IMAP client over a socket: what a
  * session may do, the five-session and wrong-password limits, and what ending access does to an open
  * one. The object's tables are real SQLite in memory; the bridge, the router and a deployed object
- * are in `apps/tcp-bridge/test/trial-app.test.ts`.
+ * are in `apps/tcp-bridge/test/imap-trial.test.ts`.
  */
 import { createHash } from 'node:crypto';
 import { ImapFlow } from 'imapflow';

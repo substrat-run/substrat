@@ -70,7 +70,9 @@ export function readSettings(env: Record<string, unknown>): Settings | null {
   let path: string;
   try {
     const u = new URL(url);
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.search !== '' || u.hash !== '' || u.pathname === '/') return null;
+    // The hop from the bridge carries the LOGIN password: https, or http to this machine only (the tests').
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
+    if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) || u.search !== '' || u.hash !== '' || u.pathname === '/') return null;
     path = u.pathname;
   } catch {
     return null;
