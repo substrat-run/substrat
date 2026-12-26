@@ -49,7 +49,7 @@ test('a held run skips the builder and says so in a warning and the summary', ()
   const r = run('builder-hold.mjs', version);
   assert.equal(r.status, 0);
   assert.equal(r.output, 'held=true\n');
-  const line = `the builder stays at its earlier version; held for ${version}; clear BUILDER_DEPLOY_HELD_FOR and re-run to deploy it`;
+  const line = `the builder stays at its earlier version; held for ${version}; clear BUILDER_DEPLOY_HELD_FOR and re-run to deploy it, and clear it once the release has gone out`;
   assert.match(r.stdout, new RegExp(`^::warning::${line.replace(/[.;]/g, '\\$&')}`));
   assert.equal(r.summary, `${line}\n`);
 });
