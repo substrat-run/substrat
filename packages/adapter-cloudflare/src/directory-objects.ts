@@ -664,7 +664,7 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 }
 
-meterPlatformEntries(DirectoryRegistryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(DirectoryRegistryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** One per tenant (rfc §7.1): everything that is the tenant's. */
 export class TenantDirectoryDO extends DirectoryObjectBase {
@@ -826,7 +826,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   }
 }
 
-meterPlatformEntries(TenantDirectoryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(TenantDirectoryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /**
  * What a tenant object answers when asked for its summary (`requestSummary`): the projection is off in

@@ -52,6 +52,17 @@ describe('platform object work: rows per method', () => {
     expect(entryOf(points, 'keyValue')).toMatchObject([{ written: 5, read: 4 }]);
   });
 
+  it('books the constructor\'s blockConcurrencyWhile work as wake, not as unattributed', async () => {
+    const name = `start-${ulid()}`;
+    await probe(name).idle();
+    const points = pointsOf(env.METER_PROBE, name).map(named);
+    // The row the asynchronous start wrote, after an await, is the cold start's.
+    expect(points.filter((p) => p.entry === 'wake').reduce((n, p) => n + p.written, 0)).toBeGreaterThanOrEqual(1);
+    expect(points.filter((p) => p.origin === 'unattributed')).toEqual([]);
+    // A method the constructor calls is part of the cold start, not an entry of its own.
+    expect(points.filter((p) => p.entry === 'table' && p.written === 2)).toEqual([]);
+  });
+
   it('does not book overlapping calls on each other', async () => {
     const name = `overlap-${ulid()}`;
     const stub = probe(name);

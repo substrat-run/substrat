@@ -1258,16 +1258,22 @@ export class MeterProbeDO extends ProbeBase {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.objectWork = platformObjectWork(ctx, withPlatformRecorder(env), 'MeterProbeDO');
+    // A synchronous start, then an asynchronous one after it, as the directory objects' and the control plane's have.
+    this.table();
+    void ctx.blockConcurrencyWhile(async () => {
+      await sleep(5);
+      this.table().exec('INSERT INTO probe (n) VALUES (99)');
+    });
   }
 }
-meterPlatformEntries(MeterProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(MeterProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 export class UnboundProbeDO extends ProbeBase {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     this.objectWork = platformObjectWork(ctx, env, 'UnboundProbeDO');
   }
 }
-meterPlatformEntries(UnboundProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(UnboundProbeDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 export class MeteredRegistryDO extends DirectoryRegistryDO {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, withPlatformRecorder(env));

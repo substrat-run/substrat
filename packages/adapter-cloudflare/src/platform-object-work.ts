@@ -13,7 +13,8 @@
  *   interleaved across an await are not booked on each other; a method called by another method is part
  *   of the outer one. Where the runtime gives no `AsyncLocalStorage`, everything is `unattributed`.
  * - **Cold starts are booked apart.** A construction writes one point of entry `cold-start` (no rows), so
- *   their count is the points of that entry; the rows its constructor ran are the `wake` entry's.
+ *   their count is the points of that entry; the rows its constructor ran are the `wake` entry's, its
+ *   `blockConcurrencyWhile` work included.
  * - **Key-value rows** (`get`, `put`, `delete`, `list` on the object's storage) are billed as rows and
  *   return no cursor: counted here by their keys (one row per key; a `list` by the entries it returned).
  *   Alarms are not counted.
@@ -39,6 +40,8 @@ export const PLATFORM_OBJECT_KIND = 'platform';
 /** An object's meter and the SQL handle to run its statements on, or none. */
 export interface PlatformObjectWork {
   readonly meter: ScopeWorkMeter;
+  /** True until the constructor has returned: a method it calls is the cold start's, not an entry of its own. */
+  readonly constructing: boolean;
   /** `ctx.storage.sql` under the meter. */
   readonly sql: SqlStorage;
 }
@@ -70,6 +73,10 @@ export function platformObjectWork(ctx: DurableObjectState, env: unknown, classN
       kind: PLATFORM_OBJECT_KIND,
     }, asyncLocalStorageClass());
     countKeyValueRows(ctx.storage, meter);
+    // The constructor's asynchronous work (`blockConcurrencyWhile`: a schema bookmark, a backfill check) is the cold
+    // start's too: counted as `wake`, as its synchronous part is. Inside an entry it is that entry's, as any call is.
+    const hold = ctx.blockConcurrencyWhile.bind(ctx) as <T>(fn: () => Promise<T>) => Promise<T>;
+    (ctx as unknown as { blockConcurrencyWhile: typeof hold }).blockConcurrencyWhile = <T>(fn: () => Promise<T>) => hold(() => meter.run('wake', 'wake', fn));
     // One point per cold start, of no rows: its count is the cold starts, and the `wake` rows beside it are what they read and wrote.
     try {
       dataset.writeDataPoint(scopeWorkDataPoint(scopeWorkRecordOf(
@@ -79,7 +86,10 @@ export function platformObjectWork(ctx: DurableObjectState, env: unknown, classN
     } catch {
       // A dataset that refuses is not a reason for an object not to start.
     }
-    return { meter, sql: meter.counting(ctx.storage.sql) };
+    const work = { meter, sql: meter.counting(ctx.storage.sql), constructing: true };
+    // The constructor is synchronous, so by the next microtask it has returned.
+    queueMicrotask(() => { work.constructing = false; });
+    return work;
   } catch {
     // A meter that cannot start leaves the object as it was.
     return undefined;
@@ -139,7 +149,7 @@ const NOT_ENTRIES: ReadonlySet<string> = new Set(['constructor']);
  * none. The wrapper is set on `klass.prototype` alone, so a base class shared by several subclasses
  * is never wrapped twice, and a method that calls another is one entry (the outer).
  */
-export function meterPlatformEntries(klass: { prototype: object }, meterOf: (self: unknown) => ScopeWorkMeter | undefined): void {
+export function meterPlatformEntries(klass: { prototype: object }, workOf: (self: unknown) => PlatformObjectWork | undefined): void {
   const proto = klass.prototype as Record<string, unknown>;
   const seen = new Set<string>();
   for (let at: object | null = proto; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at) as object | null) {
@@ -154,7 +164,8 @@ export function meterPlatformEntries(klass: { prototype: object }, meterOf: (sel
       Object.defineProperty(proto, name, {
         ...descriptor,
         value: function meteredEntry(this: unknown, ...args: unknown[]): unknown {
-          const meter = meterOf(this);
+          const work = workOf(this);
+          const meter = work && !work.constructing ? work.meter : undefined;
           return meter ? meter.run(name, 'platform', () => original.apply(this, args)) : original.apply(this, args);
         },
       });

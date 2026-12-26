@@ -851,7 +851,7 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 }
 
-meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** Where the scheduled pass is claimed, or undefined where the object is not bound. */
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {

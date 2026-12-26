@@ -1079,7 +1079,7 @@ GROUP BY hour, class
 ORDER BY wake_rows_read DESC
 ```
 
-Rows an object's constructor reads after it has returned (its asynchronous start) are `unattributed`, not `wake`.
+Everything the constructor runs is `wake`: the methods it calls (the schema, the read model) are not entries of their own, and its `blockConcurrencyWhile` work (a schema bookmark, the backfill check) is booked there too; rows it reads in work it starts without that call are `unattributed`.
 
 Order by `rows_read` for the reads. Group by `blob3` (and keep `class`) to see which object, and drop
 `method` to compare with Cloudflare's per-class totals. A difference is what runs before this code is

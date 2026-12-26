@@ -12291,7 +12291,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 }
 
-meterPlatformEntries(ControlPlaneDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
+meterPlatformEntries(ControlPlaneDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** K-68 step 3f, option A: register an install of scope `scopeId` in `tenantId` before the row that adds it commits. */
 type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void>;
