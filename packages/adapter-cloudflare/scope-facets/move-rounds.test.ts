@@ -10,6 +10,7 @@ import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, type FacetMoveCop
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
+import { SCOPE_SERVED_KEY } from '../src/scope-do.js';
 import { bound } from './move-sides.js';
 import { e, eventually, existingScope, invoke, movedScope, routed, side } from './move-fixture.js';
 
@@ -344,4 +345,26 @@ it("carries an AUTOINCREMENT table's counter, so ids the source used and deleted
   expect(sealed).toMatchObject({ attempt: 1 });
   expect(used).toBe(true);
   expect(unwrapReply(await side(e.SCOPE, s).moveCheck({ counts: false })).sequences).toEqual([{ name: 'fx_seq', seq: 4 }]);
+});
+
+it("holds the platform's served note made after the work state is taken, and the facet that then serves the scope answers it", async () => {
+  const { t, s } = await existingScope();
+  const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  const servedNote = () => runInDurableObject(source, (_i, state) => state.storage.kv.get<string>(SCOPE_SERVED_KEY) ?? null);
+  await runInDurableObject(source, (_i, state) => void state.storage.kv.delete(SCOPE_SERVED_KEY));
+  // A provision, seat or reconcile notes the scope just after the move took its work state, inside the hold.
+  const to = bound(side(e.SCOPE, s));
+  const take = to.takeScopeWorkState.bind(to);
+  let noted: Promise<{ noted: boolean }> | undefined;
+  to.takeScopeWorkState = async (...args) => {
+    const taken = await take(...args);
+    noted ??= routed.noteServedLocal(t, s);
+    return taken;
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised', holdCallsMs: 5_000 });
+  expect(sealed).toMatchObject({ attempt: 1 });
+  // Waited out at the door, then made where the scope is served: the facet, which refuses it.
+  expect(await noted).toEqual({ noted: false });
+  // Nothing written into the source the move had already taken the work state of.
+  expect(await servedNote()).toBeNull();
 });
