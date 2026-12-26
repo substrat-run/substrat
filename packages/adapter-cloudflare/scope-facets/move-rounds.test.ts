@@ -374,7 +374,7 @@ it.each([
   ['caught up', (p: FacetMoveCopyProgress) => p.caughtUp === true, ['source check counted', expect.stringMatching(/^counts at /), 'hold', 'source check facts']],
   // No round left to count in: the window's check counts, under the hold.
   ['loaded', (p: FacetMoveCopyProgress) => p.loaded !== undefined, ['hold', 'source check counted']],
-] as const)('compares the counts in a run that continues a copy paused %s, which never counted them', async (_at, pauseAt, expected) => {
+] as const)('compares the counts in a run that continues a copy paused %s by a run that recorded no count', async (_at, pauseAt, expected) => {
   const { t, s } = await existingScope();
   let progress: FacetMoveCopyProgress | undefined;
   const paused = await copyAndSeal({
@@ -384,6 +384,10 @@ it.each([
     },
     keepCopying: () => !(progress && pauseAt(progress)),
   }).then(() => expect.unreachable('sealed'), (err: unknown) => (err instanceof FacetMovePaused ? err.progress : Promise.reject(err)));
+  // The pausing run recorded its count; progress written before that field was kept says nothing of it.
+  expect(paused.counted).toBe(true);
+  const older = { ...paused };
+  delete older.counted;
   // What the continuing run asks of the source: counts at a round's revision, the hold, and the check.
   const seen: string[] = [];
   const from = bound(side(e.OBJECT_SCOPE, s));
@@ -401,7 +405,7 @@ it.each([
     seen.push(`source check ${opts?.counts === false ? 'facts' : 'counted'}`);
     return reply;
   };
-  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: 5_000, resume: paused });
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: 5_000, resume: older });
   expect(sealed).toMatchObject({ attempt: 1 });
   // The run's own first check, then where it compared the counts.
   expect(seen).toEqual(['source check counted', ...expected]);

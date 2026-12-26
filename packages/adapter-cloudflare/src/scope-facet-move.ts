@@ -427,6 +427,9 @@ export interface FacetMoveCopyProgress {
   /** The last round left the capture's log empty with the source still at the revision it ended at: the load's
    *  last steps are next, once the source is found there again. */
   caughtUp?: true;
+  /** S4: the load's counts matched the source's at one revision of this chain, so the window counts nothing. Carried
+   *  across pauses, since a paused copy continues the same chain; a copy again starts without it. */
+  counted?: true;
   /** The revision the last staged page or applied round ended at: where the next round starts. */
   chainRevision?: string | null;
   /**
@@ -1205,8 +1208,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         let rounds = resumed?.rounds ?? 0;
         let caughtUp = resumed?.caughtUp === true;
         let windows = 0;
-        /** S4: the load's counts matched the source's at one revision (rounds; never stored, so a continued copy counts again). */
-        let counted = false;
+        /** S4: the load's counts matched the source's at one revision of this chain (rounds). A copy continued from progress
+         *  without it (written before the field) counts again before it holds the calls. */
+        let counted = resumed?.counted === true;
         let chainRevision: string | null = resumed?.chainRevision ?? null;
         let text = resumed?.loaded ? resumed.text : undefined;
         let loaded = loadedAs !== undefined;
@@ -1228,6 +1232,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(rowsIn ? { rowsIn: true as const } : {}),
           ...(rounds > 0 ? { rounds } : {}),
           ...(caughtUp ? { caughtUp: true as const } : {}),
+          ...(counted ? { counted: true as const } : {}),
           ...(pages > 0 ? { chainRevision } : {}),
           ...(frozenWhy !== null ? { frozen: frozenWhy } : {}),
         });
@@ -1439,7 +1444,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             if (frozenWhy === null && !replaced) {
               // 4. The window, under the held calls: a write since the source was found caught up (a copy paused
               // there and continued) costs one more round, and so does one before it. So does a copy continued
-              // caught up by a run that has not counted yet (`counted` is never stored): the round counts first.
+              // caught up from progress that does not say it counted: the round counts first.
               if (caughtUp && (!counted || (await from.loadMarker()).revision !== chainRevision)) caughtUp = false;
               while (!caughtUp) await round();
               final = true;
@@ -1520,7 +1525,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
 
         // 2. Check. Following rounds, the facts alone (S4) where this run compared the counts before the hold, since a
         // count here would read every table under it. Anywhere else it counts, so no move seals without its counts
-        // compared: the frozen load, as it always did, and a run continued past its window (`counted` is never stored).
+        // compared: the frozen load, as it always did, and a copy continued after its load from progress that does not
+        // say it counted.
         const factsOnly = frozenWhy === null && counted ? { counts: false } : {};
         const a = unwrapReply(await from.moveCheck(factsOnly));
         const b = unwrapReply(await to.moveCheck(factsOnly));
