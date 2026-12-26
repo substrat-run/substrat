@@ -89,7 +89,7 @@ export const DEFAULT_LIMITS: Limits = {
   preAuthShare: 0.25,
   preAuthGroupShare: 0.1,
   bufferBudget: 32 * 1024 * 1024,
-  total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
+  total: 3000, // about 160 KB each, under the unit's 768 MB cap with room (RFC §12, load trial)
   sources: 50_000,
   firewallSources: 500_000,
   idleMs: 31 * 60_000,

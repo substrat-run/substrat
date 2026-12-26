@@ -34,8 +34,13 @@ ExecStop=/bin/sh -c 'curl -fsS -m 2 -X POST http://127.0.0.1:@ADMIN_PORT@/drain 
 TimeoutStopSec=20
 Restart=always
 RestartSec=2
-MemoryHigh=200M
-MemoryMax=256M
+# Sized for 3,000 connections (about 570 MB estimated at 160 KB each: RFC §12) and for a node of at
+# least 2 GB: the firewall's sets (up to about 90 MB per address family) and the kernel's own
+# structures sit outside this cgroup, so 768M does not fit in 1 GB (a 1 GB node is 2,000 and 512M).
+# MemoryHigh throttles and reclaims rather than kills, so it is kept near the estimate plus room for
+# messages in flight, not under it, until a one-hour soak shows the memory floor (RFC §12).
+MemoryHigh=700M
+MemoryMax=768M
 TasksMax=64
 # Measured at four descriptors per idle connection; the default soft limit of 1024 caps a node
 # near 250 connections.

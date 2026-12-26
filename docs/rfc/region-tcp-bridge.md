@@ -176,7 +176,7 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
 | connections not yet signed in | 25 % of the total (`preAuthShare`, above 0 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
 | buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
-| connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
+| connections in total | 3,000 | about 160 KB each, under the unit's 768 MB cap with room; one node can take every connection of the other while the two hold at most 3,000 together (§12, load trial) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
 | WebSocket upgrade | 10 seconds | the app not answering |
@@ -401,10 +401,10 @@ What the numbers say:
   upgrade to Cloudflare. IMAP clients open connections rarely, so this is the one place a
   pre-opened pool of WebSockets could help; not worth it now.
 - **Memory is about 160 KB per idle connection** and four descriptors (the client's socket, the
-  outbound connection, and what workerd keeps beside them). With the unit's 256 MB cap, a node holds
-  about 1,000 at once with room. The default descriptor limit of 1,024 would have stopped a node
-  near 250 connections, which is why the unit sets `LimitNOFILE`. Phase 2 should raise the cap to
-  512 MB and set the total limit (§7) at 2,000 per node.
+  outbound connection, and what workerd keeps beside them). The cap and the unit's memory
+  limit were first 1,000 and 256 MB, and are now 3,000 and 768 MB (the load trial, #5274), with `MemoryHigh` 700 MB: it throttles rather than kills, so it stays near the estimate until a soak shows the memory floor. **This unit needs a node of at least 2 GB**: the firewall's sets (about 90 MB per address family) and the kernel's structures sit outside its cgroup, so it does not fit in 1 GB (there: 2,000 and 512 MB). The
+  default descriptor limit of 1,024 would have stopped a node near 250 connections, which is why
+  the unit sets `LimitNOFILE`.
 - **Failover is the client reconnecting, in about half a second**, both when a node dies and when
   it restarts. The stateless shape holds: no cluster, no bucket, no takeover. One caveat the trial
   could not show: a node that vanishes *without* closing its sockets (power loss, a cut network)
@@ -602,7 +602,7 @@ Before port 993 opens, on each node, none of which is done yet:
   real peer sends, such as the client's first payload in an entry that has had a reply other than a
   RST.
 - [ ] The firewall's total sized from a measured cost of a connection still in its TLS handshake in
-  workerd, rather than from the bridge's 1,000 (six sources at 200 fill 1,100 today), and
+  workerd, rather than from the bridge's 3,000 (sixteen sources at 200 fill 3,300 today), and
   `MemoryMax` raised if it needs room.
 - [ ] The unit's hardening checked against workerd starting and serving, with
   `CAP_NET_BIND_SERVICE` for port 993 (`SystemCallFilter`, `RestrictAddressFamilies`, the
