@@ -219,6 +219,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
+  'EXECUTOR_FIRST_DUE_BINDING',
+  'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
@@ -326,6 +329,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MODEL_USAGE_RETENTION_DAYS',
   // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
   'MODULE_DECLARATION_FORMAT',
+  // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
+  'MODULE_INTENT_ROOM_PARAMS',
+  'MODULE_INTENT_ROOM_SQL',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -539,6 +545,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-92 Q3: support grants, one store both adapters' directories run.
   'SUPPORT_GRANTS_DDL',
   'SUPPORT_GRANT_LIVE_MAX',
+  'SWEEP_NET_BINDING',
+  'SWEEP_NET_MODES',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
@@ -686,6 +694,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2430: both adapters' `registerModule` and `defineScopeDO` hold a module to the declared surface.
   'assertModuleDeclared',
   'assertModuleEnqueueableKind',
+  // A module may not take the routing's system name as its id: its requests would pass for routed ones.
+  'assertModuleIdNotReserved',
   'assertNoCallerPurge',
   'assertNoSecret',
   'assertPermissionKey',

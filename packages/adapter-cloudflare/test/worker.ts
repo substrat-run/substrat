@@ -1281,7 +1281,8 @@ export class MeteredRegistryDO extends DirectoryRegistryDO {
 }
 export class MeteredControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: unknown) {
-    super(ctx, withPlatformRecorder(env));
+    // A short access-pair window (platform-access-pairs.test.ts); production's is a minute.
+    super(ctx, { ...withPlatformRecorder(env), PLATFORM_ACCESS_PAIRS_WINDOW_MS: '40' });
   }
 }
 
@@ -1565,10 +1566,13 @@ export class NetSweeperDO extends NetSweeperBase {
  * is the shared `FIRST_DUE_NET_MODE` slot (`on` unless a test sets it), read on every pass.
  */
 export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
+/** Set `false` to put the net sweeper's passes outside the pulse window (the budget test); in it otherwise. */
+export const FIRST_DUE_NET_PULSE = Symbol.for('substrat.test.first-due-net-pulse');
 const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
   intervalMs: 3_600_000,
-  // Every pass in the pulse window, so whether a visit may start a net does not depend on the wall clock.
-  schedulePulse: () => true,
+  // Every pass in the pulse window unless a test says not, so whether a visit may start a net does not
+  // depend on the wall clock.
+  schedulePulse: () => (globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_PULSE] !== false,
   versionId: () => firstDueScript().version ?? null,
   host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
 });

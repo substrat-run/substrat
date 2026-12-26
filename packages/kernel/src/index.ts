@@ -55,6 +55,7 @@ export type {
   OperationEntitlement,
   ScheduleRegistration,
   ScheduleRunReport,
+  ScheduleSkipReason,
   ScheduleTick,
   ScopeAttachments,
   ScopedSql,
@@ -812,12 +813,15 @@ export {
 } from './platform-request-query.js';
 export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
 } from './platform-request-cap.js';
 export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
@@ -1835,7 +1839,11 @@ export { SCHEDULE_CLAIM_MS, SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, Schedule
 export {
   CADENCE_DUE_BINDING,
   CADENCE_DUE_BY_ALARM,
+  EXECUTOR_FIRST_DUE_BINDING,
+  EXECUTOR_FIRST_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  SWEEP_NET_BINDING,
+  SWEEP_NET_MODES,
   cadenceDueAt,
   cadenceSlackMs,
   consumeScheduleDue,
@@ -1844,6 +1852,7 @@ export {
   readScheduleDue,
   scheduleDueAt,
 } from './schedule-due.js';
+export type { SweepNetMode } from './schedule-due.js';
 export type { DueSchedule, ScheduleDueRow } from './schedule-due.js';
 export type { ScheduleSweepReport, ScheduleStateKind } from './schedule-state.js';
 export type {

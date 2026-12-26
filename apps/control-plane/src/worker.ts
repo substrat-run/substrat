@@ -1,5 +1,6 @@
 import './object-work-als.js';
 import { projectClone } from './project-clone.js';
+import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
@@ -113,6 +114,7 @@ import {
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { buildPackagesList } from './build-packages-list.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -176,6 +178,7 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  type ServingPointer,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -265,6 +268,8 @@ import {
   storeCallPersonApps,
   intentCapsBrokerApps,
   readSignalsApps,
+  executorFirstDueApps,
+  sweepNetApps,
   scopeFacetMoveApps,
   facetEgressApps,
   snapshotStoreJobStarts,
@@ -619,6 +624,7 @@ import {
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
   PLATFORM_DRAIN_KICK_WINDOW_MS,
+  CARRIED_RECORD_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
@@ -676,9 +682,12 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const more: string[] = [];
     const keep: string[] = [];
     let intentsLeft = true;
+    // Taken whatever the run does, so a record is never held past the run it was carried to.
+    const carried = takeCarriedRecord(t, s, returns, Date.now());
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
+        ...(carried ? { rec: carried } : {}),
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
@@ -722,6 +731,51 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
 });
 
 /**
+ * K-73: the scope's record the door read, carried into the drain object's run so the run does not read
+ * it again. Each read is an access-log row, and at rest a scope's pulse asks for a drain
+ * several times an hour, so the second read of the same record was a third of what the log took in.
+ *
+ * Why a carried record is not stale for what the run decides: the run already decides everything (the
+ * scope on record and active, its tenant, its version, its kind, its delivery) on ONE record, read at its
+ * start, for its whole budget (`PLATFORM_DRAIN_KICK_BUDGET_MS`, minutes, across its rounds). A record
+ * carried from the door is older than that one by at most this bound, a few seconds against those
+ * minutes, which is the race the run already has with a scope archived, suspended, re-pinned or moved (to
+ * its facets, or to another script) while it runs, by a path that kicks nothing, and the one an inline drain
+ * (`drainScopeAnswer` without a drain object) has always had. Its tenant is still read by the run itself.
+ *
+ * Only a run whose NEWEST kick carried a record takes one: a kick without a record (the warm-up after a
+ * promote re-pins the install, a connection upsert, a redriven delivery) clears what an earlier kick
+ * carried, since it was sent to be served by a fresh read. A record past the bound and a run the coalescer
+ * starts again for what was left (the first run took the record) read afresh. A return the object makes on
+ * its own reads afresh from its second on (`returns` > 0); the first return is passed 0, and so takes a
+ * record only a kick carried within the bound, which is that kick's own. Memory only: the run in another instance, after an eviction, finds
+ * nothing and reads, as before. The bound is `CARRIED_RECORD_MS`.
+ */
+
+/** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
+const carriedRecords = new Map<string, { rec: Scope; at: number }>();
+
+/**
+ * Kept only for the scope the kick names, and only while young; older entries go as a new one comes. A kick
+ * that carries no record (or one for another scope) clears the one an earlier kick left.
+ */
+function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number): void {
+  for (const [key, held] of carriedRecords) if (now - held.at > CARRIED_RECORD_MS) carriedRecords.delete(key);
+  const key = kickCoalescerName(t, s);
+  if (!known || known.tenantId !== t || known.id !== s) carriedRecords.delete(key);
+  else carriedRecords.set(key, { rec: known, at: now });
+}
+
+/** The carried record, taken (never left for a second run), when the run is a kick's and the record young. */
+export function takeCarriedRecord(t: TenantId, s: ScopeId, returns: number, now: number): Scope | undefined {
+  const key = kickCoalescerName(t, s);
+  const held = carriedRecords.get(key);
+  carriedRecords.delete(key);
+  if (!held || returns > 0 || now - held.at > CARRIED_RECORD_MS) return undefined;
+  return held.rec;
+}
+
+/**
  * #3461: the scope's drain object also remembers when the scope's own wake last asked it for the
  * scope's intents (`SCOPE_WAKE_KICK` among a kick's wants), across its windows. The pass's check
  * mode holds an intent only if that ask came after it (`scopeWokeAtFor`): that ask's drain runs
@@ -741,7 +795,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
   }
 
-  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
+  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope): Promise<KickOutcome> {
+    carryRecord(tenantId, scopeId, known, Date.now());
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
@@ -965,7 +1020,10 @@ function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
  */
 export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   owned: (env, connection) => ownsConnectionSweep(connectorSweepOwnerFor(env), connection.id),
-  run: (env, connection) => {
+  run: (alarmEnv, connection) => {
+    // K-73: one slot for every host this run builds, so a read made through the connector delegation's
+    // own directory host (a landing's scope record) joins the sweep's summary rather than its own row.
+    const env: Env = { ...alarmEnv, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot() };
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
@@ -1132,12 +1190,14 @@ export async function kickPlatformDrain(
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // K-74: each marker lifts only the broker hold of the phase it names.
   wants: readonly PlatformDrainWant[] = ['intents'],
+  /** The scope's record when the caller has just read it, which the run takes instead of reading it again (`carriedRecordFor`). */
+  known?: Scope,
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
   try {
-    const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as KickCoalescerDo;
-    return await stub.kick(scope.tenantId, scope.scopeId, wants);
+    const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as Pick<PlatformDrainKickDO, 'kick'>;
+    return await stub.kick(scope.tenantId, scope.scopeId, wants, known);
   } catch (err) {
     console.warn('platform drain kick lost; the sweep is the backstop', { scopeId: scope.scopeId, err });
     return 'lost';
@@ -2355,6 +2415,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve. Only TEST's wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
+  /**
+   * K-69, K-74: `all`, or exact registry app IDs, comma-separated, whose pushed scripts get
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, so a first attempt an operation's tail missed is made by the
+   * scope's alarm. Unset ⇒ none: the pass makes them. Takes effect at the app's next upload or serve; a
+   * script deployed before keeps what it was bound with. No wrangler config sets it.
+   */
+  VERTICAL_EXECUTOR_FIRST_DUE?: string;
+  /**
+   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
+   * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
+   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   */
+  VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
   /**
@@ -2661,6 +2735,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
+    // K-69: no app unless named; no wrangler config sets either.
+    ...alarmNetUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
@@ -2805,6 +2881,33 @@ function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<str
     console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
+}
+
+let executorFirstDueRefusalLogged = false;
+let sweepNetRefusalLogged = false;
+
+/**
+ * K-69: the apps whose scripts get `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET`; a refused
+ * setting names none, once logged. Both unset give exactly the upload these settings did not exist for.
+ */
+function alarmNetUploadOptions(env: Env): {
+  executorFirstDueApps?: ReadonlySet<string> | 'all';
+  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+} {
+  const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
+  if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
+    executorFirstDueRefusalLogged = true;
+    console.warn(`No pushed app's first attempts run from its alarm. VERTICAL_EXECUTOR_FIRST_DUE: ${first.reason}`);
+  }
+  const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+  if (net.state === 'refused' && !sweepNetRefusalLogged) {
+    sweepNetRefusalLogged = true;
+    console.warn(`No pushed app's sweeper runs as the net. VERTICAL_SWEEP_NET: ${net.reason}`);
+  }
+  return {
+    ...(first.state === 'selected' ? { executorFirstDueApps: first.apps } : {}),
+    ...(net.state === 'selected' ? { sweepNet: { mode: net.mode, apps: net.apps } } : {}),
+  };
 }
 
 let scopeFacetMoveRefusalLogged = false;
@@ -6140,7 +6243,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
       // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
       const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: PlatformDrainWant[]) =>
-        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
+        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants, s.rec) : ('not-on-record' as const);
       // A scope's own wake that also asked for its lake gets both from the one pass.
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
         ...report,
@@ -7932,8 +8035,9 @@ export default {
             .catch((err: unknown) =>
               console.error('directory-backup: recording the failure failed', err instanceof Error ? err.message : String(err)),
             );
+        const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
+        const copyDay = new Date().toISOString().slice(0, 10);
         try {
-          const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
           if (byReference.invalid) console.error('directory-backup:', byReference.invalid, '- taking the copy as off');
           const backup = await backupDirectoryIfDue({
             admin: host.admin,
@@ -7957,6 +8061,9 @@ export default {
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: 'differs', detail: differingTablesOf(faults),
+            });
           }
           // #2868: a copy that started and never finished is waited out, not retried; every pass
           // that waits says so, so a backup failing that way is as loud as one that throws.
@@ -7967,7 +8074,14 @@ export default {
           const message = err instanceof Error ? err.message : String(err);
           console.error('directory-backup failed', message);
           // #3422: two days of failed copies went unseen because this line was all there was.
-          await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          // A copy asked to read by reference files its own row, once per copy and cause; the generic row
+          // would be one per try.
+          if (byReference.mode === 'off') await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          else {
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: directoryCopyFaultCauseOf(err), detail: message,
+            });
+          }
         }
       }
 
@@ -9282,6 +9396,27 @@ export default {
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // Which platform packages each running app version was built with (`build-packages-list.ts`): the
+    // active production scopes grouped by the version they run, oldest first. Staff only, never the
+    // service token: the answer names apps. Read-only; the tail line carries counts only.
+    app.get('/api/build-packages', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const scopes = await host.admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as the other readers of the running version do.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await host.admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const rows = await buildPackagesList(scopes, serving, (app, id) => host.admin.getVersion(actor, id, app));
+      console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
+      return c.json({ versions: rows });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
