@@ -834,6 +834,12 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     if (how === 'deleted') return;
     // The source serves the scope whole, and the wiped facet takes the next move whole too.
     expect(await count(routed, t, s)).toBe(2);
+    if (how === 'erased') {
+      // Still registered: the erasure's own call armed it (`migrate`), and its wake moves the scope, from the start.
+      await eventually(async () => expect(await routed.scopeClassLocal(s)).toBe('supervised'));
+      expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([2, 2]);
+      return;
+    }
     await routed.moveScopeIntoFacetLocal(s);
     expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([2, 2]);
   });
