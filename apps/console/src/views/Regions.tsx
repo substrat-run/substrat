@@ -219,6 +219,9 @@ export function Regions({ api, scopes, tenants, onToast }: {
           { header: 'Tenant', render: p => tenants.get(p.tenantId)?.slug ?? p.tenantId },
           { header: 'App', render: p => p.vertical },
           { header: 'Region', render: p => p.regionId },
+          { header: 'Release held back', render: p => p.held
+            ? <>A newer release is not going out: not supported in regions yet ({p.held.reasons.join('; ')}). The release already there keeps serving.<br />Since {p.held.since}</>
+            : '' },
         ]} />
       </Card>
     </div>

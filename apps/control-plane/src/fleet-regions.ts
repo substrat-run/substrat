@@ -7,6 +7,7 @@ import {
   type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
+import { regionUnsupportedOfRelease, regionUnsupportedSentence, type RegionReads } from './region-support.js';
 
 type Region = FleetRegistry['regions'][number];
 type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
@@ -20,9 +21,10 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
       key_version, wrapped_key, ciphertext
       FROM fleet_regions LEFT JOIN fleet_region_credentials ON region_id = fleet_regions.id ORDER BY id`),
     db.prepare('SELECT region_id AS regionId, node_id AS nodeId FROM fleet_region_nodes ORDER BY node_id'),
-    db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId
+    db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId,
+      held_release, held_reasons, held_at
       FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
-  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>];
+  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement & { held_release: string | null; held_reasons: string | null; held_at: string | null }>];
   return {
     regions: await Promise.all(regions.results.map(async ({ key_version, wrapped_key, ciphertext, ...r }) => {
       const envelope = key_version === null ? null : { key_version, wrapped_key, ciphertext };
@@ -32,7 +34,8 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
         nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
       };
     })),
-    placements: placements.results,
+    placements: placements.results.map(({ held_release, held_reasons, held_at, ...p }) => held_release && held_reasons && held_at
+      ? { ...p, held: { release: held_release, reasons: JSON.parse(held_reasons) as string[], since: held_at } } : p),
   };
 }
 
@@ -41,10 +44,13 @@ interface StaffRegistry {
   db: D1Database | undefined;
   staff: ((request: Request) => Promise<PlatformActorId | null>) | undefined;
   scope: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<Scope | undefined>;
+  /** The release a region would be sent for this installation now, or undefined when its names route to none. */
+  releaseOf: (actor: PlatformActorId, tenant: TenantId, id: ScopeId) => Promise<string | undefined>;
+  manifestOf: RegionReads['manifestOf'];
 }
 
 // Only a rostered person may see infrastructure metadata or record placement.
-export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry) {
+export function fleetRegionRoutes({ db, staff, scope, bindings, releaseOf, manifestOf }: StaffRegistry) {
   const routes = new Hono<{ Variables: { actor: PlatformActorId; db: D1Database } }>();
   routes.use('*', async (c, next) => {
     if (!db) return refuseStatus(501, 'No fleet registry bound.');
@@ -122,6 +128,11 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
     if (record.jurisdiction != null && record.jurisdiction !== 'global') {
       return refuse('conflict', 'Region placement cannot guarantee this installation’s jurisdiction.');
     }
+    // An app whose release uses what regions do not support yet is not placed: it would run half there.
+    const release = await releaseOf(actor, tenantId, scopeId);
+    // An installation no name routes yet has no release to judge; the directory judges each one it publishes.
+    const unsupported = release ? await regionUnsupportedOfRelease({ manifestOf }, vertical, release) : [];
+    if (unsupported.length) return refuse('conflict', regionUnsupportedSentence(unsupported));
     // A tenant's first placement pins the region. Test the pin in the same transaction
     // as the app insert, even when two operators race to place different apps.
     const [, placed] = await db.batch([

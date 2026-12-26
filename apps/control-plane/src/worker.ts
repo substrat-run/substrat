@@ -529,6 +529,7 @@ import { unrecordedPassOf } from './platform-request-unrecorded.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
+import { regionManifestReader as regionManifestOf } from './region-support.js';
 import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
@@ -7335,6 +7336,7 @@ export default {
         await publishRegionDirectories(env.AUTH_DB, {
           listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
           readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
+          manifestOf: regionManifestOf(env),
         }, SWEEP_ACTOR, env);
       } finally {
         await admin.flushAccessSummary?.(SWEEP_ACTOR);
@@ -8286,6 +8288,15 @@ export default {
       db: env.AUTH_DB,
       staff: humanStaffActorFor(env),
       scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
+      releaseOf: async (actor, tenant, id) => {
+        const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as DurableObjectStub<ControlPlaneDO>;
+        for (const { hostname } of await hostFor(env).admin.listHostnames(actor, { tenantId: tenant, scopeId: id, status: 'active' })) {
+          const route = await directory.readRegionRoute(hostname, tenant);
+          if (route) return route.release;
+        }
+        return undefined;
+      },
+      manifestOf: regionManifestOf(env),
     }));
 
     // The members surface (console → Members): the staff roster (staff_actor) —

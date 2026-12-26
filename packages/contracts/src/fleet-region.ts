@@ -38,5 +38,9 @@ export interface FleetRegistry {
     /** A null deployment is unreadable. A null prefix within a readable deployment means the bucket root. */
     deployment?: { fleetPrefix: string | null; publicKey: string } | null;
   })[];
-  placements: Omit<FleetAppPlacement, 'scopeId'>[];
+  /**
+   * `held`: a newer release of the app uses something regions do not support yet, so it is not sent, and the release the region
+   * already serves stays. `reasons` are sentences for staff; `since` is when this release was first held.
+   */
+  placements: (Omit<FleetAppPlacement, 'scopeId'> & { held?: { release: string; reasons: string[]; since: string } })[];
 }

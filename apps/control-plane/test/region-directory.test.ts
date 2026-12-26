@@ -66,6 +66,7 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   let active = true;
   let behind = false;
   const admin = {
+    manifestOf: async () => '{}',
     listHostnames: async (_actor: string, filter: { tenantId: string; verticalSlug: string }) =>
       (filter.tenantId === west ? ['west', 'rebound', 'unplaced', 'pinned'] : ['east']).map(hostname => ({ hostname, scopeId: scope })),
     readRegionRoute: async (hostname: string) => {
@@ -103,6 +104,67 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   active = false;
   await publish();
   expect(await read('east')).toEqual([]);
+});
+
+it('holds back a release that uses what regions do not support yet: the one serving stays, staff are told why, and a read that fails sends nothing', async () => {
+  const { db, actor, west, scope, secrets } = fixture;
+  const manifests: Record<string, string | null> = { r1: '{}', r2: JSON.stringify({ schedules: [{ id: 'nightly' }] }), r3: null, r4: '{ "schedules": [] }' };
+  let release = 'r1';
+  let failing = false;
+  const admin = {
+    manifestOf: async (_vertical: string, id: string) => { if (failing) throw new Error('registry unavailable'); return manifests[id] ?? null; },
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
+    readRegionRoute: async () => ({ release, target: {
+      tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving',
+    } }),
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
+  const sent: string[] = [];
+  const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => { if (String(url).includes('west')) sent.push(String(init?.body)); return new Response(null, { status: 204 }); });
+  const served = async () => {
+    const key = await fleetDirectoryKey('west', fixture.westKey);
+    return fleetDirectory.parse((await jwtDecrypt(sent.at(-1)!, key, { audience: 'west' })).payload.directory).entries.map(e => e.release);
+  };
+  const row = () => db.prepare("SELECT serving_release s, held_release h, held_reasons r, held_at t FROM fleet_app_placements WHERE tenant_id = ?").bind(west)
+    .first<{ s: string | null; h: string | null; r: string | null; t: string | null }>();
+  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL, held_release = NULL, held_reasons = NULL, held_at = NULL').run();
+
+  await publish();
+  expect(await served()).toEqual(['r1']);
+  expect(await row()).toMatchObject({ s: 'r1', h: null });
+  // A promote to a release declaring schedules: the region keeps r1, and the placement says what is held and why.
+  release = 'r2';
+  await publish();
+  expect(await served()).toEqual(['r1']);
+  const held = await row();
+  expect(held).toMatchObject({ s: 'r1', h: 'r2' });
+  expect(JSON.parse(held!.r!)).toEqual([expect.stringContaining('schedules')]);
+  // Held again by the next pass: the same release keeps its first time.
+  await publish();
+  expect((await row())!.t).toBe(held!.t);
+  // No manifest at all is a refusal too, never a pass.
+  release = 'r3';
+  await publish();
+  expect(await served()).toEqual(['r1']);
+  expect(JSON.parse((await row())!.r!)).toEqual(['the release’s manifest cannot be read']);
+  // A read that fails is not a verdict: the pass sends nothing and records nothing.
+  failing = true;
+  const before = sent.length;
+  await publish();
+  expect(sent.length).toBe(before);
+  expect(await row()).toMatchObject({ s: 'r1', h: 'r3' });
+  failing = false;
+  // A supported release goes out and clears the hold.
+  release = 'r4';
+  await publish();
+  expect(await served()).toEqual(['r4']);
+  expect(await row()).toMatchObject({ s: 'r4', h: null, r: null, t: null });
+  // With nothing serving yet there is nothing to keep: the name is left out.
+  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL WHERE tenant_id = ?').bind(west).run();
+  release = 'r2';
+  await publish();
+  expect(await served()).toEqual([]);
+  expect(await row()).toMatchObject({ s: null, h: 'r2' });
+  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL, held_release = NULL, held_reasons = NULL, held_at = NULL').run();
 });
 
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {
