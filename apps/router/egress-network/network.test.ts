@@ -26,6 +26,11 @@ describe('the app egress network service (allow public only)', () => {
     'http://192.168.1.1/',
     'http://172.16.0.1/',
     'http://100.64.0.1/',
+    // The far ends of every private range: the provider's account-wide utility address of a server falls in one of them.
+    'http://10.255.255.254/',
+    'http://172.31.255.254/',
+    'http://192.168.255.254/',
+    'http://100.127.255.254/',
     'http://169.254.169.254/',
     'http://[::ffff:169.254.169.254]/',
     'http://[::ffff:10.0.0.1]/',
