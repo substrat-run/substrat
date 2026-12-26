@@ -22,6 +22,11 @@
  * K-79: a version that changes the database is released after the platform has copied the data it
  * migrates. A copy that fails refuses the promote with nothing changed; `--without-copy` releases it
  * without one, and is recorded with the acknowledgements.
+ *
+ * K-79 (amended): an install whose script serves a copy marked as carried away gets no copy, and the
+ * promote is refused until a person names each such install (`--copy-skipped <id,…>`). The refusal
+ * lists them, and prints that command for a person to run; nothing here ever adds the flag itself,
+ * and the control plane takes it only from a person's sign-in, never from a push token.
  */
 import {
   connectorNote,
@@ -36,6 +41,7 @@ import {
   reservationNote,
   roleHolderNote,
   isPrePromoteCopyRefusal,
+  prePromoteCopySkipsIn,
   promoteReviewReasonIn,
   clipReviewText,
   discardTally,
@@ -162,6 +168,18 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // marked copy: said as a live promote says them, under the refusal's own sentence.
     const notMovedText = Array.isArray(parsed.installsNotMoved) ? parsed.installsNotMoved.map((s) => `\n${notMovedLine(s)}`).join('') : '';
     const message = failureMessage('promote failed', e.status, body) + notMovedText;
+    // K-79 (amended): the installs it would take no copy of, every one, and the command a PERSON runs
+    // once they have read them. Said the same way to `push --promote` (a red failure, never `waiting`
+    // with a flag a script could append): no automatic run may acknowledge it.
+    const skips = prePromoteCopySkipsIn(body);
+    if (skips) {
+      const acknowledge = opts.acknowledge?.review ? opts.acknowledge : { ...opts.acknowledge, review: await currentBinding(opts) };
+      if (!acknowledge.review) throw new Error(`${message}\n${copySkipLines(skips).join('\n')}\nThe current review could not be read. Promote again to read it.`);
+      throw new Error(
+        `${message}\n${copySkipLines(skips).join('\n')}\n\n` +
+          `a person who has read this may release it without those copies, from their own sign-in:\n  ${withoutCopyCommand({ ...opts, acknowledge }, skips.map((x) => x.scopeId))}`,
+      );
+    }
     const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
     const refused = {
       permission: message.includes('changes the permission surface'),
@@ -189,14 +207,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     if (isPrePromoteCopyRefusal(body)) {
       let acknowledge = opts.acknowledge;
       if (!acknowledge?.review) {
-        let binding: PromoteReviewBinding | undefined;
-        try {
-          const channels = await walkAll((page) => client.listChannels(opts.slug, page));
-          const base = channels.find((ch) => ch.channel === opts.channel)?.versionId ?? null;
-          binding = (await client.getVersionMigrations(opts.slug, opts.versionId, base)).review;
-        } catch {
-          // A waiver command without its binding would be refused.
-        }
+        const binding = await currentBinding(opts);
         if (!binding) throw new Error(`${message}\nThe current review could not be read. Retry the promotion with a copy.`);
         // Prod may have moved after the refusal. Only the waiver answers this new
         // binding. Let the gate ask again for any changes the person has not reviewed.
@@ -215,8 +226,28 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
   }
 }
 
-/** The promote that was refused for want of a safety copy (K-79), with what it acknowledged, and without the copy. */
-export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionId' | 'acknowledge'>): string {
+/** The review a waiver answers, read as prod stands now; undefined when it cannot be read (a waiver without one is refused). */
+async function currentBinding(opts: PromoteOptions): Promise<PromoteReviewBinding | undefined> {
+  const client = planeFor(opts.controlPlaneUrl, opts.header);
+  try {
+    const channels = await walkAll((page) => client.listChannels(opts.slug, page));
+    const base = channels.find((ch) => ch.channel === opts.channel)?.versionId ?? null;
+    return (await client.getVersionMigrations(opts.slug, opts.versionId, base)).review;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Each install a refused promote would take no safety copy of, and why (K-79). */
+export function copySkipLines(skips: readonly { scopeId: string; reason: string }[]): string[] {
+  return skips.map((skip) => `  no safety copy of install ${idOf(skip.scopeId)}: ${reviewLine(skip.reason)}`);
+}
+
+/**
+ * The promote that was refused for want of a safety copy (K-79), with what it acknowledged: without
+ * the copy (`--without-copy`), or, given the installs a refusal named, without theirs (`--copy-skipped`).
+ */
+export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionId' | 'acknowledge'>, copySkipped?: readonly string[]): string {
   const ack = opts.acknowledge;
   return [
     `substrat promote ${idOf(opts.slug)} --version ${idOf(opts.versionId)}`,
@@ -225,7 +256,8 @@ export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionI
     ...(ack?.exportBreak ? ['--ack-export-break'] : []),
     ...(ack?.entitlementChange ? ['--ack-entitlement-change'] : []),
     ...(ack?.review ? [`--review ${idOf(reviewToken(ack.review))}`] : []),
-    '--without-copy',
+    ...(ack?.withoutCopy || !copySkipped ? ['--without-copy'] : []),
+    ...(copySkipped ? [`--copy-skipped ${copySkipped.map(idOf).join(',')}`] : []),
   ].join(' ');
 }
 

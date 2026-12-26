@@ -50,7 +50,7 @@ function raw(): Promise<Raw> {
   });
 }
 
-async function health(): Promise<{ unknownFrames: number; open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number }> {
+async function health(): Promise<{ unknownFrames: number; open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number; preAuthRefused: number; freePlaces: number }> {
   return (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as never;
 }
 
@@ -64,7 +64,11 @@ const refused = (reason: string) => w.logs().filter((l) => l.event === 'refused'
 const closes = (reason: string) => w.logs().filter((l) => l.event === 'close' && l.reason === reason).length;
 
 describe('connections not yet signed in', () => {
-  it('hold at most their share of the node, and a newcomer closes the oldest of them rather than being refused', { timeout: 30_000 }, async () => {
+  it('show every place free before the first connection', { timeout: 30_000 }, async () => {
+    expect((await health()).freePlaces).toBe(4); // the share: 20 x 0.2
+  });
+
+  it('hold at most their share of the node, and a newcomer from the source holding most is refused', { timeout: 30_000 }, async () => {
     const signedIn = await raw();
     signedIn.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
     await until(() => signedIn.text().includes('a OK'));
@@ -78,17 +82,15 @@ describe('connections not yet signed in', () => {
       strangers.push(c);
     }
     expect((await health()).notSignedIn).toBe(4);
-    // The share is full of strangers, all from this one address, and no one is a crowd (under 10):
-    // a fifth arrival gets in by closing the oldest not-signed-in connection, never a signed-in one.
-    const fifth = await raw();
-    await until(() => fifth.text().startsWith('* OK'));
-    await strangers[0]!.ended;
-    expect(strangers[0]!.text()).toMatch(/^\* OK/);
-    // Only the oldest went: the other three and the fifth are still open.
-    expect([...strangers.slice(1), fifth].map((c) => c.isClosed())).toEqual([false, false, false, false]);
-    expect((await health()).preAuthMadeRoom).toBe(1);
-    expect(refused('pre-auth')).toBe(0);
-    strangers.push(fifth);
+    // The share is full of strangers, all from this one address: it holds most, so a fifth from it is
+    // refused (closing its own oldest would only end a connection about to sign in), and no one is closed.
+    // A newcomer from another source closing the oldest of the biggest is held by test/admission.test.ts.
+    const fifth = await raw().catch(() => undefined);
+    if (fifth) await fifth.ended;
+    await healthUntil((h) => h.preAuthRefused === 1);
+    expect(strangers.map((c) => c.isClosed())).toEqual([false, false, false, false]); // no one was closed
+    expect((await health()).notSignedIn).toBe(4);
+    expect(refused('pre-auth')).toBe(1);
 
     // The signed-in connection is unharmed, and the node still has 15 more places for others.
     signedIn.s.write('b NOOP\r\n'); // the signed-in connection was never the one closed

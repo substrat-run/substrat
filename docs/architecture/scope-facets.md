@@ -356,7 +356,14 @@ script that ships the facet and binds the supervisor class beside the object for
 the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
 environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
-`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one before its
+`requestFacetMove`), `GET` reads where it stands (the class, the registration, and for a move under way its
+`progress`: the phase, `waiting`, `copying`, `loading`, `checking` or `sealed`, whether a wake runs it now, a
+rollback holds the scope or it is between wakes, the try and the copy within it, the pages, change batches and
+load steps this copy did, when it last read the scope and when the scope last emitted an event; read from what
+the move and the scope keep anyway, so the read writes nothing and no step of the move writes more for it. No
+total is kept, and the load's steps leave no time. Module SQL can write without an event, so a recent event is a
+sign of writing and its silence no proof of quiet. A phase the reader does not know reads `unknown` and a
+progress of another shape is left out, since every rollback reads the state first), `POST …/facet-move/withdraw` withdraws one before its
 seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
 finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
@@ -1467,7 +1474,15 @@ needed:
   no fixture to push exists as `examples/supervised-broker` does for the broker.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
   `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+  builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
+  what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
+  `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
+  the build's log line, and the app's author is told it is the platform's setting and not theirs. Any other build
+  goes through as before, so a mistake in the settings stops no ordinary push. `SCOPE_FACETS` is compared one way
+  only (the control plane on, the builder off), since a builder has long been set for it beside a plane that is
+  not, and a supervised release it builds there is refused at upload by the plane all the same; the other two
+  are compared both ways, since they were set in no environment before. For a call out to carry the mark: the app named in the control plane's
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing

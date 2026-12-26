@@ -82,6 +82,7 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { type ScopeFacetSwitches } from './scope-facets-switch.js';
 import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
 import {
 	clientRefused,
@@ -115,7 +116,7 @@ export class BuildSandbox extends Sandbox {}
 // conversation (src/record.ts). The module list is src/studio.ts's.
 export const ScopeDO = defineScopeDO(STUDIO_MODULES, {});
 
-export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv {
+export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv, ScopeFacetSwitches {
 	BUILDER_AGENT: DurableObjectNamespace;
 	/** The studio's own kernel scope (#646) — usage metering and the conversation record live here. */
 	SCOPE: DurableObjectNamespace;

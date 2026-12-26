@@ -93,6 +93,12 @@ export function emitXState(
       const guard = byOperation.get(op);
       on[op] = guard ? { target, guard } : target;
     }
+    // #3824: an edge a registered consumer performs is a transition on the event type, as XState
+    // names an event. An operation id and an event type cannot collide (`assertCoherent`).
+    for (const event of Object.keys(state.onEvent ?? {}).sort()) {
+      const target = state.onEvent?.[event];
+      if (target !== undefined) on[event] = target;
+    }
     /**
      * `allow` deliberately does NOT become a self-transition.
      *

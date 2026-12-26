@@ -9,7 +9,7 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { PLATFORM_SECRET_HEADER, SUPERVISOR_SIGNED_PLATFORM_VAR } from '@substrat-run/contracts';
-import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER, recordWireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 
@@ -128,14 +128,14 @@ describe('every held route reaches its scope through the host made for the contr
       const app = new Hono<{ Bindings: Record<string, string> }>();
       mountEverything(app, () => recorded.host);
       const url = `https://vertical.test${request.path ?? route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
-      const response = await app.fetch(
-        new Request(url, {
-          method,
-          headers: { [PLATFORM_SECRET_HEADER]: SECRET, [WIRE_ENVELOPE_HEADER]: 'envelope', [WIRE_SIGNATURE_HEADER]: 'signature', 'content-type': 'application/json' },
-          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-        }),
-        { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' },
-      );
+      // The entry records the caller of an envelope it verified to the end; a call-only route asks for it.
+      const wire = new Request(url, {
+        method,
+        headers: { [PLATFORM_SECRET_HEADER]: SECRET, [WIRE_ENVELOPE_HEADER]: 'envelope', [WIRE_SIGNATURE_HEADER]: 'signature', 'content-type': 'application/json' },
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+      });
+      recordWireVerifiedCaller(wire, { iss: 'platform', actor: 'platform' } as never);
+      const response = await app.fetch(wire, { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' });
       if (request.onlyHost === undefined) expect([response.status, await response.clone().text()], 'the route answered').toEqual([200, expect.any(String)]);
       expect(recorded.proofs, 'the route made its host for the call').toHaveLength(1);
       expect(recorded.proofs[0], 'with the call\'s proof').toMatchObject({ envelope: 'envelope', signature: 'signature' });
