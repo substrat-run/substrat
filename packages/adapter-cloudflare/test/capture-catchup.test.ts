@@ -388,6 +388,20 @@ describe('a copy catches up on the writes its source took while it was read (#24
     expect(await captureLeft(source)).toEqual([]);
   });
 
+  it('a table with a generated column is caught up, and cut, as the columns it stores', async () => {
+    const source = scopeId.parse(ulid());
+    await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
+    await sql(source, 'CREATE TABLE gen (id TEXT PRIMARY KEY, n INTEGER, dbl INTEGER GENERATED ALWAYS AS (n * 2) VIRTUAL, tag TEXT GENERATED ALWAYS AS (id) STORED)');
+    await sql(source, `INSERT INTO gen (id, n) VALUES ('a', 1), ('b', 2)`);
+    const copyId = ulid();
+    const first = await host.exportScopePageLocal(source, null, { capture: copyId });
+    expect(first.tables.find((t) => t.name === 'gen')).toMatchObject({ columns: ['id', 'n'], rows: [['a', 1], ['b', 2]] });
+    await sql(source, `UPDATE gen SET n = 10 WHERE id = 'a'`);
+    // Batch 10 is where a copy still behind is cut: its kept rows are the stored columns too.
+    const cut = await host.exportScopeChangesLocal(source, copyId, 10, { maxBytes: 600 });
+    expect(cut.tables.find((t) => t.name === 'gen')).toMatchObject({ columns: ['id', 'n'], rows: [['a', 10]] });
+  });
+
   // `json_extract` throws on text that is no JSON, which the index's WHERE keeps it from ever reading.
   it.each([
     ['the incoming row', 'UNIQUE INDEX docs_id ON docs (json_extract(data, \'$.id\')) WHERE json_valid(data)', [
