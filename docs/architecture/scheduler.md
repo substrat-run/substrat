@@ -435,7 +435,7 @@ the gate no longer needs a sweeper to answer. A facet is not gated here: its sup
 
 **The sweeper's net (K-69).** With every kind of a scope's work on its own alarm, the pass's visit only
 re-arms that alarm, and it still wakes the scope every `intervalMs` (two minutes in the supplied sweeper)
-to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default, bound by nothing yet), a visit that
+to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default; the uploader binds it only on the apps the control plane's `VERTICAL_SWEEP_NET` names), a visit that
 proves the alarm holds it all marks the scope in the sweeper's own storage (`net:<scope>`: the time, the
 version, and the values of the three switches that decide what the alarm takes, `SUBSTRAT_EXECUTOR_FIRST_DUE`,
 `SUBSTRAT_CADENCE_DUE` and `SUBSTRAT_PURGE_DUE`, so turning one back without a push drops every mark at the
@@ -483,45 +483,59 @@ one summary row with their number in the first one's record (`rowsHeld` on the l
 writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
-**Binding the net.** The order, and what must hold at each step. Nothing here is bound yet.
+**Binding the net.** The uploader binds both switches per app from two control-plane settings:
+`VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or
+app IDs). A setting reaches an app's scripts at its next upload or in-place serve (a push, a promote, a
+rollback), never a script already deployed. Without the first-attempt switch the net proves no scope of a
+script that registers executors (connector events), since no drain then answers `alarmOwned`; a script that
+registers none has no first attempts, and is proven on the net's switch alone. The proof follows the
+owner's rule of 2026-12-25, deploy, test, activate: the forced cases run once, and no window waits for traffic.
 
-1. *Before `compare`*: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` is bound on the scripts, since without it no drain
-   answers `alarmOwned` and the net proves nothing; the scopes provisioned before the roster note are reconciled.
-   The detector is tested, on a real scope, for each kind of work it vouches for: a lost first attempt, retry,
-   cadence schedule, `due: 'event'` schedule, purge and freshness check, and an alarm set later than its work;
-   and an alarm its back-off holds past work it met is not called late (cadence-due.test.ts, purge-due.test.ts). A kind added to the alarm later is vouched for only once
-   it has such a test; until then a zero for it means only that nothing was seen.
-2. *`compare` in TEST, seven days*, then *`compare` in production, seven days*. Each window must read, on every
-   script it is bound on: `missed: 0` and `overdue: 0` on every `scope-sweep-net` line, and no `substrat:sweep-net`
-   row in Operations → Sweeps. A zero counts only over scopes the comparison covered, so each day of the window
-   must also meet a floor, or it does not count toward the seven: `wouldSkip` at least four fifths of `scopes`
-   on nine in ten of the script's `scope-sweep-net` lines that day (a pass that would have skipped hardly
-   anything compares hardly anything); and work of each kind the script's apps declare made by the alarm on
-   would-skip scopes, read for schedules and purges from the scope-work points (`substrat.scope_work.trigger`
-   `due` or `cadence`, origins `schedule` and `purge`), and for executor deliveries and freshness checks from the
-   records of a few would-skip scopes (the executor journal's attempts, the freshness verdicts' last run). The
-   window must also hold at least one promote, one alarm switch re-bound without a push, one restore
-   and one lifecycle hold placed and lifted. Any `missed` or `overdue` restarts the window once its scope has
-   been looked at; `repaired` restarts nothing. A week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight.
-3. *Before `on`*, all of: the two `compare` windows above, read as they say; `passMs` under fifty seconds on
-   every `scope-sweep-net` line of every script (below); and `repaired` read too. It restarts no window, but a
-   steady count means alarms are being lost and found by passes, which matters once `on` stops most of those
-   passes: a script whose `repaired` does not stay near zero waits. What is left is reading, not code: the
-   detector's known gaps from review (a loss in flight when `SUBSTRAT_EXECUTOR_FIRST_DUE` alone is unbound, an
-   alarm stuck in the past, a run in progress mistaken for a stuck alarm) are closed and tested, and the one
-   case it does not judge, every due switch unbound at once, is the way back from the alarm rather than a
-   state `on` runs in.
-   *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
-   visits every scope, so it cannot show the pulse under `on`: this is where it is read. A scope's pulse holds
-   while a whole pass takes under about fifty seconds: the sweeper arms its next pass two minutes after one
-   ends, so a longer pass spaces them further, and from about fifty-five seconds `on` can leave a scope silent
-   past thirty minutes while off does not; from about ninety, off can too (sweep-net.test.ts). Read `passMs` on
-   the `scope-sweep-net` lines here, and in `compare` before it: over fifty seconds, `on` waits.
-4. *`on` in production*, with the same reading kept: a `substrat:sweep-net` row is the alert.
+1. *In workerd, on every PR.* The cases that need a door no deployment has are forced there, against a real
+   scope, and nowhere else (no forcing door is built for TEST or production):
+   - a lost alarm: `with the sweeper’s net on, a lost alarm is re-armed by the net’s visit, and the alarm, late
+     and then again, makes the attempt once` and `compared, the visit the net would have left that re-armed a
+     lost alarm is counted missed` (cadence-due.test.ts), `on: a scope whose alarm holds all its work is left
+     until its net is due, then visited (a lost alarm is re-armed)` (sweep-net.test.ts), and one per kind the
+     alarm holds: a schedule, a `due: 'event'` schedule, a retry, a freshness check (cadence-due.test.ts), and a
+     purge come due with its alarm set for later (purge-due.test.ts);
+   - an eviction between the commit and the alarm: `a pass leaves a first attempt the tail missed to the
+     alarm, which makes it once, with no pass` and `a first attempt younger than the grace is its tail’s: the
+     alarm waits for it, and never repeats it` (cadence-due.test.ts);
+   - a clock step, held by what it leaves behind: `a pass that finds the alarm set in the past and never fired
+     calls it late (overdue) and sets it again; one just due, or one whose run is in progress, is not`, and `a
+     pass during the back-off does not call the alarm lost: its run met the attempt and chose to wait`
+     (cadence-due.test.ts);
+   - a retry due while a new version is served: `%s: a retry due while a new version is served is made
+     exactly once` (cadence-due.test.ts);
+   - a switch turned with no push: `SUBSTRAT_EXECUTOR_FIRST_DUE turned %s, with no push: the first attempt is
+     made once, by one side`, and `%s: a switch unbound with no push sends the scope back to every pass,
+     which makes what the alarm no longer does` (cadence-due.test.ts).
+2. *In TEST, once, on one app that already declares schedules* (tock: nothing is added to it). Both settings
+   name it, `compare:` first, and it is pushed. Then, each
+   read on the script's `scope-sweep-net` lines (`missed`, `overdue`, `repaired`, `passMs`), in Operations →
+   Sweeps (`substrat:sweep-net` rows), and in the scope-work points (`trigger` `due` or `cadence`):
+   - *an app not pushed*: another app's script, uploaded before the settings, has neither binding; its passes
+     visit every scope and write no net line.
+   Each passes with `missed: 0` and `overdue: 0` on every line and no `substrat:sweep-net` row. Then `on:` for
+   the same app, pushed. *A sweeper stopped* is read here with no door: the net leaves a proven scope unvisited
+   for twenty minutes, which for that scope is a sweeper that does not pass. Work that comes due inside that
+   time (tock's cadences) is made by the scope's alarm alone (`trigger` `due` or `cadence`, no visit between),
+   and the net's next visit reads `overdue: 0`. With it: `skipped` above zero, `passMs` under fifty seconds, no
+   app reading "sweeper silent" on the dashboard, and the same zeros.
+3. *In production, one app first*, with both settings naming it and the app pushed: its `scope-sweep-net`
+   lines read for an hour (six pulse windows) with the same zeros. Then `all`, each app taking it at its next
+   push or serve. A `substrat:sweep-net` row stays the alert.
 
-*The way back*, at any step: unset `SUBSTRAT_SWEEP_NET` (or set it back to `compare`). The next pass visits
-every scope; marks left in the sweeper's storage are not read while it is off, and need no cleanup. Turning
-one of the three alarm switches back needs no step of its own: it drops every mark at the next pass.
+Any `missed`, `overdue` or `substrat:sweep-net` row stops the step: the way back below, then the scope looked
+at. `repaired` stops nothing, but a count that does not stay near zero means alarms are being lost and found
+by passes, which `on` stops most of, and the app waits.
+
+*The way back*, at any step: unset `VERTICAL_SWEEP_NET` (or set it back to `compare:`) and push or serve the
+app, so its script loses `SUBSTRAT_SWEEP_NET`. The next pass visits every scope; marks left in the sweeper's storage are not read while it is off, and need no cleanup. Turning
+one of the three alarm switches back needs no step of its own: it drops every mark at the next pass. Unsetting
+`VERTICAL_EXECUTOR_FIRST_DUE` and pushing gives the first attempts back to the pass, which takes back what the
+alarm held.
 
 Once per version is the rule, unless the answer did not cover the version. A later wake reads the
 scope's own settled ask (no call out) and asks again when it **gave up** (`failed`: the drain's

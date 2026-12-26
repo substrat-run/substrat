@@ -17,6 +17,7 @@ import type { RegistryTenant, RegistryTenantSummary } from '@substrat-run/kernel
 import type { Jurisdiction } from '@substrat-run/contracts';
 import { INSTALL_PROJECTION_STATE_TABLE } from './app-install-index.js';
 import { CONNECTIONS_LAKE_STATE_TABLE } from './directory-connections-lake.js';
+import { tableExists } from './table-exists.js';
 
 /** Shortest time between two summaries of one object: one minute inside D-77's five. */
 const DEFAULT_INTERVAL_MS = 4 * 60_000;
@@ -93,8 +94,7 @@ export interface DirectorySummaryState {
   lastError: string | null;
 }
 
-const hasTable = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+const hasTable = tableExists;
 
 const readRow = (sql: SqlStorage): StateRow =>
   sql.exec(`SELECT * FROM ${DIRECTORY_SUMMARY_STATE_TABLE} WHERE id = 1`).one() as unknown as StateRow;

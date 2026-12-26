@@ -1055,7 +1055,7 @@ SELECT
   sum(_sample_interval * double1) / sum(_sample_interval) AS written_per_call,
   sum(_sample_interval * double2) / sum(_sample_interval) AS read_per_call
 FROM substrat_scope_work
-WHERE blob5 = 'platform' AND blob7 != 'cold-start' AND timestamp > now() - INTERVAL '24' HOUR
+WHERE blob5 = 'platform' AND blob6 != 'access' AND blob7 != 'cold-start' AND timestamp > now() - INTERVAL '24' HOUR
 GROUP BY hour, class, method
 ORDER BY rows_written DESC
 LIMIT 50
@@ -1086,3 +1086,44 @@ Order by `rows_read` for the reads. Group by `blob3` (and keep `class`) to see w
 deployed, the rows an alarm's own scheduling bills, and what happens in the constructor before the first call
 of an object that no entry ran (`unattributed`). A count is the cursor's `rowsWritten`, index entries and the
 rows a trigger writes included.
+
+### Whose reads the access rows record
+
+`recordAccess` above says how many access rows the directory writes, not whose reads they record. Beside the
+method meter, `ControlPlaneDO` counts every access row per (who, method) in its own memory and writes one point
+per pair each minute (`platform-access-pairs.ts`). That covers a host's call, a summary's row (`summarizedReads`),
+and the rows the object writes itself inside another method (`identityTenantPage`, `deploymentPage`).
+
+- **Who** is a code, never an id: one of the platform's own actors (`SW` sweep, `CR` connection relay, `CJ`
+  credential resolver, `CB` connector OAuth, `SV` service, `PN` persona issuer, `BDR1` builder reader, `CN` nonce,
+  `CD` landing, `WR` lake sealer, `MN` mail-in, `reconcile` for both reconciles), `other` for any other platform
+  actor, and `person` for everyone else, staff included. No tenant, scope, principal or parameter is written.
+- **The method** is the access log's own (`AccessLogMethod`), or `other`.
+- **Bounded by one invocation's points:** Analytics Engine takes at most 250 data points per invocation, and
+  points past that may be lost; a minute is written in one invocation beside the method meter's point. So
+  a minute writes at most 200 points: the first 199 pairs it sees, and `over`/`over` for every row of any
+  further pair, so a minute's counts always sum to its access rows. A method outside the access log's list is
+  counted as `other`. The minute the object has not written when it is evicted is lost.
+- **Reading `over`.** A large `over`/`over` share means more than 199 pairs were busy in a minute. The hour's
+  total stays true, but the per-pair figures undercount by that share: a ranking of pairs, or one who's or one
+  method's total, is a lower bound then, and only the hour's sum and the share itself are exact.
+- **Layout:** `blob6` is `access`, `blob7` the method, `blob8` who, and `double4` the rows. `double1`–`double3` are 0,
+  so these points add nothing to the rows above. Leave them out of the method query (`blob6 != 'access'`), as it does.
+
+The hour's pairs, with their access rows:
+
+```sql
+SELECT
+  toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS hour,
+  blob8 AS who,
+  blob7 AS method,
+  sum(_sample_interval * double4) AS access_rows
+FROM substrat_scope_work
+WHERE blob5 = 'platform' AND blob6 = 'access' AND timestamp > now() - INTERVAL '24' HOUR
+GROUP BY hour, who, method
+ORDER BY hour DESC, access_rows DESC
+LIMIT 100
+```
+
+Their sum per hour equals the access rows the directory wrote that hour, apart from minutes lost to an eviction.
+
