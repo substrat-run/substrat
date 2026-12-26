@@ -289,6 +289,8 @@ describe('the credential form’s question before the folder is connected', () =
     const busy = connectCredentialResponse({ kind: 'stored', location: null, withdrawn: 'busy' }, { requestId, token });
     expect(busy.headers.get('referrer-policy')).toBe('strict-origin');
     expect(await busy.text()).toMatch(new RegExp(`name="_token" value="${token}"[\\s\\S]*name="_action" value="withdraw-upload"`));
+    expect(await said('busy')).toContain('To stop uploads without waiting, set the folder to read only on the connection’s page in the dashboard.');
+    expect(await said('busy')).not.toContain('in a moment');
     expect(await said('failed')).not.toContain('withdraw-upload');
   });
 });

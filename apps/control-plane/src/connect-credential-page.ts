@@ -260,7 +260,7 @@ const WITHDRAWN: Record<NonNullable<Extract<ConnectCredentialAnswer, { kind: 'st
     'Uploads are allowed',
     'The app may upload to the folder. This page did not change that. To stop uploads, set the folder to read only on the connection’s page in the dashboard.',
   ],
-  busy: ['Not changed yet', 'The folder is busy just now, so nothing was changed. Press the button again in a moment.'],
+  busy: ['Not changed yet', 'The folder is busy, so nothing was changed. Press the button again in a few minutes; it can take up to a quarter of an hour. To stop uploads without waiting, set the folder to read only on the connection’s page in the dashboard.'],
   read: ['Uploads not allowed', 'The app has connected the folder read only: it may only read it.'],
   nothing: [
     'Nothing to take back',

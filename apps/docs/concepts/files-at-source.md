@@ -245,7 +245,8 @@ The page after the submit says the same in one sentence and has a **Do not allow
 narrows: before the bind it cancels the choice; after a bind that opened the folder with it, it sets the folder back
 to read only, as long as nobody has chosen the folder's mode since. If somebody has, it changes nothing and says
 uploads are allowed, and the connection's page is where to stop them. While the app is connecting the folder, the
-page changes nothing, says so, and the button can be pressed again a moment later.
+page changes nothing, says so, and the button can be pressed again later; that can take up to a quarter of an hour,
+and the connection's page stops uploads without waiting.
 
 `bindOptions` takes plain values only: text up to 200 characters with no invisible or control character, finite
 numbers, true and false, in objects at most 3 deep, at most 16 values in all, keys of letters, digits, `_` and
