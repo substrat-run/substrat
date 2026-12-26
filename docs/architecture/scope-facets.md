@@ -1467,7 +1467,15 @@ needed:
   no fixture to push exists as `examples/supervised-broker` does for the broker.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
   `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+  builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
+  what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
+  `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
+  the build's log line, and the app's author is told it is the platform's setting and not theirs. Any other build
+  goes through as before, so a mistake in the settings stops no ordinary push. `SCOPE_FACETS` is compared one way
+  only (the control plane on, the builder off), since a builder has long been set for it beside a plane that is
+  not, and a supervised release it builds there is refused at upload by the plane all the same; the other two
+  are compared both ways, since they were set in no environment before. For a call out to carry the mark: the app named in the control plane's
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
