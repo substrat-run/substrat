@@ -656,7 +656,7 @@ import type {
   ScopeDumpHeader,
 } from './backups.js';
 import { endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
-import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
+import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
   storeMoveJobAt,
@@ -1129,11 +1129,12 @@ export interface ControlPlaneApiOptions {
    */
   platformCopyInstallCap?: number;
   /**
-   * K-79 (amended 2026-12-26): the time those copies may take together (`PLATFORM_COPY_BUDGET_MS` unless
-   * a test needs a smaller one), judged before each install and each page. Spent part way, nothing
-   * moves unless a person acknowledges, in counts, the installs left with no copy.
+   * K-79 (amended 2026-12-26): the time and the pages those copies may take together
+   * (`PLATFORM_COPY_BUDGET` unless a test needs a smaller one), judged before each install and each
+   * page. Spent part way, nothing moves unless a person acknowledges, in counts, the installs left with
+   * no copy.
    */
-  platformCopyBudgetMs?: number;
+  platformCopyBudget?: { ms: number; pages: number };
   /** The clock that budget is read from; `Date.now` unless a test drives it. */
   platformCopyClock?: () => number;
   /**
@@ -2090,11 +2091,21 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
 /**
- * K-79 (amended 2026-12-26): how long a platform-owned app's copies may take together. Half the ten
- * minutes a CLI waits for a promote, so the serve and the moves after the copies still answer inside it;
- * the install count alone cannot hold this, since one large install can use a whole request by itself.
+ * K-79 (amended 2026-12-26): what a platform-owned app's copies may use of the promote's request
+ * together, so that the request ends with the refusal's sentence rather than being cut off. The install
+ * count alone cannot hold this, since one large install can use a whole request by itself.
+ * - Pages: D-69's 300 (`STORE_REQUEST_BUDGET`), a read from the install's deployment and a write to
+ *   the backup store each, the figure D-69 keeps well inside a Worker invocation's subrequests. Each
+ *   install adds a fixed handful (its mark, its header, the manifest and the end marker), at most 20.
+ * - Time: two minutes. The control plane's CPU limit is five (`cpu_ms` in its wrangler config), and CPU
+ *   is never more than the time taken, so the copies leave most of it to the serve and the moves after
+ *   them; it is also well inside the ten minutes a CLI waits for a promote.
+ * - Memory: one page at a time (`SCOPE_DUMP_PAGE_MAX_BYTES`, 4 MiB of cells), never a scope whole.
+ * Judged before each page, so the last page may run past either bound by one page, never more. A
+ * pinned install's snapshot is copied inside its own script, at the cost of a call here, and its
+ * time is judged when it returns.
  */
-export const PLATFORM_COPY_BUDGET_MS = 5 * 60_000;
+export const PLATFORM_COPY_BUDGET = { ms: 2 * 60_000, pages: STORE_REQUEST_BUDGET.pages } as const;
 /** #2446: how many of those reads are in flight at once. */
 const ROLE_STATE_CONCURRENCY = 8;
 /** #2446: what a promote answers about the scopes it could not ask for their roles. */
@@ -2605,9 +2616,15 @@ class ReapBackupRefused extends ControlPlaneError {
  * thrown before the next page is staged. What was staged of that copy is discarded; copies already
  * taken are kept with their ordinary end date.
  */
+/** What a promote's copies may still use (`PLATFORM_COPY_BUDGET`), and the page count it keeps. */
+interface CopyBudget {
+  spent(): boolean;
+  page(): void;
+}
+
 class CopyBudgetSpent extends ControlPlaneError {
   constructor(scopeId: string) {
-    super(412, `the safety copy of install ${scopeId} did not fit in the time a release has for its copies`);
+    super(412, `the safety copy of install ${scopeId} did not fit in what a release's request has for its copies`);
   }
 }
 
@@ -8296,13 +8313,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * version's script or to this host's own storage, and a copy of a place that does not hold the
    * data, or one holding none, would be called a safety copy and be none.
    */
-  const copyBeforePromote = async (c: ReqCtx, scope: Scope, spent?: () => boolean): Promise<PromoteSafetyCopy> => {
+  const copyBeforePromote = async (c: ReqCtx, scope: Scope, budget?: CopyBudget): Promise<PromoteSafetyCopy> => {
     const deployment = await deploymentForScope(c, scope);
     const runsOn = scope.servingRef ? 'serving-script' : scope.verticalVersionId ? 'bound-version' : 'slug';
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(spent ? { spent } : {}) }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(budget ? { budget } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
@@ -12380,7 +12397,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string; spent?: () => boolean } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; budget?: CopyBudget } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12420,13 +12437,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // moves it into another scope (#2450): captured, so a scope taking writes meanwhile is still
     // copied as it was at one moment, and never held whole here. A deployment that predates
     // paging answers whole, and that is stored as one entry, as the co-located host's tables are.
-    // K-79: a promote's copy judges its time budget before each page.
-    const spent = opts.spent;
-    const dest = spent
+    // K-79: a promote's copy judges its budget before each page, and counts each one it stores.
+    const budget = opts.budget;
+    const dest = budget
       ? {
         ...backup.dest,
         stageScopePage: async (...page: Parameters<typeof backup.dest.stageScopePage>) => {
-          if (spent()) throw new CopyBudgetSpent(scope.id);
+          if (budget.spent()) throw new CopyBudgetSpent(scope.id);
+          budget.page();
           return backup.dest.stageScopePage(...page);
         },
       }
@@ -12436,7 +12454,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ? await transferScope(vertical, dest, { from: scope.id }, { retry: retryTransient, stamp: false, alwaysStage: true })
       : null;
     const moved = transferred ? transferred.dump : hostTables;
-    if (Array.isArray(moved)) await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
+    if (Array.isArray(moved)) {
+      opts.budget?.page();
+      await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
+    }
     // The scope, then its stores: two objects, so not one moment (D-69, question 3). With a job the
     // stores are read later still, up to the job's limit.
     let stores: MovedStore[] = [];
@@ -18226,8 +18247,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // join those with no copy: refused with nothing moved unless a person acknowledged those counts,
       // and otherwise released without them. Copies already taken keep their ordinary end date.
       const now = options.platformCopyClock ?? Date.now;
-      const deadline = budgeted ? now() + (options.platformCopyBudgetMs ?? PLATFORM_COPY_BUDGET_MS) : null;
-      const spent = deadline === null ? undefined : () => now() >= deadline;
+      const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
+      const deadline = now() + limit.ms;
+      let pages = 0;
+      const budget = budgeted ? { spent: () => now() >= deadline || pages >= limit.pages, page: () => void pages++ } : undefined;
+      const spent = budget?.spent;
       const budgetRefusal = (left: readonly Scope[]): Response | null => {
         const counts = countsOf([...uncopied, ...left]);
         noCopyTaken = counts;
@@ -18240,13 +18264,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           vertical: slug,
           version: versionId,
           status: 412,
-          message: `${safetyCopies.length} safety copies taken, ${left.length} did not fit in ${options.platformCopyBudgetMs ?? PLATFORM_COPY_BUDGET_MS} ms`,
+          message: `${safetyCopies.length} safety copies taken, ${left.length} did not fit in ${limit.ms} ms or ${limit.pages} pages (${pages} pages used)`,
         });
         if (noCopyCovers(counts)) return null;
         return refuse(
           c,
           'precondition_failed',
-          `nothing was changed: the safety copies did not fit in the time a release has for them; ${safetyCopies.length} ` +
+          `nothing was changed: the safety copies did not fit in what one release's request has for them; ${safetyCopies.length} ` +
             `${safetyCopies.length === 1 ? 'was' : 'were'} taken and keep their ordinary end date, and ${counts.installs} ` +
             `install${counts.installs === 1 ? '' : 's'} in ${counts.teams} team${counts.teams === 1 ? '' : 's'} would have none. ` +
             'A person may release it without those copies by acknowledging both counts (acknowledge.noCopy)',
@@ -18261,7 +18285,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           break;
         }
         try {
-          safetyCopies.push(await copyBeforePromote(c, scope, spent));
+          safetyCopies.push(await copyBeforePromote(c, scope, budget));
         } catch (cause) {
           if (cause instanceof CopyBudgetSpent) {
             const refusal = budgetRefusal(toCopy.slice(i));

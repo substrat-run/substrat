@@ -28,7 +28,8 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   const asToken = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const asPerson = { ...asToken, 'x-test-staff-person': '1' };
   const CAP = 3;
-  const BUDGET_MS = 100;
+  /** The copies' budget, read at each promote, so a test may narrow one bound. */
+  const budget = { ms: 100, pages: 1000 };
   /** The clock the copies' budget reads, and how far each page read moves it (0: copies take no time). */
   let clock = 0;
   let pageMs = 0;
@@ -79,7 +80,7 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
       scopeBackups: backups,
       platformCopyInstallCap: CAP,
-      platformCopyBudgetMs: BUDGET_MS,
+      platformCopyBudget: budget,
       platformCopyClock: () => clock,
       humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
     });
@@ -203,22 +204,25 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect((await backups.list({ tenantId: a, scopeId: (await host.admin.listScopes(staff, { tenantId: a }))[0]!.id }))).toEqual([]);
   });
 
-  // One large install can use the whole budget by itself, so it is judged page by page as well.
-  it('copies that run out of time part way move nothing until a person acknowledges the installs left', async () => {
+  // One large install can use the whole budget by itself, so it is judged page by page as well, on
+  // time and on the pages stored. Either way the first install's two pages fit and the second's do not.
+  it.each([
+    ['time', () => void (pageMs = 30)],
+    ['pages', () => void (budget.pages = 3)],
+  ])('copies that run out of %s part way move nothing until a person acknowledges the installs left', async (_, narrow) => {
     const w = await world();
     const [a, b] = w.teams as [TenantId, TenantId];
     const installs = [[a, await w.install(a)], [b, await w.install(b)], [b, await w.install(b)]] as const;
     const v2 = await w.push('0.2.0', 'g2');
     const ack = await w.acked(v2.id);
-    // 30 per page against 100: the first install's two pages fit, the second runs out before its second.
-    pageMs = 30;
+    narrow();
     try {
       const refused = await w.promote(v2.id, ack, asPerson);
       expect(refused.status, await refused.clone().text()).toBe(412);
       const problem = (await refused.json()) as { detail: string; noCopy: { installs: number; teams: number } };
       expect(problem).toMatchObject({ reason: 'pre_promote_no_copy', copiesDidNotFit: true, noCopy: { installs: 2 } });
       // What a deploy that stops here prints first: one line.
-      expect(problem.detail).toMatch(/^nothing was changed: the safety copies did not fit in the time a release has for them; 1 was taken[^\n]*$/);
+      expect(problem.detail).toMatch(/^nothing was changed: the safety copies did not fit in what one release's request has for them; 1 was taken[^\n]*$/);
       const lists = await Promise.all(installs.map(([t, s]) => backups.list({ tenantId: t, scopeId: s })));
       expect(lists.map((l) => l.length)).toEqual([1, 0, 0]);
       // The copy taken keeps its ordinary end date; no page of the one cut short is left in the store.
@@ -235,6 +239,7 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       expect(await prodOf(w.slug)).toBe(v2.id);
     } finally {
       pageMs = 0;
+      budget.pages = 1000;
     }
   });
 
