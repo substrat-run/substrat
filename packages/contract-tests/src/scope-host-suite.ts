@@ -6285,6 +6285,12 @@ export function scopeHostContractSuite(
         expect(JSON.stringify(rows)).not.toContain('tok-live-do-not-log');
       });
 
+      it('narrows a metadata read to one connection by its id, and finds none for another id (#4806)', async () => {
+        const [only] = await host.admin.listConnections(staff, { tenantId: t1 });
+        expect((await host.admin.listConnections(staff, { tenantId: t1, connectionId: only!.id })).map((c) => c.id)).toEqual([only!.id]);
+        expect(await host.admin.listConnections(staff, { tenantId: t1, connectionId: connectionId.parse(ulid()) })).toEqual([]);
+      });
+
       it('never writes the credential into the append-only audit log', async () => {
         // This log can never be edited, so a secret written here would be
         // permanent. The redaction has to be structural, not remembered.
