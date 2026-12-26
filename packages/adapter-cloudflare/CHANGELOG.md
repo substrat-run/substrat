@@ -1,5 +1,35 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.302.0
+
+### Minor Changes
+
+- 39f265a: The directory's dual-write no longer copies the access log or the admin log into the tenant objects and the registry: each is written once, in the directory, which still ships it to the lake. Verify, the cut-over preflight and the mirror's status name both tables as not mirrored, and a directory that copied them drops their triggers on its next start, sends what was already queued once, and deletes nothing.
+- 0d18729: A moved scope's rollback can be registered on the scope and run by its own wakes, paused at each wake's budget and continued by the next, for a scope whose rollback does not fit one call. A withdrawal, an erasure and a deletion take the scope from such a wake at once, and the single rollback call is refused while one is registered.
+- da86dc0: A rollback whose route back is refused after the facet's seal answers `conflict` with the reason `facet_route_refused`; a scope's move state says why (`routeBack`), and shows the route's last move by the scope's own wake (`lastWakeRoute`).
+- ee65afc: The tenant due index keeps one row per scope with a platform request pending (`noteScope`, `overdueScopes`, capped and oldest first), and a kick's pass is handed its object's storage. `INTENT_DRAIN_NET=compare:<apps>` notes each selected scope's oldest pending request there from its drain object and compares it with the scheduled pass's walk, which it leaves unchanged; `reportOldest` adds the oldest listed and pending request times to a drain's report.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+- 2ee90bf: Behind `DIRECTORY_REFILL_REMOVE` (off by default), the directory split's refill removes from a tenant's directory object a copy the directory no longer holds: a page names the key ranges it read whole, and the object deletes the other keys there at the page's version, at most 100 a page, never in a family the tenant writes first and never in the shared registry. Each tenant object counts what it removed, per table, in the same transaction (a new table, `directory_mirror_removed`), its mirror status shows that count, and the comparison carries it per owner (`removedByTable`) beside the extra keys by table (`extraByTable`). A removal the object could not write parks, and is retried only after a batch from a directory with the switch on; with it off, the parked removal is dropped and the copy stays.
+
+### Patch Changes
+
+- 9e172b3: The directory's access log no longer keeps an index by actor, which no read outside the tests used: each logged read writes one row fewer.
+- 231b594: A connection's health line is written on change: an OK the line already says is stamped at most once every five minutes (`CONNECTION_USE_WINDOW`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- a468dc3: An executor drain reads the last day's events for first attempts and walks every kept event once a day, and finds due retries through a new partial index on the delivery journal, so an idle scope's drain no longer reads more as its history grows.
+- f1d77c4: A sweep-run entry that repeats its unit's newest row writes nothing while that row is younger than its window, on both hosts, by one rule (`SWEEP_REPEAT` in the kernel): a schedule a scope cannot run (held, switched off or deferred, twenty minutes; failing the same way, ten), a scope's liveness pulse (eight), and a connector sweep's OK its sender marked `mayRepeat` (an hour). Any change, or a run that fired, is written at once.
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
 ## 0.301.0
 
 ### Minor Changes
