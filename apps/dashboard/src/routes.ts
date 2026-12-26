@@ -2479,8 +2479,13 @@ export const dashboardRoutes = defineRoutes({
       // #2333: `review` binds the acknowledgements to the review they answer.
       acknowledge: promotionAcknowledgement.optional(),
     }),
-    // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    output: z.object({ promoted: z.literal(true) }),
+    // A declared route owes an output; the cookie route's empty 204 becomes this 200. K-79: the
+    // installs it took no safety copy of, each with why; the migration runs on them without one.
+    output: z.object({
+      promoted: z.literal(true),
+      safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
+      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
+    }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },
   'dashboard/get-promotion-review': {

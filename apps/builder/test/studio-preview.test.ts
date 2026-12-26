@@ -132,6 +132,12 @@ describe('production data (#3108): the fork is made as the signed-in person', ()
 		expect(calls).toHaveLength(2);
 	});
 
+	it("says a refused mint with the problem's detail, and ignores the deprecated `error` twin", async () => {
+		const { cp } = plane({ '/tenant-tokens': { status: 501, body: { error: 'only the twin' } } });
+		const res = await personPlane(cp, () => async () => new Response('{}'), 'ten_a', 'prn_bo')('/anything');
+		expect(await res.json()).toMatchObject({ detail: expect.stringMatching(/: the control plane answered 501$/) });
+	});
+
 	const check = `${previews}/fork-check`;
 	const admitted = { body: { ok: true, sourceScopeId: 'scp_1' } };
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
-import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
+import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
+import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, PromotionWaiting, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
  * `substrat promote` refusing with the two diffs (#1677), not only the digests. The plane is
@@ -128,6 +128,35 @@ describe('substrat promote — a refusal prints both diffs (#1677)', () => {
     const seen = plane({ refusal: null, migrations: diff() });
     await expect(run()).resolves.toMatchObject({ versionId: 'v2' });
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('substrat promote — a version without the supervisor class, refused while installs live in facets (Track B)', () => {
+  const said = facetScopesWithoutClassRefusal({ inFacets: 2, unread: 0 })!;
+  const refusing = () => {
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      seen.push(`${init?.method ?? 'GET'} ${new URL(input).pathname}`);
+      return Response.json(
+        { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, reason: FACET_SCOPES_NEED_CLASS_REASON },
+        { status: 409, headers: { 'content-type': 'application/problem+json' } },
+      );
+    }) as typeof fetch;
+    return seen;
+  };
+
+  it('prints the plane\'s sentence as it is, reads no diff, and is a failure, not a wait for a person, under --json too', async () => {
+    const seen = refusing();
+    const text = await refusalOf();
+    expect(text).toBe(`promote failed (409 conflict): ${said}`);
+    expect(text).toContain('A version without the class cannot serve scopes that live in facets');
+    expect(text).toContain('moving them back out of their facets is done by platform staff');
+    expect(seen).toEqual(['POST /api/verticals/desk/channels/prod/promote']);
+    refusing();
+    const structured = await promote({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', structuredReview: true })
+      .then(() => null, (e: Error) => e);
+    expect(structured).not.toBeInstanceOf(PromotionWaiting);
+    expect(structured?.message).toContain(said);
   });
 });
 
@@ -614,5 +643,27 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
       '  copied install s2 before the release: snapshot f2, kept until 2027-01-10',
     ]);
     expect(safetyCopyLines({})).toEqual([]);
+  });
+
+  it('an install both uncopied and not moved is not said to run the migration', () => {
+    const marked = { scopeId: 's4', reason: 'the copy its script serves holds only a mark' };
+    const lines = safetyCopyLines({ safetyCopiesSkipped: [marked], installsNotMoved: [marked] });
+    expect(lines[0]).toContain('It was not moved onto the new version either, so the migration has not run on it');
+    expect(lines[0]).not.toContain('runs on it');
+  });
+
+  it('a release names each install it did not copy, why, and that the migration runs on it without a copy', () => {
+    expect(safetyCopyLines({
+      safetyCopies: [{ kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' }],
+      safetyCopiesSkipped: [{ scopeId: 's2', reason: 'its script serves a copy that was moved into the scope\'s facet and wiped, which holds none of its data' }],
+      installsNotMoved: [{ scopeId: 's3', reason: 'the copy its script serves was moved into the scope\'s facet and holds only that mark; its data is not lost, it is held where it went' }],
+    })).toEqual([
+      '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
+      '  did NOT copy install s2 before the release: its script serves a copy that was moved into the scope\'s facet and wiped, ' +
+        'which holds none of its data. The migration runs on it without a copy',
+      '  did NOT move install s3 onto the new version: the copy its script serves was moved into the scope\'s facet and holds only that mark; ' +
+        'its data is not lost, it is held where it went. The release is live, and the installs that could move did. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
+    ]);
   });
 });

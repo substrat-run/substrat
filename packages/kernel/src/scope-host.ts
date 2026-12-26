@@ -1770,6 +1770,20 @@ export interface ExecutorDrainReport {
    * is live again delivers it. Absent otherwise.
    */
   lifecycleHeld?: true;
+  /**
+   * K-69: a pass that leaves the scope's retries to its alarm (`alarmRunsRetries`) found that alarm
+   * takes every delivery's retries AND its first attempts, so the pass read nothing (or the host
+   * registers no delivery at all). What lets a sweeper's pass visit the scope only as a net
+   * (`SUBSTRAT_SWEEP_NET`). Absent otherwise, and from a host that predates it.
+   */
+  alarmOwned?: true;
+  /**
+   * K-69: deliveries whose due work the visit found already overdue (more than a minute) with the
+   * scope's alarm unset, set later or stuck in the past: a lost or late alarm, which this visit re-armed. Also
+   * a first attempt the alarm held and lost, which the visit took back and made itself once
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` was unbound. Absent when none.
+   */
+  overdue?: number;
 }
 
 /**
@@ -1807,6 +1821,13 @@ export interface FreshnessReport {
     observedAt: string | null;
     withinHours: number;
   }[];
+  /**
+   * K-69: the scope took the checks onto its own alarm (`alarmRunsFreshness`), so the pass judged and
+   * recorded nothing. Absent otherwise, and from a host that predates it.
+   */
+  byAlarm?: true;
+  /** K-69: the checks were due more than a minute ago and the scope's alarm had not taken them (`ExecutorDrainReport.overdue`). */
+  overdue?: true;
 }
 
 /**
@@ -1883,6 +1904,15 @@ export interface ScheduleRunReport {
    * `skipped`: it ran nothing and moved no cadence row. Absent when none.
    */
   deferred?: number;
+  /**
+   * K-69: schedules the scope left to its own alarm (a purge due by event, a `due: 'event'` schedule
+   * that has run under that form, a cadence where the deployment puts those on the alarm), which the
+   * pass only armed. Each is also in `skipped`. Equal to `skipped`, with nothing fired or failed, the
+   * scope's alarm holds every schedule of the module. Absent when none, and from a host that predates it.
+   */
+  byAlarm?: number;
+  /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
+  overdue?: number;
 }
 
 /** #2517: what a sweep tick already did to a scope before a `runDueSchedules` call. */

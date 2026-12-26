@@ -5,7 +5,7 @@
  * to a `ServerResponse`, the worker and the agent DO (`worker.ts`, `agent.ts`) wrap it
  * in a `Response`. Every status and every sentence a route used to answer is unchanged;
  * the document carries `error` beside `detail` until the deprecation window closes, so
- * `web/src/api.ts` (which reads `body.error`) keeps working.
+ * an app already deployed that reads `body.error` keeps working.
  */
 import {
 	PROBLEM_CONTENT_TYPE,
@@ -40,8 +40,9 @@ export function refusalProblem(status: number, detail: string): Problem {
 /**
  * A 500 that discloses nothing: an unrecognised throw has a message nobody reviewed. The
  * deprecated `error` duplicate is the constant control-plane-api's `mapError` answers, set
- * by hand because it is ours rather than the throw's: `web/src/api.ts` reads `error`, and
- * without it shows `HTTP 500`. It goes when the duplicate does.
+ * by hand because it is ours rather than the throw's. No reader of this repo reads it any more
+ * (`web/src/api.ts` says `internal error` for a 500 itself); it is still written for the apps
+ * already deployed, and goes with the duplicate.
  */
 export function internalProblem(): Problem {
 	return { ...toProblem(new Error('unreviewed')), error: 'internal error' };

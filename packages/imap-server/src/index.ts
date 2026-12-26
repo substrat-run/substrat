@@ -7,3 +7,11 @@ export { CommandReader, type ReaderEvent, type ReaderLimits } from './reader.js'
 export { parseSequenceSet, resolveSequenceSet, MAX_SEQUENCE_PARTS, type SequenceSet } from './sequence.js';
 export { MAX_DEPTH, MAX_TAG, parseCommand, type ParsedCommand, type Part, type Token } from './tokens.js';
 export { MAX_MAILBOX_NAME, decodeMailboxName, encodeMailboxName } from './utf7.js';
+export type { Connection, ConnectionInfo, Handler } from './contract.js';
+export { MAX_WILDCARDS, collapseWildcards, matchGlob, wildcardCount, type Meter } from './glob.js';
+export { ImapHandler, MAX_FAILURES, quote, type ImapDeps, type ImapState } from './handler.js';
+export { MemoryStore } from './memory-store.js';
+export type { Authenticator, FolderInfo, LoginResult, MailStore } from './store.js';
+export { MAX_ADDRESSES, MAX_BOUNDARY, MAX_HEADERS, MAX_HEADER_BLOCK, MAX_HEADER_VALUE, MAX_PARAMS, type ParseMeter, MAX_NESTING, MAX_PARTS, bodyStructure, envelope, nstring, parseAddresses, parseMessage, sectionOf, toBinaryString, fromBinaryString, type Header, type MimePart, type ParsedMessage } from './mime.js';
+export { MAX_FETCH_ITEMS, MAX_HEADER_FIELDS, after, imapDate, parseFetchItems, type FetchItem } from './fetch.js';
+export type { MessageInfo, MessageRange } from './store.js';

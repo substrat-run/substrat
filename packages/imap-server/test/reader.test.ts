@@ -170,4 +170,15 @@ describe('CommandReader cost grows with the input, not its square', () => {
     expect(r.capacity).toBeLessThanOrEqual(2 * 200000 + 64 * 1024 + 2048);
     expect(r.heldBytes).toBeGreaterThanOrEqual(200000);
   });
+
+  it('copies a growing literal in doubling steps, so the bytes copied stay a small multiple of its size', () => {
+    const size = 8 << 20;
+    const r = new CommandReader({ ...big, maxLiteral: () => size, maxCommand: size + 1024 });
+    r.push(enc.encode(`a APPEND INBOX {${size}+}\r\n`));
+    const before = r.work;
+    const chunk = new Uint8Array(1024);
+    for (let sent = 0; sent < size; sent += chunk.byteLength) r.push(chunk);
+    // Growing by exactly what arrived would copy about size^2 / 2k bytes (32 GB here); doubling copies under 2x size.
+    expect(r.work - before).toBeLessThanOrEqual(4 * size);
+  });
 });

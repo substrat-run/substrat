@@ -369,6 +369,11 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
     expect(err!.message).toBe('not a platform call');
   });
 
+  it('a problem document passes through as its `detail`, ahead of the deprecated twin', async () => {
+    const err = await provisionErr(answering(403, JSON.stringify({ title: 'Forbidden', status: 403, detail: 'not a platform call', error: 'not a platform call' })));
+    expect(err!.message).toBe('not a platform call');
+  });
+
   it('JSON of any OTHER shape surfaces as its raw text rather than being dropped', async () => {
     const err = await provisionErr(answering(500, JSON.stringify({ message: 'boom', code: 7 })));
     expect(err!.message).toBe('app refused provisioning (500): {"message":"boom","code":7}');

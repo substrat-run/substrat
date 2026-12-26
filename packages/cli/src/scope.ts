@@ -292,16 +292,12 @@ export async function restoreScope(opts: {
         ...(stores === undefined ? {} : { stores }),
       }),
     (e) => {
-      // The CP shapes an unloadable-dump failure as `{ error, detail }` (#321); surface the detail
-      // too, or the builder sees only a generic message and can't act on it (#332).
-      //
-      // Deliberately NOT on `problemDetail` (#971), which is the only read in this file that
-      // is not: here `detail` is ADDITIONAL to `error` — the loader's complaint beside the
-      // refusal — where everywhere else it is the RFC 9457 duplicate OF it. Reading one in
-      // place of the other would drop half of the only message that says what to fix.
+      // The control plane's 422 for a dump it could not load is `{ detail: <the loader's complaint>,
+      // error: <the headline> }`: the headline lives only in `error`, so both are read, and printed
+      // when they differ. A plane that answers only `error`, or only `detail`, reads as that one.
       const body = refusalBody(e) as { error?: string; detail?: string } | null;
-      const base = body?.error ?? `restore refused: ${e.status} ${e.statusText}`;
-      return new Error(body?.detail ? `${base} — ${body.detail}` : base);
+      const head = body?.error ?? body?.detail ?? `restore refused: ${e.status} ${e.statusText}`;
+      return new Error(body?.detail && body.detail !== head ? `${head} — ${body.detail}` : head);
     },
   );
   console.log(`✓ restored ${tables.length} tables (${rows} rows) into scope ${opts.scopeId}`);

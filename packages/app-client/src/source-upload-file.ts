@@ -215,6 +215,21 @@ export const SOURCE_UPLOAD_REFUSAL_HANDLING: Readonly<Record<string, 'retry' | '
   source_credential_refused: 'person',
 };
 
+/**
+ * The refusals that say a session can never continue: too large for what was declared, a session that is
+ * gone or already ended, or access that was withdrawn (the binding, the connection or its credential).
+ * Only on one of these does anything abort a session on its own; losing the parts already sent is worse
+ * than a session that stays open until it expires, so every other refusal leaves it resumable.
+ */
+export const SOURCE_UPLOAD_SESSION_ENDING_REASONS: ReadonlySet<string> = new Set([
+  'source_upload_too_large',
+  'source_upload_expired',
+  'source_upload_refused',
+  'source_write_refused',
+  'source_disconnected',
+  'source_credential_refused',
+]);
+
 interface Refusal {
   reason: string | undefined;
   code: string | undefined;
@@ -464,13 +479,14 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   const failed = (message: string, cause: unknown, refusal?: Refusal): SourceUploadError =>
     new SourceUploadError('failed', message, { reason: refusal?.reason, code: refusal?.code, sessionId, resumable: sessionId !== undefined, cause });
   /** A platform refusal, as the person is told it. */
-  const refused = (r: Refusal, cause: unknown, resumable = false): SourceUploadError =>
+  const refused = (r: Refusal, cause: unknown): SourceUploadError =>
     new SourceUploadError('refused', r.reason ?? r.code ?? 'the platform refused the upload', {
       reason: r.reason,
       code: r.code,
       retryAfterSeconds: r.retryAfterSeconds,
       sessionId,
-      resumable: resumable && sessionId !== undefined,
+      // Only a reason that says the session can never continue ends it; any other refusal keeps what was sent.
+      resumable: sessionId !== undefined && !(r.reason !== undefined && SOURCE_UPLOAD_SESSION_ENDING_REASONS.has(r.reason)),
       cause,
     });
 
@@ -483,8 +499,8 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         if (signal.aborted || err instanceof Stop) throw err;
         const r = refusalOf(err);
         if (!isTransient(r)) {
-          // `rate_limited` leaves an open session open: it is waited out by the person, and resumed.
-          throw refused(r, err, r.code === 'rate_limited' || r.reason === 'source_upload_incomplete');
+          // An open session stays open (`rate_limited` is waited out and resumed) unless the reason ends it.
+          throw refused(r, err);
         }
         // A step whose answer may have been lost after it took effect is asked again only on the platform's word that it did not.
         if (attempt >= tries || (onlyUnreachable && r.reason !== 'source_unreachable')) throw failed(`the ${name} step kept failing`, err, r);
@@ -522,19 +538,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
     const id = sessionId;
     // The upload's own signal is spent; the abort has a signal of its own, asked again a few times, and the
     // whole of it is bounded: a callback that never settles must not hold the upload (or a queue's slot) open.
-    await withDeadline(abortTimeoutMs, async (own) => {
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          await steps.abort(id, { signal: own });
-          return;
-        } catch (err) {
-          const r = refusalOf(err);
-          // A session that is already gone is what an abort wants.
-          if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused' || !isTransient(r) || attempt === 3) return;
-          await defaultSleep(delayFor(attempt), own).catch(() => undefined);
-        }
-      }
-    }).catch(() => undefined);
+    await withDeadline(abortTimeoutMs, (own) => abortWithRetries(steps, id, own, delayFor)).catch(() => undefined);
   };
 
   try {
@@ -719,8 +723,9 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         const short = err instanceof SourceUploadError && (err.reason === 'source_upload_incomplete' || (err.reason === undefined && err.code === 'conflict'));
         if (!(err instanceof SourceUploadError) || !short || attempt >= completeTries) throw err;
         missing = await readStatus();
-        // Nothing is missing and the platform still refused with no reason: the name is taken, which is the person's.
-        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: false, cause: err });
+        // Nothing is missing and the platform still refused with no reason: probably the name is taken, which is the person's.
+        // The parts stay at the storage and the session open, so the item ends resumable.
+        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: sessionId !== undefined, cause: err });
         report();
         await sendMissing(missing);
       }
@@ -747,6 +752,30 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
 }
 
 /**
+ * Ask for the abort up to three times while only the connection or the storage fails: the one retry rule a
+ * cancelled upload and a refused one share. A session already gone is what an abort wants. A refusal
+ * that is not transient, or the third failure, is thrown.
+ */
+async function abortWithRetries(
+  steps: Pick<SourceUploadSteps, 'abort'>,
+  sessionId: string,
+  signal: AbortSignal,
+  delayOf: (attempt: number) => number,
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await steps.abort(sessionId, { signal });
+      return;
+    } catch (err) {
+      const r = refusalOf(err);
+      if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused') return;
+      if (!isTransient(r) || attempt === 3 || signal.aborted) throw err;
+      await defaultSleep(delayOf(attempt), signal);
+    }
+  }
+}
+
+/**
  * Run `run` with a signal that fires at `ms`, and stop waiting for it then, whether or not it heeds the
  * signal. The timer is cleared when `run` settles first.
  */
@@ -766,18 +795,23 @@ async function withDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise
   }
 }
 
-/** End a session the app holds a record of and will not resume (a stored one the person dismissed, say). */
+/**
+ * End a session the app holds a record of and will not resume (a stored one the person dismissed, say).
+ * The abort is asked up to three times while only the connection or the storage fails, as the clean-up of
+ * a cancelled upload is; a session that is already gone counts as ended.
+ *
+ * With `timeoutMs` the wait is bounded: when the bound passes, the request's signal fires and this
+ * **returns normally**, not with an error, whether or not the abort was heeded. The session is then left
+ * to expire (24 hours idle) or to the customer's lifecycle rule, and a caller that needs to know has to
+ * ask the platform. Without `timeoutMs` it waits for the abort, and throws what it could not do.
+ */
 export async function abortSourceUpload(
   steps: Pick<SourceUploadSteps, 'abort'>,
   sessionId: string,
-  options: { signal?: AbortSignal; /** Give up waiting after this long (the request's signal fires too). Not bounded by default. */ timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<void> {
-  try {
-    if (options.timeoutMs === undefined) await steps.abort(sessionId, { signal: options.signal ?? new AbortController().signal });
-    else await withDeadline(options.timeoutMs, (signal) => steps.abort(sessionId, { signal }));
-  } catch (err) {
-    const r = refusalOf(err);
-    if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused') return;
-    throw err;
-  }
+  const delayOf = (attempt: number) => Math.min(8000, 500 * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2);
+  if (options.timeoutMs === undefined) return abortWithRetries(steps, sessionId, options.signal ?? new AbortController().signal, delayOf);
+  const ms = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) ? Math.max(1, Math.floor(options.timeoutMs)) : 10_000;
+  await withDeadline(ms, (signal) => abortWithRetries(steps, sessionId, signal, delayOf));
 }

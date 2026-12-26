@@ -1452,9 +1452,14 @@ export async function handlePeerCall(
       };
     }
   }
-  const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
+  const body = (await response.json().catch(() => null)) as { result?: unknown; detail?: unknown } | null;
   if (!response.ok) {
-    const message = typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`;
+    const message =
+      typeof body?.detail === 'string'
+        ? body.detail
+        : response.status === 500
+          ? 'internal error'
+          : `the call was refused (${response.status})`;
     const targetCode = problemCodeOf(body);
     // The platform's own credential at the target's door is no refusal of this call: a 401, or a 403
     // naming no taxonomy code (the `/internal/*` gate's answer to a stale or missing secret). Say

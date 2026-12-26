@@ -8,7 +8,7 @@
  * who the alarm asks, and what it does when the answer is no.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { JOB_NOT_PLACED_NOTE, ulid, type JobStarted } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, JOB_START_MODULE_ID, jobStartMod, purgeDueByEventContractSuite, scheduleDueByEventContractSuite, TBOX_PURGE_DAYS, TRASH_MODULE_ID } from '@substrat-run/contract-tests';
@@ -155,6 +155,20 @@ describe('who a scope’s purge alarm asks, and what a no means (#3540)', () => 
     const byAlarm = scheduled().slice(byPass.length);
     expect(byAlarm).toContain('purge/due');
     expect(byAlarm.every((p) => p.endsWith('/due'))).toBe(true);
+  });
+
+  it('a purge come due with the alarm set for later is re-armed by the pass, which says so (overdue, K-69)', async () => {
+    const w = await world();
+    // A bin due in a week, handed over by a pass: a first hand-over is not a lost alarm.
+    const later = ulid();
+    await w.stub.invoke('trash/add-box', { id: later, name: `box ${later}` });
+    await w.stub.invoke('trash/trash-box', { boxId: later });
+    expect(await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true })).toMatchObject({ byAlarm: 1 });
+    // A row due now, the alarm still set for the week's.
+    const id = await w.overdueBox();
+    expect(await alarmAt(w.scope)).toBeGreaterThan(Date.now() + DAY);
+    expect(await host.runDueSchedules(MODULE, tenant, w.scope, { alarmRunsPurges: true })).toMatchObject({ fired: 0, byAlarm: 1, overdue: 1 });
+    await vi.waitFor(async () => expect(await w.exists(id)).toBe(false), { timeout: 5_000, interval: 50 });
   });
 
   it('a pass from a sweeper that cannot take the alarm’s call still purges, so a mixed deploy loses nothing', async () => {
