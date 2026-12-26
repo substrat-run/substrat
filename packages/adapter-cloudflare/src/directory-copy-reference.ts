@@ -87,8 +87,8 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
     rewrittenBy: ['directory-tenant-ledgers.ts'],
     why:
       'One row per unit outcome, kept 14 days: inserted (OR IGNORE), and a scope\'s liveness pulse is moved on in ' +
-      'place while it is the scope\'s newest schedule row. The move changes `at` and nothing else (never the id, ' +
-      'the rowid, the unit or the tenant, which the copy and the lake key on), so a copy that reads the row ' +
+      'place while it is the scope\'s newest schedule row. The move changes `at` and nothing else (never the id or ' +
+      'the rowid, which the lake and the copy key on, nor the unit or the tenant), so a copy that reads the row ' +
       'before or after a move carries the earlier or the later time, and a restore of either is a true record: a ' +
       'pulse at some time. A new copy reads every table from its first row again. Rows leave only by that ' +
       'retention, and their error text changes only by subject erasure.',
