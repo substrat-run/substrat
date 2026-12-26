@@ -15339,6 +15339,13 @@ function scopeClass(
       return this.revokeCapabilityAsPlatform(id, actor);
     }
 
+    /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
+    revokeScopeRolesBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
+    ): Promise<{ coverage: Coverage; revoked: string[] }> {
+      return this.revokeScopeRolesBoundedFor(tenantId, scopeId, caller, principal, writer);
+    }
+
     /** `changeScopeRoleBoundedFor` as the platform's member role move asks for it (`/internal/members/role`). */
     changeScopeRoleBoundedPlatform(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,

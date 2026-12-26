@@ -1062,6 +1062,10 @@ export interface VerticalScopeHost {
   changeScopeRoleBoundedPlatform?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage>;
+  /** `revokeScopeRolesBounded`, as the platform's own member removal asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolesBoundedPlatform?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }>;
   revokeScopeRolesBounded?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
@@ -4725,7 +4729,11 @@ export function mountPlatformSurface<Env extends object>(
   // A failure after 1 leaves a narrowing behind, and the same call completes it.
   app.post('/internal/members/remove', async (c) => {
     const body = memberRemoveBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    if (typeof host.revokeScopeRolesBoundedPlatform !== 'function') {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member removal — update @substrat-run/adapter-cloudflare' });
+    }
     const [held, invite] = await Promise.all([
       manageableRoles(surface, body),
       surface.directory.getInvite(body.scopeId, body.principal),
@@ -4736,7 +4744,7 @@ export function mountPlatformSurface<Env extends object>(
     if (held.length === 0 && !invite) {
       throw new HTTPException(404, { message: `${body.principal} holds no role in this scope and has no open invite` });
     }
-    const taken = await surface.host.revokeScopeRolesBounded(body.tenantId, body.scopeId, body.caller, body.principal);
+    const taken = await host.revokeScopeRolesBoundedPlatform(body.tenantId, body.scopeId, body.caller, body.principal);
     assertCovered(taken.coverage, body.principal, 'remove the member');
     if (invite) {
       // The link first, named by the row, then the row (#1686) — vertical-auth's

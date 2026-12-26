@@ -2944,6 +2944,7 @@ interface ScopeStubRpc {
   revokeCapabilityPlatform: ScopeStubRpc['revokeCapabilityAsPlatform'];
   switchSystemSchedulesPlatform: ScopeStubRpc['switchSystemSchedules'];
   changeScopeRoleBoundedPlatform: ScopeStubRpc['changeScopeRoleBoundedFor'];
+  revokeScopeRolesBoundedPlatform: ScopeStubRpc['revokeScopeRolesBoundedFor'];
   revokeScopeRolePlatform: ScopeStubRpc['revokeTuple'];
   systemGrantsStatusPlatform: ScopeStubRpc['systemGrantsStatus'];
   peerGrantsStatusPlatform: ScopeStubRpc['peerGrantsStatus'];
@@ -9058,11 +9059,26 @@ export class CloudflareScopeHost implements ScopeHost {
   async revokeScopeRolesBounded(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }> {
+    return this.revokeScopeRolesBoundedBy(false, tenantId, scopeId, caller, principal);
+  }
+
+  /** `revokeScopeRolesBounded` for the platform's own member removal, which its supervisor holds to a signed call. */
+  async revokeScopeRolesBoundedPlatform(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }> {
+    return this.revokeScopeRolesBoundedBy(true, tenantId, scopeId, caller, principal);
+  }
+
+  private async revokeScopeRolesBoundedBy(
+    platformCall: boolean, tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }> {
     await this.scopeRoleGate(tenantId, scopeId, 'revokeScopeRolesBounded');
     const by = principalId.parse(caller);
-    const result = await this.scopeStub(scopeId).revokeScopeRolesBoundedFor(
-      tenantId, scopeId, by, principalId.parse(principal), this.roleWriter('revokeScopeRolesBounded', by),
-    );
+    const stub = this.scopeStub(scopeId);
+    const writer = this.roleWriter('revokeScopeRolesBounded', by);
+    const result = await (platformCall
+      ? stub.revokeScopeRolesBoundedPlatform(tenantId, scopeId, by, principalId.parse(principal), writer)
+      : stub.revokeScopeRolesBoundedFor(tenantId, scopeId, by, principalId.parse(principal), writer));
     return { coverage: coverage.parse(result.coverage), revoked: result.revoked };
   }
 

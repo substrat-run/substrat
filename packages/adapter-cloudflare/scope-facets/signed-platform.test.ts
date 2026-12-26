@@ -255,6 +255,12 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(taken).revokeScopeRolePlatform(s, ulid() as never, 'admin')).rejects.toThrow(FINALLY);
     expect(await host.withPlatformProof(taken).revokeScopeRolePlatform(s, holder, 'admin')).toBe(false);
 
+    const removal = await signed(t, s, post('/internal/members/remove', { tenantId: t, scopeId: s, caller, principal: holder }));
+    await expect(host.withPlatformProof(null).revokeScopeRolesBoundedPlatform(t, s, caller, holder)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, caller, ulid() as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, ulid() as never, holder)).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, caller, holder)).revoked).toEqual([]);
+
     // The schedule switch: module, direction, tenant-held flag and fence are the signed ones; its status reads are held too.
     const mod = MODULES[0]!.id as never;
     const fence = 'f-1';

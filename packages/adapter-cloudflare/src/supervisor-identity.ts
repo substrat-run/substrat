@@ -355,6 +355,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
   '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
+  '/internal/members/remove': ['revokeScopeRolesBoundedPlatform'],
   '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
   '/internal/system-switch': ['switchSystemSchedulesPlatform'],
   '/internal/system-grants': ['systemGrantsStatusPlatform'],
@@ -681,6 +682,19 @@ function signedArguments(
         args[5] === body.to &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.door === 'changeScopeRoleBounded' &&
+        writer.actor === body.caller,
+      );
+    }
+    case 'revokeScopeRolesBoundedPlatform': {
+      const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
+      return held(
+        args.length === 5 &&
+        args[0] === body.tenantId &&
+        args[1] === body.scopeId &&
+        args[2] === body.caller &&
+        args[3] === body.principal &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'revokeScopeRolesBounded' &&
         writer.actor === body.caller,
       );
     }
