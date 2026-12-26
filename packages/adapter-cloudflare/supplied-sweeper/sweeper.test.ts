@@ -95,7 +95,10 @@ describe('the platform-supplied sweeper runs a vertical that wires none (#1902)'
           const report = asReport(await (instance as unknown as SweeperStub).sweepNow());
           // The second pass finds the scope idle. In the first minutes of every ten it reports the script's
           // pulse, into this scope (the only carrier) and kicks its drain: a second kick, once a window.
-          // Whether it does depends on the clock the pass reads, so the test says which window it ran in.
+          // Whether it does depends on the clock the pass reads, so the test says which window it ran in. Neither
+          // the clock nor the switch can be set from here: the sweeper runs as the platform entry ships it
+          // (`scriptPulse: () => true`) and reads the runner's own time, so each run proves the half it is in;
+          // `test/sweep-net.test.ts` owns the pulse itself, with its clock and switch both set.
           const inWindow = schedulePulseDue(Date.now());
           const next = asReport(await (instance as unknown as SweeperStub).sweepNow());
           await vi.waitFor(() => expect(calls).toHaveLength(inWindow ? 2 : 1));
