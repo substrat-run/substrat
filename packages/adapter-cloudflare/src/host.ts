@@ -2022,7 +2022,7 @@ interface ScopeStubRpc {
     leaveRetries?: boolean,
     /** K-69, K-74: the scope's own alarm draining; first attempts past their grace only, where its switch gives them to it. */
     alarmDrain?: boolean,
-  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true; firstAttemptsOnAlarm?: true }>;
+  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true; firstAttemptsOnAlarm?: true; overdue?: true }>;
   recordExecutorAttempt(
     eventId: string,
     deliveryId: string,
@@ -2420,7 +2420,7 @@ interface ScopeStubRpc {
   freshnessByAlarm(
     windows: Record<string, number>,
   ): Promise<
-    | { byAlarm: true }
+    | { byAlarm: true; overdue?: true }
     | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
   >;
   /** Write one `_substrat_schedule_state` row (#383) — `unit` is either a schedule
@@ -4840,10 +4840,12 @@ export class CloudflareScopeHost implements ScopeHost {
       // K-69: with `alarmRunsRetries`, the scope reads first attempts only where its alarm drains its
       // retries (`retriesOnAlarm` in the answer); the scope decides, so this drain asks no more of it.
       // K-69, K-74: the scope's own alarm says so, and the scope then reads first attempts past their grace only.
-      const { events, undecodable, firstAttemptsOnAlarm } = alarmDrain
+      const { events, undecodable, firstAttemptsOnAlarm, overdue } = alarmDrain
         ? await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries, true)
         : await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
       if (firstAttemptsOnAlarm !== true) alarmOwned = false;
+      // K-69: an attempt that was due with no alarm for it, which this read re-armed.
+      if (overdue === true) report.overdue = (report.overdue ?? 0) + 1;
       // #1636: an event the DO could not decode is dead-lettered for this executor at once,
       // and its handler never sees it. Terminal on the FIRST failure, unlike a handler's:
       // the decode is pure, so a retry cannot succeed. The rows behind it are delivered
@@ -9274,7 +9276,7 @@ export class CloudflareScopeHost implements ScopeHost {
     let probe: Awaited<ReturnType<ScopeStubRpc['freshnessProbe']>>;
     if (options?.alarmRunsFreshness) {
       const taken = await stub.freshnessByAlarm(Object.fromEntries(windows));
-      if ('byAlarm' in taken) return { ...report, byAlarm: true };
+      if ('byAlarm' in taken) return { ...report, byAlarm: true, ...(taken.overdue ? { overdue: true as const } : {}) };
       probe = taken.probe;
     } else {
       probe = await stub.freshnessProbe([...windows.keys()]);
@@ -9403,6 +9405,7 @@ export class CloudflareScopeHost implements ScopeHost {
           report.skipped += 1;
           // K-69: a pass's skip the scope's alarm holds, which lets a sweeper visit the scope as a net.
           if (gate.byAlarm) report.byAlarm = (report.byAlarm ?? 0) + 1;
+          if (gate.overdue) report.overdue = (report.overdue ?? 0) + 1;
           // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
@@ -9467,6 +9470,7 @@ export class CloudflareScopeHost implements ScopeHost {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
               report.byAlarm = (report.byAlarm ?? 0) + 1;
+              if (pass.overdue) report.overdue = (report.overdue ?? 0) + 1;
               // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }

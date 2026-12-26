@@ -1777,6 +1777,11 @@ export interface ExecutorDrainReport {
    * (`SUBSTRAT_SWEEP_NET`). Absent otherwise, and from a host that predates it.
    */
   alarmOwned?: true;
+  /**
+   * K-69: deliveries whose due work the visit found already overdue (more than a minute) with the
+   * scope's alarm unset or set later: a lost or late alarm, which this visit re-armed. Absent when none.
+   */
+  overdue?: number;
 }
 
 /**
@@ -1819,6 +1824,8 @@ export interface FreshnessReport {
    * recorded nothing. Absent otherwise, and from a host that predates it.
    */
   byAlarm?: true;
+  /** K-69: the checks were due more than a minute ago and the scope's alarm had not taken them (`ExecutorDrainReport.overdue`). */
+  overdue?: true;
 }
 
 /**
@@ -1902,6 +1909,8 @@ export interface ScheduleRunReport {
    * scope's alarm holds every schedule of the module. Absent when none, and from a host that predates it.
    */
   byAlarm?: number;
+  /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
+  overdue?: number;
 }
 
 /** #2517: what a sweep tick already did to a scope before a `runDueSchedules` call. */

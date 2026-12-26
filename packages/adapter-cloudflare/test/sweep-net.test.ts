@@ -43,7 +43,7 @@ const visits = (s: ScopeId) => sweepNetTest().visits[s] ?? 0;
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', version: null, answers: {}, visits: {} });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {} });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
@@ -70,10 +70,19 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 1, proven: 0 });
     expect(visits(s)).toBe(1);
 
-    // The alarm never fired: the net's visit is what asks the scope again, which re-arms it.
+    // The net comes due with nothing overdue: visited, marked again.
     await netDue(sweeper, s);
-    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 1 });
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 1, overdue: 0 });
     expect(visits(s)).toBe(2);
+
+    // The alarm was lost: the net's visit finds work overdue and re-arms it. That is said, the mark goes,
+    // and the next pass visits the scope again.
+    await netDue(sweeper, s);
+    sweepNetTest().answers[s] = { drain: { ...drained, alarmOwned: true, overdue: 1 } };
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 0, overdue: 1, overdueScopes: [s] });
+    expect(await markOf(sweeper, s)).toBeUndefined();
+    await reportOf(sweeper);
+    expect(visits(s)).toBe(4);
   });
 
   it('a visit that does not prove it keeps the scope on every pass', async () => {
@@ -86,10 +95,17 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
       'a module switched off': { schedules: { fired: 0, skipped: 1, failed: 0, errors: [], byAlarm: 1, switchedOff: true } },
       'freshness judged by the pass': { freshness: { checks: [] } },
       'the lifecycle holds it': { held: true },
+      'a schedule call throws': { throws: 'schedules' },
+      'a freshness check throws': { throws: 'freshness' },
+      'a schedule found overdue (its alarm lost)': { schedules: { fired: 0, skipped: 1, failed: 0, errors: [], byAlarm: 1, overdue: 1 } },
+      'freshness found overdue': { freshness: { checks: [], byAlarm: true, overdue: true } },
     };
     const scopes = await Promise.all(Object.values(cases).map((answer) => noted(sweeper, answer)));
-    await reportOf(sweeper);
-    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 0 });
+    // In the same passes, a scope that proves it: another scope's error is not its own.
+    const clean = await noted(sweeper);
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 0, proven: 1 });
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 1, proven: 0 });
+    expect(await markOf(sweeper, clean)).toBeDefined();
     for (const [i, name] of Object.keys(cases).entries()) {
       expect({ name, visits: visits(scopes[i]!), mark: await markOf(sweeper, scopes[i]!) }).toEqual({ name, visits: 2, mark: undefined });
     }
@@ -109,12 +125,31 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     await reportOf(sweeper);
     expect(visits(s)).toBe(3);
     expect(await markOf(sweeper, s)).toMatchObject({ version: 'v2' });
+    // A switch the proof rests on turned back with no new version: the mark no longer holds.
+    sweepNetTest().switches.firstDue = undefined;
+    sweepNetTest().answers[s] = { drain: drained };
+    await reportOf(sweeper);
+    expect(visits(s)).toBe(4);
+    expect(await markOf(sweeper, s)).toBeUndefined();
+    sweepNetTest().switches.firstDue = 'alarm';
+    sweepNetTest().answers[s] = {};
+    await reportOf(sweeper);
+    expect(visits(s)).toBe(5);
+    // A held scope proves nothing: its mark goes.
+    await netDue(sweeper, s);
+    sweepNetTest().answers[s] = { held: true };
+    await reportOf(sweeper);
+    expect(visits(s)).toBe(6);
+    expect(await markOf(sweeper, s)).toBeUndefined();
+    sweepNetTest().answers[s] = {};
+    await reportOf(sweeper);
+    expect(visits(s)).toBe(7);
     // Its net comes due and the scope no longer proves it: the mark goes, and every pass visits it.
     sweepNetTest().answers[s] = { drain: drained };
     await netDue(sweeper, s);
     await reportOf(sweeper);
     await reportOf(sweeper);
-    expect(visits(s)).toBe(5);
+    expect(visits(s)).toBe(9);
     expect(await markOf(sweeper, s)).toBeUndefined();
 
     sweepNetTest().answers[s] = {};
@@ -124,17 +159,23 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(await markOf(sweeper, s)).toBeUndefined();
   });
 
-  it('compare: every pass still visits every scope, and counts the visits the net would leave that did work', async () => {
+  it('compare: every pass still visits every scope, and counts the visits the net would leave that did work or found an alarm lost', async () => {
     sweepNetTest().mode = 'compare';
     const sweeper = sweeperOf();
     const quiet = await noted(sweeper);
     const busy = await noted(sweeper);
-    expect((await reportOf(sweeper)).net).toEqual({ mode: 'compare', skipped: 0, proven: 2, wouldSkip: 0, missed: 0 });
-    // The net would leave both now. One of them has work the pass makes: what `on` would have left to its alarm.
+    const lapsed = await noted(sweeper);
+    expect((await reportOf(sweeper)).net).toEqual({ mode: 'compare', skipped: 0, proven: 3, overdue: 0, wouldSkip: 0, missed: 0 });
+    // The net would leave all three now. One has work the pass makes, and one has work its alarm lost and
+    // the visit re-armed: both are what `on` would have left waiting.
     sweepNetTest().answers[busy] = { drain: { ...drained, attempted: 1, delivered: 1 } };
+    sweepNetTest().answers[lapsed] = { drain: { ...drained, alarmOwned: true, overdue: 1 } };
     const report = await reportOf(sweeper);
-    expect(report.net).toEqual({ mode: 'compare', skipped: 0, proven: 0, wouldSkip: 2, missed: 1, missedScopes: [busy] });
-    expect([visits(quiet), visits(busy)]).toEqual([2, 2]);
+    // Visits run concurrently, so the names come in the order they finished.
+    const { missedScopes, ...counts } = report.net!;
+    expect(counts).toEqual({ mode: 'compare', skipped: 0, proven: 0, overdue: 1, overdueScopes: [lapsed], wouldSkip: 3, missed: 2 });
+    expect([...missedScopes!].sort()).toEqual([busy, lapsed].sort());
+    expect([visits(quiet), visits(busy), visits(lapsed)]).toEqual([2, 2, 2]);
     // The marks are kept as `on` keeps them, so the comparison is with the net's own schedule.
     expect(await markOf(sweeper, busy)).toBeDefined();
   });

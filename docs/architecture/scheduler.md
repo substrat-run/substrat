@@ -436,19 +436,29 @@ the gate no longer needs a sweeper to answer. A facet is not gated here: its sup
 **The sweeper's net (K-69).** With every kind of a scope's work on its own alarm, the pass's visit only
 re-arms that alarm, and it still wakes the scope every `intervalMs` (two minutes in the supplied sweeper)
 to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default, bound by nothing yet), a visit that
-proves the alarm holds it all marks the scope in the sweeper's own storage (`net:<scope>`, the time and the
-version), and the pass leaves it alone until that time: twenty minutes (`SWEEP_NET_INTERVAL_MS`), due at the
+proves the alarm holds it all marks the scope in the sweeper's own storage (`net:<scope>`: the time, the
+version, and the values of the three switches that decide what the alarm takes, `SUBSTRAT_EXECUTOR_FIRST_DUE`,
+`SUBSTRAT_CADENCE_DUE` and `SUBSTRAT_PURGE_DUE`, so turning one back without a push drops every mark at the
+next pass), and the pass leaves it alone until that time: twenty minutes (`SWEEP_NET_INTERVAL_MS`), due at the
 start of a pulse window so the dashboard still hears from it. The proof is the scope's own answers to the
 visit: the drain says its alarm takes every delivery's retries and first attempts (`alarmOwned`, which needs
 `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` and the roster note above), every schedule's skip is the alarm's
 (`byAlarm` equal to `skipped`, nothing fired, failed, switched off or held), the freshness checks were taken
-(`byAlarm`), the visit recorded no error, and the sweeper drives no jobs. Anything less drops the mark, and
-the scope is visited on every pass as before. A provision, seat or reconcile (`noteScope`) and a new version
+(`byAlarm`), the visit recorded no error of that scope's, the alarm had not lost work, and the sweeper drives
+no jobs. Anything less drops the mark, and the scope is visited on every pass as before. Lost work is
+`overdue`: an arm a visit makes, for work the alarm already held, that finds it due (within
+`OVERDUE_SLACK_MS`) with the alarm unset while no run of it is in progress, or set later. The scope notes it
+(`OVERDUE_SEEN_KEY`) and the next answer of a pass says so (`overdue` on the drain, schedule and freshness
+reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) and a new version
 drop it too; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
-most the net, never for ever; a late or repeated alarm runs nothing twice, as before. `compare` visits every
-scope as off does, keeps the marks as `on` would, and counts the visits `on` would have left that did work
-(`missed`), which is the evidence that both give the same result. Both modes log a `scope-sweep-net` line,
-counts only, on every pass that missed anything and on the passes that report a pulse. The pure host has no
+most the net, never for ever, and that visit counts the scope `overdue`, names it and drops its mark; a late
+or repeated alarm runs nothing twice, as before. `compare` visits every scope as off does, keeps the marks as
+`on` would, and counts the visits `on` would have left that did work or found work overdue (`missed`), which
+is the evidence that both give the same result. Both modes log a `scope-sweep-net` line, counts and at most
+ten scope ids, on every pass that missed anything or found work overdue, and on the passes that report a
+pulse. Before `on` replaces the walk, `compare` should read `missed: 0` and `overdue: 0` on every script it
+is bound on, with `wouldSkip` above zero, for seven days running in TEST and then seven in production: a
+week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight. The pure host has no
 sweeper and no counterpart.
 
 Once per version is the rule, unless the answer did not cover the version. A later wake reads the
