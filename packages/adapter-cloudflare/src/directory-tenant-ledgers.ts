@@ -29,6 +29,7 @@ import {
   redactSubjectDirectoryText,
   revokeFindingRule,
   setFindingStatus,
+  SWEEP_REPEAT,
   SWEEP_RUN_RETENTION_DAYS,
   ulid,
   type FindingAudit,
@@ -149,69 +150,32 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
 }
 
 /**
- * One rule for a sweep-run entry that repeats its unit's newest row: while that row says the same
- * (kind, outcome, error, version) and is younger than the entry's window, the entry writes nothing. Any
- * change is written at once, and so is an entry older than the newest row (a time in the future never
- * holds a later entry back). A held entry refreshes nothing, so the next one written is timed from the
- * stored row, and a reader of rows sees at least one per window. Each kind of repeat is one entry in
- * `SWEEP_REPEAT_RULES`, recognised by the row's shape or by a mark its sender set, and only one applies.
+ * The repeat rule both hosts hold a sweep-run entry to (`SWEEP_REPEAT` in the kernel): an entry that
+ * repeats its unit's newest row inside its rule's window writes nothing. The windows, read off the rule
+ * for what tests and readers here name.
  */
-export interface SweepRepeatRule {
-  readonly name: string;
-  readonly windowMs: number;
-  readonly applies: (row: SweepRunRow) => boolean;
-}
+const windowOf = (name: string): number => SWEEP_REPEAT.rules.find((r) => r.name === name)!.windowMs;
+export const CONNECTOR_OK_REPEAT_MS = windowOf('connector-ok');
+export const PULSE_ROW_REFRESH_MS = windowOf('schedule-pulse');
+export const SKIP_REPEAT_REFRESH_MS = windowOf('schedule-skip');
+export const FAILURE_REPEAT_REFRESH_MS = windowOf('schedule-failure');
 
-/**
- * A connector sweep's OK its sender marked `may_repeat` (nothing landed, granted or bound, and not the
- * first sweep after one that died), an hour. Every connection is swept every fifteen minutes, so a
- * shorter window would save nothing; what needs a fresher time reads the connection's attempt marker
- * instead (the poll interval, a binding's last OK), and the failing-syncs gate is a day. The strips show
- * one OK an hour for a connection whose sweeps keep landing nothing, and its elapsed time only on the
- * rows written.
- */
-export const CONNECTOR_OK_REPEAT_MS = 60 * 60_000;
-
-/**
- * A scope's liveness pulse (`schedulePulseDue`) is one `skipped` schedule entry with no error, sent in the
- * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
- * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). While the scope's newest such row
- * is younger than this, a pulse writes nothing, so an adapter that pulses on every pass of a window (two,
- * two minutes apart) writes one row a window. Not longer: with one pass in a window and that pass missed, a
- * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
- *
- * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
- * 120 s plus the pass's own length): with no pass missed, a live scope's newest row is at most about 21
- * minutes old; with ONE pass missed, about 30.4, which is over the thirty the dashboard allowed and 1.6 under
- * the thirty-two it allows since this rule (one pass more). Two missed passes can reach
- * silence, as they can without the rule, but it brings that tail nearer: that is the narrower margin the
- * rule costs, and it is the owner's to accept. A pass of 90 s or more steps over the three-minute pulse slot and
- * breaks liveness with no rule and no missed pass at all: the sweeper has no cap on a pass's length, which this
- * rule neither causes nor mends.
- */
-export const PULSE_ROW_REFRESH_MS = 8 * 60_000;
-
-const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.outcome === 'skipped' && row.error == null && row.scope_id != null;
-
-export const SWEEP_REPEAT_RULES: readonly SweepRepeatRule[] = [
-  {
-    name: 'connector-ok',
-    windowMs: CONNECTOR_OK_REPEAT_MS,
-    applies: (row) => row.kind === 'connector' && row.outcome === 'ok' && row.may_repeat === true,
-  },
-  { name: 'schedule-pulse', windowMs: PULSE_ROW_REFRESH_MS, applies: isPulse },
-];
-
-/** Whether a rule holds `row` back: it applies, and the unit's newest row already says the same inside its window. */
-export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow, rules: readonly SweepRepeatRule[] = SWEEP_REPEAT_RULES): boolean {
-  const rule = rules.find((r) => r.applies(row));
-  if (!rule) return false;
+/** Whether `row` writes nothing under the shared rule, judged against the unit's newest row. */
+export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
+  const entry = {
+    kind: row.kind,
+    outcome: row.outcome,
+    error: row.error,
+    scopeId: row.scope_id,
+    version: row.version,
+    ...(row.may_repeat === true ? { mayRepeat: true } : {}),
+    at: row.at,
+  };
+  if (!SWEEP_REPEAT.ruleOf(entry)) return false;
   const newest = store.sql
     .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1`, row.kind, row.unit)
     .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
-  if (!newest || newest.outcome !== row.outcome || newest.error !== row.error || (newest.version ?? null) !== (row.version ?? null)) return false;
-  const age = Date.parse(row.at) - Date.parse(newest.at);
-  return age >= 0 && age < rule.windowMs;
+  return SWEEP_REPEAT.held(entry, newest);
 }
 
 /**

@@ -5142,7 +5142,7 @@ async function sweepConnections(
     }
     // A sweep whose row is always written records it first and then closes, so a pass that ends between
     // the two leaves an outcome newer than the attempt: finished, and the row kept. Only an OK marked
-    // `mayRepeat` can be held back by the adapter (its `SWEEP_REPEAT_RULES` hold nothing else), and a
+    // `mayRepeat` can be held back by the adapter (`SWEEP_REPEAT` holds nothing else), and a
     // held row with an open attempt before it would read as a crash, so that one closes first: a pass
     // ending between loses at most the hourly repeat, which the next sweep writes, its newest row older.
     const closeAttempt = async (note: SweepCloseNote) => {

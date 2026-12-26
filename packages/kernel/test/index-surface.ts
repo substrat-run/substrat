@@ -542,6 +542,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SUPPORT_GRANT_LIVE_MAX',
   'SWEEP_NET_BINDING',
   'SWEEP_NET_MODES',
+  // PR B: the sweep-run repeat rule, one for both hosts (a held entry writes no row).
+  'SWEEP_REPEAT',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
