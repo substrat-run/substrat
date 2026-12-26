@@ -1,38 +1,53 @@
 /**
- * The memory-rounds rule can fail: figures over the limit, a steady rise, and a run that cannot read its scope.
+ * The memory-rounds rule can fail: figures over the limit, a steady rise, a level that does not return,
+ * and a run that cannot read its scope. And it does not fail on noise at the small limit.
  */
 import { describe, expect, it } from 'vitest';
-import { judge, parseStat, type RoundFigures, type Scope } from '../load/rounds.js';
+import { days, judge, parseStat, slope, type RoundFigures, type Scope } from '../load/rounds.js';
 
-const scope = (over: Partial<Scope> = {}): Scope => ({ peakMB: 500, currentMB: 400, maxMB: 768, anonMB: 380, sockMB: 5, kernelMB: 20, ...over });
-const rounds = (anon: (round: number) => number, over: Partial<Scope> = {}): RoundFigures[] =>
-  Array.from({ length: 8 }, (_, i) => ({ round: i + 1, wave: scope(over), closed: scope({ ...over, anonMB: anon(i + 1) }) }));
+const scope = (over: Partial<Scope> = {}): Scope => ({ peakMB: 150, currentMB: 120, maxMB: 256, highMB: 200, others: 0, anonMB: 110, sockMB: 5, kernelMB: 20, ...over });
+const rounds = (anon: (round: number) => number, over: Partial<Scope> = {}, extra: (round: number) => Partial<RoundFigures> = () => ({})): RoundFigures[] =>
+  Array.from({ length: 8 }, (_, i) => ({ round: i + 1, wave: scope(over), closed: scope({ ...over, anonMB: anon(i + 1) }), open: 20, keptOpen: 20, ...extra(i + 1) }));
+const READERS = 1000;
 
 describe('the memory-rounds verdict', () => {
-  it('passes a level run well under MemoryMax', () => {
-    expect(judge(rounds(() => 380))).toEqual([]);
-    expect(judge(rounds((r) => 380 + (r % 2)))).toEqual([]); // noise of a megabyte
+  it('passes a level run, and noise at the small limit that a two-point rule would fail', () => {
+    expect(judge(rounds(() => 110), READERS)).toEqual([]);
+    // +-2.6 MB at round 4 and round 8 and no leak: comparing those two points would call it a rise.
+    expect(judge(rounds((r) => 110 + (r === 4 ? -2.6 : r === 8 ? 2.6 : 0)), READERS)).toEqual([]);
+    expect(judge(rounds((r) => 110 + (r % 2 ? 1.5 : -1.5)), READERS)).toEqual([]);
   });
 
-  it('fails a peak over 85 % of MemoryMax, at the edge and past it', () => {
-    expect(judge(rounds(() => 380, { peakMB: 652 }))).toEqual([]); // 85 % of 768 is 652.8
-    expect(judge(rounds(() => 380, { peakMB: 660 }))).toEqual([expect.stringContaining('memory.peak 660 MB')]);
-    expect(judge(rounds(() => 380, { peakMB: 800 }))).toHaveLength(1);
+  it('fails a steady leak, also when rounds 4 and 8 happen to read level', () => {
+    const leak = judge(rounds((r) => 110 + 2 * r), READERS); // 2 MB a round over 1,000 readers: 2 KB each
+    expect(leak).toEqual([expect.stringContaining('bytes per reader per round')]);
+    expect(leak[0]).toMatch(/days/);
+    // An 8 MB-a-round leak with round 4 reading high and round 8 low is still a slope.
+    expect(judge(rounds((r) => 110 + 8 * r + (r === 4 ? 12 : r === 8 ? -12 : 0)), READERS)).toHaveLength(1);
   });
 
-  it('fails a steady rise from round 4 to round 8, and not a level that is merely high', () => {
-    expect(judge(rounds((r) => 380 + 6 * r))).toEqual([expect.stringContaining('rose 24 MB')]);
-    expect(judge(rounds((r) => 380 + 3 * r))).toEqual([]); // 12 MB over four rounds, under 2 % of 768
-    expect(judge(rounds(() => 600))).toEqual([]); // high but level: the peak rule is what judges it
+  it('fails a peak over MemoryHigh, not only over MemoryMax', () => {
+    expect(judge(rounds(() => 110, { peakMB: 200 }), READERS)).toEqual([]);
+    expect(judge(rounds(() => 110, { peakMB: 201 }), READERS)).toEqual([expect.stringContaining('over MemoryHigh 200 MB')]);
   });
 
-  it('cannot pass without a readable scope, a MemoryMax, or eight rounds', () => {
-    expect(judge(rounds(() => 380, { maxMB: null }))).toEqual([expect.stringContaining('no MemoryMax')]);
-    expect(judge(rounds(() => 380).slice(0, 5))).toEqual([expect.stringContaining('cannot judge')]);
-    expect(judge(rounds(() => 380).map((r, i) => (i === 3 ? { ...r, closed: undefined } : r)))).toEqual([expect.stringContaining('cannot judge')]);
+  it('fails socket and kernel memory that does not return, and connections left open', () => {
+    expect(judge(rounds(() => 110, {}, (r) => ({ closed: scope({ sockMB: r > 4 ? 12 : 5 }) })), READERS)).toEqual(expect.arrayContaining([expect.stringContaining('settled sock memory in round 5')]));
+    expect(judge(rounds(() => 110, {}, (r) => ({ open: r === 6 ? 25 : 20 })), READERS)).toEqual([expect.stringContaining('25 connections open after the close in round 6')]);
   });
 
-  it('reads memory.stat', () => {
+  it('cannot pass without a readable scope, its limits, eight rounds, or a scope holding the bridge alone', () => {
+    expect(judge(rounds(() => 110, { maxMB: null }), READERS)).toEqual([expect.stringContaining('no MemoryMax or no MemoryHigh')]);
+    expect(judge(rounds(() => 110, { highMB: null }), READERS)).toEqual([expect.stringContaining('no MemoryMax or no MemoryHigh')]);
+    expect(judge(rounds(() => 110).slice(0, 5), READERS)).toEqual([expect.stringContaining('cannot judge')]);
+    expect(judge(rounds(() => 110).map((r, i) => (i === 3 ? { ...r, closed: undefined } : r)), READERS)).toEqual([expect.stringContaining('cannot judge')]);
+    expect(judge(rounds(() => 110, { others: 3 }), READERS)).toEqual([expect.stringContaining('holds processes other than workerd')]);
+  });
+
+  it('reads memory.stat, fits a slope, and says what a slope means in days', () => {
     expect(parseStat('anon 1048576\nfile 5\nsock 2097152\nkernel 3145728\nbad line\n')).toMatchObject({ anon: 1048576, sock: 2097152, kernel: 3145728 });
+    expect(slope([1, 2, 3, 4], [10, 12, 14, 16])).toBeCloseTo(2);
+    expect(days(0, 50)).toBe(Infinity);
+    expect(days(1024, 50)).toBeCloseTo((50 * 1048576) / (1024 * 100_000));
   });
 });

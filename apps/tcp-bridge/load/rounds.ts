@@ -11,8 +11,11 @@ export interface Scope {
   /** memory.peak since the scope started, MB. */
   peakMB: number;
   currentMB: number;
-  /** memory.max, MB; null when the scope has no limit. */
+  /** memory.max and memory.high, MB; null when the scope has none. */
   maxMB: number | null;
+  highMB: number | null;
+  /** The processes in the scope that are not workerd: the scope must hold the bridge alone. */
+  others: number;
   anonMB: number;
   sockMB: number;
   kernelMB: number;
@@ -45,9 +48,20 @@ export function readScope(pid: number): Scope | undefined {
   try {
     const num = (f: string) => Number(readFileSync(`${dir}/${f}`, 'utf8').trim());
     const max = readFileSync(`${dir}/memory.max`, 'utf8').trim();
+    const high = readFileSync(`${dir}/memory.high`, 'utf8').trim();
+    const others = readFileSync(`${dir}/cgroup.procs`, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .filter((p) => {
+        try {
+          return readFileSync(`/proc/${p}/comm`, 'utf8').trim() !== 'workerd';
+        } catch {
+          return false; // gone since it was listed
+        }
+      }).length;
     const st = parseStat(readFileSync(`${dir}/memory.stat`, 'utf8'));
     const r = (n: number | undefined) => Math.round(((n ?? NaN) / MB) * 10) / 10;
-    const s: Scope = { peakMB: r(num('memory.peak')), currentMB: r(num('memory.current')), maxMB: max === 'max' ? null : r(Number(max)), anonMB: r(st.anon), sockMB: r(st.sock), kernelMB: r(st.kernel) };
+    const s: Scope = { peakMB: r(num('memory.peak')), currentMB: r(num('memory.current')), maxMB: max === 'max' ? null : r(Number(max)), highMB: high === 'max' ? null : r(Number(high)), others, anonMB: r(st.anon), sockMB: r(st.sock), kernelMB: r(st.kernel) };
     return Object.values(s).some((v) => typeof v === 'number' && Number.isNaN(v)) ? undefined : s;
   } catch {
     return undefined;
@@ -60,33 +74,64 @@ export interface RoundFigures {
   wave?: Scope;
   /** After everything is closed and the node has settled. */
   closed?: Scope;
+  /** Connections the bridge counts open after the close, and how many the run keeps open on purpose. */
+  open?: number;
+  keptOpen?: number;
 }
 
-/** How close to MemoryMax the peak may come, and how much the settled memory may rise from round 4 to round 8. */
 export const RULE = {
-  /** The peak must stay at or under this part of MemoryMax: room for what the node also needs. */
-  peakOfMax: 0.85,
-  /** Allowed rise of settled anonymous memory, round 4 to round 8, as a part of MemoryMax. About 5 MB a round was seen between rounds with 100 readers; a leak of 16 KB a reader is 16 MB a round at 1,000. */
-  riseOfMax: 0.02,
-  /** From and to. */
-  from: 4,
+  /** The first and last round of the slope: round 1 is the allocator warming up. */
+  from: 2,
   to: 8,
+  /** Allowed rise of settled anonymous memory, bytes per reader per round. A leak of one kilobyte a connection is what one closed connection must not keep. */
+  bytesPerReaderPerRound: 1024,
+  /** Settled socket and kernel memory may differ from round 2 by this much, MB: allocator and buffer noise, not a connection kept. */
+  settledMB: 4,
+  /** Closed connections a day expected on a node, for what a slope means in days (an assumption, stated where it is printed). */
+  closesPerDay: 100_000,
 };
 
-/** What is wrong with a run, one line each; empty is a pass. */
-export function judge(rounds: RoundFigures[]): string[] {
-  const out: string[] = [];
+/** Least-squares slope of y over x. */
+export function slope(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    num += (xs[i]! - mx) * (ys[i]! - my);
+    den += (xs[i]! - mx) ** 2;
+  }
+  return den === 0 ? 0 : num / den;
+}
+
+/** What a slope means: how many days the room between the peak and MemoryMax lasts at it, at the expected closes a day. */
+export function days(bytesPerReaderPerRound: number, roomMB: number): number {
+  const perClose = Math.max(bytesPerReaderPerRound, 0);
+  return perClose === 0 ? Infinity : (roomMB * 1048576) / (perClose * RULE.closesPerDay);
+}
+
+/** What is wrong with a run, one line each; empty is a pass. `readers` is the number of stuck readers a round. */
+export function judge(rounds: RoundFigures[], readers: number): string[] {
   const scopes = rounds.flatMap((r) => [r.wave, r.closed]);
-  if (rounds.length < RULE.to || scopes.some((s) => !s)) return [`cannot judge: ${rounds.length} rounds with every scope reading needed (at least ${RULE.to}), and the bridge run in a scope with a memory.max (systemd-run --scope -p MemoryMax=…)`];
-  const max = scopes[0]!.maxMB;
-  if (max === null) return ['cannot judge: the scope has no MemoryMax'];
+  if (rounds.length < RULE.to || scopes.some((s) => !s))
+    return [`cannot judge: ${rounds.length} rounds with every scope reading needed (at least ${RULE.to}), and the bridge run in a scope with memory.max and memory.high (systemd-run --scope -p MemoryHigh=… -p MemoryMax=…)`];
+  const first = scopes[0]!;
+  if (first.maxMB === null || first.highMB === null) return ['cannot judge: the scope has no MemoryMax or no MemoryHigh'];
+  if (scopes.some((s) => s!.others > 0)) return ['cannot judge: the scope holds processes other than workerd (the load clients or the backend), so its memory is not the bridge\'s'];
+  const out: string[] = [];
   const peak = Math.max(...scopes.map((s) => s!.peakMB));
-  if (peak > max * RULE.peakOfMax) out.push(`memory.peak ${peak} MB is over ${Math.round(RULE.peakOfMax * 100)} % of MemoryMax ${max} MB`);
-  const at = (n: number) => rounds.find((r) => r.round === n)?.closed;
-  const a = at(RULE.from);
-  const b = at(RULE.to);
-  if (!a || !b) return [...out, `cannot judge: rounds ${RULE.from} and ${RULE.to} not both present`];
-  const rise = Math.round((b.anonMB - a.anonMB) * 10) / 10;
-  if (rise > max * RULE.riseOfMax) out.push(`settled anonymous memory rose ${rise} MB from round ${RULE.from} to ${RULE.to} (allowed ${Math.round(max * RULE.riseOfMax * 10) / 10} MB)`);
+  if (peak > first.highMB) out.push(`memory.peak ${peak} MB is over MemoryHigh ${first.highMB} MB (MemoryMax ${first.maxMB} MB)`);
+  const used = rounds.filter((r) => r.round >= RULE.from && r.round <= RULE.to);
+  const perRound = slope(used.map((r) => r.round), used.map((r) => r.closed!.anonMB)) * 1048576;
+  const perReader = perRound / Math.max(readers, 1);
+  if (perReader > RULE.bytesPerReaderPerRound)
+    out.push(`settled anonymous memory rose ${Math.round(perReader)} bytes per reader per round over rounds ${RULE.from} to ${RULE.to} (allowed ${RULE.bytesPerReaderPerRound}); at ${RULE.closesPerDay} closes a day the ${Math.round((first.maxMB - peak) * 10) / 10} MB between the peak and MemoryMax would last ${days(perReader, first.maxMB - peak).toFixed(1)} days`);
+  const base = rounds.find((r) => r.round === RULE.from)!.closed!;
+  for (const r of used) {
+    for (const k of ['sockMB', 'kernelMB'] as const)
+      if (r.closed![k] - base[k] > RULE.settledMB) out.push(`settled ${k.replace('MB', '')} memory in round ${r.round} is ${Math.round((r.closed![k] - base[k]) * 10) / 10} MB over round ${RULE.from}'s (allowed ${RULE.settledMB})`);
+    if (r.open !== undefined && r.keptOpen !== undefined && r.open !== r.keptOpen) out.push(`${r.open} connections open after the close in round ${r.round}, ${r.keptOpen} expected`);
+  }
   return out;
 }
