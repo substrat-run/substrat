@@ -1,5 +1,24 @@
 # @substrat-run/vertical-host
 
+## 0.299.0
+
+### Minor Changes
+
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
+### Patch Changes
+
+- 9855f17: A path is judged in one normal form. A credential binding that names paths admits a path only if it stays inside them as written and once normalised (percent-decoding repeated to a fixed bound, a backslash read as a slash, `;` parameters stripped, dot segments resolved), each reading of the path compared with the same reading of the bound path; a bound path that does not settle admits only a path written the same way under it. A binding that names none is unchanged. The invocation log decodes a path to the same bound before it redacts, and leaves out the segments past one that does not settle. The normal form is `@substrat-run/contracts/path-normal-form`.
+- f6c8d5e: The routes that mark or clear a scope's copy mark, stamp or reopen drained events, re-drive an intent or a delivery, settle an intent, grant or revoke a connection's key, and move an import cursor (`mark-copy`, `clear-copy-mark`, `mark-drained`, `redrain-events`, `platform-requests/retry`, `executor-deliveries/retry`, `platform-requests/settle`, `connector-grant`, `connector-entity-grant`, `connector-revoke`, `import-cursor`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+- cefef8f: The routes that deliver a scope's lifecycle, revoke one entity grant or capability, move one member's role, remove one member, take back one seat, switch a schedule and read the two switch statuses (`lifecycle`, `entity-grants/revoke`, `capabilities/revoke`, `members/role`, `members/remove`, `role-seats/take-back`, `system-switch`, `system-grants`, `peer-grants`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+
+  With the switch off, a host from before the twin of a member door serves it by its plain method, as it did. A held call also carries no attribution beyond the one it was signed for.
+
+- f934e95: An app whose routes run in their facet is refused at build when its routes call the platform's relay, naming the helper and what to use, instead of failing at the first request. The helpers (`listBindings`, `mailInAddress`, `listConnectLinks` and the rest) now say what is missing when they have no platform address.
+  - @substrat-run/kernel@0.299.0
+
 ## 0.298.0
 
 ### Patch Changes
