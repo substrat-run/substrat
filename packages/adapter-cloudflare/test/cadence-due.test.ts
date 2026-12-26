@@ -8,7 +8,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, ulidFloor } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { OVERDUE_SEEN_KEY, PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
@@ -497,7 +497,9 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
   const lose = (stub: DurableObjectStub, agoMs: number) =>
     runInDurableObject(stub, (_i, state) => {
       const row = state.storage.sql.exec(`SELECT * FROM _substrat_outbox WHERE type = 'sched.ticked' ORDER BY id LIMIT 1`).toArray()[0]!;
-      const copy: Record<string, unknown> = { ...row, id: ulid(), occurred_at: new Date(Date.now() - agoMs).toISOString() };
+      // The id minted at the event's time, as every outbox id is (#956): the first-attempt reads take id order for time order.
+      const at = Date.now() - agoMs;
+      const copy: Record<string, unknown> = { ...row, id: ulidFloor(at).slice(0, 10) + ulid().slice(10), occurred_at: new Date(at).toISOString() };
       const cols = Object.keys(copy);
       state.storage.sql.exec(`INSERT INTO _substrat_outbox (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, ...cols.map((c) => copy[c]));
       return copy['id'] as string;

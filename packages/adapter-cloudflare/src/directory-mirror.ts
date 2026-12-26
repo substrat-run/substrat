@@ -135,8 +135,8 @@ export interface MirrorRoute {
 /** Placed tables whose route is not the default for their placement. */
 const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: string }>> = {
   tenants: { targets: [REGISTRY, TENANT], note: 'G keeps the projection §7.3 sends a status to; D is authoritative' },
-  _substrat_access_log: { targets: [TENANT_OR_REGISTRY] },
-  _substrat_admin_log: { targets: [TENANT_OR_REGISTRY] },
+  _substrat_access_log: { notMirrored: 'a log: written once, in the directory, until K-68 3f moves its window (RETIRED_MIRROR_ROUTES)' },
+  _substrat_admin_log: { notMirrored: 'a log: written once, in the directory, until K-68 3f moves its window (RETIRED_MIRROR_ROUTES)' },
   _substrat_ops_failures: { targets: [TENANT_OR_REGISTRY] },
   _substrat_markup_schedule: { targets: [TENANT_OR_REGISTRY], note: 'G for defaults (no tenant); per-tenant rows in D' },
   _substrat_connection_secrets: { targets: [VIA_CONNECTION] },
@@ -182,6 +182,33 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   outside_connector_deliveries: { notMirrored: 'the release stamped on an outside connector delivery still owed, gone when it settles (#2614)' },
 };
 
+/**
+ * K-68 3b, amended: the logs the dual-write copied row by row and no longer does. Nothing in an object reads
+ * them, no flip moves them (they are in no `CUTOVER_TABLES` family), and the copy cost more rows than the log:
+ * an access row was 12 rows written with its copy, an admin row 18, and each drained mark and retention prune
+ * was copied again. Each is now written once, in the directory, which stays the only place that holds the
+ * whole log and the only one that ships it (K-70).
+ *
+ * **The directory's rows are the only complete ones.** A copy an object holds stopped at the deploy that
+ * retired the route, and is never compared (`DirectoryVerify` and the flip's gates say "not mirrored"), so
+ * nothing may drop the directory's rows believing an object has them: K-68 3f moves each log's window into
+ * the object that owns it, inside the flip's fence, before the directory stops writing it.
+ *
+ * The route stays here for one reason: a change queued before the deploy is still delivered as it was
+ * placed, so the old copies end where the triggers stopped and none is sent again. To go back, move an
+ * entry to `ROUTE_OVERRIDES`; the backfill then refills that table alone (#5289).
+ */
+export const RETIRED_MIRROR_ROUTES: Readonly<Record<string, MirrorRoute>> = {
+  _substrat_access_log: { targets: [TENANT_OR_REGISTRY] },
+  _substrat_admin_log: { targets: [TENANT_OR_REGISTRY] },
+};
+
+/** What a status says for each retired table, so a report never reads its absence as "equal". */
+export const NOT_MIRRORED: readonly { table: string; reason: string }[] = Object.keys(RETIRED_MIRROR_ROUTES).map((table) => ({
+  table,
+  reason: 'not mirrored: the directory holds the only complete copy until K-68 3f moves it',
+}));
+
 /** The route of a mirrored table, or null for one no object takes a copy of. */
 export function mirrorRouteOf(table: string): MirrorRoute | null {
   const placement = DIRECTORY_PLACEMENT[table];
@@ -205,7 +232,8 @@ export const MIRRORED_TABLES: readonly string[] = Object.keys(DIRECTORY_PLACEMEN
 
 /** The owner expressions of one row: what the triggers append and what 3d's comparison reads. */
 export function mirrorTargetsSql(table: string, ref: string): string[] {
-  const route = mirrorRouteOf(table);
+  // A retired route places only what was queued before it retired (`readCurrent`).
+  const route = mirrorRouteOf(table) ?? RETIRED_MIRROR_ROUTES[table] ?? null;
   if (!route) throw new Error(`directory mirror: ${table} is not mirrored`);
   return route.targets.map((t) => t(ref));
 }
@@ -238,7 +266,8 @@ export function parseDirectoryMirror(value: unknown): string[] {
   const text = typeof value === 'string' ? value.trim() : '';
   if (text === '' || text === 'off') return [];
   if (text === 'all') return [...MIRRORED_TABLES];
-  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))];
+  // A retired table named in a list is left out, not refused: the list was right when it was written.
+  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))].filter((n) => !(n in RETIRED_MIRROR_ROUTES));
   const unknown = names.filter((n) => !MIRRORED_TABLES.includes(n));
   if (unknown.length > 0) throw new Error(`directory mirror: unknown or unmirrored table ${unknown.join(', ')} (or all, or off)`);
   return names;
@@ -497,7 +526,33 @@ export interface MirrorBatch {
    * and none (a directory from before the second family) means role definitions alone.
    */
   firstTables?: string[];
+  /**
+   * A 3c page only: the key ranges the page read whole, per table. In each, the directory held no key of the
+   * owner's other than the page's own changes when the page took its version, so the object removes the keys
+   * it holds there that the page lacks and that it took at an older version (`directory-mirror-apply.ts`), only
+   * when the batch also says `removes`:
+   * a row the directory deleted while the dual-write was stopped or off, which no change will ever carry. Never
+   * a table the owner writes first (`first`), and never a range the read did not finish.
+   */
+  ranges?: MirrorRange[];
+  /**
+   * `DIRECTORY_REFILL_REMOVE` was on in the directory that sent this batch, a flush batch as much as a 3c page.
+   * A removal the object parked (`directory-mirror-apply.ts`) is retried only after a batch that says so; after
+   * any other, the parked removal is dropped and the copy stays, so off removes nothing, parked or not, and
+   * 3d still reports the copy as extra. Absent from a directory with the switch off, or from before it.
+   */
+  removes?: true;
 }
+
+/** One table's key range a 3c page read whole: `(after, upTo]` in key order, null `after` from the start, null `upTo` to the end. */
+export interface MirrorRange {
+  table: string;
+  after: string | null;
+  upTo: string | null;
+}
+
+/** Keys of a mirrored table an object writes itself and the directory never sends: never compared, never removed. */
+export const MIRROR_OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
 
 /** The `first` fields of a batch or 3c page for an owner whose cut-over tables are `tables` (null: not cut over). */
 export function firstFieldsOf(tables: readonly string[] | null): { first?: true; firstTables?: string[] } {
@@ -517,6 +572,15 @@ export interface MirrorApplyResult {
   rowsWritten: number;
   /** A tenant object's open claim work (part 2, `directory-mirror-claims.ts`), retried after every send. */
   claims?: MirrorClaimWork;
+  /**
+   * A 3c page's `ranges`: keys the object removed for this answer, for the pass's own report only. What staff
+   * read is the object's own count (`MirrorTargetStatus.removed`): an answer can be lost after the removal.
+   */
+  removed?: number;
+  /** A range held more than one page removes or reads: the page must be sent again before its cursor moves. */
+  rangesCut?: true;
+  /** Parked removals this batch dropped because it did not say `removes` (the switch off): their copies stay. */
+  droppedRemovals?: number;
 }
 
 /** What one round of claim work did (`MirrorSender.settleClaims`). */
@@ -582,6 +646,8 @@ export interface MirrorStatus {
   oldestQueuedId: number | null;
   /** Owners whose registry claim work is not drained yet. */
   claimsDue: number;
+  /** Tables an object may hold an old copy of that is no longer kept level (`RETIRED_MIRROR_ROUTES`). */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 /** Who stopped the mirror, and when. */
@@ -651,6 +717,8 @@ export interface DirectoryMirrorOptions {
 
 /** The directory's half, one per `ControlPlaneDO` instance while the switch is on. */
 export class DirectoryMirror {
+  /** `DIRECTORY_REFILL_REMOVE`, set by the backfill attached to this mirror: every batch says whether it is on. */
+  refillRemoves = false;
   private readonly sql: SqlStorage;
   private readonly keys = new Map<string, string[]>();
   private flushing: Promise<unknown> | null = null;
@@ -765,6 +833,14 @@ export class DirectoryMirror {
         enabled.push(table);
       }
     }
+    // A retired table this directory copied: its triggers go and so does its switch-on record, as for a table
+    // switched off. Its queued changes are still sent; the objects' copies and the directory's rows stay.
+    for (const table of Object.keys(RETIRED_MIRROR_ROUTES)) {
+      if (!before.has(table)) continue;
+      dropTriggers(this.sql, table);
+      this.sql.exec(`DELETE FROM ${TABLES} WHERE tbl = ?`, table);
+      disabled.push(table);
+    }
     return { enabled, disabled };
   }
 
@@ -791,6 +867,7 @@ export class DirectoryMirror {
       queued: Number(q.n),
       oldestQueuedId: q.oldest === null ? null : Number(q.oldest),
       claimsDue: Number((this.sql.exec(`SELECT COUNT(*) AS n FROM ${CLAIMS_DUE}`).one() as { n: number }).n),
+      notMirrored: NOT_MIRRORED,
     };
   }
 
@@ -904,7 +981,9 @@ export class DirectoryMirror {
       const settled = await Promise.allSettled(
         owners.map((owner) => {
           const slot = batch.byOwner.get(owner)!;
-          return this.options.sender.send(owner, { version: batch.version, changes: slot.changes, ...firstFieldsOf(slot.first) });
+          return this.options.sender.send(owner, {
+            version: batch.version, changes: slot.changes, ...firstFieldsOf(slot.first), ...(this.refillRemoves ? { removes: true as const } : {}),
+          });
         }),
       );
       const ack: number[] = [];

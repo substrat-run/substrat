@@ -576,7 +576,7 @@ export function verticalEventsContractSuite(
         gcSnapshots: false,
         reconcileMigrations: false,
         runSchedules: false,
-        recordSweepRun: (e) => runs.push(e),
+        recordSweepRun: async (e) => runs.push(e),
         crossVertical: { reach },
       });
       return { report, runs };
