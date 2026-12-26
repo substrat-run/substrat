@@ -195,7 +195,7 @@ async function pass(env: ReturnType<typeof envWith>) {
       binders: {},
       binderFor: verticalConnectorBinderFor(env, host as never, staff),
     },
-    recordSweepRun: (run) => void runs.push(run),
+    recordSweepRun: async (run) => void runs.push(run),
   });
   expect(report.errors).toEqual([]);
   return { report, outcomes: runs.map((r) => [r.tenantId, r.connectionId, r.outcome]).sort() };
