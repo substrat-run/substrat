@@ -15,7 +15,7 @@ import { ulid } from '@substrat-run/kernel';
 import { errorCodeOf, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { copyAndSeal, servingScopeStub, type FacetMoveSide, type ServedCall } from '../src/scope-facet-move.js';
 import { unwrapReply } from '../src/do-reply.js';
-import { e, existingScope, facetNotes, objectNotes, objectStub, owner, routed, side } from './move-fixture.js';
+import { e, existingScope, facetNotes, objectNotes, objectStub, owner, rollbackPausedMidLoad, routed, side } from './move-fixture.js';
 import { evictedAfter, loadStep, type MoveCall } from './move-sides.js';
 
 type Stub = Record<string, (...a: unknown[]) => Promise<unknown>>;
@@ -176,6 +176,27 @@ describe("a call the object form's record sends to the facet", () => {
     expect(race.seen.moved).toBe(2);
     expect(await subjectPayloads(e.SCOPE, s)).toEqual([null]);
     expect(await count(servingScopeStub<Invoker>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)), t, s)).toBe(2);
+  });
+
+  it('refuses the erasure, with nothing erased, when the newer claim has already loaded part of the scope back into the object form', async () => {
+    const { t, s, release } = await fencedForRollback();
+    // As above, and the newer claim's rollback (the platform's, held) has loaded part of the scope into the object form.
+    const race = racing([1], async () => {
+      await release();
+      const claim = await objectStub(s).claimScopeTransition(ulid(), 'object');
+      if ('refused' in claim) throw new Error(claim.refused);
+      // A rollback fences the facet before anything else touches it (`rollbackScopeFromFacetLocal`).
+      expect(await (side(e.SCOPE, s) as FacetMoveSide & { fenceRollback(fence: number): Promise<unknown> }).fenceRollback(claim.fence)).toMatchObject({ fenced: true });
+      await rollbackPausedMidLoad(t, s, claim.fence);
+    });
+    const answer = (await servingScopeStub<Reaching>(race.ns, s, plain(e.SCOPE)).redactSubject('person-a')) as { failure?: { code: string } };
+    // The second round's object form cannot reach its copy while that claim is held: a failure, answered as data.
+    expect(answer.failure?.code).toBe('conflict');
+    // Round 1's facet answered moved (fenced by the newer claim); round 2's object form answered the refusal, not moved.
+    expect(race.seen.moved).toBe(1);
+    // Nothing reported done, nothing erased: the facet keeps the payload, and the object form its part of the load.
+    expect(await subjectPayloads(e.SCOPE, s)).not.toEqual([null]);
+    expect(await objectNotes(s)).toBeGreaterThan(0);
   });
 
   it.each(['moved', 'fenced for a rollback'] as const)('erases and deletes a scope the facet serves, %s', async (state) => {
