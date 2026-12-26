@@ -113,3 +113,32 @@ it('a report covers only scopes its own script serves: a scope of another versio
   expect(out.rows.map((r) => r.scope_id)).toEqual(['01FORGE0SAMEVER00000000001']);
   expect(out.rows[0]!.at < '2090').toBe(true); // a time in the future is stamped now
 }, 120_000);
+
+it('the successful runs of a script’s scopes are one sweep row each, rows only for scopes the script serves, and a replayed report writes nothing twice', async () => {
+  const out = await inCp(async (cp, state) => {
+    const add = (id: string, version: string) =>
+      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, created_at) VALUES (?, 'TENANT-R', 'acme', ?, '2030-01-01T00:00:00.000Z')`, id, version);
+    const mine = ['01RUNS0SCOPE00000000000001', '01RUNS0SCOPE00000000000002', '01RUNS0SCOPE00000000000003'];
+    for (const s of mine) add(s, 'v-run');
+    add('01RUNS0FOREIGN000000000001', 'v-other');
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const report = {
+      carrierScopeId: mine[0], vertical: 'acme', version: 'v1', at: past, requestedAt: new Date().toISOString(), requestId: '01RUNS0REQUEST00000000001', pulses: [],
+      runs: [...mine, '01RUNS0FOREIGN000000000001'].map((scopeId, i) => ({ scopeId, operation: 'job', at: new Date(Date.now() - 50_000 + i).toISOString() })),
+    };
+    const counter = countRowsWritten(() => state.storage);
+    const first = await cp.recordSweepPulses(report);
+    const afterFirst = counter.total();
+    const again = await cp.recordSweepPulses(report);
+    const written = counter.total();
+    counter.stop();
+    const rows = state.storage.sql.exec(`SELECT scope_id, outcome FROM _substrat_sweep_runs WHERE scope_id LIKE '01RUNS0%'`).toArray() as { scope_id: string; outcome: string }[];
+    return { first, again, afterFirst, written, rows };
+  });
+  expect(out.first).toMatchObject({ recorded: 3 });
+  expect(out.rows.map((r) => r.scope_id).sort()).toEqual(['01RUNS0SCOPE00000000000001', '01RUNS0SCOPE00000000000002', '01RUNS0SCOPE00000000000003']);
+  expect(out.rows.every((r) => r.outcome === 'ok')).toBe(true);
+  const sweepRows = (w: Record<string, number>) => Object.entries(w).filter(([t]) => t.includes('_substrat_sweep_runs')).reduce((n, [, v]) => n + v, 0);
+  expect(sweepRows(out.afterFirst), JSON.stringify(out.afterFirst)).toBeLessThanOrEqual(3 * 6);
+  expect(sweepRows(out.written), 'the replay wrote nothing more').toBe(sweepRows(out.afterFirst));
+}, 120_000);

@@ -603,6 +603,9 @@ export function defineScopeSweeperDO<Env>(
       // The scopes this pass reached with nothing due: their liveness is ONE report for the script, not one
       // report, one drain and one access-log read each.
       const idleScopes: { scopeId: ScopeId; tenantId: TenantId; operation: string }[] = [];
+      // The schedule runs that succeeded, of the scopes this pass visited: one report at the pass's end, not one
+      // each. Held in memory for the length of this pass only; see the report below for what a dying pass loses.
+      const okRuns: { scopeId: ScopeId; tenantId: TenantId; operation: string; at: SweepRunsPayload['entries'][number]['at'] }[] = [];
       let netRowsHeldAt: ScopeId | null = null;
       let next = 0;
       const worker = async (): Promise<void> => {
@@ -837,13 +840,20 @@ export function defineScopeSweeperDO<Env>(
               await this.#markNet(scopeId, null);
             }
           }
-          if (passRuns.length > 0 && host.enqueueSweepRuns) {
+          // Where the platform reads the script's batch, a run that succeeded travels in it; everything else
+          // (failed, held, deferred, freshness, the net's rows) is this scope's own report, at once.
+          const batched = config.scriptPulse?.(this.env) === true && host.enqueueSweepRuns !== undefined;
+          const own = batched ? passRuns.filter((e) => !(e.kind === 'schedule' && e.outcome === 'ok' && e.operation !== undefined && !e.error)) : passRuns;
+          if (batched) {
+            for (const e of passRuns) if (e.kind === 'schedule' && e.outcome === 'ok' && e.operation !== undefined && !e.error) okRuns.push({ scopeId, tenantId, operation: e.operation, at: e.at });
+          }
+          if (own.length > 0 && host.enqueueSweepRuns) {
             try {
               await host.enqueueSweepRuns(scopeId, {
                 version: config.versionId?.(this.env) ?? null,
                 // The payload caps its batch; a pathological schedule count truncates
                 // rather than refusing the whole report.
-                entries: passRuns.slice(0, 64),
+                entries: own.slice(0, 64),
               });
             } catch {
               // Telemetry never sinks a pass — a failed report is the next pass's to retry.
@@ -859,42 +869,60 @@ export function defineScopeSweeperDO<Env>(
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
-      // The script's liveness pulse, once a window: the idle scopes this pass reached, named in reports of at
-      // most PULSES_PER_REPORT each. A report goes into one idle scope's queue (the carrier, which also carries
-      // its own pulse as an entry) and the carrier rotates with the window, so a scope whose queue is full or
-      // whose drain is stuck costs at most the windows it is chosen for; a refused report (`null`: the room is
-      // full) goes to the next idle scope. A scope the pass did not reach is not named.
+      // The script's report, at the end of the pass: the successful runs of the scopes this pass visited, and,
+      // once a window, the idle scopes' liveness pulse. Both name scopes in reports of at most
+      // PULSES_PER_REPORT / RUNS_PER_REPORT each. A report goes into one reached scope's queue (the carrier,
+      // which also carries its own entry) and the carrier rotates with the window, so a scope whose queue is
+      // full or whose drain is stuck costs at most the windows it is chosen for; a refused report (`null`:
+      // the room is full) goes to the next reached scope. A scope the pass did not reach is not named. What
+      // a pass that dies before this point loses is the history entries of its successful runs: the runs
+      // happened, and each scope's own schedule state says so. A failed run was already reported, at once.
       const pulseWindow = Math.floor(Date.now() / PULSE_PERIOD_MS);
-      if (idleScopes.length > 0 && host.enqueueSweepRuns) {
-        // Which reports this window has sent is kept in storage, not memory: an idle object is evicted within
-        // seconds, so between two passes (two minutes apart) memory is usually gone and a held-in-memory
-        // window would send its report on every pass in it.
+      if ((idleScopes.length > 0 || okRuns.length > 0) && host.enqueueSweepRuns) {
+        // Which pulse reports this window has sent is kept in storage, not memory: an idle object is evicted
+        // within seconds, so between two passes (two minutes apart) memory is usually gone and a window held
+        // in memory would send its report on every pass in it.
         const kept = await this.ctx.storage.get<{ window: number; sent: number[] }>(SCRIPT_PULSE_KEY);
         const sentNow = new Set(kept?.window === pulseWindow ? kept.sent : []);
         const sentBefore = sentNow.size;
         const perReport = Math.max(1, Math.min(config.pulsesPerReport?.(this.env) ?? PULSES_PER_REPORT, PULSES_PER_REPORT));
-        const chunks = Math.ceil(idleScopes.length / perReport);
-        const unsent = (c: number) => report.errors.push({ kind: 'schedule', id: 'script-pulse', error: `no idle scope took report ${c + 1} of ${chunks} (${Math.min(idleScopes.length, PULSE_CARRIER_TRIES)} tried); it is sent on the next pass in the window` });
+        const pulseChunks = Math.ceil(idleScopes.length / perReport);
+        const runChunks = Math.ceil(okRuns.length / RUNS_PER_REPORT);
+        const chunks = Math.max(pulseChunks, runChunks);
+        // The scopes this pass reached that can carry a report, each with an entry of its own (the payload needs one).
+        const reached: { scopeId: ScopeId; tenantId: TenantId; entry: SweepRunsPayload['entries'][number] }[] = [
+          ...idleScopes.map((i) => ({ scopeId: i.scopeId, tenantId: i.tenantId, entry: { kind: 'schedule' as const, operation: i.operation, outcome: 'skipped' as const, at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'] } })),
+          ...okRuns.map((r) => ({ scopeId: r.scopeId, tenantId: r.tenantId, entry: { kind: 'schedule' as const, operation: r.operation, outcome: 'ok' as const, at: r.at } })),
+        ];
         for (let c = 0; c < chunks; c++) {
-          if (sentNow.has(c)) continue;
-          const named = idleScopes.slice(c * perReport, (c + 1) * perReport).map(({ scopeId, operation }) => ({ scopeId, operation }));
-          for (let attempt = 0; attempt < Math.min(idleScopes.length, PULSE_CARRIER_TRIES); attempt++) {
-            const carrier = idleScopes[(pulseWindow + c + attempt) % idleScopes.length]!;
+          const pulsesPart = c < pulseChunks && !sentNow.has(c) ? idleScopes.slice(c * perReport, (c + 1) * perReport).map(({ scopeId, operation }) => ({ scopeId, operation })) : [];
+          const runsPart = okRuns.slice(c * RUNS_PER_REPORT, (c + 1) * RUNS_PER_REPORT).map(({ scopeId, operation, at }) => ({ scopeId, operation, at }));
+          if (pulsesPart.length === 0 && runsPart.length === 0) continue;
+          let took = false;
+          for (let attempt = 0; attempt < Math.min(reached.length, PULSE_CARRIER_TRIES) && !took; attempt++) {
+            const carrier = reached[(pulseWindow + c + attempt) % reached.length]!;
             try {
               const queued = await host.enqueueSweepRuns(carrier.scopeId, {
                 version: config.versionId?.(this.env) ?? null,
-                entries: [{ kind: 'schedule', operation: carrier.operation, outcome: 'skipped', at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'] }],
-                pulses: named,
+                entries: [carrier.entry],
+                ...(pulsesPart.length > 0 ? { pulses: pulsesPart } : {}),
+                ...(runsPart.length > 0 ? { runs: runsPart } : {}),
               });
               if (queued === null) continue;
-              sentNow.add(c);
+              took = true;
+              if (pulsesPart.length > 0) sentNow.add(c);
               this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, carrier.tenantId, carrier.scopeId)).catch(() => {}));
-              break;
             } catch {
-              // Telemetry never sinks a pass — the next candidate, then the next pass in the window, tries again.
+              // Telemetry never sinks a pass — the next candidate, then the next pass, tries again.
             }
           }
-          if (!sentNow.has(c)) unsent(c);
+          if (!took) {
+            report.errors.push({
+              kind: 'schedule',
+              id: 'script-pulse',
+              error: `no reached scope took report ${c + 1} of ${chunks} (${Math.min(reached.length, PULSE_CARRIER_TRIES)} tried); ${runsPart.length} successful run entries are not recorded, and the pulse is sent on the next pass in the window`,
+            });
+          }
         }
         if (sentNow.size !== sentBefore) await this.ctx.storage.put(SCRIPT_PULSE_KEY, { window: pulseWindow, sent: [...sentNow] });
       }
@@ -964,6 +992,8 @@ function scheduleRunEntry(
 const PULSES_PER_REPORT = 1000;
 /** How many idle scopes a pulse report is offered to, in turn, before the pass leaves it to the next one. */
 const PULSE_CARRIER_TRIES = 3;
+/** The most successful runs one report names. */
+const RUNS_PER_REPORT = 200;
 export const schedulePulseDue = (atMs: number): boolean => atMs % (10 * 60_000) < 3 * 60_000;
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));

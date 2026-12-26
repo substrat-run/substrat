@@ -1965,6 +1965,17 @@ export const sweepRunsPayload = z.object({
    * `entries` of such a report carry the one scope's own pulse as before.
    */
   pulses: z.array(z.object({ scopeId, operation: z.string().min(1) })).max(1000).optional(),
+  /**
+   * The schedule runs that SUCCEEDED in the scopes of a script's pass, in the one report that carries them:
+   * each its own entry (scope, operation, its own time), recorded as the sweep row a report of the scope's
+   * own would have made. Failed, held and deferred runs, and freshness, are never here: they travel at once
+   * in the scope's own report. Optional, and an older drain ignores it (the supplied sweeper ships inside
+   * the platform, so it only sends this to a drain that reads it).
+   */
+  runs: z
+    .array(z.object({ scopeId, operation: z.string().min(1), at: instant, elapsedMs: z.number().int().nonnegative().nullable().optional() }))
+    .max(200)
+    .optional(),
 });
 export type SweepRunsPayload = z.infer<typeof sweepRunsPayload>;
 

@@ -1426,6 +1426,8 @@ export interface SweepNetTestState {
   perReport?: number;
   /** Every attempt to put a pulse report in a queue, the carrier first. */
   attempts?: string[];
+  /** The reports that carried the successful runs of the script's scopes (`runs`). */
+  runReports?: { carrier: string; runs: NonNullable<SweepRunsPayload['runs']> }[];
   pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
@@ -1462,13 +1464,14 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
         return answer(s).freshness ?? { checks: [], byAlarm: true };
       },
       enqueueSweepRuns: async (s, payload) => {
-        if (payload.pulses) (state.attempts ??= []).push(s);
-        if (payload.pulses && (state.refuse ?? 0) > 0) {
+        if (payload.pulses || payload.runs) (state.attempts ??= []).push(s);
+        if ((payload.pulses || payload.runs) && (state.refuse ?? 0) > 0) {
           state.refuse = (state.refuse ?? 0) - 1;
           return null;
         }
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
         if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
+        if (payload.runs) (state.runReports ??= []).push({ carrier: s, runs: payload.runs });
       },
     };
   },

@@ -2396,13 +2396,28 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     const seen: unknown[] = [];
     const stub = { admin: { recordSweepRun: async () => {}, recordSweepPulses: async (i: unknown) => { seen.push(i); return { held: 2 }; } } } as never;
     const idle = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+    const intentId = ulid();
     const outcome = await sweepRunsHandler({ host: stub })(
       ctx,
-      request({ version: '01JPASSVERSIONAAAAAAAAAAAA', entries: [{ operation: 'sched/tick', outcome: 'skipped', at: passAt(3) }], pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }),
+      request({ version: '01JPASSVERSIONAAAAAAAAAAAA', entries: [{ operation: 'sched/tick', outcome: 'skipped', at: passAt(3) }], pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }, intentId),
     );
     expect(outcome).toMatchObject({ status: 'done', result: { pulsed: 2 } });
     // The vertical is the drained scope's, never the payload's: a script can vouch only for its own scopes.
-    expect(seen).toEqual([{ carrierScopeId: ctx.scopeId, vertical: 'demo-vert', version: '01JPASSVERSIONAAAAAAAAAAAA', at: passAt(3), requestedAt: '2026-11-25T10:00:00.000Z', pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }]);
+    expect(seen).toEqual([{ carrierScopeId: ctx.scopeId, vertical: 'demo-vert', version: '01JPASSVERSIONAAAAAAAAAAAA', at: passAt(3), requestedAt: '2026-11-25T10:00:00.000Z', requestId: intentId, pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }]);
+  });
+
+  it('the successful runs of a script’s scopes, named in one report, are handed to the host with the report’s own identity', async () => {
+    const seen: { runs?: unknown[]; requestId?: string }[] = [];
+    const stub = { admin: { recordSweepRun: async () => {}, recordSweepPulses: async (i: { runs?: unknown[]; requestId?: string }) => { seen.push(i); return { held: 0, recorded: 2 }; } } } as never;
+    const a = scopeId.parse(ulid());
+    const b = scopeId.parse(ulid());
+    const intentId = ulid();
+    const outcome = await sweepRunsHandler({ host: stub })(
+      ctx,
+      request({ version: null, entries: [{ operation: 'sched/a', outcome: 'ok', at: passAt(3) }], runs: [{ scopeId: a, operation: 'sched/a', at: passAt(3) }, { scopeId: b, operation: 'sched/b', at: passAt(4) }] }, intentId),
+    );
+    expect(outcome).toMatchObject({ status: 'done', result: { runsRecorded: 2 } });
+    expect(seen[0]).toMatchObject({ requestId: intentId, runs: [{ scopeId: a, operation: 'sched/a' }, { scopeId: b, operation: 'sched/b' }] });
   });
 
   it('a replayed drain writes nothing twice — idempotent on (intent id, kind, unit)', async () => {

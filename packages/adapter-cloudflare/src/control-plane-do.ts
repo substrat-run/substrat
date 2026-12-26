@@ -11948,35 +11948,57 @@ export class ControlPlaneDO extends DurableObject {
    * future time cannot hold off the honest pulses behind it. A scope of another vertical or version, a reaped
    * or an unknown one is passed over.
    */
-  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
-    if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; requestId?: string; pulses: { scopeId: string; operation: string }[]; runs?: { scopeId: string; operation: string; at: string; elapsedMs?: number | null }[] }): Promise<{ held: number; recorded: number }> {
+    const runs = input.runs ?? [];
+    if (input.vertical === null || (input.pulses.length === 0 && runs.length === 0)) return { held: 0, recorded: 0 };
     const carrier = this.sql
       .exec(`SELECT vertical, vertical_version_id FROM scopes WHERE scope_id = ? AND status <> 'reaped'`, input.carrierScopeId)
       .toArray()[0] as unknown as { vertical: string | null; vertical_version_id: string | null } | undefined;
-    if (!carrier || carrier.vertical !== input.vertical) return { held: 0 };
+    if (!carrier || carrier.vertical !== input.vertical) return { held: 0, recorded: 0 };
     const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
-    const scopes = this.sql
-      .exec(
-        `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND vertical_version_id IS ? AND status <> 'reaped'`,
-        JSON.stringify([...operations.keys()]),
-        input.vertical,
-        carrier.vertical_version_id,
-      )
-      .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    const named = new Set([...operations.keys(), ...runs.map((r) => r.scopeId)]);
+    const served = new Map(
+      (
+        this.sql
+          .exec(
+            `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND vertical_version_id IS ? AND status <> 'reaped'`,
+            JSON.stringify([...named]),
+            input.vertical,
+            carrier.vertical_version_id,
+          )
+          .toArray() as unknown as { scope_id: string; tenant_id: string }[]
+      ).map((s) => [s.scope_id, s.tenant_id]),
+    );
     // The time is the earliest of what the report says, when its request was made, and now: a report cannot
     // stamp a time that holds off the pulses behind it.
     const now = new Date().toISOString();
-    const at = [input.at, input.requestedAt, now].reduce((a, b) => (b < a ? b : a));
-    if (scopes.length < operations.size) console.warn(JSON.stringify({ msg: 'directory: a sweep report named scopes its own script does not serve', named: operations.size, dropped: operations.size - scopes.length }));
-    for (const s of scopes) {
-      const operation = operations.get(s.scope_id)!;
+    const earliest = (...ts: string[]) => ts.reduce((a, b) => (b < a ? b : a));
+    if (served.size < named.size) console.warn(JSON.stringify({ msg: 'directory: a sweep report named scopes its own script does not serve', named: named.size, dropped: named.size - served.size }));
+    let held = 0;
+    for (const [scopeId, operation] of operations) {
+      const tenantId = served.get(scopeId);
+      if (tenantId === undefined) continue;
+      held += 1;
       await this.recordSweepRun({
-        id: ulid(), kind: 'schedule', unit: `${s.scope_id}:${operation}`, outcome: 'skipped', tenant_id: s.tenant_id, scope_id: s.scope_id,
+        id: ulid(), kind: 'schedule', unit: `${scopeId}:${operation}`, outcome: 'skipped', tenant_id: tenantId, scope_id: scopeId,
         vertical: input.vertical, version: input.version, operation, connection_id: null, error: null, elapsed_ms: null,
-        request_id: null, event_type: null, observed_at: null, platform_requests: null, at,
+        request_id: null, event_type: null, observed_at: null, platform_requests: null, at: earliest(input.at, input.requestedAt, now),
       });
     }
-    return { held: scopes.length };
+    // A run that succeeded is its own row, as a report of its scope's own would have made it, and as
+    // idempotent: the unit is the scope's and the request the report's.
+    let recorded = 0;
+    for (const run of runs) {
+      const tenantId = served.get(run.scopeId);
+      if (tenantId === undefined) continue;
+      recorded += 1;
+      await this.recordSweepRun({
+        id: ulid(), kind: 'schedule', unit: `${run.scopeId}:${run.operation}`, outcome: 'ok', tenant_id: tenantId, scope_id: run.scopeId,
+        vertical: input.vertical, version: input.version, operation: run.operation, connection_id: null, error: null, elapsed_ms: run.elapsedMs ?? null,
+        request_id: input.requestId ?? null, event_type: null, observed_at: null, platform_requests: null, at: earliest(run.at, input.requestedAt, now),
+      });
+    }
+    return { held, recorded };
   }
 
   recordSweepRun(row: SweepRunRow): void | Promise<void> {

@@ -45,7 +45,7 @@ const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) 
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], scriptPulse: true, refuse: 0, perReport: 1000, attempts: [] });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], runReports: [], scriptPulse: true, refuse: 0, perReport: 1000, attempts: [] });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
@@ -80,6 +80,37 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(pulseReports![0]!.carrier).toBe(attempts![2]);
   });
 
+  it('the successful runs of a pass travel in ONE report, each its own entry; a failed run is its scope’s own report at once', async () => {
+    sweepNetTest().mode = undefined;
+    const sweeper = sweeperOf();
+    const fired = [await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    const failing = await noted(sweeper);
+    const idle = await noted(sweeper);
+    fired.forEach((s, i) => { sweepNetTest().answers[s] = { schedules: { fired: 1, skipped: 0, failed: 0, errors: [], runs: [{ operation: `app/run-${i}`, outcome: 'ok' }] } as never }; });
+    sweepNetTest().answers[failing] = { schedules: { fired: 0, skipped: 0, failed: 1, errors: [{ operation: 'app/bad', error: 'threw' }], runs: [{ operation: 'app/bad', outcome: 'failed' }] } as never };
+    await reportOf(sweeper);
+    const { runReports, pulseReports, reported } = sweepNetTest();
+    expect(runReports!.length).toBe(1);
+    expect(runReports![0]!.runs.map((r) => r.scopeId).sort()).toEqual([...fired].sort());
+    expect(runReports![0]!.runs.map((r) => r.operation).sort()).toEqual(['app/run-0', 'app/run-1', 'app/run-2']);
+    expect(pulseReports!.flatMap((r) => r.pulses.map((p) => p.scopeId))).toEqual([idle]);
+    expect(reported![failing]).toMatchObject([{ kind: 'schedule', operation: 'app/bad', outcome: 'failed', error: 'threw' }]);
+    // The fired scopes made no report of their own, beyond the one entry the carrier carries.
+    const ownEntries = fired.flatMap((s) => reported![s] ?? []);
+    expect(ownEntries.length).toBeLessThanOrEqual(1);
+  });
+
+  it('when no reached scope takes the successful runs, the pass says how many entries it did not record', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().refuse = 3;
+    const sweeper = sweeperOf();
+    const s = await noted(sweeper);
+    sweepNetTest().answers[s] = { schedules: { fired: 1, skipped: 0, failed: 0, errors: [], runs: [{ operation: 'app/run', outcome: 'ok' }] } as never };
+    const out = await reportOf(sweeper);
+    expect(sweepNetTest().runReports).toEqual([]);
+    expect(out.errors).toContainEqual(expect.objectContaining({ id: 'script-pulse', error: expect.stringContaining('1 successful run entries are not recorded') }));
+  });
+
   it('when no idle scope takes the report, the pass says so and sends nothing, and the next pass tries again', async () => {
     sweepNetTest().mode = undefined;
     sweepNetTest().refuse = 3;
@@ -87,7 +118,7 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     await noted(sweeper); await noted(sweeper); await noted(sweeper);
     const first = await reportOf(sweeper);
     expect(sweepNetTest().pulseReports).toEqual([]);
-    expect(first.errors).toContainEqual(expect.objectContaining({ id: 'script-pulse', error: expect.stringContaining('no idle scope took report 1 of 1') }));
+    expect(first.errors).toContainEqual(expect.objectContaining({ id: 'script-pulse', error: expect.stringContaining('no reached scope took report 1 of 1') }));
     await reportOf(sweeper);
     expect(sweepNetTest().pulseReports!.length).toBe(1);
   });
