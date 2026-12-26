@@ -558,7 +558,7 @@ import {
   type ScopeClassRecord,
   type ScopeWorkState,
 } from './scope-facet-move.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -7068,7 +7068,7 @@ function scopeClass(
           // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
           await this.runOutboxPruneAlarm();
         });
-        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil);
+        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil + HOLD_END_SLACK_MS);
       } finally {
         this.#alarmRuns--;
       }

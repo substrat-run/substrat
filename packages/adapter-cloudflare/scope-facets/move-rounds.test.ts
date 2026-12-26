@@ -13,6 +13,7 @@ import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { SCOPE_SERVED_KEY } from '../src/scope-do.js';
 import { RECONCILE_ASK_KEY, RECONCILE_ASKED_KEY } from '../src/reconcile-on-wake.js';
 import { bound } from './move-sides.js';
+import { HOLD_END_SLACK_MS } from '../src/call-door.js';
 import { e, eventually, existingScope, invoke, movedScope, objectOnly, owner, routed, side } from './move-fixture.js';
 
 /** The source's store gains `fx_gen`, whose unique key is on its generated column `g`, with two rows. */
@@ -179,7 +180,7 @@ it('defers the source alarm due inside the window, and seals without copying aga
   // It ran nothing, and comes back when the hold ends at the latest.
   expect(window?.ranAt).toBeNull();
   expect(window?.alarm).toBeGreaterThan(window!.asked);
-  expect(window?.alarm).toBeLessThanOrEqual(window!.asked + holdMs);
+  expect(window?.alarm).toBeLessThanOrEqual(window!.asked + holdMs + HOLD_END_SLACK_MS);
 });
 
 it('runs the alarm a hold deferred exactly once after the hold ends', async () => {
@@ -215,11 +216,13 @@ it("keeps a facet's due wake for the hold's end while a rollback holds the super
     });
   const asked = Date.now();
   expect(await side(e.SCOPE, s).holdCalls!('h', 5_000)).toEqual({ held: true });
+  // The hold's end counts from when the supervisor took it, which is no later than its answer.
+  const held5s = Date.now() + 5_000;
   await due();
   await runDurableObjectAlarm(supervisor);
   const held = await seen();
-  expect(Number(held.want)).toBeGreaterThan(asked);
-  expect(Number(held.want)).toBeLessThanOrEqual(asked + 5_000 + 50);
+  expect(Number(held.want)).toBeGreaterThan(asked + HOLD_END_SLACK_MS);
+  expect(Number(held.want)).toBeLessThanOrEqual(held5s + HOLD_END_SLACK_MS);
   expect(held.alarm).toBeLessThanOrEqual(Number(held.want));
   // Released, a wake due is taken and the facet's alarm forwarded, as before any hold.
   await side(e.SCOPE, s).releaseCalls!('h');

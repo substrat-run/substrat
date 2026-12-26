@@ -11,6 +11,13 @@
  */
 import { FACET_MOVE_CALL_HOLD_MAX_MS } from './scope-facet-move.js';
 
+/**
+ * How long after a hold's end (`heldUntil`) the work it deferred is armed for. The end is read when the hold
+ * begins, and workerd's clock moves only at I/O, so the hold's own timer can run a few ms after it: an alarm armed
+ * at the end itself could still find the hold and arm again for a time already past.
+ */
+export const HOLD_END_SLACK_MS = 50;
+
 export class CallDoor {
   #hold: { id: string; until: number; released: Promise<void>; end: () => void } | null = null;
   /** The calls past the door and not yet answered, and who waits for there to be none (`hold`). */
