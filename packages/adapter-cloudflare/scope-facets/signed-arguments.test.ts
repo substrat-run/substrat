@@ -172,6 +172,12 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),
+      '/internal/wipe-carried': () => none.wipeCarriedLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }, {}),
+      '/internal/kept-copy': () => none.keptCopyLocal(s),
+      '/internal/kept-copy/release': () => none.releaseKeptCopyLocal(s, null),
+      '/internal/kept-copy/discard': () => none.discardKeptCopyLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }),
+      '/internal/stage/discard': () => none.discardStagedScopeLocal(s, 'stage-1'),
+      '/internal/capture/end': () => none.endScopeCaptureLocal(s, 'copy-1'),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.

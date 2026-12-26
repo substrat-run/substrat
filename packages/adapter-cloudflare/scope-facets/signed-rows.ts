@@ -43,6 +43,7 @@ export const without = (args: Args, index: number, key: string): Args => {
 
 const TABLE = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
 const OTHER_TABLE = { ...TABLE, name: 'other' };
+const WHEN = '2026-01-01T00:00:00.000Z';
 const SAMPLE = { fraction: 0.5 };
 const MARKER = { loadStamp: 'l1', revision: 'r1' };
 
@@ -178,6 +179,50 @@ export const ROWS: readonly Row[] = [
   stagedRestore('commitStagedDumpCheckedPlatform', false),
   stagedRestore('commitStagedDumpJudgedPlatform', true),
   { method: 'loadMarkerPlatform', call: get((s) => `/internal/load-marker?scopeId=${s}`), args: () => [], vary: {} },
+  {
+    method: 'wipeCarriedPlatform',
+    call: posted('/internal/wipe-carried', (_t, s) => ({ scopeId: s, expectLoadStamp: 'l1', expectRevision: 'r1', protectIfChanged: true, carriedTo: 'script-b', at: WHEN, markCopy: true })),
+    args: (_t, s) => [s, 'l1', { to: 'script-b', at: WHEN }, { expectRevision: 'r1', protectIfChanged: true, markCopy: true }],
+    vary: {
+      expectLoadStamp: (a) => at(a, 1, 'l2'),
+      expectRevision: (a) => within(a, 3, 'expectRevision', 'r2'),
+      protectIfChanged: (a) => within(a, 3, 'protectIfChanged', false),
+      carriedTo: (a) => at(a, 2, { to: 'script-c', at: WHEN }),
+      at: (a) => at(a, 2, { to: 'script-b', at: '2026-01-02T00:00:00.000Z' }),
+      markCopy: (a) => within(a, 3, 'markCopy', false),
+    },
+  },
+  { method: 'keptCopyPlatform', call: get((s) => `/internal/kept-copy?scopeId=${s}`), args: () => [], vary: {} },
+  {
+    method: 'releaseKeptCopyPlatform',
+    call: posted('/internal/kept-copy/release', (_t, s) => ({ scopeId: s, revision: 'r1', loadStamp: 'l1', markCopy: true })),
+    args: () => ['r1', true, 'l1'],
+    vary: { revision: (a) => at(a, 0, 'r2'), loadStamp: (a) => at(a, 2, 'l2'), markCopy: (a) => at(a, 1, false) },
+  },
+  {
+    method: 'discardKeptCopy',
+    call: posted('/internal/kept-copy/discard', (_t, s) => ({ scopeId: s, revision: 'r1', carriedTo: 'script-b', at: WHEN, loadStamp: 'l1', markCopy: true })),
+    args: (_t, s) => [s, 'r1', { to: 'script-b', at: WHEN }, true, 'l1'],
+    vary: {
+      revision: (a) => at(a, 1, 'r2'),
+      carriedTo: (a) => at(a, 2, { to: 'script-c', at: WHEN }),
+      at: (a) => at(a, 2, { to: 'script-b', at: '2026-01-02T00:00:00.000Z' }),
+      loadStamp: (a) => at(a, 4, 'l2'),
+      markCopy: (a) => at(a, 3, false),
+    },
+  },
+  {
+    method: 'discardStagedDumpPlatform',
+    call: posted('/internal/stage/discard', (_t, s) => ({ scopeId: s, stageId: 'stage-1' })),
+    args: () => ['stage-1'],
+    vary: { stageId: (a) => at(a, 0, 'stage-2') },
+  },
+  {
+    method: 'endDumpCapturePlatform',
+    call: posted('/internal/capture/end', (_t, s) => ({ scopeId: s, copyId: 'copy-1' })),
+    args: () => ['copy-1'],
+    vary: { copyId: (a) => at(a, 0, 'copy-2') },
+  },
   wholeRestore('importDumpChecked', false),
   wholeRestore('importDumpJudged', true),
 ];
