@@ -37,14 +37,24 @@ import {
   sourceUploadStep,
   substratError,
   type SourceUploadProof,
+  type SourceUploadRelayRequest,
+  type SourceUploadRelayResult,
   type SourceUploadStep,
 } from '@substrat-run/contracts';
+import { isSubstratError } from '@substrat-run/contracts';
 import { uploadSourceItem, ConnectionRequestError, type ConnectionReadAccess } from './connections.js';
 import { reaching } from './platform-reach.js';
 import { problemFor, withRequestIdMember } from './errors.js';
 import type { SourceOpenPerson } from './source-open.js';
 
 type Awaitable<T> = T | Promise<T>;
+
+/** One upload step made by the door's platform call: what `uploadSourceItem` takes less the tenant, the scope and the access. */
+export type SourceUploadRelay<E extends Env = Env> = <S extends SourceUploadStep>(
+  c: Context<E>,
+  step: S,
+  request: Omit<SourceUploadRelayRequest<S>, 'tenantId' | 'scopeId'>,
+) => Promise<SourceUploadRelayResult<S>>;
 
 export interface SourceUploadMountOptions<E extends Env = Env> {
   /** The route's path. Must name `:step`. */
@@ -53,8 +63,14 @@ export interface SourceUploadMountOptions<E extends Env = Env> {
   person: (c: Context<E>) => Awaitable<SourceOpenPerson | null>;
   /** The app's operation for each step. `start` answers a mint's proof; the rest a `continueUpload` proof. */
   operations: Record<SourceUploadStep, string>;
-  /** How the worker reaches the platform (`CONTROL_PLANE_URL`). */
-  access: (c: Context<E>) => ConnectionReadAccess;
+  /** How the worker reaches the platform (`CONTROL_PLANE_URL`). Not needed with `relay`. */
+  access?: (c: Context<E>) => ConnectionReadAccess;
+  /**
+   * Where each step is made, for routes that run in their facet, which have no network: the door's
+   * `door.platform.uploadSourceItem`. The platform holds the tenant and scope, so the request names neither.
+   * Left out, the step is made from the worker with `access`, as always.
+   */
+  relay?: SourceUploadRelay<E>;
   /** The largest body accepted, in bytes. 1 MiB by default: a completion may report 10 000 ETags. */
   maxBodyBytes?: number;
 }
@@ -114,8 +130,8 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       if (etags && !etags.success) throw substratError('validation_failed', 'etags is a list of part numbers and ETags.');
 
       const proof = proofOf(await person.invoke<unknown>(options.operations[step.data], step.data === 'start' ? body : { sessionId }), step.data);
-      const common = { ...options.access(c), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
-      const answer = await reaching(() => relayStep(step.data, common, {
+      const common = { ...(options.access?.(c) ?? ({ controlPlaneUrl: undefined } as unknown as ConnectionReadAccess)), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
+      const answer = await reaching(() => relayStep(step.data, common, relayFor(options.relay, c), {
         sessionId: proof.sessionId,
         target: proof.target,
         parts: parts?.success ? parts.data : undefined,
@@ -160,23 +176,46 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array> {
   return out;
 }
 
+/** A refusal that crossed the door's handle, as the refusal the direct call raises, so one rule answers both. */
+function relayFor<E extends Env>(relay: SourceUploadRelay<E> | undefined, c: Context<E>): ((step: SourceUploadStep, request: object) => Promise<unknown>) | undefined {
+  if (relay === undefined) return undefined;
+  return async (step, request) => {
+    try {
+      return await (relay as (c: Context<E>, step: SourceUploadStep, request: object) => Promise<unknown>)(c, step, request);
+    } catch (err) {
+      if (!isSubstratError(err)) throw err;
+      const { reason, retryAfter } = err.extensions as { reason?: unknown; retryAfter?: unknown };
+      throw new ConnectionRequestError(
+        'the platform refused the upload step',
+        err.status,
+        err.code,
+        typeof reason === 'string' ? reason : undefined,
+        typeof retryAfter === 'number' ? retryAfter : undefined,
+      );
+    }
+  };
+}
+
 type Common = ConnectionReadAccess & { tenantId: never; scopeId: never; proof: string; connectionId: string };
 async function relayStep(
   step: SourceUploadStep,
   common: object,
+  via: ((step: SourceUploadStep, request: object) => Promise<unknown>) | undefined,
   more: { sessionId: string; target: SourceUploadProof['target']; parts: unknown; etags: unknown },
 ): Promise<unknown> {
   const base = { ...(common as Common), sessionId: more.sessionId };
-  switch (step) {
-    case 'start':
-      return uploadSourceItem('start', { ...base, target: more.target as NonNullable<typeof more.target> });
-    case 'parts':
-      return uploadSourceItem('parts', { ...base, parts: more.parts as { number: number; sha256?: string }[] });
-    case 'status':
-      return uploadSourceItem('status', base);
-    case 'complete':
-      return uploadSourceItem('complete', { ...base, ...(more.etags ? { etags: more.etags as { number: number; etag: string }[] } : {}) });
-    case 'abort':
-      return uploadSourceItem('abort', base);
+  // What each step adds to the proof's own fields.
+  const extra: Record<SourceUploadStep, object> = {
+    start: { target: more.target },
+    parts: { parts: more.parts },
+    status: {},
+    complete: more.etags ? { etags: more.etags } : {},
+    abort: {},
+  };
+  if (via !== undefined) {
+    // The platform holds the tenant and the scope, and the address: the request names none of them.
+    const { tenantId: _tenant, scopeId: _scope, controlPlaneUrl: _url, fetchImpl: _fetch, ...request } = base;
+    return via(step, { ...request, ...extra[step] });
   }
+  return uploadSourceItem(step, { ...base, ...extra[step] } as never);
 }

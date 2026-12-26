@@ -155,10 +155,15 @@ export const ROUTES_PLATFORM_CALLS = [
   'requestCheckout',
   'listConnectLinks',
   'mailInAddress',
+  'presignSourceItem',
+  'processSourceItem',
+  'uploadSourceItem',
 ] as const;
 export type RoutesPlatformCall = (typeof ROUTES_PLATFORM_CALLS)[number];
 /** The most a platform call's arguments may weigh as JSON: they are small control data, never a file. */
 export const ROUTES_PLATFORM_MAX_ARGS_BYTES = 64 * 1024;
+/** The most an upload step's arguments may weigh: a completion may report 10 000 ETags (`SOURCE_UPLOAD_BODY_MAX_BYTES` and its margin). Still control data, never the file. */
+export const ROUTES_PLATFORM_UPLOAD_ARGS_MAX_BYTES = 1024 * 1024 + 16 * 1024;
 
 /** The caller's files: the verbs of `ScopeAttachments` a route may ask. */
 export const ROUTES_ATTACHMENT_VERBS = ['upload', 'list', 'open', 'openStream', 'remove', 'search'] as const;

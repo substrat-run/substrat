@@ -98,8 +98,8 @@ export function mountRoutes(app: { get(path: string, h: () => unknown): void }) 
   it.each([
     ['listBindings', '/internal/connections/bindings', /door\.platform\.listBindings\(c\)/],
     ['mailInAddress', '/internal/mail-in/address', /its outcome never names the address/],
-    ['presignSourceItem', '/internal/connections/presign', /presignSourceItem or mountSourceItemOpen/],
-    ['uploadSourceItem', '/internal/connections/upload/status', /uploadSourceItem or mountSourceUpload/],
+    ['presignSourceItem', '/internal/connections/presign', /door\.platform\.presignSourceItem/],
+    ['uploadSourceItem', '/internal/connections/upload/status', /door\.platform\.uploadSourceItem/],
     ['bindConnectionOnEntity', '/internal/connections/bind-entity', /requestConnectionBind/],
   ])('refuses the build naming %s and what to use', async (helper, path, message) => {
     callsFrom(helper, path);
