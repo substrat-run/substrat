@@ -327,6 +327,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MODEL_USAGE_RETENTION_DAYS',
   // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
   'MODULE_DECLARATION_FORMAT',
+  // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
+  'MODULE_INTENT_ROOM_PARAMS',
+  'MODULE_INTENT_ROOM_SQL',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -689,6 +692,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2430: both adapters' `registerModule` and `defineScopeDO` hold a module to the declared surface.
   'assertModuleDeclared',
   'assertModuleEnqueueableKind',
+  // A module may not take the routing's system name as its id: its requests would pass for routed ones.
+  'assertModuleIdNotReserved',
   'assertNoCallerPurge',
   'assertNoSecret',
   'assertPermissionKey',

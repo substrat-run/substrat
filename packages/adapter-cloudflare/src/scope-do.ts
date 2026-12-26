@@ -36,7 +36,6 @@ import {
   tenantId as tenantIdOf,
   platformRequestInput,
   platformRequestId,
-  MAX_PENDING_PLATFORM_REQUESTS,
   MAX_PENDING_SWEEP_RUNS,
   SWEEP_RUNS_KIND,
   type DomainEvent,
@@ -687,8 +686,11 @@ import {
   pausedUntilAt,
   purgeHeldBy,
   type PurgeGateFacts,
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
@@ -3421,6 +3423,8 @@ function scopeClass(
 
     private registerModule(registration: ModuleRegistration): void {
       const manifest = registration.manifest;
+      // A module may not take the routing's system name: its requests would pass for routed ones.
+      assertModuleIdNotReserved(manifest.id);
       // #2412: one id, one registration — the refusal the coordinator and the pure host make, so a
       // module list they would turn away cannot start here.
       if (this.modules.has(manifest.id)) {
@@ -12800,24 +12804,22 @@ function scopeClass(
 
     /**
      * #1232: a CP-less pass's ONLY exit for its schedule outcomes — `admin.recordSweepRun`
-     * is a control-plane write the null-CP proxy refuses. One batched intent per pass,
-     * under its own low sub-cap, and a full journal DROPS the report (null) instead of
-     * throwing: telemetry must never sink a pass, and must never starve the shared
-     * 32-slot budget a provision-sibling needs. The next drained pass reports again.
+     * is a control-plane write the null-CP proxy refuses. One batched intent per pass, in a
+     * room of its own (`MAX_PENDING_SWEEP_RUNS`), and a full room DROPS the report (null)
+     * instead of throwing: telemetry must never sink a pass. The room is apart from the
+     * module intents' `MAX_PENDING_PLATFORM_REQUESTS` (`MODULE_INTENT_ROOM_SQL`), in both
+     * directions: a report never takes a place a module intent needs, and a scope whose
+     * module intents fill theirs still reports how its schedules ran.
      */
     async enqueueSweepRuns(payload: string, requestedBy: string): Promise<PlatformRequestId | null> {
-      const counts = this.sql
-        .exec(
-          `SELECT COUNT(*) AS c, SUM(CASE WHEN kind = ? THEN 1 ELSE 0 END) AS k
-             FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-          SWEEP_RUNS_KIND,
-          // #3365: routed connector deliveries have a room of their own.
-          CONNECTOR_DISPATCH_REQUESTED_BY,
-        )
-        .toArray()[0] as { c: number; k: number | null };
-      // B18: lifted, the shared cap gives way (the drain pages, #4183); the report's own sub-cap stays.
-      const full = !this.intentCapsLifted() && counts.c >= MAX_PENDING_PLATFORM_REQUESTS;
-      if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
+      const reports = Number(
+        (
+          this.sql
+            .exec(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND kind = ?`, SWEEP_RUNS_KIND)
+            .toArray()[0] as { c: number }
+        ).c,
+      );
+      if (reports >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
       const now = instant.parse(new Date().toISOString());
@@ -17283,6 +17285,8 @@ function scopeClass(
           // intents, so a stuck or runaway vertical cannot flood the platform drain.
           // #3365: routed connector deliveries are not counted — they have a room of their own
           // (`MAX_PENDING_CONNECTOR_DISPATCHES`), so a connector backlog never refuses this call.
+          // Nor are the sweeper's reports, which have theirs (`MAX_PENDING_SWEEP_RUNS`).
+          // `MODULE_INTENT_ROOM_SQL` is the one count, shared with the SQLite host.
           // B18: a scope whose intents its broker owns has the broker's back-pressure instead, and
           // refuses at nothing: the drain reads its pending intents in pages (#4183), so no read grows
           // with them.
@@ -17294,10 +17298,7 @@ function scopeClass(
             const pending = Number(
               (
                 sql
-                  .exec(
-                    `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ?`,
-                    CONNECTOR_DISPATCH_REQUESTED_BY,
-                  )
+                  .exec(MODULE_INTENT_ROOM_SQL, ...MODULE_INTENT_ROOM_PARAMS)
                   .toArray()[0] as { c: number }
               ).c,
             );

@@ -726,11 +726,14 @@ export function defineScopeSweeperDO<Env>(
                   error: e.error,
                 });
               }
+              let unreasoned = false;
               for (const run of r.runs ?? []) {
-                passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
+                const entry = scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']);
+                if (entry) passRuns.push(entry);
+                else unreasoned = true;
               }
               // A schedule not due writes no row; this is the one signal that the pass reached the scope.
-              if (pulseOp === null && (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length) {
+              if (pulseOp === null && (unreasoned || (r.skipped ?? 0) > (r.runs ?? []).filter((x) => x.outcome === 'skipped').length)) {
                 pulseOp = reg.schedules[0]?.operation ?? null;
               }
             } catch (err) {
@@ -880,26 +883,32 @@ const CADENCE_ON_ALARM: typeof CADENCE_DUE_BY_ALARM = 'alarm';
 const cadenceDueByAlarm = (env: unknown): boolean =>
   (env as { SUBSTRAT_CADENCE_DUE?: string }).SUBSTRAT_CADENCE_DUE === CADENCE_ON_ALARM;
 
+/** What a skipped run's entry says, by the reason the host gave (`ScheduleSkipReason`). */
+const SKIP_LABELS = {
+  'switched-off': 'switched off or held on this scope',
+  lifecycle: "held by the scope's lifecycle",
+  deferred: 'deferred: the platform-request queue is full',
+} as const;
+
 /**
- * One schedule outcome as the sweep-run entry the pass reports. A `skipped` run that reaches here is
- * never "not due" (the host reports none): it is a schedule switched off, held by the scope's
- * lifecycle, or deferred, and the entry says which, so the control plane keeps it.
+ * One schedule outcome as the sweep-run entry the pass reports, or null for a skipped run with no reason
+ * to give. A skipped run says why, each by its own `reason`; a host that predates it is read by its
+ * report's flags, the queue named only when the report says a purge was deferred. A skip no reason
+ * covers is a schedule not due, which a host from before #5243 still reported: no entry, as the
+ * kernel's own sweep has it, and the pulse answers that the pass reached the scope.
  */
 function scheduleRunEntry(
   run: NonNullable<ScheduleRunReport['runs']>[number],
   r: ScheduleRunReport,
   at: SweepRunsPayload['entries'][number]['at'],
-): SweepRunsPayload['entries'][number] {
-  const error =
-    run.outcome === 'failed'
-      ? (r.errors.find((e) => e.operation === run.operation)?.error ?? null)
-      : run.outcome === 'skipped'
-        ? r.switchedOff
-          ? 'switched off or held on this scope'
-          : r.lifecycleHeld
-            ? "held by the scope's lifecycle"
-            : 'deferred: the platform-request queue is full'
-        : undefined;
+): SweepRunsPayload['entries'][number] | null {
+  let error: string | null | undefined;
+  if (run.outcome === 'failed') error = r.errors.find((e) => e.operation === run.operation)?.error ?? null;
+  else if (run.outcome === 'skipped') {
+    const reason = run.reason ?? (r.switchedOff ? 'switched-off' : r.lifecycleHeld ? 'lifecycle' : r.deferred ? 'deferred' : undefined);
+    if (reason === undefined) return null;
+    error = SKIP_LABELS[reason];
+  }
   return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }) };
 }
 
@@ -977,7 +986,10 @@ export async function runScopeDueWork(
       if (r.lifecycleHeld) heldBy = 'the scope\'s lifecycle holds its work';
       purgeRequests += r.purgeRequests ?? 0;
       if (r.platformRequests) needsPlatformDrain = true;
-      for (const run of r.runs ?? []) passRuns.push(scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']));
+      for (const run of r.runs ?? []) {
+        const entry = scheduleRunEntry(run, r, passAt as SweepRunsPayload['entries'][number]['at']);
+        if (entry) passRuns.push(entry);
+      }
     } catch {
       answer.failed += 1;
     }

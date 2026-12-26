@@ -361,7 +361,7 @@ export function schedulePlatformRequestsContractSuite(
             expect(report.runs).toEqual([
               { operation: 'purgetwo/fill', outcome: 'ok' },
               { operation: 'purgetwo/purge-a', outcome: 'ok' },
-              { operation: 'purgetwo/purge-b', outcome: 'skipped' },
+              { operation: 'purgetwo/purge-b', outcome: 'skipped', reason: 'deferred' },
             ]);
             expect(await goneTwo(fresh, 'b', second)).toEqual([]);
             // After the drain the very next tick runs both: no cadence wait for either.
