@@ -276,7 +276,9 @@ and the frame carries no row content. Subscribing grants no new authority.
 
 This keeps the read operation as the source of both data and permission decisions. Keep
 polling and focus revalidation as a recovery path: a socket can disconnect, a feed can be
-bounded, and a frame is a hint rather than a durable consumer delivery. The pure SQLite
+bounded, and a frame is a hint rather than a durable consumer delivery. A socket also closes
+with code `1012` when the platform moves the scope to where it runs next: open a new one, which
+reaches the scope there, and re-read what the screen shows. The pure SQLite
 host has no live surface; the shared route answers `501` with `x-substrat-live: poll`.
 
 Three feed shapes serve different audiences:
