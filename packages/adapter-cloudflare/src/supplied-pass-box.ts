@@ -323,7 +323,7 @@ export class SubstratPassBox extends DurableObject {
 
   /** Fail the pass on its record. A pass that lost its lease since answers 409, which changes nothing. */
   private async fail(launch: Launch, error: string): Promise<void> {
-    await flushPassEgress(launch.ticket.runId).catch(() => undefined);
+    await flushBeforeClose(launch.ticket.runId);
     await hostOf(this.env)
       .serveContainerPass(launch.tenantId, launch.scopeId, launch.ticket, doorRequest('/fail', { error }))
       .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, fail: String(err) })));
@@ -360,9 +360,9 @@ export class SubstratPassBox extends DurableObject {
 
 export class SubstratPassDoor extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
-    const { tenantId, scopeId, ticket } = this.ctx.props as { tenantId: string; scopeId: string; ticket: Ticket };
+    const { tenantId, scopeId, ticket, flushWaitMs } = this.ctx.props as { tenantId: string; scopeId: string; ticket: Ticket; flushWaitMs?: number };
     // The record takes nothing once the pass is closed: what its bodies have carried goes on first.
-    if (request.method === 'POST' && /\/(commit|fail)$/.test(new URL(request.url).pathname)) await flushPassEgress(ticket.runId).catch(() => undefined);
+    if (request.method === 'POST' && /\/(commit|fail)$/.test(new URL(request.url).pathname)) await flushBeforeClose(ticket.runId, flushWaitMs);
     return hostOf(this.env).serveContainerPass(tenantId, scopeId, ticket, request, {
       bundle: async () => {
         const job = passJobs()[ticket.job];
@@ -395,6 +395,8 @@ interface EgressProps {
   readonly timeoutMs?: number;
   /** Unwritten bytes of a host that force a write; `EGRESS_FLUSH_BYTES` unless a test injects a small one. */
   readonly flushBytes?: number;
+  /** The longest a write to the record is waited for; `EGRESS_FLUSH_WAIT_MS` unless a test injects a small one. */
+  readonly flushWaitMs?: number;
 }
 
 /**
@@ -412,16 +414,20 @@ interface EgressProps {
  *
  * The run's flushes are one chain (`flushing`): each waits for the one before it, so the flush ahead
  * of a commit never finds nothing owed while an earlier write is still in flight. A write that throws
- * puts its bytes back as owed, for the next flush; one the ledger refuses (the pass is closed) is not
- * put back, since it never takes a late report.
+ * is not retried, whether it threw or the ledger refused it (the pass is closed): the ledger ADDS, so a
+ * write whose reply was lost but which landed would be counted twice, and the record stays a lower
+ * bound. (Making it idempotent would mean the ledger writing a total instead of an amount to add, which
+ * changes `JOB_PASS_EGRESS_SQL` and every caller of `recordPassEgress`, and two isolates' partial totals
+ * would overwrite each other.) Every wait on the record is bounded (`EGRESS_FLUSH_WAIT_MS`): the commit
+ * or fail goes on when it runs out, with one logged line, since an audit figure never stops a pass.
  */
 interface EgressBody {
   host: string;
   bytes: number;
   flushed: number;
   ended: boolean;
-  /** Write `bytes` for the body's host; false when the write threw. */
-  send: (bytes: number) => Promise<boolean>;
+  /** Write `bytes` for the body's host; never rejects. */
+  send: (bytes: number) => Promise<void>;
 }
 interface EgressRun {
   bodies: Set<EgressBody>;
@@ -430,6 +436,21 @@ interface EgressRun {
 const openRuns = new Map<string, EgressRun>();
 /** The most a host's bytes wait in memory before they are written: 8 MiB. */
 const EGRESS_FLUSH_BYTES = 8 * 1024 * 1024;
+/** The longest a write to the record, or a commit or fail waiting for one, is waited for: 5 s. */
+const EGRESS_FLUSH_WAIT_MS = 5_000;
+
+/** Flush ahead of a pass's close, for at most `waitMs`: past that the close goes on and the loss is one logged line. */
+async function flushBeforeClose(runId: string, waitMs = EGRESS_FLUSH_WAIT_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([
+    flushPassEgress(runId).then(() => false, () => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), waitMs);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (late) console.error(JSON.stringify({ substrat: 'egress', run: runId, uncounted: 'the pass record did not answer in time, so what its open bodies carried is not on it' }));
+}
 
 const unwritten = (run: EgressRun, host: string): number => {
   let n = 0;
@@ -442,24 +463,22 @@ function flushPassEgress(runId: string): Promise<void> {
   const run = openRuns.get(runId);
   if (!run) return Promise.resolve();
   const mine = run.flushing.then(async () => {
-    const owed = new Map<string, { bytes: number; shares: [EgressBody, number][]; send: EgressBody['send'] }>();
+    const owed = new Map<string, { bytes: number; send: EgressBody['send'] }>();
     for (const b of run.bodies) {
       const more = b.bytes - b.flushed;
       b.flushed = b.bytes;
       if (more > 0) {
-        const o = owed.get(b.host) ?? { bytes: 0, shares: [], send: b.send };
+        const o = owed.get(b.host) ?? { bytes: 0, send: b.send };
         o.bytes += more;
-        o.shares.push([b, more]);
         owed.set(b.host, o);
       }
     }
-    for (const o of owed.values()) {
-      if (!(await o.send(o.bytes))) for (const [b, n] of o.shares) b.flushed -= n;
-    }
-    for (const b of run.bodies) if (b.ended && b.flushed === b.bytes) run.bodies.delete(b);
-    if (run.bodies.size === 0 && run.flushing === mine) openRuns.delete(runId);
+    for (const o of owed.values()) await o.send(o.bytes);
+    for (const b of run.bodies) if (b.ended) run.bodies.delete(b);
+    if (run.bodies.size === 0 && openRuns.get(runId) === run) openRuns.delete(runId);
   });
-  run.flushing = mine;
+  // A link that rejected must not stop the flushes after it.
+  run.flushing = mine.catch(() => undefined);
   return mine;
 }
 
@@ -504,17 +523,23 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     let sent = false;
     // Awaited where the answer allows, so a read is on the record before the container can commit.
     // `requests` 1 counts the request itself; 0 adds bytes its body delivered.
-    const put = async (bytes: number, requests = 1): Promise<boolean> => {
-      if (!sent || env[PASS_RECORDS_VAR] !== 'on') return true;
+    // Bounded: a write that never answers is a loss (logged), not a wait the pass or the next write sits in.
+    const count = async (bytes: number, requests = 1): Promise<void> => {
+      if (!sent || env[PASS_RECORDS_VAR] !== 'on') return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests });
-        return true;
+        await Promise.race([
+          hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('the pass record did not answer in time')), props.flushWaitMs ?? EGRESS_FLUSH_WAIT_MS);
+          }),
+        ]);
       } catch (err) {
         console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, uncounted: messageOf(err) }));
-        return false;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
     };
-    const count = async (bytes: number, requests = 1): Promise<void> => void (await put(bytes, requests));
     const line = (verdict: string, extra: Record<string, unknown> = {}) =>
       console.log(
         JSON.stringify({
@@ -647,7 +672,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       bytes: 0,
       flushed: 0,
       ended: false,
-      send: (n) => put(n, 0),
+      send: (n) => count(n, 0),
     };
     const runId = props.ticket.runId;
     const run = openRuns.get(runId) ?? openRuns.set(runId, { bodies: new Set(), flushing: Promise.resolve() }).get(runId)!;

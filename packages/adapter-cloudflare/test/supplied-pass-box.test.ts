@@ -11,7 +11,7 @@ const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
 const servedWhenCounted: number[] = [];
 // A test's way to slow or fail the record write, and the runs whose pass a commit has closed.
-const record = { delayMs: 0, failNext: 0, closed: new Set<string>(), late: [] as number[] };
+const record = { delayMs: 0, hang: false, failNext: 0, closed: new Set<string>(), late: [] as number[], wrote: [] as number[] };
 const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
@@ -31,8 +31,12 @@ globals[HOST_KEY] = () => ({
     egress: { host: string; bytes: number; requests?: number },
   ) => {
     if (record.delayMs) await new Promise((resolve) => setTimeout(resolve, record.delayMs));
+    if (record.hang) await new Promise(() => {});
     if (record.failNext > 0) {
       record.failNext--;
+      // The scope committed the upsert and only the reply was lost.
+      record.wrote.push(egress.bytes);
+      counted.push({ runId: ticket.runId, ...egress });
       throw new Error('the scope did not answer');
     }
     // The ledger takes nothing for a pass that is closed.
@@ -52,7 +56,7 @@ beforeEach(() => {
   failed.length = 0;
   counted.length = 0;
   servedWhenCounted.length = 0;
-  Object.assign(record, { delayMs: 0, failNext: 0, late: [] });
+  Object.assign(record, { delayMs: 0, hang: false, failNext: 0, wrote: [], late: [] });
   record.closed.clear();
 });
 
@@ -200,9 +204,9 @@ describe('the pass box watches its container start (#3995)', () => {
 });
 
 describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
-  const exit = (records: string | undefined, maxBytes: number | null, timeoutMs?: number, runId = 'r6', flushBytes?: number) => {
+  const exit = (records: string | undefined, maxBytes: number | null, timeoutMs?: number, runId = 'r6', flushBytes?: number, flushWaitMs?: number) => {
     const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
-    const props = { tenantId: 't', scopeId: 's', ticket: ticket(runId), maxBytes, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(flushBytes === undefined ? {} : { flushBytes }) };
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket(runId), maxBytes, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(flushBytes === undefined ? {} : { flushBytes }), ...(flushWaitMs === undefined ? {} : { flushWaitMs }) };
     Object.defineProperties(egress, {
       ctx: { value: { props, waitUntil: () => {} } },
       env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
@@ -288,9 +292,9 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
         },
       }),
     );
-  const door = (runId: string) => {
+  const door = (runId: string, flushWaitMs?: number) => {
     const d = Object.create(SubstratPassDoor.prototype) as SubstratPassDoor;
-    Object.defineProperties(d, { ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket(runId) } } }, env: { value: {} } });
+    Object.defineProperties(d, { ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket(runId), flushWaitMs } } }, env: { value: {} } });
     return d;
   };
 
@@ -351,16 +355,55 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r12', host: 'example.com', bytes: 2048, requests: 0 }]);
   });
 
-  it('puts the bytes of a write that failed back as owed, and writes them at the next flush', async () => {
+  it('does not write again a write that threw, which may have landed: the record is a lower bound, never counted twice', async () => {
     globalThis.fetch = open(2) as typeof fetch;
     const r = (await exit('on', 1_000_000, undefined, 'r13').fetch(new Request('https://example.com/big'))).body!.getReader();
     await r.read();
     await r.read();
     record.failNext = 1;
     await door('r13').fetch(new Request('https://door/fail', { method: 'POST', body: '{"error":"x"}' }));
-    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
     await door('r13').fetch(new Request('https://door/fail', { method: 'POST', body: '{"error":"x"}' }));
+    await r.cancel();
     expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r13', host: 'example.com', bytes: 2048, requests: 0 }]);
+  });
+
+  it('goes on with the commit when a write never answers, and logs the loss in one line; the time is an option', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r18').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    record.hang = true;
+    const errors: string[] = [];
+    const log = console.error;
+    console.error = (m: unknown) => void errors.push(String(m));
+    try {
+      const reply = await door('r18', 30).fetch(new Request('https://door/commit', { method: 'POST', body: '{}' }));
+      expect(reply.status).toBe(200);
+    } finally {
+      console.error = log;
+    }
+    expect(servedWhenCounted.length).toBe(1);
+    expect(errors.filter((e) => /did not answer in time/.test(e))).toHaveLength(1);
+    record.hang = false;
+    await r.cancel().catch(() => {});
+  });
+
+  it('bounds the write itself, so the next flush of the run is not held by a write that never answers', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r19', undefined, 30).fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    record.hang = true;
+    const errors: string[] = [];
+    const log = console.error;
+    console.error = (m: unknown) => void errors.push(String(m));
+    try {
+      await r.cancel();
+    } finally {
+      console.error = log;
+    }
+    expect(errors.filter((e) => /did not answer in time/.test(e))).toHaveLength(1);
+    record.hang = false;
   });
 
   it('writes a host\'s bytes whenever 8 MiB are unwritten, so a body\'s writes grow with its size over that, not its chunks', async () => {
