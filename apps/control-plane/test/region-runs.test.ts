@@ -6,7 +6,7 @@ import { ulid } from '@substrat-run/kernel';
 import { masterBinding, regionCredential } from '../src/region-credentials.js';
 import { provisionForm, resourceName } from '../src/region-provision/plan.js';
 import type { CloudProvider, ResourceSpec } from '../src/region-provision/provider.js';
-import { UNCERTAIN_CAP } from '../src/region-provision/run.js';
+import { REVOKE_ATTEMPTS, UNCERTAIN_CAP } from '../src/region-provision/run.js';
 import { regionRunRoutes } from '../src/region-provision/routes.js';
 import {
   alarm, cancel, confirm, CONFIRM_WITHIN_MS, INDEX, RUN_RECORD_VERSION, runsOf, submit, undoRun,
@@ -50,7 +50,7 @@ function world(options: { echoToken?: boolean } = {}) {
   const cloud = new FakeCloud({ prices: PRICES, ...(options.echoToken ? { echoToken: true } : {}) });
   const secrets: string[] = [];
   /** Called as a step reaches the provider: just before a create, and before a labelled list. */
-  const hooks: { beforeCreate?: (spec: ResourceSpec) => Promise<void>; beforeList?: () => Promise<void> } = {};
+  const hooks: { beforeCreate?: (spec: ResourceSpec) => Promise<void>; beforeList?: () => Promise<void>; beforePrices?: () => Promise<void> } = {};
   const clock = { t: START };
   const logs: Record<string, unknown>[] = [];
   const alarms: number[] = [];
@@ -62,6 +62,10 @@ function world(options: { echoToken?: boolean } = {}) {
       const client = cloud.as(token);
       return {
         ...client,
+        prices: async (zone) => {
+          await hooks.beforePrices?.();
+          return client.prices(zone);
+        },
         labelled: async (kind, runId) => {
           await hooks.beforeList?.();
           return client.labelled(kind, runId);
@@ -387,6 +391,189 @@ describe('the stored run, under the run\'s guarantees', () => {
       expect(later).toMatchObject({ ok: true, outcome: { accounted: ['server-1'], unaccounted: [], failed: [], remaining: 0, token: 'revoked' }, run: { status: 'undone' } });
       expect((await storage.get<StoredRun>(`run:${runId}`))!.record.steps.find((s) => s.key === 'server-1')).toMatchObject({ accounted: true });
       expect(w.cloud.count('server', runId) + w.cloud.count('disk', runId)).toBe(0);
+    });
+  });
+});
+
+/** Hold a call at a hook until released: what another call does meanwhile is what the object admits. */
+const gate = () => {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, wait: () => opened };
+};
+
+describe('calls the object admits while another awaits (B1, B2, the undo marker, versions)', () => {
+  it('two submits at once give one plan: the second is checked again after its last await that is not storage; confirm refuses a plan that is not current', async () => {
+    const w = world();
+    const regionId = 'run-two-submits';
+    await inObject(regionId, async (storage) => {
+      const held = gate();
+      w.hooks.beforePrices = async () => {
+        w.hooks.beforePrices = undefined; // only the first submit waits
+        await held.wait();
+      };
+      const first = submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt: new Date(START + 2 * 3600_000).toISOString(), actor });
+      const second = await submitted(storage, w, regionId, undefined, TOKEN_2);
+      held.open();
+      expect(await first).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/submitted meanwhile: one run at a time/) });
+      const runs = await runsOf(storage);
+      expect(runs.map((r) => r.runId)).toEqual([second.runId]);
+      expect(Object.keys(await entries(storage)).filter((k) => k.startsWith('token:'))).toEqual([`token:${second.runId}`]);
+      // A planned run the object does not step (as two submits could once leave): confirm refuses it.
+      const stray = { ...(await storage.get<StoredRun>(`run:${second.runId}`))!, runId: 'stray' };
+      await storage.put('run:stray', stray);
+      expect(await confirm(storage, w.deps, 'stray', actor)).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/not the region's current run/) });
+    });
+  });
+
+  it('refuses a second undo while one is in progress, and takes the next once it answered', async () => {
+    const w = world();
+    const regionId = 'run-two-undos';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
+      await cancel(storage, w.deps, runId, actor);
+      const held = gate();
+      w.hooks.beforeList = async () => {
+        w.hooks.beforeList = undefined;
+        await held.wait();
+      };
+      const first = undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN_2, tokenExpiresAt: soon(w), actor }))
+        .toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/undo of run .* is in progress/) });
+      held.open();
+      expect(await first).toMatchObject({ ok: true });
+      expect(Object.keys(await entries(storage)).some((k) => k.startsWith('undoing:'))).toBe(false);
+    });
+  });
+
+  it('confirm, cancel and undo refuse a record of another version', async () => {
+    const w = world();
+    const regionId = 'run-other-version';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await storage.put(`run:${runId}`, { ...(await storage.get<StoredRun>(`run:${runId}`))!, version: RUN_RECORD_VERSION + 1 });
+      for (const answer of [
+        await confirm(storage, w.deps, runId, actor),
+        await cancel(storage, w.deps, runId, actor),
+        await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor }),
+      ]) expect(answer).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/stored as version 2, which this worker does not read/) });
+    });
+  });
+
+  it('a register that meets another region\'s row under its id refuses, and the run is stopped, not done', async () => {
+    const w = world();
+    const regionId = 'run-register-conflict';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
+      await env.AUTH_DB.prepare(
+        "INSERT INTO fleet_regions (id, provider, zone, bucket, bucket_region, endpoint, base_domain, bucket_key_ref, platform_secret_ref, added_by) VALUES (?, 'example', 'zone-1', 'someone-elses', 'zone-1', 'https://elsewhere.example.test', 'elsewhere.example.test', 'ref-a', 'ref-b', 'staff')",
+      ).bind(regionId).run();
+      const ended = await drive(storage, w, runId);
+      expect(ended).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/registry holds another region/) });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    });
+  });
+
+  it('an undo that revoked nothing while a step is unaccounted for leaves the run stopped; revoking anyway ends it', async () => {
+    const w = world();
+    const regionId = 'run-unaccounted';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'storage')?.status === 'done');
+      w.cloud.listLag = 100; // the bucket is made, its answer lost, and no list shows it within these undos
+      w.cloud.loseAnswer.add(resourceName(runId, 'bucket'));
+      await alarm(storage, w.deps);
+      await cancel(storage, w.deps, runId, actor);
+      w.clock.t += 120_000;
+      const kept = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, acceptUnaccounted: true });
+      expect(kept).toMatchObject({ ok: true, outcome: { unaccounted: ['bucket'], failed: [], remaining: 0, token: 'not-revoked' }, run: { status: 'stopped' } });
+      const ended = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, acceptUnaccounted: true, revokeAnyway: true });
+      expect(ended).toMatchObject({ ok: true, run: { status: 'undone', reason: expect.stringMatching(/may have made something no list showed/) } });
+    });
+  });
+
+  it('holds no token or key secret after every way a run ends, a crash included', async () => {
+    const gone = async (storage: Storage, runId: string) => expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    // Done.
+    await inObject('end-done', async (storage) => {
+      const w = world();
+      const { runId } = await submitted(storage, w, 'end-done');
+      await confirm(storage, w.deps, runId, actor);
+      expect(await drive(storage, w, runId)).toMatchObject({ status: 'done' });
+      await gone(storage, runId);
+    });
+    // Done, the revoke failing every time: registered, the token flagged not revoked, and staff told to revoke it by hand.
+    await inObject('end-not-revoked', async (storage) => {
+      const w = world();
+      w.cloud.failAlways.add('revoke');
+      const { runId } = await submitted(storage, w, 'end-not-revoked');
+      await confirm(storage, w.deps, runId, actor);
+      const ended = await drive(storage, w, runId);
+      w.cloud.failAlways.delete('revoke');
+      expect(ended).toMatchObject({ status: 'done', reason: expect.stringMatching(/could not be revoked: revoke it by hand at the provider/) });
+      expect(ended.steps.find((s) => s.key === 'revoke')).toMatchObject({ status: 'done', attempts: REVOKE_ATTEMPTS });
+      await gone(storage, runId);
+    });
+    // Cancelled as a plan, and not confirmed in time.
+    await inObject('end-cancelled', async (storage) => {
+      const w = world();
+      const { runId } = await submitted(storage, w, 'end-cancelled');
+      await cancel(storage, w.deps, runId, actor);
+      await gone(storage, runId);
+    });
+    await inObject('end-unconfirmed', async (storage) => {
+      const w = world();
+      const { runId } = await submitted(storage, w, 'end-unconfirmed');
+      w.clock.t += CONFIRM_WITHIN_MS;
+      await alarm(storage, w.deps);
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'cancelled' });
+      await gone(storage, runId);
+    });
+    // Stopped by a person, and at the deadline.
+    await inObject('end-stopped', async (storage) => {
+      const w = world();
+      const { runId } = await submitted(storage, w, 'end-stopped');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-nodes')?.status === 'done');
+      await cancel(storage, w.deps, runId, actor);
+      await gone(storage, runId);
+    });
+    await inObject('end-deadline', async (storage) => {
+      const w = world();
+      const { runId, deadline } = await submitted(storage, w, 'end-deadline');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-nodes')?.status === 'done');
+      w.clock.t = Date.parse(deadline);
+      await alarm(storage, w.deps);
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
+      await gone(storage, runId);
+    });
+    // A crash: the alarm cannot open the token (the ring binding gone). It stored its next wake-up first, then stops the run and wipes.
+    await inObject('end-crash', async (storage) => {
+      const w = world();
+      const { runId, deadline } = await submitted(storage, w, 'end-crash');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-nodes')?.status === 'done');
+      const alarms = w.alarms.length;
+      await alarm(storage, { ...w.deps, bindings: {} });
+      expect(w.alarms[alarms]).toBe(Date.parse(deadline));
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/could not go on/) });
+      await gone(storage, runId);
+    });
+    // Undone.
+    await inObject('end-undone', async (storage) => {
+      const w = world();
+      const { runId } = await submitted(storage, w, 'end-undone');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-nodes')?.status === 'done');
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true })).toMatchObject({ ok: true, run: { status: 'undone' } });
+      await gone(storage, runId);
     });
   });
 });

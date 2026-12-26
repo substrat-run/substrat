@@ -27,8 +27,13 @@ import {
  * One more object of the class, `INDEX`, holds the ids of every region a run was ever submitted for,
  * written before the run is: no run that costs money can be one nobody can find.
  *
- * The object is the storer `run.ts` asks for. It takes one call at a time and steps a run only from its
- * alarm, so one `advance` per run runs at a time. Its `persist` writes only over the record one revision
+ * The object is the storer `run.ts` asks for. It is NOT one call at a time: while a call awaits anything
+ * but its own storage (D1, the index, the provider, sealing), the object admits other calls. Only storage
+ * awaits hold them out. So each decision is checked again from storage right before the write it allows,
+ * with no other await between (submit's live run and `current`, the undo's marker), and every step write
+ * is conditional. It steps a run only from its alarm, so one `advance` per run runs at a time; the alarm
+ * stores its next wake-up (at the latest the run's deadline) before anything else, and an error it cannot
+ * get past wipes the run's secrets and stops it. Its `persist` writes only over the record one revision
  * before and never over a stop or a run no longer running, else throws `RecordChanged`, on which nothing
  * is created. A stop (cancel, deadline, undo) goes through `stopRun`, which raises the revision, so a
  * step in flight cannot write over it. A run counts as live from the moment it is stored, planned or
@@ -112,6 +117,11 @@ const runKey = (runId: string) => `run:${runId}`;
 const tokenKey = (runId: string) => `token:${runId}`;
 const keyPrefix = (runId: string) => `key:${runId}:`;
 const CURRENT = 'current';
+const undoingKey = (runId: string) => `undoing:${runId}`;
+/** How long an undo's marker refuses a second undo: past it, a marker left by a crash no longer holds. */
+export const UNDO_HOLD_MS = 10 * 60_000;
+const otherVersion = (run: StoredRun, runId: string): Refusal | undefined =>
+  run.version === RUN_RECORD_VERSION ? undefined : no(409, `run ${runId} is stored as version ${run.version}, which this worker does not read: a person looks`);
 
 interface HeldKey { readonly keyId: string; readonly sealed?: string }
 
@@ -218,12 +228,19 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
   if (!priced.ok) return no(409, `${priced.totalMonthly} ${priced.currency} a month, earlier runs included, is above the ceiling of ${priced.ceilingMonthly}`);
 
   const runId = ulid();
+  const sealed = await sealRunSecret(deps.bindings, runId, 'token', token);
+  // Checked again after the last await that is not storage: another submit may have been admitted meanwhile.
+  const stillCurrent = await storage.get<string>(CURRENT);
+  const liveNow = liveOf(await allRuns(storage));
+  if (stillCurrent || liveNow.length > 0) {
+    return no(409, `run ${stillCurrent ?? liveNow.join(', ')} of region ${form.regionId} was submitted meanwhile: one run at a time`);
+  }
   const run: StoredRun = {
     version: RUN_RECORD_VERSION, runId, regionId: form.regionId, actor, status: 'planned', plan: priced,
     record: startRun(runId, form, earlier),
     submittedAt: new Date(now).toISOString(), confirmBy: new Date(now + CONFIRM_WITHIN_MS).toISOString(), deadline: new Date(deadline).toISOString(),
   };
-  await storage.put(tokenKey(runId), await sealRunSecret(deps.bindings, runId, 'token', token));
+  await storage.put(tokenKey(runId), sealed);
   await storage.put(runKey(runId), run);
   await storage.put(CURRENT, runId);
   await deps.setAlarm(now + CONFIRM_WITHIN_MS);
@@ -232,15 +249,18 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
 }
 
 /**
- * Start a planned run. Confirming it again, or twice at once, answers the same run: the object takes
- * one call at a time, and this one touches only its own storage. A plan past its Confirm window, or one
- * the alarm already cancelled, is refused.
+ * Start a planned run. Confirming it again, or twice at once, answers the same run: this call awaits only
+ * its own storage, so no other call runs inside it. A plan past its Confirm window, one the alarm already
+ * cancelled, or one that is not the region's current run (the alarm steps only that one) is refused.
  */
 export async function confirm(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>> {
   const run = await storage.get<StoredRun>(runKey(runId));
   if (!run) return no(404, `no run ${runId}`);
+  const versioned = otherVersion(run, runId);
+  if (versioned) return versioned;
   if (run.status === 'running' || run.status === 'done') return { ok: true, run: viewOf(run) };
   if (run.status !== 'planned') return no(409, `run ${runId} is ${run.status}${run.reason ? `: ${run.reason}` : ''}`);
+  if ((await storage.get<string>(CURRENT)) !== runId) return no(409, `run ${runId} is not the region's current run: cancel it`);
   const now = deps.now();
   if (now.toISOString() >= run.confirmBy || now.toISOString() >= run.deadline) {
     const ended = await end(storage, deps, run, 'cancelled', 'not confirmed in time');
@@ -257,6 +277,8 @@ export async function confirm(storage: DurableObjectStorage, deps: RegionRunsDep
 export async function cancel(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>> {
   const run = await storage.get<StoredRun>(runKey(runId));
   if (!run) return no(404, `no run ${runId}`);
+  const versioned = otherVersion(run, runId);
+  if (versioned) return versioned;
   if (run.status === 'planned') return { ok: true, run: viewOf(await end(storage, deps, run, 'cancelled', `cancelled by ${actor}`)) };
   if (run.status === 'running') return { ok: true, run: viewOf(await stop(storage, deps, run, `cancelled by ${actor}`)) };
   return { ok: true, run: viewOf(run) };
@@ -303,16 +325,46 @@ async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudPro
   }
 }
 
-/** One step of the current run, or the end of a plan nobody confirmed. Then the next alarm. */
+/**
+ * One step of the current run, or the end of a plan nobody confirmed. The next wake-up is stored first (at
+ * the latest the Confirm time or the deadline), so a handler that throws still wakes at the deadline; an
+ * error it cannot get past wipes the run's secrets and stops it, rather than leaving it to the retries.
+ */
 export async function alarm(storage: DurableObjectStorage, deps: RegionRunsDeps): Promise<void> {
   const runId = await storage.get<string>(CURRENT);
   if (!runId) return;
   const run = await storage.get<StoredRun>(runKey(runId));
   if (!run) return void (await storage.delete(CURRENT));
   if (run.version !== RUN_RECORD_VERSION) {
-    await stop(storage, deps, run, `its record is version ${run.version}, which this worker does not read: undo it`);
+    await stopUnread(storage, deps, run, runId, `its record is version ${run.version}, which this worker does not read: undo it with a worker that does`);
     return;
   }
+  if (run.status === 'planned' || run.status === 'running') await deps.setAlarm(Date.parse(run.status === 'planned' ? run.confirmBy : run.deadline));
+  try {
+    await stepCurrent(storage, deps, run, runId);
+  } catch (error) {
+    deps.log({ operation: 'regionRun', runId, regionId: run.regionId, step: 'alarm-failed', reason: messageOf(error) });
+    await stopUnread(storage, deps, run, runId, `the run could not go on (${messageOf(error)}): undo it`);
+  }
+}
+
+/**
+ * Stop a run this handler could not step: its secrets go first, then the stop. A record it cannot read as a
+ * run still ends `stopped`, with nothing of it but its status and reason changed.
+ */
+async function stopUnread(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, runId: string, why: string): Promise<void> {
+  await wipe(storage, runId);
+  const latest = (await storage.get<StoredRun>(runKey(runId))) ?? run;
+  if (latest.status !== 'planned' && latest.status !== 'running') return void (await storage.delete(CURRENT));
+  try {
+    await stop(storage, deps, latest, why);
+  } catch {
+    await storage.put(runKey(runId), { ...latest, status: 'stopped', endedAt: deps.now().toISOString(), reason: why });
+    await storage.delete(CURRENT);
+  }
+}
+
+async function stepCurrent(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, runId: string): Promise<void> {
   const now = deps.now();
   if (run.status === 'planned') {
     if (now.toISOString() >= run.confirmBy) await end(storage, deps, run, 'cancelled', 'not confirmed in time');
@@ -366,7 +418,10 @@ export async function alarm(storage: DurableObjectStorage, deps: RegionRunsDeps)
   const next = saved.record;
   const state = runState(next);
   if (state === 'done') {
-    await end(storage, deps, saved, 'done');
+    const revoke = next.steps.find((s) => s.key === 'revoke');
+    await end(storage, deps, saved, 'done', revoke?.outcome === 'not-revoked'
+      ? `registered, but the cloud token could not be revoked: revoke it by hand at the provider (the token submitted with run ${runId} at ${saved.submittedAt}, valid until ${saved.deadline} at the latest by its stated expiry); this object no longer holds it`
+      : undefined);
     return;
   }
   if (state === 'refused') {
@@ -410,8 +465,23 @@ export interface UndoInput {
  * follow-up builds it.
  */
 export async function undoRun(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, input: UndoInput): Promise<Answer<{ run: RunView; outcome: UndoSummary }>> {
-  let run = await storage.get<StoredRun>(runKey(runId));
+  const run = await storage.get<StoredRun>(runKey(runId));
   if (!run) return no(404, `no run ${runId}`);
+  const versioned = otherVersion(run, runId);
+  if (versioned) return versioned;
+  // One undo at a time: the provider calls of two would interleave. Read and set with only storage between.
+  const since = await storage.get<string>(undoingKey(runId));
+  if (since && deps.now().getTime() - Date.parse(since) < UNDO_HOLD_MS) return no(409, `an undo of run ${runId} is in progress since ${since}: wait for its answer`);
+  await storage.put(undoingKey(runId), deps.now().toISOString());
+  try {
+    return await undoHeld(storage, deps, runId, input);
+  } finally {
+    await storage.delete(undoingKey(runId));
+  }
+}
+
+async function undoHeld(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, input: UndoInput): Promise<Answer<{ run: RunView; outcome: UndoSummary }>> {
+  let run = (await storage.get<StoredRun>(runKey(runId)))!;
   if (run.status === 'planned') return no(409, `run ${runId} is planned and has made nothing: cancel it`);
   if (run.status === 'cancelled') return no(409, `run ${runId} was cancelled before it made anything`);
   if (run.status === 'undone') return no(409, `run ${runId} is already undone`);
