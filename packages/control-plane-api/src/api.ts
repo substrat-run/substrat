@@ -17975,9 +17975,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The blast-radius moment: refuses a changed digest without the acknowledgement,
     // and refuses a non-admitted version. Both are enforced below the seam and
     // surface as a 4xx through mapError, not a 500. Answers the refusal, or null once it is through.
-    const askHost = async (judgeOnly: boolean): Promise<Response | null> => {
+    const askHost = async (judgeOnly: boolean, ack = acknowledge): Promise<Response | null> => {
       try {
-        await c.var.admin.promoteVersion(c.get('actor'), slug, channel, versionId, acknowledge, {
+        await c.var.admin.promoteVersion(c.get('actor'), slug, channel, versionId, ack, {
           ...(judgeOnly ? { judgeOnly } : {}),
           unlistedOnly: p.kind === 'builder',
           // K-65 (#3539 part 2): this door serves a listed app's new major from a script of its own.
@@ -18030,6 +18030,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // those installs by name (`copySkipped`), every one in one answer. `withoutCopy` does not stand in
     // for it: it is often given for one install whose copy failed, before this list was ever shown.
     const acknowledgedSkips = new Set(acknowledge?.copySkipped ?? []);
+    const UNCHECKED_SKIP = 'whether its data is there could not be checked';
     const skipOf = (scope: Scope, mark: string | null): PromoteCopySkip => ({
       scopeId: scope.id,
       reason: `its script serves a copy that was ${carriedAwayPhrase(mark)} and wiped, which holds none of its data`,
@@ -18037,13 +18038,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const skipRefusal = (): Response | null => {
       if (safetyCopiesSkipped.every((s) => acknowledgedSkips.has(s.scopeId))) return null;
       const named = safetyCopiesSkipped.map((s) => s.scopeId).join(', ');
+      const unchecked = safetyCopiesSkipped.some((s) => s.reason === UNCHECKED_SKIP);
       return refuse(
         c,
         'precondition_failed',
         `nothing was changed: this version changes the database, and no safety copy can be taken of ` +
           `${safetyCopiesSkipped.length === 1 ? `install ${named}` : `${safetyCopiesSkipped.length} installs (${named})`}, ` +
-          'whose script serves a copy that holds none of its data. Releasing it is how such an install is served from its data ' +
-          'again. A person may release it without those copies by acknowledging each install by name (acknowledge.copySkipped)',
+          (unchecked ? 'each for the reason listed with it. ' : 'whose script serves a copy that holds none of its data. Releasing it is how such an install is served from its data again. ') +
+          'A person may release it without those copies by acknowledging each install by name (acknowledge.copySkipped)',
         { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: safetyCopiesSkipped },
       );
     };
@@ -18053,7 +18055,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       try {
         mark = deployment?.client ? await sealedMarkOf(deployment.client, scope) : null;
       } catch (cause) {
-        // Whether it holds its data cannot be told, so it is neither copied nor called skipped.
+        // Whether it holds its data cannot be told. A person releasing without copies may skip it by
+        // name like a marked one, since the release may be what repairs it; otherwise it refuses as
+        // a failed copy would.
+        if (acknowledge?.withoutCopy) {
+          const skip = { scopeId: scope.id, reason: UNCHECKED_SKIP };
+          safetyCopiesSkipped.push(skip);
+          recordFailure({
+            actor: c.get('actor'),
+            operation: 'promote.serve',
+            stage: 'pre-promote-copy-skipped',
+            tenantId: scope.tenantId,
+            scopeId: scope.id,
+            vertical: slug,
+            version: versionId,
+            status: 412,
+            message: `${skip.reason}: ${messageOfThrow(cause)}`,
+          }, cause);
+          continue;
+        }
         const { reference } = withheldFailure(c, {
           operation: 'promote.serve',
           stage: 'pre-promote-copy-mark',
@@ -18147,7 +18167,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const promotedFrom = earlierMajor !== undefined
       ? ((await verticalOf(c.var.admin, c.get('actor'), slug))?.earlierMajors?.find((m) => m.major === earlierMajor)?.versionId ?? null)
       : ((await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === channel)?.versionId ?? null);
-    const refusedByHost = await askHost(false);
+    // The audit row names the installs that were in fact skipped, not every id the caller sent.
+    const skippedIds = safetyCopiesSkipped.map((s) => s.scopeId).filter((id) => acknowledgedSkips.has(id));
+    const { copySkipped: _sent, ...rest } = acknowledge ?? {};
+    const recorded = acknowledge === undefined ? undefined : skippedIds.length > 0 ? { ...rest, copySkipped: skippedIds } : rest;
+    const refusedByHost = await askHost(false, recorded);
     if (refusedByHost) return refusedByHost;
     // The in-place serve (#286), prod only, AFTER every promote gate has passed —
     // uploading first would deploy to live scopes before the acknowledgement check.
