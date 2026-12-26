@@ -5,4 +5,4 @@
 "@substrat-run/dashboard": patch
 ---
 
-A version without the supervisor class (`SupervisedScopeDO`) is refused, with 409 and its reason, at every door that changes what serves a scope while scopes of the app live in facets, are moving into one or rolling back out of one, or cannot be read; the dashboard's promote and rollback say so.
+A promote or rollback, a release into an earlier major and an environment serve to a version without the supervisor class (`SupervisedScopeDO`) are refused with 409 while installs of the app live in facets, are moving into or out of one, or cannot be read; the CLI and the dashboard's rollback say so.

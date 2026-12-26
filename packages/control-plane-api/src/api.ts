@@ -7807,7 +7807,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // #1742: the recorded OFF positions ride the restore, applied in the replay's own event.
     // Data landed — only then does routing flip and the version pointer move.
-    const restored = await moveOntoServing(c, scope, source, dest, serving.ref, { runs: { slug: scope.vertical, versionId: serving.versionId }, acknowledge: opts.acknowledge });
+    const restored = await moveOntoServing(c, scope, source, dest, serving.ref, { acknowledge: opts.acknowledge });
     await c.var.admin
       .bindScopeVersion(actor, tenantId, scopeId, serving.versionId, { acknowledge: opts.acknowledge })
       .catch(relayHostRefusal);
@@ -7950,7 +7950,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let restored: Awaited<ReturnType<typeof moveOntoServing>>;
     try {
       restored = await moveOntoServing(c, scope, source, dest, current.ref, {
-        runs: { slug, versionId: current.versionId },
         acknowledge: opts.acknowledge,
         bind: {
           versionId: current.versionId,
@@ -8360,7 +8359,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // promote on either lineage since then is refused as stale, and the move settles `retained`.
     const restored = await moveOntoServing(c, scope, source, dest, serving.ref, {
       ...move,
-      runs: { slug: target, versionId: serving.versionId },
       bind: {
         versionId: serving.versionId,
         expectedVersionId: scope.verticalVersionId ?? null,
@@ -8390,8 +8388,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const moveOntoServing = async (
     c: ReqCtx, scope: Scope, source: VerticalClient, dest: VerticalClient, servingRef: string,
     routeOpts: {
-      /** Track B: the app and version the scope runs once it is moved, judged before anything moves. */
-      runs: { slug: string; versionId: string };
       acknowledge?: BindAcknowledgement;
       /** #2347: bind the scope in the SAME write that flips its route, conditional on both sides. */
       bind?: { versionId: string; expectedVersionId: string | null; expectedServing?: ExpectedServing };
@@ -8405,10 +8401,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   ): ReturnType<VerticalClient['restoreScope']> => {
     const actor = c.get('actor');
     const { tenantId, id: scopeId } = scope;
-    // Track B: refused before either end is ledgered or a byte moves, while the scope stands in a facet
-    // and the version it would run has no supervisor class.
-    const held = await scopeFacetRefusal(c.var.admin, actor, scope, routeOpts.runs);
-    if (held) throw held;
     const sourceRef = await routeOf(c, scope);
     const moveId = sourceRef !== servingRef ? ulid() : null;
     const restoredStamp = ulid();
@@ -8815,10 +8807,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const to = incoming.deploymentRef ?? null;
     const from = await routeOf(c, scope);
     if (!to || !from || from === to) return null;
-    // Track B: the scope would run `versionId` on its script from the bind: refused, before either end
-    // is resolved or anything is ledgered, while it stands in a facet and that version has no supervisor class.
-    const held = await scopeFacetRefusal(c.var.admin, actor, scope, { slug: scope.vertical, versionId });
-    if (held) throw held;
     // Resolve each end at exactly the script named above. No fallback to the prod channel:
     // a guessed source would be exported, found empty, and carried as if it were the data.
     const source = scope.servingRef
@@ -16405,19 +16393,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
-   * One scope about to run `versionId` somewhere else (a carry, an adopt, a move between majors or
-   * lineages, a one-install update): refused while it stands in a facet, when that version does not
-   * declare the class and the script the scope lives on has run it (or that script cannot be read).
+   * Scopes about to run a version declaring `targetClasses` on a script of their own (an environment's
+   * preview and the children that follow it): refused while one stands in a facet, when that version does
+   * not declare the class and the script the scope lives on has run it (or that script cannot be read).
    */
-  const scopeFacetRefusal = async (
-    admin: HostAdmin,
-    actor: PlatformActorId,
-    scope: Scope,
-    target: { slug: string; versionId: string },
-  ): Promise<SubstratError | null> =>
-    scopesFacetRefusal(admin, actor, [scope], await versionClassesOf(admin, actor, target.slug, target.versionId));
-
-  /** `scopeFacetRefusal` over several scopes about to run a version declaring `targetClasses`. */
   const scopesFacetRefusal = async (
     admin: HostAdmin,
     actor: PlatformActorId,
@@ -17072,7 +17051,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     let restored: Awaited<ReturnType<typeof moveOntoServing>>;
     try {
       restored = await moveOntoServing(c, scope, source, dest, ref, {
-        runs: { slug, versionId },
         bind: { versionId, expectedVersionId: scope.verticalVersionId ?? null },
         ...(leavingOwn
           ? { beforeFlip: async () => {
@@ -17134,7 +17112,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       let restored: Awaited<ReturnType<typeof moveOntoServing>>;
       try {
         restored = await moveOntoServing(c, child, sources.get(child.id)!, dest, ref, {
-          runs: { slug: child.vertical ?? '', versionId },
           bind: { versionId, expectedVersionId: child.verticalVersionId ?? null },
           ...(leavingOwn
             ? { beforeFlip: async () => {
@@ -17909,7 +17886,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // nothing was uploaded, and the old code still serves, so it is the same 409 as the early refusal.
         if (!served && isFacetClassRefusal(e)) {
           const said = e.message.replace(
-            'Nothing was changed.',
+            'Nothing was moved or changed.',
             'Nothing was uploaded: the version that ran before still serves, though the channel now names this one; promote the running version again to put the channel back.',
           );
           return refuse(c, 'conflict', said, { reason: FACET_SCOPES_NEED_CLASS_REASON });

@@ -1,3 +1,4 @@
+import { SUPERVISED_SCOPE_CLASS } from './manifest.js';
 import { reviewLine } from './review-text.js';
 
 /**
@@ -90,10 +91,16 @@ export function storeClassNotes(classes: StoreClassDiff | null | undefined, unex
   }
   const notes: StoreClassNote[] = [
     ...classes.added.map(reviewLine).map((c) => ({ kind: 'added' as const, className: c, text: `Durable Object class ${c} is added. A class cannot be taken back once it has been served.` })),
-    ...classes.removed.map(reviewLine).map((c) => ({
+    ...classes.removed.map((raw) => ({
       kind: 'removed' as const,
-      className: c,
-      text: `Durable Object class ${c} is no longer declared. A class that has been served is not taken back: it stays on the app's script with what it stores.`,
+      className: reviewLine(raw),
+      // Track B: the supervisor class is not harmless to drop. Its storage stays, but the scopes a
+      // facet holds stop answering under a version without it, so the control plane refuses such a
+      // promote while any lives in one (`facetScopesWithoutClassRefusal`).
+      text: raw === SUPERVISED_SCOPE_CLASS
+        ? `Durable Object class ${reviewLine(raw)} is no longer declared. A version without the class cannot serve scopes that live in facets: ` +
+          'their data stays, but they would stop answering, so this promote is refused while any install lives in a facet. Roll them back out of their facets first.'
+        : `Durable Object class ${reviewLine(raw)} is no longer declared. A class that has been served is not taken back: it stays on the app's script with what it stores.`,
     })),
   ];
   if (classes.relisted) notes.push({ kind: 'note', className: null, text: 'The same Durable Object classes are declared in another order. None is added or removed.' });

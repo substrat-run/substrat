@@ -292,46 +292,6 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(moveCalls).toEqual([]);
   });
 
-  it('refuses a one-install update (a carry onto another version\'s script) of a scope in a facet, before anything is ledgered', async () => {
-    const w = await world('one-install', 0);
-    const s = await scopeOn(w.slug, w.withClass.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'pr-1') });
-    supervised.add(s);
-    const res = await app.request(`/tenants/${t}/scopes/${s}/version`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id }) });
-    await refusedWith(res, '1 install of this app lives in a facet');
-    expect((await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(w.withClass.id);
-    // Out of its facet, the same update is not refused by this guard (it goes on to the carry).
-    supervised.delete(s);
-    asked.length = 0;
-    const again = await app.request(`/tenants/${t}/scopes/${s}/version`, { method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id }) });
-    expect(((await again.json()) as { reason?: string }).reason).not.toBe(FACET_SCOPES_NEED_CLASS_REASON);
-    expect(asked).toEqual([s]);
-  });
-
-  it('refuses a preview push onto a version without the class while the preview lives in a facet', async () => {
-    const w = await world('preview-push', 0);
-    const s = await scopeOn(w.slug, w.withClass.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'feature') });
-    supervised.add(s);
-    const res = await app.request(`/verticals/${encodeURIComponent(w.slug)}/previews`, {
-      method: 'POST', headers: json, body: JSON.stringify({ tag: 'feature', versionId: w.without.id, empty: true }),
-    });
-    await refusedWith(res, '1 install of this app lives in a facet');
-    expect((await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId).toBe(w.withClass.id);
-  });
-
-  it('refuses adopt-serving onto a serving script whose version has no class, for a scope in a facet', async () => {
-    const without = await push('adopt', '0.1.0', false);
-    const withClass = await push('adopt', '0.2.0', true);
-    // An install from before the serving script, on its version's own script (another tenant's, so the promote leaves it).
-    const t2 = tenantId.parse(ulid());
-    await host.admin.createTenant(staff, { id: t2, slug: 'facet-adopt', name: 'facet-adopt' });
-    const s = await scopeOn(without.verticalSlug, withClass.id, { tenant: t2 });
-    expect((await promote(without.verticalSlug, without.id)).status).toBe(200);
-    registered.add(s);
-    const res = await app.request(`/tenants/${t2}/scopes/${s}/adopt-serving`, { method: 'POST', headers: json, body: '{}' });
-    await refusedWith(res, 'moving into or out of one');
-    expect((await host.admin.getScopeRecord(staff, t2, s))?.servingRef ?? null).toBeNull();
-  });
-
   it('refuses an environment serve of a version without the class while its preview lives in a facet, before anything is uploaded', async () => {
     const w = await world('env-serve', 0);
     const s = await scopeOn(w.slug, w.withClass.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
@@ -345,6 +305,47 @@ describe('a version without the supervisor class is refused while scopes live in
       method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
     });
     await refusedWith(res, 'could not be read');
+    expect(puts.length).toBe(putsBefore);
+  });
+
+  it('counts an archived install in a facet, and never refuses the repair: the version with the class again', async () => {
+    const w = await world('archived', 1);
+    await host.admin.archiveScope(staff, t, w.scopes[0]!);
+    supervised.add(w.scopes[0]!);
+    await refusedWith(await promote(w.slug, w.without.id), '1 install of this app lives in a facet');
+    // The version with the class serves it again whatever stands in facets.
+    expect((await promote(w.slug, w.withClass.id)).status).toBe(200);
+  });
+
+  it('refuses a release into an earlier major without the class, judged against that major\'s record', async () => {
+    const admitted = async (version: string, withClass: boolean) => {
+      const v = await push('majors', version, withClass);
+      if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+      return v;
+    };
+    const first = await admitted('0.0.1', true);
+    const slug = first.verticalSlug;
+    await host.admin.setVerticalListed(staff, slug, true);
+    const one = await admitted('1.0.0', true);
+    expect((await promote(slug, one.id)).status).toBe(200);
+    const stem = (await host.admin.verticalServing(staff, slug))!.ref;
+    const two = await admitted('2.0.0', true);
+    const next = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: two.id, earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' }),
+    });
+    expect(next.status, await next.clone().text()).toBe(200);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, stem);
+    supervised.add(s);
+    const back = await admitted('1.1.0', false);
+    const { review } = (await (await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${back.id}/migrations?base=${one.id}`, { headers: auth })).json()) as { review: unknown };
+    const putsBefore = puts.length;
+    const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: back.id, earlierMajor: 1, acknowledge: { migrationChange: true, review } }),
+    });
+    await refusedWith(res, '1 install of this app lives in a facet');
     expect(puts.length).toBe(putsBefore);
   });
 });
