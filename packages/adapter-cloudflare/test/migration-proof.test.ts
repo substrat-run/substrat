@@ -20,7 +20,7 @@ interface Calls {
   migrate(): Promise<unknown>;
 }
 /** A new instance over the scope's storage, as a wake builds one: what it read, by statement. */
-async function wake(s: ScopeId, version?: string): Promise<{ journalRows: number; catalogueRead: boolean }> {
+async function wake(s: ScopeId, version: string | null = 'v1'): Promise<{ journalRows: number; catalogueRead: boolean }> {
   await runInDurableObject(scopeDo(s), (_i, state) => {
     useStorage(state.storage);
   });
@@ -28,7 +28,7 @@ async function wake(s: ScopeId, version?: string): Promise<{ journalRows: number
   rows.takeReads();
   await runInDurableObject(scopeDo(s), async (instance, state) => {
     const Scope = (instance as object).constructor as new (state: DurableObjectState, env: unknown) => Calls;
-    await new Scope(state, version ? { ...env, SUBSTRAT_VERSION_ID: version } : env).migrate();
+    await new Scope(state, version ? { ...env, SUBSTRAT_VERSION_ID: version } : { ...env, SUBSTRAT_VERSION_ID: undefined }).migrate();
   });
   const reads = rows.takeReads();
   let journalRows = 0;
@@ -103,8 +103,7 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     runInDurableObject(scopeDo(s), (_i, st) => st.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?`, trigger).toArray().length > 0);
 
   it('a rollback to another version, and forward again, each run the pass and repair what they need', async () => {
-    const s = await stamped(); // under the script's own version
-    await wake(s, 'v1');
+    const s = await stamped();
     const first = await lose(s);
     await wake(s, 'v0'); // rolled back: another version, so another digest
     expect(await has(s, first), 'repaired on the rollback').toBe(true);
@@ -114,6 +113,26 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     const third = await lose(s);
     expect(await wake(s, 'v1'), 'the same version over the same journal skips').toEqual({ journalRows: 0, catalogueRead: false });
     expect(await has(s, third)).toBe(false);
+  });
+
+  it('an older script that woke in between leaves a footprint, and the next wake of this one repairs what that script left', async () => {
+    const s = await stamped();
+    const trigger = await lose(s); // what the older script's plans would have dropped
+    await runInDurableObject(scopeDo(s), (_i, st) => {
+      // the older script's wake: its own version id, no journal row, no stamp of its own
+      st.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('reconcile_asked_for', 'v0')`);
+    });
+    expect((await wake(s)).catalogueRead, 'the same version, journal and a young stamp, but another script woke since').toBe(true);
+    expect(await has(s, trigger)).toBe(true);
+    expect(await wake(s), 'and with its own footprint back the stamp holds').toEqual({ journalRows: 0, catalogueRead: false });
+  });
+
+  it('a script with no version id trusts no stamp and writes none', async () => {
+    const s = await stamped();
+    expect((await wake(s, null)).catalogueRead).toBe(true);
+    await setStamp(s, () => null);
+    await wake(s, null);
+    expect(await stampOf(s)).toBeNull();
   });
 
   it('a journal row another script added (a push that migrated and then failed) runs the pass, which repairs', async () => {

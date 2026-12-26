@@ -536,7 +536,7 @@ import {
 import { CallDoor } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
-import { reconcileOnWake } from './reconcile-on-wake.js';
+import { RECONCILE_ASKED_KEY, reconcileOnWake } from './reconcile-on-wake.js';
 import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import { tableExists } from './table-exists.js';
@@ -11990,6 +11990,14 @@ function scopeClass(
       const fp = await migrationDigest(
         proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search)] }),
       );
+      // No version id (a worker deployed by hand) names no script, so nothing can tell this one from
+      // an older or newer one over the same journal: no stamp is trusted, and none is written.
+      const version = this.env.SUBSTRAT_VERSION_ID;
+      if (!version) return { holds: false, fp };
+      // A script of another version that woke since leaves its own id here (`reconcileOnWake`, which
+      // an older script runs too), and it repairs the derived objects to its own plans without
+      // journaling anything: the stamp then says nothing about what is on the tables now.
+      if (this.metaValue(RECONCILE_ASKED_KEY) !== version) return { holds: false, fp };
       const stamp = parseProofStamp(this.metaValue(MIGRATION_PROOF_KEY));
       if (!stamp) return { holds: false, fp };
       return { holds: proofHolds(stamp, Date.now(), fp, this.journalHead()), fp };
@@ -12003,6 +12011,7 @@ function scopeClass(
 
     /** Record that this pass found nothing to migrate and repaired what it had to: the next wake may skip both. */
     private writeMigrationProof(fp: string): void {
+      if (!this.env.SUBSTRAT_VERSION_ID) return;
       const head = this.journalHead();
       if (head === null) return;
       this.withoutRevision(() => {
