@@ -387,8 +387,6 @@ it('leaves foreign keys on for the calls after a round', async () => {
   const load = await loadedForRounds({ objectTarget: true, cascade: true });
   const foreignKeys = () =>
     runInDurableObject(load.objectTarget, (_i, state) => Number((state.storage.sql.exec('PRAGMA foreign_keys').one() as { foreign_keys: number }).foreign_keys));
-  // On again in a call of its own, which nothing has written in yet: a load's piece leaves them off today.
-  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
   expect(await foreignKeys()).toBe(1);
   await write(load.s, "UPDATE fx_parent SET v = 10 WHERE id = 'm'");
   expect(await load.next()).toBe(true);
@@ -410,7 +408,6 @@ const orphanProbe = (target: DurableObjectStub) =>
 
 it('lets no call in while a round has foreign keys off', async () => {
   const load = await loadedForRounds({ objectTarget: true, cascade: true });
-  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
   // A round of some hundreds of rows, so it takes long enough for calls to arrive while it runs.
   await write(load.s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) INSERT INTO fx_parent (id, v) SELECT 'p' || i, i FROM n`);
   const probes = Array.from({ length: 20 }, (_, n) => new Promise((resolve) => setTimeout(resolve, n * 3)).then(() => orphanProbe(load.objectTarget)));
@@ -423,7 +420,6 @@ it('lets no call in while a round has foreign keys off', async () => {
 
 it('leaves foreign keys on after a round refused inside its transaction', async () => {
   const load = await loadedForRounds({ objectTarget: true, cascade: true });
-  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
   const { seq, revision } = load.chain();
   // A table that is not as staged is refused inside the round's transaction, which rolls back.
   const changed: ScopeDumpChange = { name: 'fx_keys', ddl: 'CREATE TABLE fx_keys (id TEXT)', columns: ['id'], rows: [], deleted: [] };
