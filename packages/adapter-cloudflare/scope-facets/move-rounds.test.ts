@@ -11,8 +11,9 @@ import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { SCOPE_SERVED_KEY } from '../src/scope-do.js';
+import { RECONCILE_ASK_KEY, RECONCILE_ASKED_KEY } from '../src/reconcile-on-wake.js';
 import { bound } from './move-sides.js';
-import { e, eventually, existingScope, invoke, movedScope, routed, side } from './move-fixture.js';
+import { e, eventually, existingScope, invoke, movedScope, objectOnly, owner, routed, side } from './move-fixture.js';
 
 /** The source's store gains `fx_gen`, whose unique key is on its generated column `g`, with two rows. */
 const withGeneratedKey = (s: string) =>
@@ -450,4 +451,58 @@ it('counts again in a copy started over, though the copy it continued had counte
   expect(sealed).toMatchObject({ attempt: 2 });
   // The first attempt trusts the count of the copy it continues; the copy started over counts its own.
   expect(seen).toEqual(['attempt 1', 'attempt 2', 'counts']);
+});
+
+it.each([
+  // Under the hold, before the window's last look at the source: one more round carries the ask.
+  ['in the hold', 1],
+  // After the window's check, just before the seal: the fenced seal is refused, and the copy starts again once.
+  ['just before the seal', 2],
+] as const)('lets a live socket opened %s on an object freshly woken on a new version cost at most one more attempt, never a loop', async (when, attempts) => {
+  const { t, s } = await existingScope();
+  const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  // As after a deploy: the object last asked about another version, and its isolate is new, so its next
+  // migration pass is its first. Written on the storage's own handle, which moves no write revision.
+  await runInDurableObject(source, (_i, state) => {
+    state.storage.sql.exec('UPDATE _substrat_meta SET value = ? WHERE key = ?', 'an-older-version', RECONCILE_ASKED_KEY);
+  });
+  // A page opens the live socket at that moment in every attempt, on an isolate whose pass has not run. Its
+  // handshake is a request, not a call, so the door does not hold it, and admitting it runs the pass: the
+  // first such pass on the new version writes the reconcile ask (through the scope's own writes).
+  const asked: unknown[] = [];
+  const sockets: WebSocket[] = [];
+  const openSocket = async () => {
+    await runInDurableObject(source, (instance) => {
+      (instance as unknown as { migrationPromise?: unknown }).migrationPromise = undefined;
+    });
+    const response = await objectOnly.liveReads.subscribe({
+      tenantId: t, scopeId: s, principal: owner,
+      request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
+    });
+    response.webSocket!.accept();
+    sockets.push(response.webSocket!);
+    asked.push(await runInDurableObject(source, (_i, state) => state.storage.sql.exec('SELECT value FROM _substrat_meta WHERE key = ?', RECONCILE_ASK_KEY).one().value));
+  };
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const to = bound(side(e.SCOPE, s));
+  if (when === 'in the hold') {
+    const hold = from.holdCalls!.bind(from);
+    from.holdCalls = async (id, ms) => {
+      const held = await hold(id, ms);
+      await openSocket();
+      return held;
+    };
+  } else {
+    const take = to.takeScopeWorkState.bind(to);
+    to.takeScopeWorkState = async (...args) => {
+      await openSocket();
+      return take(...args);
+    };
+  }
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to, toClass: 'supervised', holdCallsMs: 5_000 });
+  for (const ws of sockets) ws.close(1000);
+  expect(sealed).toMatchObject({ attempt: attempts });
+  // One socket an attempt, and one ask in all: the next attempt's pass finds the version asked and writes nothing.
+  expect(sockets).toHaveLength(attempts);
+  expect(new Set(asked).size).toBe(1);
 });
