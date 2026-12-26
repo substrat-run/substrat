@@ -125,6 +125,16 @@
                 "type": "null"
               }
             ]
+          },
+          "reminded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -144,7 +154,8 @@
           "bound_hash",
           "document_attachment_id",
           "frozen_hash",
-          "frozen_at"
+          "frozen_at",
+          "reminded_at"
         ],
         "additionalProperties": false
       }
@@ -172,7 +183,10 @@
             "protocol/cancel-signatures": "open",
             "protocol/record-signature": "signed",
             "protocol/void": "voided"
-          }
+          },
+          "allow": [
+            "protocol/remind-signatures"
+          ]
         },
         "signed": {
           "on": {

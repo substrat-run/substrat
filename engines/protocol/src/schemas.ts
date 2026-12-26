@@ -20,6 +20,7 @@ import type {
   ProtocolResponseRow,
   ProtocolSignatureRequestRow,
   ProtocolSignatureRow,
+  RemindSignaturesResult,
   ProtocolSummary,
   ProtocolTemplateRow,
   RequestSignaturesResult,
@@ -104,6 +105,13 @@ export const requestSignaturesResult = z.object({
   requests: z.array(protocolSignatureRequestRow),
 });
 
+/** Whom a reminder concerns (#5268): the pending parties whose signing step has begun. */
+export const remindSignaturesResult = z.object({
+  instanceId: z.string(),
+  remindedAt: z.string(),
+  requests: z.array(z.object({ requestId: z.string(), partyLabel: z.string(), signOrder: z.number().int().min(1).nullable() })),
+});
+
 export const protocolDetail = z.object({
   instance: protocolInstanceRow,
   template: z.object({
@@ -155,6 +163,7 @@ const _requestRow: Exact<
 const _signResult: Exact<z.infer<typeof signResult>, SignResult> = true;
 const _requestResult: Exact<z.infer<typeof requestSignaturesResult>, RequestSignaturesResult> =
   true;
+const _remindResult: Exact<z.infer<typeof remindSignaturesResult>, RemindSignaturesResult> = true;
 const _detail: Exact<z.infer<typeof protocolDetail>, ProtocolDetail> = true;
 const _summary: Exact<z.infer<typeof protocolSummary>, ProtocolSummary> = true;
 
@@ -164,5 +173,6 @@ void _signatureRow;
 void _requestRow;
 void _signResult;
 void _requestResult;
+void _remindResult;
 void _detail;
 void _summary;

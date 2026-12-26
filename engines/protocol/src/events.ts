@@ -190,6 +190,23 @@ export interface ProtocolSignaturesCancelledPayload {
 }
 
 /**
+ * The parties who have not signed were asked to be reminded (#5268). **The event alone does not mean a
+ * reminder was sent**: it is the order to the signing connector, which sends one and settles its own
+ * delivery; where that delivery's status is read is the connector's page. A provider's reminder reaches
+ * everyone who has not signed, so the event names each pending party whose signing step has begun
+ * — the ones the engine means to remind — and the connector reminds the document once.
+ */
+export interface ProtocolSignaturesRemindedPayload {
+  instanceId: string;
+  templateKey: string;
+  entity: ProtocolSubjectRef;
+  /** The pending requests whose step has begun, in step order — whom the reminder concerns. */
+  requests: { requestId: string; partyLabel: string; signOrder?: number }[];
+  /** `ctx.now()` of the operation — the time the per-instance limit counts from. */
+  remindedAt: string;
+}
+
+/**
  * What BOTH completion events carry — the shared `base` of `emitSignatureEvent`,
  * named so a consumer can see that the two agree by construction.
  *
@@ -270,6 +287,7 @@ export type ProtocolEvents = {
     'protocol.signatures-requested': ProtocolSignaturesRequestedPayload;
     'protocol.signature-declined': ProtocolSignatureDeclinedPayload;
     'protocol.signatures-cancelled': ProtocolSignaturesCancelledPayload;
+    'protocol.signatures-reminded': ProtocolSignaturesRemindedPayload;
     'protocol.signed': ProtocolSignedPayload;
     'protocol.countersigned': ProtocolCountersignedPayload;
     'protocol.voided': ProtocolVoidedPayload;
@@ -304,6 +322,7 @@ export const protocolEventVersions = {
   'protocol.signatures-requested': 1,
   'protocol.signature-declined': 1,
   'protocol.signatures-cancelled': 1,
+  'protocol.signatures-reminded': 1,
   'protocol.signed': 1,
   'protocol.countersigned': 1,
   'protocol.voided': 1,
@@ -449,6 +468,15 @@ export const protocolEventPayloads = payloadSchemasFor<ProtocolEvents['events']>
     entity: entityRef,
     cancelled: z.number().int().nonnegative(),
     reason: cancelSignatureRequestsInput.shape.reason,
+  }),
+  'protocol.signatures-reminded': z.object({
+    instanceId: instance.id,
+    templateKey: instance.template_key,
+    entity: entityRef,
+    requests: z.array(
+      z.object({ requestId: request.id, partyLabel: request.party_label, signOrder: request.sign_order.unwrap().optional() }),
+    ),
+    remindedAt: instance.reminded_at.unwrap(),
   }),
   'protocol.signed': signatureBase.extend({ signedBy: signature.signed_by }),
   'protocol.countersigned': signatureBase.extend({

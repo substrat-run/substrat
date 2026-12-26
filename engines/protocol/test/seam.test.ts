@@ -89,7 +89,7 @@ describe('engine-protocol — the seam is parsed, not asserted', () => {
     expect(columnsOf(protocolInstanceRow)).toBe(
       'id, template_key, template_version, entity_type, entity_id, status, created_by, ' +
         'created_at, voided_by, voided_reason, voided_at, content_ref_type, content_ref_id, ' +
-        'bound_hash, document_attachment_id, frozen_hash, frozen_at',
+        'bound_hash, document_attachment_id, frozen_hash, frozen_at, reminded_at',
     );
     expect(columnsOf(protocolResponseRow)).toBe(
       'id, instance_id, item_key, value_json, note, responded_by, responded_at',
