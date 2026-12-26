@@ -646,15 +646,15 @@ describe('a review that needs all three acknowledgements', () => {
   const EVERY = { permissionChange: true, migrationChange: true, exportBreak: true } as const;
 
   it('readyToPromote: true only with every outstanding kind ticked — each of the seven partial ticks is not', () => {
-    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false };
+    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false, copySkipped: false };
     const kinds = ['permission', 'migration', 'exportBreak'] as const;
     for (let mask = 0; mask < 8; mask++) {
-      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false };
+      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false, copySkipped: false };
       expect(readyToPromote(left, ticked), JSON.stringify(ticked)).toBe(mask === 7);
     }
     // And a kind that is not outstanding needs no tick.
     for (const k of kinds) {
-      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false })).toBe(true);
+      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false, copySkipped: false })).toBe(true);
     }
   });
 
