@@ -2,6 +2,7 @@
  * The rows `signed-arguments.test.ts` holds the supervisor to: for each held method, the signed door call,
  * the arguments that call asks for, and one change per compared field (see that file).
  */
+import { entityObjectRef } from '@substrat-run/contracts';
 import { recordedOffFromWire, type SwitchCarryWire } from '@substrat-run/kernel';
 import { post, type Call } from './signed-support.js';
 
@@ -46,6 +47,13 @@ const OTHER_TABLE = { ...TABLE, name: 'other' };
 const WHEN = '2026-01-01T00:00:00.000Z';
 const SAMPLE = { fraction: 0.5 };
 const MARKER = { loadStamp: 'l1', revision: 'r1' };
+
+const REF = { entityType: 'note', entityId: 'n1' };
+/** A time the host stamps itself, near now: the supervisor holds it to its own clock, so a row asks with one. */
+const stamp = () => new Date().toISOString();
+const q = (path: string, params: Record<string, string> = {}) => (s: string) => `${path}?${new URLSearchParams({ scopeId: s, ...params }).toString()}`;
+const bare = (method: string, path: string): Row => ({ method, call: get(q(path)), args: () => [], vary: {} });
+const LIFECYCLE = { scope: 'active', tenant: 'active', at: WHEN, revision: { epoch: 1, scope: 1, tenant: 1 } };
 
 /** The restore's signed options (`loadLocal`'s), and the arguments the door builds from them. */
 const load = (t: string) => ({
@@ -223,6 +231,62 @@ export const ROWS: readonly Row[] = [
     args: () => ['copy-1'],
     vary: { copyId: (a) => at(a, 0, 'copy-2') },
   },
+  {
+    method: 'setLifecycle',
+    call: posted('/internal/lifecycle', (t, s) => ({ scopeId: s, tenantId: t, lifecycle: LIFECYCLE })),
+    args: (t) => [LIFECYCLE, t],
+    vary: { lifecycle: (a) => at(a, 0, { ...LIFECYCLE, scope: 'suspended' }) },
+  },
+  {
+    method: 'revokeEntityGrantPlatform',
+    call: posted('/internal/entity-grants/revoke', (t, s) => ({ tenantId: t, scopeId: s, principalId: 'p1', permission: 'facets:read', entity: REF, actor: 'staff-1' })),
+    args: (t) => ['principal:p1', 'granted:facets:read', entityObjectRef(REF, 'revokeEntityGrant'), stamp(), { tenantId: t, door: 'revokeEntityGrant', actor: 'staff-1' }],
+    vary: {
+      principalId: (a) => at(a, 0, 'principal:p2'),
+      permission: (a) => at(a, 1, 'granted:facets:write'),
+      entity: (a) => at(a, 2, entityObjectRef({ ...REF, entityId: 'n2' }, 'revokeEntityGrant')),
+      actor: (a) => within(a, 4, 'actor', 'staff-2'),
+      tenantId: (a) => within(a, 4, 'tenantId', 'other-tenant'),
+    },
+  },
+  {
+    method: 'revokeCapabilityPlatform',
+    call: posted('/internal/capabilities/revoke', (_t, s) => ({ scopeId: s, capabilityId: 'cap-1', actor: 'staff-1' })),
+    args: () => ['cap-1', 'staff-1'],
+    vary: { capabilityId: (a) => at(a, 0, 'cap-2'), actor: (a) => at(a, 1, 'staff-2') },
+  },
+  {
+    method: 'changeScopeRoleBoundedPlatform',
+    call: posted('/internal/members/role', (t, s) => ({ tenantId: t, scopeId: s, caller: 'c1', principal: 'p1', from: 'admin', to: 'member' })),
+    args: (t, s) => [t, s, 'c1', 'p1', 'admin', 'member', { door: 'changeScopeRoleBounded', actor: 'c1' }],
+    vary: {
+      caller: (a) => at(a, 2, 'c2'),
+      principal: (a) => at(a, 3, 'p2'),
+      from: (a) => at(a, 4, 'owner'),
+      to: (a) => at(a, 5, 'owner'),
+      tenantId: (a) => at(a, 0, 'other-tenant'),
+    },
+  },
+  {
+    method: 'revokeScopeRolesBoundedPlatform',
+    call: posted('/internal/members/remove', (t, s) => ({ tenantId: t, scopeId: s, caller: 'c1', principal: 'p1' })),
+    args: (t, s) => [t, s, 'c1', 'p1', { door: 'revokeScopeRolesBounded', actor: 'c1' }],
+    vary: { caller: (a) => at(a, 2, 'c2'), principal: (a) => at(a, 3, 'p2'), tenantId: (a) => at(a, 0, 'other-tenant') },
+  },
+  {
+    method: 'revokeScopeRolePlatform',
+    call: posted('/internal/role-seats/take-back', (t, s) => ({ tenantId: t, scopeId: s, principal: 'p1', roleKey: 'admin' })),
+    args: (_t, s) => ['principal:p1', 'role:admin', `scope:${s}`, stamp(), { door: 'revokeScopeRole', actor: 'unattributed' }],
+    vary: { principal: (a) => at(a, 0, 'principal:p2'), roleKey: (a) => at(a, 1, 'role:member') },
+  },
+  {
+    method: 'switchSystemSchedulesPlatform',
+    call: posted('/internal/system-switch', (t, s) => ({ tenantId: t, scopeId: s, moduleId: 'm1', to: 'off', tenantHeld: true, fence: 'f1' })),
+    args: (_t, s) => ['m1', s, 'off', stamp(), true, 'f1'],
+    vary: { moduleId: (a) => at(a, 0, 'm2'), to: (a) => at(a, 2, 'on'), tenantHeld: (a) => at(a, 4, false), fence: (a) => at(a, 5, 'f2') },
+  },
+  bare('systemGrantsStatusPlatform', '/internal/system-grants'),
+  bare('peerGrantsStatusPlatform', '/internal/peer-grants'),
   wholeRestore('importDumpChecked', false),
   wholeRestore('importDumpJudged', true),
 ];

@@ -26,6 +26,7 @@ function seatedHost(seats: string[]): VerticalScopeHost & { seats: Set<string> }
         .filter(([p]) => principal === undefined || p === principal)
         .map(([p, roleKey]) => ({ principal: p, roleKey })),
     revokeScopeRole: async (_s: unknown, principal: unknown, roleKey: unknown) => held.delete(`${principal}|${roleKey}`),
+    revokeScopeRolePlatform: async (_s: unknown, principal: unknown, roleKey: unknown) => held.delete(`${principal}|${roleKey}`),
     roleStateLocal: async () => ({
       roles: [
         { key: 'admin', permissions: ['app:manage'], holder: 'person' as const },

@@ -15331,6 +15331,57 @@ function scopeClass(
       return this.endDumpCapture(copyId);
     }
 
+    /** `revokeTuple` as the platform's revoke of one entity grant asks for it (`/internal/entity-grants/revoke`). */
+    revokeEntityGrantPlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `revokeCapabilityAsPlatform` as the platform's revoke of one capability asks for it (`/internal/capabilities/revoke`). */
+    revokeCapabilityPlatform(id: string, actor: PlatformActorId): Promise<CapabilityRecord | null> {
+      return this.revokeCapabilityAsPlatform(id, actor);
+    }
+
+    /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
+    revokeScopeRolesBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
+    ): Promise<{ coverage: Coverage; revoked: string[] }> {
+      return this.revokeScopeRolesBoundedFor(tenantId, scopeId, caller, principal, writer);
+    }
+
+    /** `changeScopeRoleBoundedFor` as the platform's member role move asks for it (`/internal/members/role`). */
+    changeScopeRoleBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,
+    ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
+      return this.changeScopeRoleBoundedFor(tenantId, scopeId, caller, principal, from, to, writer);
+    }
+
+    /** `revokeTuple` as the platform's take-back of one role seat asks for it (`/internal/role-seats/take-back`). */
+    revokeScopeRolePlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `switchSystemSchedules` as the platform's schedule switch asks for it (`/internal/system-switch`). */
+    switchSystemSchedulesPlatform(
+      moduleId: string,
+      scopeId: string,
+      to: 'on' | 'off',
+      at: string,
+      tenantHeld = false,
+      fence?: string,
+    ): Promise<SwitchOutcome & { instance: string }> {
+      return this.switchSystemSchedules(moduleId, scopeId, to, at, tenantHeld, fence);
+    }
+
+    /** `systemGrantsStatus` as the platform's status read asks for it (`/internal/system-grants`). */
+    systemGrantsStatusPlatform(): Promise<SystemGrantsEntry[]> {
+      return this.systemGrantsStatus();
+    }
+
+    /** `peerGrantsStatus` as the platform's status read asks for it (`/internal/peer-grants`). */
+    peerGrantsStatusPlatform(): Promise<PeerGrantsRow[]> {
+      return this.peerGrantsStatus();
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {

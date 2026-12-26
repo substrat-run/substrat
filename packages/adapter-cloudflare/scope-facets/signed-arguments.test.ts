@@ -178,6 +178,15 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/kept-copy/discard': () => none.discardKeptCopyLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }),
       '/internal/stage/discard': () => none.discardStagedScopeLocal(s, 'stage-1'),
       '/internal/capture/end': () => none.endScopeCaptureLocal(s, 'copy-1'),
+      '/internal/lifecycle': () => none.setLifecycleLocal(s, { scope: 'active', tenant: 'active', at: '2026-01-01T00:00:00.000Z', revision: { epoch: 1, scope: 1, tenant: 1 } } as never, t),
+      '/internal/entity-grants/revoke': () => none.revokeEntityGrantLocal({ tenantId: t, scopeId: s, principalId: ulid(), permission: 'facets:read', entity: { entityType: 'note', entityId: ulid() }, actor: ulid() } as never),
+      '/internal/capabilities/revoke': () => none.revokeCapabilityLocal(s, ulid() as never, ulid() as never, t),
+      '/internal/members/role': () => none.changeScopeRoleBoundedPlatform(t as never, s as never, ulid() as never, ulid() as never, 'admin', 'member'),
+      '/internal/members/remove': () => none.revokeScopeRolesBoundedPlatform(t as never, s as never, ulid() as never, ulid() as never),
+      '/internal/role-seats/take-back': () => none.revokeScopeRolePlatform(s as never, ulid() as never, 'admin'),
+      '/internal/system-switch': () => none.systemSwitchLocal(s, 'm1', 'off', { tenantHeld: true, fence: 'f1', tenantId: t }),
+      '/internal/system-grants': () => none.systemGrantsStatusLocal(s),
+      '/internal/peer-grants': () => none.peerGrantsStatusLocal(s),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.
