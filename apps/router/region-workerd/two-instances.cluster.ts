@@ -24,7 +24,7 @@ import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 // @ts-expect-error plain JS
 import { clusterEnv } from '../../../tools/local-env/cluster.mjs';
 // @ts-expect-error plain JS
-import { workerdBin } from '../../../tools/workerd-bin.mjs';
+import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const REGION = 'west';
@@ -80,6 +80,13 @@ const call = (n: Node, path: string, init: { method?: string; host?: string; bod
     req.on('error', fail);
     req.end(init.body);
   });
+
+let storePid = 0;
+killOnExit(() => {
+  for (const n of nodes) if (n.child && n.child.exitCode === null) n.child.kill('SIGKILL');
+  if (storePid) process.kill(storePid, 'SIGKILL');
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
 
 const start = async (n: Node) => {
   n.child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do-' + n.name)}`, '-s', `http=127.0.0.1:${n.http}`,
@@ -156,7 +163,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     envFile = join(dir, 'region.env');
     writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
     const s3 = await freePort();
-    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, () => {}, (stopper: () => Promise<void>) => { stopStore = stopper; });
+    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, (state: { s3?: { pid: number } }) => { if (state.s3) storePid = state.s3.pid; }, (stopper: () => Promise<void>) => { stopStore = stopper; });
     store = started;
     stopStore = started.stop;
     for (const n of nodes) { n.http = await freePort(); n.cluster = await freePort(); mkdirSync(join(dir, 'do-' + n.name)); }
