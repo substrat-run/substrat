@@ -248,6 +248,27 @@ describe('a source with a BYOB reader that can read at least n bytes', () => {
     expect(seen.taken).toBeLessThanOrEqual(RELAY_READ_BUFFER_BYTES);
   });
 
+  it('hands on chunks that hold no more buffer than they carry: a full read, a tail and a small body', async () => {
+    const held = async (pieces: number, pieceBytes: number) => {
+      const witnessed = witnessedStream({ stream: byobSource(pieces, pieceBytes).stream, length: pieces * pieceBytes }, nodeSha256());
+      const reader = witnessed.body.stream.getReader();
+      const out: { bytes: number; held: number }[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return out;
+        out.push({ bytes: value?.byteLength ?? 0, held: value?.buffer.byteLength ?? 0 });
+      }
+    };
+    // one full read and a 4-byte tail
+    const tail = await held(RELAY_READ_BUFFER_BYTES / 4 + 1, 4);
+    expect(tail).toEqual([
+      { bytes: RELAY_READ_BUFFER_BYTES, held: RELAY_READ_BUFFER_BYTES },
+      { bytes: 4, held: 4 },
+    ]);
+    // a body smaller than one read
+    expect(await held(5, 4)).toEqual([{ bytes: 20, held: 20 }]);
+  });
+
   it('waits for a slow digest and a slow reader: the source is never more than one read ahead', async () => {
     const { seen, stream } = byobSource(PIECES, PIECE);
     let consumed = 0;

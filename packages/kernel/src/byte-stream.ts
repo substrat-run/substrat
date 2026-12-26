@@ -185,10 +185,11 @@ interface ChunkReader {
  * often tens of KiB, and each piece costs a read, a digest write and a hand-off in JavaScript, which
  * for a body of gigabytes was most of the CPU a Worker spends on it. Read in larger pieces, the same
  * bytes cost a fraction. A cancel is seen after the read in flight, so the source is stopped within
- * `RELAY_READ_BUFFER_BYTES`.
+ * `RELAY_READ_BUFFER_BYTES`. The buffer is the minimum, so a read fills it and a chunk is the whole buffer;
+ * a shorter chunk (a tail, a small body) is copied out, since a view keeps its whole buffer alive.
  */
 export const RELAY_READ_AT_LEAST_BYTES = 256 * 1024;
-export const RELAY_READ_BUFFER_BYTES = 1024 * 1024;
+export const RELAY_READ_BUFFER_BYTES = 256 * 1024;
 
 /**
  * A reader for `source` that waits for `RELAY_READ_AT_LEAST_BYTES` where the runtime has a BYOB reader
@@ -210,9 +211,11 @@ function chunkReaderOf(source: ByteStream): ChunkReader {
         // A fresh buffer each read: the chunk goes on to a digest and a store, which may hold it.
         read: async () => {
           const got = await readAtLeast(RELAY_READ_AT_LEAST_BYTES, new Uint8Array(RELAY_READ_BUFFER_BYTES));
-          return got.done && (!got.value || got.value.byteLength === 0)
-            ? { done: true }
-            : { done: false, ...(got.value ? { value: got.value } : {}) };
+          if (got.done && (!got.value || got.value.byteLength === 0)) return { done: true };
+          // A chunk is a view over its read's whole buffer, and whoever queues it holds the buffer. A short
+          // tail or a small body is copied out, so a few bytes never keep a full buffer alive.
+          const value = got.value && got.value.buffer.byteLength > got.value.byteLength ? got.value.slice() : got.value;
+          return { done: false, ...(value ? { value } : {}) };
         },
         cancel: (reason) => byob.cancel(reason),
       };
