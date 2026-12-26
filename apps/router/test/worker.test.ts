@@ -157,6 +157,33 @@ describe('router', () => {
     expect(seen.headers.get('x-substrat-router')).toBe(SECRET);
   });
 
+  it("drops a caller's own platform credential and wire proof before the vertical, on a platform path too", async () => {
+    // What a call from another app's outbound fetch carries when it reaches a platform address: the
+    // credential and the proof are the platform's to write, so a copy a caller made never arrives.
+    const fsm = spyVertical();
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+      VERTICAL_FSM: fsm.binding,
+    } as unknown as Env;
+
+    await worker.fetch(
+      new Request('https://acme.example.com/internal/export?scopeId=x', {
+        headers: {
+          'x-substrat-platform': 'a-secret-the-caller-holds',
+          'x-substrat-wire-envelope': 'forged-envelope',
+          'x-substrat-wire-signature': 'forged-signature',
+        },
+      }),
+      env,
+    );
+
+    const seen = fsm.seen();
+    expect(seen.headers.get('x-substrat-platform')).toBeNull();
+    expect(seen.headers.get('x-substrat-wire-envelope')).toBeNull();
+    expect(seen.headers.get('x-substrat-wire-signature')).toBeNull();
+  });
+
   it('refuses to dispatch at all without ROUTER_SECRET (#966)', async () => {
     // Fail closed. An unsigned forward is one a vertical must refuse, so a router
     // deployed without its secret is an outage to make loud here, not a 400 from
