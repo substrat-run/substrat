@@ -42,7 +42,13 @@ polling it. A 409 is read back: `canceled`/`rejected`/`timedout` are settled, wh
 party signed before the cancel landed) puts each unrecorded request in `needsAttention`. A signature
 on a cancelled request is never counted as recorded, and a new request on the same instance goes out
 as a new document. The connector does not notify the parties and does not send the void reason to
-Scrive. One handler answers all three events (`SCRIVE_EVENTS`).
+Scrive.
+
+**Reminder.** `protocol.signatures-reminded` (#5268) asks Scrive to remind the document
+(`POST /api/v2/documents/{id}/remind`), which reaches every party who has not signed: Scrive's call takes
+no signatory. A document that is no longer pending fails the delivery with its status, so it is retried and
+dead-lettered with that reason; the event alone does not mean a reminder was sent. One handler answers all
+four events (`SCRIVE_EVENTS`).
 
 **How the platform calls it.** The control plane speaks the one call contract to it (D-73):
 probes and the dispatch are `runScriveCall` calls in the control plane's own process. A dispatch is

@@ -23,7 +23,7 @@ account yet.
 | **Package** | `@substrat-run/engine-protocol` |
 | **Entitlement key** | `protocol` |
 | **Owns** | version-pinned templates, append-only responses, freeze→immutable, a verifiable content hash, signature requests |
-| **Emits** | 9 events, `protocol.instantiated` → `protocol.voided` ([events](./events)) |
+| **Emits** | 10 events, `protocol.instantiated` → `protocol.voided` ([events](./events)) |
 | **Consumes** | nothing |
 | **Permissions** | 9 (`protocol:create` · `fill` · `bind` · `request-signature` · `record-signature` · `sign` · `countersign` · `read` · `void`) |
 | **Contributes** | the `protocol/all-signed` guard predicate — the only config-shaped surface in any module |

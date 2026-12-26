@@ -24,7 +24,7 @@ unverified. See [What's missing](#what-s-missing).
 | **Category** | E-signing & identity |
 | **Status** | Published — both halves built (outbound + return path + poll driver); two caveats: the app must schedule the poll, and BankID is off on the testbed |
 | **Package** | [`@substrat-run/connector-scrive`](https://www.npmjs.com/package/@substrat-run/connector-scrive) — public, `0.x`; npm carries the current version |
-| **Consumes** | `protocol.signatures-requested`, `protocol.voided`, `protocol.signatures-cancelled` |
+| **Consumes** | `protocol.signatures-requested`, `protocol.voided`, `protocol.signatures-cancelled`, `protocol.signatures-reminded` |
 | **Registered with** | `registerFirstPartyConnector(host, scriveRegistration({ baseUrl }))` from `@substrat-run/control-plane-api` — one handler, registered once per event, handed one connection per delivery |
 
 ## What it consumes
@@ -108,6 +108,24 @@ Given a `scrive` signature request, the connector:
 Retry is tuned for a contract, not a directory write: **8 attempts**, 5-second base backoff, up
 to a 15-minute ceiling. Giving up on a signature after the executor default of five tries would
 be giving up on a contract.
+
+## Reminding the parties who have not signed
+
+`remindSignatures` (`protocol/remind-signatures`) emits `protocol.signatures-reminded`, and the connector
+calls Scrive's reminder, `POST /api/v2/documents/{id}/remind`, once for the instance's document. Scrive's
+documentation: "Send a reminder invitation message to all signatories that have not yet signed". It takes
+no signatory, so **the reminder is the whole document's**: it reaches every party who has not signed, and
+that is why the operation is per instance and the module limits it to one a day. The documentation does
+not say whether a party whose signing-order step has not begun is left out; this is **unverified**.
+
+- **The event alone does not mean a reminder was sent.** It is the order. The connector's own delivery
+  settles it: Scrive answers `409` when the document is no longer pending, and the delivery then fails
+  with "scrive did not remind: document … is `<status>`, not pending, so no party was reminded", is retried
+  like every delivery and ends as a dead letter carrying that reason. An app that must know reads the
+  delivery's status, not the event.
+- **A retried delivery may remind twice** when the answer was lost after Scrive queued the reminder.
+- A tenant with no live Scrive connection, a document never sent from here and one every party has
+  signed are delivered and do nothing.
 
 ## Taking a document out of signing
 

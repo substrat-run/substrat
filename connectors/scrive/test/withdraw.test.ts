@@ -289,4 +289,28 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
     expect(await host.executorDeadLetters(t, s)).toEqual([]);
     expect((await host.drainDue(t, s)).retrying).toBe(0);
   });
+
+  describe('a reminder (#5268)', () => {
+    const remind = (instanceId: string) => stub.invoke('protocol/remind-signatures', { instanceId });
+
+    it('asks Scrive once to remind the document', async () => {
+      const { instanceId, docId } = await issue();
+      await remind(instanceId);
+      expect(scrive.reminded).toEqual([docId]);
+      expect(await host.executorDeadLetters(t, s)).toEqual([]);
+    });
+
+    it('is dead-lettered with the document\'s status in words when Scrive refuses, and nobody is reminded', async () => {
+      // A document that ended at Scrive while the instance still waits: the provider answers 409.
+      const { instanceId, docId } = await issue();
+      scrive.decline(docId!);
+      await remind(instanceId);
+      // Retried as every delivery is (eight attempts, no wait here), then given up on with the reason.
+      for (let attempt = 0; attempt < 8; attempt++) await host.drainDue(t, s);
+      expect(scrive.reminded).toEqual([]);
+      expect(await host.executorDeadLetters(t, s)).toEqual([
+        expect.objectContaining({ eventType: 'protocol.signatures-reminded', error: expect.stringContaining(`document ${docId} is rejected, not pending, so no party was reminded`) }),
+      ]);
+    });
+  });
 });

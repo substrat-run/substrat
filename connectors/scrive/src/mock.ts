@@ -116,8 +116,10 @@ export class ScriveMock {
   private partySeq = 0;
   private touches = 0;
   failWith: number | undefined;
-  /** Reject one action (`setfile`, `update`, `start`, `trash`, `delete`, `cancel`) with this status — one step failing on demand. */
+  /** Reject one action (`setfile`, `update`, `start`, `trash`, `delete`, `cancel`, `remind`) with this status — one step failing on demand. */
   readonly failOn: Partial<Record<string, number>> = {};
+  /** The documents a reminder was queued for (#5268), one entry per accepted `remind` call. */
+  readonly reminded: string[] = [];
   private readonly onCallback: ScriveMockOptions['onCallback'];
   private readonly strictDelivery: boolean;
 
@@ -371,7 +373,7 @@ export class ScriveMock {
         return respondBytes(new TextEncoder().encode(`%PDF sealed ${doc.id} ${doc.status}`));
       }
 
-      const m = /^\/api\/v2\/documents\/([^/]+)\/(setfile|update|start|get|trash|delete|cancel)$/.exec(path);
+      const m = /^\/api\/v2\/documents\/([^/]+)\/(setfile|update|start|get|trash|delete|cancel|remind)$/.exec(path);
       if (!m) return respond(404, { error: `mock: no route for ${path}` });
       const [, id, action] = m;
       const doc = this.documents.get(id!);
@@ -383,6 +385,15 @@ export class ScriveMock {
       if (action === 'trash') {
         doc.trashed = true;
         return respond(200, this.wire(doc));
+      }
+      if (action === 'remind') {
+        // Scrive's documented rule (#5268): "all signatories that have not yet signed", queued with a 202,
+        // and a 409 unless the document is pending. It takes no signatory.
+        if (doc.status !== 'pending') {
+          return respond(409, { error_message: `mock: document is ${doc.status}, not pending`, error_type: 'document_state_error', http_code: 409 });
+        }
+        this.reminded.push(doc.id);
+        return respond(202, {});
       }
       if (action === 'cancel') {
         // Scrive's documented rule (#3127): only a PENDING document can be cancelled, and

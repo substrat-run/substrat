@@ -17,6 +17,7 @@ This module has a third surface the others don't: it **contributes a guard predi
 | `protocol/bind-document` | `protocol:bind` | bind app content `(ref, hash)` to an open document instance |
 | `protocol/request-signatures` | `protocol:request-signature` | freeze and send to named parties for external signature |
 | `protocol/cancel-signatures` | `protocol:request-signature` | withdraw an outstanding request set and thaw |
+| `protocol/remind-signatures` | `protocol:request-signature` | ask the provider to remind the parties who have not signed (one per instance, at most once a day) |
 | `protocol/record-signature` | `protocol:record-signature` | record a signature a provider reported |
 | `protocol/decline-signature` | `protocol:record-signature` | record a refusal or an expiry |
 | `protocol/sign` | `protocol:sign` | sign in-app; freezes the instance forever |
@@ -45,6 +46,7 @@ import { instantiateProtocol, requireSigned, PROTOCOL_PERM } from '@substrat-run
 | `recordSignature(ctx, input)` | **async** — an external signatory, at the provider's time |
 | `declineSignature(ctx, input)` | a refusal or expiry; does **not** thaw the instance |
 | `cancelSignatureRequests(ctx, input)` | withdraws the set and thaws back to `open` |
+| `remindSignatures(ctx, input, { minIntervalMs })` | orders one reminder for the instance's pending parties whose step has begun; moves nothing. `minIntervalMs` is at least an hour and defaults to 24 h |
 | `signProtocol(ctx, input)` | **async** — in-app; computes the content hash via Web Crypto |
 | `countersignProtocol(ctx, input)` | **async** — recomputes and compares the hash |
 | `voidProtocol(ctx, input)` | |

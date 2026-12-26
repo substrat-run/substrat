@@ -102,6 +102,7 @@ describe('engine-protocol emitted payloads (#3367)', () => {
       const withdrawn = await instantiate('self-inspection');
       const declined = await request(withdrawn.id);
       await staff.invoke('protocol/decline-signature', { requestId: declined.requests[1]!.id, reason: 'priset för högt', outcome: 'expired' });
+      await staff.invoke('protocol/remind-signatures', { instanceId: withdrawn.id });
       await staff.invoke('protocol/cancel-signatures', { instanceId: withdrawn.id, reason: 'omförhandlas' });
       await staff.invoke('protocol/void', { instanceId: withdrawn.id, reason: 'ersatt' });
 
