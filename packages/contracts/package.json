@@ -66,6 +66,10 @@
       "types": "./dist/routes-dispatch.d.ts",
       "default": "./dist/routes-dispatch.js"
     },
+    "./path-normal-form": {
+      "types": "./dist/path-normal-form.d.ts",
+      "default": "./dist/path-normal-form.js"
+    },
     "./wire-auth": {
       "types": "./dist/wire-auth.d.ts",
       "default": "./dist/wire-auth.js"

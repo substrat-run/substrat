@@ -147,7 +147,7 @@ describe('connector registry', () => {
     expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
   });
 
-  it('admits the ordinary paths of every declared binding, and refuses a path in another form under each of them (D-81)', () => {
+  it('admits the ordinary paths of every declared binding, and refuses a path whose normal form leaves a bound path (D-81)', () => {
     const env = { SCRIVE_BASE_URL: 'https://scrive.com' };
     const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com', url: 'webcal://p01-caldav.icloud.com/published/2/MTIzNDU2Nzg5MDEyMzQ1Ng' };
     // Where a binding names no path, the shapes a connector's own calls take: the root, a resource
@@ -161,8 +161,11 @@ describe('connector registry', () => {
           for (const pathname of binding.paths ?? anyPath) {
             const at = `${c.provider}.${field}: ${method} ${hostname}${pathname}`;
             expect(credentialBindingAdmits(binding, { hostname, method, pathname }), at).toBe(true);
-            for (const other of [`${pathname.replace(/\/$/, '')}/..%2Fx`, `${pathname.replace(/\/$/, '')}/%252e%252e`, `${pathname.replace(/\/$/, '')};x`]) {
-              expect(credentialBindingAdmits(binding, { hostname, method, pathname: other }), `${at} → ${other}`).toBe(false);
+            if (binding.paths) {
+              const base = pathname.replace(/\/$/, '');
+              for (const leaves of [`${base}/..%2F..%2Fx`, `${base}/..;/..;/x`, `${base}/%252e%252e/%252e%252e/x`]) {
+                expect(credentialBindingAdmits(binding, { hostname, method, pathname: leaves }), `${at} → ${leaves}`).toBe(false);
+              }
             }
             judged++;
           }

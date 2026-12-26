@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { matchesOutboundHost, outboundHost } from './outbound-host.js';
+import { normalPath } from './path-normal-form.js';
 import type { ConnectorFieldInjection } from './credential-injection.js';
 
 /**
@@ -58,46 +59,27 @@ function pathAdmitted(pathname: string, prefix: string): boolean {
   return pathname === p || pathname.startsWith(`${p}/`);
 }
 
-/** How many times a segment is decoded before it is judged: an escape of an escape, and once more. */
-const DECODE_ROUNDS = 3;
-
 /**
- * Why a request path is not in the one normal form a binding judges, or `null` when it is. A path a
- * credential is sent to has each segment decoded (repeatedly: an escaped escape included) and is
- * refused if any spelling of a segment holds a slash or a backslash, is a dot segment (`.` or `..`),
- * or holds a `;`. Only such a path reads the same to the binding and to the server it reaches, which
- * may decode, collapse or cut a segment its own way. An escape that does not decode is left as sent.
+ * Whether `pathname` stays inside one of `paths` in every reading: as written, and in each reading of
+ * its one normal form (`path-normal-form.ts`: decoded to the bound, a backslash as a slash, `;`
+ * parameters stripped, dot segments resolved). A path that does not decode, or still changes at the
+ * bound, names nothing certain and is inside none.
  */
-export function credentialPathRefusal(pathname: string): string | null {
-  for (const sent of pathname.split('/')) {
-    let segment = sent;
-    for (let round = 0; ; round++) {
-      if (segment.includes('\\') || (round > 0 && segment.includes('/'))) return 'an encoded slash or a backslash in a segment';
-      if (segment === '.' || segment === '..') return 'a dot segment';
-      if (segment.includes(';')) return "a ';' in a segment";
-      if (round === DECODE_ROUNDS || !segment.includes('%')) break;
-      let decoded: string;
-      try {
-        decoded = decodeURIComponent(segment);
-      } catch {
-        break;
-      }
-      if (decoded === segment) break;
-      segment = decoded;
-    }
-  }
-  return null;
+function insideEveryReading(pathname: string, paths: readonly string[]): boolean {
+  const normal = normalPath(pathname);
+  if (normal.cut) return false;
+  return [pathname, ...normal.readings].every((reading) => paths.some((p) => pathAdmitted(reading, p)));
 }
 
 /**
- * Does `binding` admit a request to this host, with this method, at this path? A path not in the one
- * normal form ({@link credentialPathRefusal}) is admitted by no binding.
+ * Does `binding` admit a request to this host, with this method, at this path? A binding that names
+ * paths admits a path only inside them in every reading ({@link insideEveryReading}); one that names
+ * none puts no rule on the path.
  */
 export function credentialBindingAdmits(binding: CredentialBinding, target: CredentialRequestTarget): boolean {
-  if (credentialPathRefusal(target.pathname) !== null) return false;
   if (!matchesOutboundHost(target.hostname, binding.hosts)) return false;
   if (binding.methods && !binding.methods.includes(target.method.toUpperCase() as CredentialBindingMethod)) return false;
-  if (binding.paths && !binding.paths.some((p) => pathAdmitted(target.pathname, p))) return false;
+  if (binding.paths && !insideEveryReading(target.pathname, binding.paths)) return false;
   return true;
 }
 

@@ -4,4 +4,4 @@
 '@substrat-run/control-plane-api': patch
 ---
 
-Paths are judged in one normal form. A credential binding admits a path only if no spelling of a segment holds an encoded slash or backslash, is a dot segment, or holds a `;`. The invocation log redacts the path as the router decodes it, and leaves out a path's segments from the first one whose escapes do not decode.
+A path is judged in one normal form. A credential binding that names paths admits a path only if it stays inside them as written and once normalised (percent-decoding repeated to a fixed bound, a backslash read as a slash, `;` parameters stripped, dot segments resolved); a binding that names none is unchanged. The invocation log decodes a path to the same bound before it redacts, and leaves out the segments past one that does not settle. The normal form is `@substrat-run/contracts/path-normal-form`.

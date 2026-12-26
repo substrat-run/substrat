@@ -71,6 +71,7 @@ import {
   TRACEPARENT_HEADER,
   traceIdOf,
 } from '@substrat-run/contracts/invocation-record';
+import { normalPath } from '@substrat-run/contracts/path-normal-form';
 import { forgetTraceStart, installedTraceSink, markTraceStart } from '@substrat-run/contracts/trace-sink';
 import type { EmittedReport, ScopeStoreStubOptions } from '@substrat-run/kernel';
 import {
@@ -394,22 +395,14 @@ export const redactUploadLinkSecret = (pathname: string): string =>
     .replace(SECRET_SHAPED_SEGMENT, '$1[redacted]');
 
 /**
- * The path in the one normal form the router matches routes on, so the redaction above reads the
- * segments the routes read: each segment decoded as Hono's `getPath` decodes it (`decodeURI`, with
- * `%25` kept escaped). A segment whose escapes do not decode, and every segment after it, is left out
- * (`/…` in its place): which route it reached is not certain, and it is what a secret spelled to pass
- * the redaction would be.
+ * The path in its one normal form (contracts' `normalPath`), so the redaction above reads every
+ * segment decoded, an escape of an escape included. From a segment that does not decode, or still
+ * changes at the decode bound, the path is cut (`/…` in its place): which route it reached is not
+ * certain, and a secret spelled to pass the redaction would be in it.
  */
-function routedPathOf(pathname: string): string {
-  const kept: string[] = [];
-  for (const segment of pathname.split('/')) {
-    try {
-      kept.push(decodeURI(segment.replace(/%25/g, '%2525')));
-    } catch {
-      return `${kept.join('/')}/…`;
-    }
-  }
-  return kept.join('/');
+function loggedPathOf(pathname: string): string {
+  const normal = normalPath(pathname);
+  return normal.cut ? `${normal.decoded}/…` : normal.decoded;
 }
 
 /**
@@ -425,7 +418,7 @@ function routedPathOf(pathname: string): string {
  */
 function pathOf(url: string): string {
   try {
-    return redactUploadLinkSecret(routedPathOf(new URL(url).pathname));
+    return redactUploadLinkSecret(loggedPathOf(new URL(url).pathname));
   } catch {
     // A URL the runtime accepted but `URL` will not parse is not worth failing over.
     return '/';

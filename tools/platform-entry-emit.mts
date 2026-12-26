@@ -124,12 +124,12 @@ const SWEEPER_CEILING_BYTES = 32_000;
  * The entry's: the invocation-log stamp, the routed-node check and the wire-signing verifier
  * with its nonce store, 58 491 bytes once it verified both envelope versions (K-66, #3372) beside
  * the W3C trace id (#3368); it was 54 424 before both, and 62 911 once it verified a streamed
- * call's marker without reading the body (RFC wire-signing §3.6, Q5), and 66 258 once its log and
- * its path checks read a path in one normal form. ~6% above that, so an ordinary addition fits and a
+ * call's marker without reading the body (RFC wire-signing §3.6, Q5), and 67 848 once its log read
+ * a path in one normal form. ~6% above that, so an ordinary addition fits and a
  * runtime dependency (a schema library alone would add several times the headroom) still fails.
  * Raise it deliberately, with the measured size, when the entry legitimately grows.
  */
-const ENTRY_CEILING_BYTES = 70_000;
+const ENTRY_CEILING_BYTES = 72_000;
 
 const check = process.argv.includes('--check');
 

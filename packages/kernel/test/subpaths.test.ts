@@ -93,6 +93,8 @@ describe('zero-import subpaths (#1998)', () => {
       './egress-gate',
       './invocation-record',
       './outbound-match',
+      // A path in one normal form, which the invocation log in the platform entry bundles alone.
+      './path-normal-form',
       // RFC §6.4: the platform host builds the platform trusts, which the egress fence bundles alone.
       './platform-host-builds',
       './public-read',
