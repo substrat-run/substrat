@@ -4711,6 +4711,7 @@ function scopeClass(
       const leaseUntil = outboxPruneLeaseUntil(hourStart, now, leaseMs);
       const refusal =
         runtime === 'facet' ? "a facet's alarm cannot prune"
+        : this.carriedAwayCopy ? 'this copy of the scope was carried away'
         : !scope.success ? 'the scope id does not parse'
         : !Number.isFinite(leaseMs) || leaseMs <= 0 || leaseMs > 7 * 86_400_000 ? 'the lease is out of range'
         // Granted and renewed in the scope's own prune hour only, so no other visit, and no clock but its own, extends it.
@@ -4726,28 +4727,31 @@ function scopeClass(
       const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
           const sql = this.switchSql();
+          // A scope that is not active (suspended, archiving, archived) is pruned by nobody's alarm: read here, with the write.
+          const inactive = lifecycleRefusal(readLifecycle(sql));
           // The lake's side, for the pass's line: how long its oldest unshipped event has waited, by the drain's own index.
           const oldest = sql.all(`SELECT occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)[0] as
             | { occurred_at: string }
             | undefined;
           const waited = oldest ? Math.floor((now - Date.parse(oldest.occurred_at)) / 3_600_000) : 0;
           const undrainedHours = Number.isFinite(waited) && waited >= 1 ? waited : undefined;
-          if (refusal === null && !('unavailable' in alarmIn)) {
+          if (refusal === null && inactive === null && !('unavailable' in alarmIn)) {
             this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now } satisfies OutboxPruneHandOff);
-            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours };
+            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
           }
           this.dropOutboxPruneHandOff();
           const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
-          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours };
+          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
         }),
       );
+      const refused = refusal ?? done.inactive;
       const lap = {
         ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
         ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
       };
-      if (refusal !== null) {
+      if (refused !== null) {
         const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
-        return { pruned: done.pruned, handedOver: false, reason: refusal.slice(0, 300), ...lap, ...late };
+        return { pruned: done.pruned, handedOver: false, reason: refused.slice(0, 300), ...lap, ...late };
       }
       // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
       if (!state && scope.success) {
@@ -4793,11 +4797,15 @@ function scopeClass(
               const ids = prunableOutbox(sql, input);
               // (c): it deletes only under the pass's hand-over, every check of it made here, in the delete's
               // own transaction. Without one it judges, and the pass prunes.
-              const refused = outboxPruneHandOffRefusal(this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY), {
-                versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
-                digest: alarmIn.digest,
-                nowMs: now,
-              });
+              // A copy carried away, and a scope that is not active, delete nothing, whatever hand-over they hold.
+              const refused =
+                (this.carriedAwayCopy ? 'this copy of the scope was carried away' : null) ??
+                lifecycleRefusal(readLifecycle(sql)) ??
+                outboxPruneHandOffRefusal(this.ctx.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY), {
+                  versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
+                  digest: alarmIn.digest,
+                  nowMs: now,
+                });
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
               const deleted = pruneDrainedOutbox(sql, input);
               this.noteOutboxPruneLap(sql, now);
@@ -14550,6 +14558,10 @@ function scopeClass(
       // #1713: a return keeps the newer of this store's lifecycle and the dump's, so a backup
       // from before a suspension does not lift it; a copy keeps only its own.
       settleLifecycleAfterLoad(this.switchSql(), lifecycleBefore, markCopy === true || isCopyLoad(destScopeId, sourceScopeId));
+      // #3540 (c): a load (a restore, a copy, a move's landing) starts with no hand-over and no lap record:
+      // the pass grants it again in the scope's next hour, for the store it holds then.
+      this.dropOutboxPruneHandOff();
+      if (runtime !== 'facet' && this.ctx.storage.kv.get(OUTBOX_PRUNE_LAP_KEY) !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
       reconcileAttachmentText(doSpineSql(this.sql), ulid, now, { queue: carriesAttachmentText !== true });
       // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
