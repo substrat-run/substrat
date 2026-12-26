@@ -2070,6 +2070,14 @@ const CAPTURE_BATCH_ROWS = 2_000;
  * up; a cut's own batches all answer the cut's revision, so however many they are, none counts.
  */
 const CAPTURE_CUT_BATCH = 10;
+/**
+ * The rows a capture a move follows (`follow`) may hold in its log, served or not, before the source ends it
+ * (`CAPTURE_REFUSALS.followBound`): its log and, when it was the last, its triggers go, and the move takes the frozen
+ * load. A log row is a table name and a rowid, logged once however often its row is written, so the log grows with
+ * the rows written since the round before, and only an app inserting faster than the rounds drain reaches this. Asked
+ * at every round; between rounds the capture's idle-out bounds how long it logs (`CAPTURE_IDLE_MS`).
+ */
+export const CAPTURE_FOLLOW_MAX_ROWS = 200_000;
 /** A cut copy's log is kept under this name, which no trigger writes to: its rows stay as they were cut. */
 const cutLogOf = (copyId: string): string => `cut:${copyId}`;
 /** The rows of the `n`th dumped table, as copy `copyId`'s cut found them. */
@@ -13694,11 +13702,12 @@ function scopeClass(
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
       return replyOf(() => {
         if (opts.refuseSealed) this.refuseSealedCapture(copyId);
-        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, opts.follow === true);
+        const follow = opts.follow === true ? (opts.followMaxRows ?? CAPTURE_FOLLOW_MAX_ROWS) : null;
+        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
       });
     }
 
@@ -13715,7 +13724,9 @@ function scopeClass(
       throw substratError('precondition_failed', SEALED_SOURCE_CAPTURE_REFUSAL);
     }
 
-    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample, follow = false): ScopeDumpChanges {
+    /** `followMaxRows`: the capture follows (`exportDumpChanges`'s `follow`), and the rows its log may hold. */
+    private captureChanges(copyId: string, seq: number, maxBytes: number, sample?: ScopeDumpSample, followMaxRows: number | null = null): ScopeDumpChanges {
+      const follow = followMaxRows !== null;
       if (!Number.isSafeInteger(seq) || seq < 0) throw substratError('validation_failed', 'a change batch is numbered from 0');
       const defs = this.dumpTableDefs();
       this.heldCapture(copyId, defs);
@@ -13728,6 +13739,15 @@ function scopeClass(
         const log = () => (cut ? cutLogOf(copyId) : copyId);
         this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, log(), seq);
         this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, log(), seq);
+        if (followMaxRows !== null) {
+          const held = this.sql
+            .exec(`SELECT count(*) AS n FROM (SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? LIMIT ?)`, log(), followMaxRows + 1)
+            .one() as { n: number };
+          if (Number(held.n) > followMaxRows) {
+            this.endCapture(copyId);
+            throw substratError('precondition_failed', CAPTURE_REFUSALS.followBound);
+          }
+        }
         if (!cut && !follow && seq >= CAPTURE_CUT_BATCH) {
           this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
           cut = this.cutOf(copyId);

@@ -456,6 +456,7 @@ export const CAPTURE_REFUSALS = {
   gone: 'the copy\'s capture of this scope is gone (it ended, expired or a load replaced the store); start the copy again',
   schemaMoved: 'the scope\'s schema changed while it was copied (a migration ran, or a table was rebuilt); start the copy again',
   expressionIndex: 'a table with a unique index on an expression cannot be copied while it takes writes; copy it at a quiet moment',
+  followBound: 'the copy\'s capture logged more rows than a copy following it may hold, so it ended; copy the scope frozen',
 } as const;
 
 export const scopeDumpChange =scopeDumpPageTable.extend({ deleted: z.array(z.number().int()) });

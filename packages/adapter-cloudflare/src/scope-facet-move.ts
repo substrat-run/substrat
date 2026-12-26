@@ -48,7 +48,7 @@
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
  * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
-import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
+import { CAPTURE_REFUSALS, errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
   FacetMoveRunProgress,
   ScopeDumpChange,
@@ -807,7 +807,11 @@ export interface FacetMoveSide {
     cursor: string | null,
     opts?: { stamp?: boolean; maxBytes?: number; capture?: string; refuseSealed?: boolean },
   ): Promise<DoReply<ScopeDumpPage>>;
-  exportDumpChanges(copyId: string, seq: number, opts?: { maxBytes?: number; refuseSealed?: boolean; follow?: boolean }): Promise<DoReply<ScopeDumpChanges>>;
+  exportDumpChanges(
+    copyId: string,
+    seq: number,
+    opts?: { maxBytes?: number; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number },
+  ): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** `transitionFence`: the claim's token, admitted with the page, so a superseded run stages nothing. */
   stageDumpPage(stageId: string, seq: number, tables: ScopeDumpPageTable[], opts?: { transitionFence?: number; revision?: string | null }): Promise<DoReply<{ staged: boolean }>>;
@@ -893,6 +897,8 @@ class FallBackFrozen extends Error {}
 export const SEALED_SOURCE_CAPTURE_REFUSAL = 'this scope was sealed (carried or moved away) and serves nothing; no capture is read from it';
 
 const isSealedRefusal = (err: unknown): boolean => err instanceof Error && err.message.includes(SEALED_SOURCE_CAPTURE_REFUSAL);
+/** The source ended a capture whose log outgrew what a move following it may hold (`CAPTURE_REFUSALS.followBound`). */
+const isFollowBound = (err: unknown): boolean => err instanceof Error && err.message.includes(CAPTURE_REFUSALS.followBound);
 
 /** A move that did not finish. The source still serves the scope, whole. */
 export class FacetMoveError extends Error {
@@ -980,6 +986,8 @@ export interface CopyAndSealInput {
    * facet, at the supervisor's on a rollback (`holdCalls`, `CallDoor` on both). Absent or 0: no hold.
    */
   holdCallsMs?: number;
+  /** The rows the source's capture may log while a move follows it (`CAPTURE_FOLLOW_MAX_ROWS` at the source). Absent: that. */
+  followMaxRows?: number;
   /**
    * Run once the source is sealed by this call, before the hold on its calls ends: the caller moves the
    * route here, so a held call runs where the scope is served next. A rollback needs it: until the record
@@ -1335,7 +1343,15 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
              */
             const round = async (): Promise<void> => {
               if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
-              const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true, follow: true }));
+              const followOpts = { ...pageOpts, refuseSealed: true, follow: true, ...(input.followMaxRows !== undefined ? { followMaxRows: input.followMaxRows } : {}) };
+              let changes: ScopeDumpChanges;
+              try {
+                changes = unwrapReply(await from.exportDumpChanges(copyId, batches, followOpts));
+              } catch (err) {
+                // The source ended the capture at its bound (its log and triggers with it): the try goes frozen.
+                if (isFollowBound(err)) throw new FallBackFrozen('the source\'s capture logged more rows than a move follows');
+                throw err;
+              }
               const applied = unwrapReply(
                 await to.applyLoadedChanges(stageId, { seq, fromRevision: chainRevision, toRevision: changes.revision }, changes.tables, fenceOpts),
               );
