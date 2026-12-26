@@ -200,7 +200,8 @@ it('does not place an app whose release uses what regions do not support yet, an
   // Where the region said, within the quarter hour, that its build runs schedules, the same release is placed.
   const answer = (at: number) => env.AUTH_DB.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
     ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
-    .bind(JSON.stringify({ version: '2.0', runs: ['schedules'], nodes: 1, held: [] }), new Date(at).toISOString()).run();
+    .bind(JSON.stringify({ version: '2.0', runs: ['schedules'], nodes: 1, registered: ['n1'], held: [] }), new Date(at).toISOString()).run();
+  await env.AUTH_DB.batch([env.AUTH_DB.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'"), env.AUTH_DB.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'n1')")]);
   await answer(Date.now() - 20 * 60_000);
   expect((await request('/placements', scheduled)).status).toBe(409);
   await answer(Date.now());

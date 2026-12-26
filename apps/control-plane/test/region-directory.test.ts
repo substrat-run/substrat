@@ -9,6 +9,7 @@ import { ulid } from '@substrat-run/kernel';
 import { pollRegion } from '../src/region-health.js';
 import { regionalConfig } from '../src/region-configure.js';
 import { publishRegionDirectories } from '../src/region-directory.js';
+import { regionNodeDifference, regionRunsOf } from '../src/region-support.js';
 
 declare const __REGION_DDL__: string;
 
@@ -292,6 +293,7 @@ it('judges a release by what the region says its build runs: a region that says 
   const { db, actor, west, scope, secrets, westKey } = fixture;
   await db.prepare('DELETE FROM fleet_region_releases').run();
   await db.prepare('DELETE FROM fleet_region_status').run();
+  await db.prepare("INSERT OR IGNORE INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
   let route = 'r1';
   const manifests: Record<string, string> = { r1: '{"declaredEvents":[]}', r2: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }), r3: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }) };
   const admin = {
@@ -310,7 +312,7 @@ it('judges a release by what the region says its build runs: a region that says 
       if (says === 'down') return new Response(null, { status: 503 });
       const key = await fleetHealthKey('west', westKey);
       const { payload } = await jwtDecrypt(String(init?.body), key, { audience: 'west', subject: 'probe' });
-      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, nodes: 2, held: [] } };
+      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, nodes: 2, registered: ['a', 'b'], held: [] } };
       return new Response(await new EncryptJWT(claims).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('health').setJti(String(payload.jti)).setIssuedAt().setExpirationTime('30s').encrypt(key));
     }
     const { payload } = await jwtDecrypt(String(init?.body), await fleetDirectoryKey('west', westKey), { audience: 'west' });
@@ -347,6 +349,30 @@ it('judges a release by what the region says its build runs: a region that says 
   await pass();
   expect(served).toEqual({ west: 'r3' });
   await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_status').run();
+});
+
+it('credits a region with what its nodes run only when the nodes that said it are the nodes expected', async () => {
+  const { db } = fixture;
+  await db.prepare('DELETE FROM fleet_region_status').run();
+  await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
+  await db.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
+  const say = (registered: string[]) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
+    ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
+    .bind(JSON.stringify({ version: '2.0', runs: ['schedules'], nodes: registered.length, registered, held: [] }), new Date().toISOString()).run();
+  // Two expected and one registered: the other could be an old build or have had no request yet.
+  await say(['a']);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  await say(['a', 'b']);
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  // One replaced by a new id: the one expected is missing and the new one was not expected.
+  await say(['a', 'c']);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
+  expect(regionNodeDifference(['a', 'b'], ['a', 'c'])).toEqual({ missing: ['b'], unexpected: ['c'] });
+  // A region that expects no nodes cannot be checked.
+  await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
+  await say([]);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
   await db.prepare('DELETE FROM fleet_region_status').run();
 });
 

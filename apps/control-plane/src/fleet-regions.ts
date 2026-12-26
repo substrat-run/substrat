@@ -8,17 +8,18 @@ import {
   type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
-import { regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
+import { regionNodeDifference, regionRunsOf, regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 
 type Region = FleetRegistry['regions'][number];
 type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
   (Envelope | { key_version: null; wrapped_key: null; ciphertext: null });
 type Placement = FleetRegistry['placements'][number];
 
-function reportOf(row: { build: string | null; answered_at: string | null; accepted_pass_at: string | null } | undefined) {
+function reportOf(row: { build: string | null; answered_at: string | null; accepted_pass_at: string | null } | undefined, expected: string[]) {
   if (!row) return null;
   const parsed = row.build ? fleetRegionBuild.safeParse(JSON.parse(row.build)) : undefined;
-  return { build: parsed?.success ? parsed.data : null, answeredAt: row.answered_at, acceptedPassAt: row.accepted_pass_at };
+  const build = parsed?.success ? parsed.data : null;
+  return { build, answeredAt: row.answered_at, acceptedPassAt: row.accepted_pass_at, ...(build ? { nodeDifference: regionNodeDifference(expected, build.registered) } : {}) };
 }
 
 async function registry(db: D1Database, bindings: object): Promise<FleetRegistry> {
@@ -41,7 +42,7 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
         ...r, ...(envelope ? { encrypted: true } : {}),
         deployment: await publicDeployment(bindings, r, envelope),
         nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
-        report: reportOf(statuses.results.find(row => row.region_id === r.id)),
+        report: reportOf(statuses.results.find(row => row.region_id === r.id), nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId)),
       };
     })),
     placements: placements.results.map((p) => {

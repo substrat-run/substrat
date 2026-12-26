@@ -6,7 +6,9 @@ import type { FleetRegionBuild } from '@substrat-run/contracts';
  * that does not run what the release declares. Empty until the work behind a name is built into the region: add the name in the change
  * that makes it run, never before.
  */
-export const REGION_RUNS: readonly string[] = [];
+declare const __REGION_RUNS_TEST__: string | undefined;
+/** A test builds a second, newer bundle with a define; nothing else sets it. */
+export const REGION_RUNS: readonly string[] = typeof __REGION_RUNS_TEST__ === 'undefined' ? [] : JSON.parse(__REGION_RUNS_TEST__);
 
 declare const __REGION_VERSION__: string | undefined;
 export const REGION_VERSION = typeof __REGION_VERSION__ === 'undefined' ? 'dev' : __REGION_VERSION__;
@@ -38,12 +40,12 @@ export class RegionBuilds extends DurableObject {
     this.ctx.storage.sql.exec('delete from builds where node = ?', node);
   }
 
-  summary(): { nodes: number; runs: string[]; held: NodeBuild[] } {
+  summary(): { nodes: number; runs: string[]; registered: string[]; held: NodeBuild[] } {
     const records = this.ctx.storage.sql.exec('select node, version, runs from builds order by node').toArray()
       .map((r) => ({ node: String(r.node), version: String(r.version), runs: JSON.parse(String(r.runs)) as string[] }));
     const union = new Set(records.flatMap((r) => r.runs));
     const runs = [...union].filter((name) => records.every((r) => r.runs.includes(name))).sort();
-    return { nodes: records.length, runs, held: records.filter((r) => r.runs.length < union.size).slice(0, 3) };
+    return { nodes: records.length, runs, registered: records.map((r) => r.node), held: records.filter((r) => r.runs.length < union.size).slice(0, 3) };
   }
 }
 
@@ -52,7 +54,10 @@ let cached: { at: number; value: FleetRegionBuild } | undefined;
 /** The intersection is kept this long by the node that answers, so a probe does not wake the cluster-wide object each time. */
 export const REGION_BUILD_KEEP_MS = 60_000;
 
-/** Say what this node runs, once for the isolate; a request that finds it not done tries again. */
+/**
+ * Say what this node runs, once for the isolate; a request that finds it not done tries again. A node is only known once it has been
+ * asked something: its boot makes one request to its own port before it reports ready, so it is registered before the probe could rely on it.
+ */
 export async function registerNode(env: BuildEnv): Promise<void> {
   if (registered || !env.REGION_NODE_ID || !env.BUILDS) return;
   await env.BUILDS.getByName('region').register(env.REGION_NODE_ID, REGION_VERSION, [...REGION_RUNS]);
@@ -61,7 +66,7 @@ export async function registerNode(env: BuildEnv): Promise<void> {
 
 /** What the region's build runs, for a probe's answer: nothing, whenever the node cannot say who it is or reach the record. */
 export async function regionBuild(env: BuildEnv): Promise<FleetRegionBuild> {
-  const none: FleetRegionBuild = { version: REGION_VERSION, runs: [], nodes: 0, held: [] };
+  const none: FleetRegionBuild = { version: REGION_VERSION, runs: [], nodes: 0, registered: [], held: [] };
   if (!env.REGION_NODE_ID || !env.BUILDS) return none;
   const now = Date.now();
   if (cached && now - cached.at < REGION_BUILD_KEEP_MS) return cached.value;

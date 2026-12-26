@@ -22,12 +22,12 @@ beforeEach(() => resetRegionBuild());
 it('the region runs what every node runs: a node that runs less holds it back, and is named', () => {
   const builds = records();
   builds.register('a', '2.0', ['schedules']);
-  expect(builds.summary()).toEqual({ nodes: 1, runs: ['schedules'], held: [] });
+  expect(builds.summary()).toEqual({ nodes: 1, runs: ['schedules'], registered: ['a'], held: [] });
   builds.register('b', '1.0', []);
-  expect(builds.summary()).toEqual({ nodes: 2, runs: [], held: [{ node: 'b', version: '1.0', runs: [] }] });
+  expect(builds.summary()).toEqual({ nodes: 2, runs: [], registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
   // The old node comes back on the new build: its record is overwritten, not added, and nothing holds the region back.
   builds.register('b', '2.0', ['schedules']);
-  expect(builds.summary()).toEqual({ nodes: 2, runs: ['schedules'], held: [] });
+  expect(builds.summary()).toEqual({ nodes: 2, runs: ['schedules'], registered: ['a', 'b'], held: [] });
   // A node removed from the region no longer counts.
   builds.register('c', '1.0', []);
   builds.forget('c');
@@ -38,7 +38,7 @@ it('a node that cannot say who it is, or reach the record, says it runs nothing;
   expect(await regionBuild({})).toMatchObject({ runs: [], nodes: 0 });
   expect(await regionBuild({ REGION_NODE_ID: 'a' })).toMatchObject({ runs: [], nodes: 0 });
   const register = vi.fn();
-  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: ['schedules'], held: [] });
+  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: ['schedules'], registered: ['a', 'b'], held: [] });
   const env = { REGION_NODE_ID: 'a', BUILDS: { getByName: () => ({ register, summary }) } } as never;
   expect(await regionBuild(env)).toMatchObject({ nodes: 2 });
   expect(await regionBuild(env)).toMatchObject({ nodes: 2 });
@@ -57,7 +57,7 @@ it('a node that cannot say who it is, or reach the record, says it runs nothing;
 it('the health answer carries the build claim, which the control plane parses', async () => {
   const secret = crypto.randomUUID();
   const key = await fleetHealthKey('west', secret);
-  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: [], held: [{ node: 'b', version: '1.0', runs: [] }] });
+  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: [], registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
   const env = {
     REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, REGION_NODE_ID: 'a',
     ROUTES: { get: async () => ({ regionId: 'west', startedAt: Date.now(), entries: [] }) },

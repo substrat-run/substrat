@@ -30,12 +30,16 @@ export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired']);
 /**
  * What a region's build can do, as the region itself answers a probe: `runs` is the intersection over every node of the region (a node
  * that has not said what it runs counts as running nothing), `version` the answering node's build, and `held` the nodes (three at most)
- * that run less than another node does, so a region held back by one old node names it. A reply with no build is an old region: it runs nothing.
+ * that run less than another node does, so a region held back by one old node names it. `runs` is only what the nodes that registered run: a node
+ * that has not registered (an old build, or a new one with no request yet) is not in it, so the control plane judges the region against the nodes
+ * it expects (`registered`). A reply with no build is an old region: it runs nothing.
  */
 export const fleetRegionBuild = z.object({
   version: z.string().max(64),
   runs: z.array(z.string().max(32)).max(16),
   nodes: z.number().int().min(0).max(64),
+  /** The nodes that have said what they run. The control plane compares them with the nodes it expects, and a region whose set differs runs nothing. */
+  registered: z.array(z.string().max(64)).max(64),
   held: z.array(z.object({ node: z.string().max(64), version: z.string().max(64), runs: z.array(z.string().max(32)).max(16) })).max(3),
 });
 export type FleetRegionBuild = z.infer<typeof fleetRegionBuild>;

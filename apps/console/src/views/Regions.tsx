@@ -38,6 +38,8 @@ function RegionBuild({ report }: { report: FleetRegistry['regions'][number]['rep
   return (
     <>
       {build ? <>Version {build.version}, {build.nodes} node{build.nodes === 1 ? '' : 's'}<br />Runs: {build.runs.length ? build.runs.join(', ') : 'nothing yet'}</> : <>Says nothing about its build (an older region)</>}
+      {report.nodeDifference?.missing.length ? <div>Not registered: {report.nodeDifference.missing.join(', ')} (the region is credited with running nothing)</div> : null}
+      {report.nodeDifference?.unexpected.length ? <div>Registered but not expected: {report.nodeDifference.unexpected.join(', ')}</div> : null}
       {build?.held.map(h => <div key={h.node}>Held back by {h.node} ({h.version}), which runs {h.runs.length ? h.runs.join(', ') : 'nothing yet'}</div>)}
       <br />Last accepted directory: {acceptedPassAt ?? 'never'}
     </>
