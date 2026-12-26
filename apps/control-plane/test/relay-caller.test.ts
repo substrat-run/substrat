@@ -8,7 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, type DeploymentValues } from '../src/relay-caller.js';
+import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
 import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -24,6 +24,18 @@ import { warmControlPlane } from './do-warmup.js';
  * Two tenants, each with an install of an email-sending vertical: everything below is about
  * whether A's script can act in B's scope.
  */
+// A relay route is named by its own constant: a path that is no relay route does not type as one,
+// so a handler cannot hand the caller check or the lines a name the setting cannot hold.
+const relayRoutes: readonly RelayRoute[] = [
+  '/internal/drain-scope',
+  '/internal/connections/upload/start',
+  // @ts-expect-error -- not a relay route
+  '/internal/connections/upload/elsewhere',
+  // @ts-expect-error -- not a relay route
+  '/internal/%65mail/send',
+];
+void relayRoutes;
+
 describe('the relay holds a proven caller to its own scope', () => {
   const SECRET = 'relay-caller-test-secret';
   const staff = platformActorId.parse(ulid());
@@ -221,6 +233,46 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
       const other = await viaGateway('/internal/drain-scope', { tenantId: tB, scopeId: sB }, callerHeader(tA, sA), named);
       expect(other.status).toBe(403);
+    });
+
+    it.each([
+      ['/internal/%65mail/send', () => mail(tA, sA)],
+      ['/internal/connections/connect-links/%6Cist', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
+      ['/internal/connections/%75psert', () => upsert('relay-caller-encoded')],
+      ['/internal/connections/upload/%73tart', () => ({ tenantId: tA, scopeId: sA })],
+      ['/internal/drain-%73cope', () => drain()],
+    ])('the setting is judged on the matched route: %s is refused like its plain spelling', async (path, body) => {
+      const listed = {
+        RELAY_REQUIRE_CALLER: '/internal/email/send,/internal/connections/connect-links/list,/internal/connections/upsert,/internal/connections/upload/start,/internal/drain-scope',
+        SOURCE_ITEM_UPLOAD: 'on',
+      };
+      const before = sent.length;
+      const res = await direct(path, body(), {}, listed);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ detail: UNPROVEN });
+      expect(sent).toHaveLength(before);
+      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-encoded')).toBeUndefined();
+    });
+
+    it('the up-call and relay-refused lines name the matched route, never the request\'s spelling', async () => {
+      const lines: { substrat: string; path: string; family: string | null }[] = [];
+      const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+        if (typeof l === 'string' && /^\{"substrat":"(up-call|relay-refused)"/.test(l)) lines.push(JSON.parse(l));
+      });
+      try {
+        for (const env of [{}, LISTED]) {
+          const ctx = createExecutionContext();
+          await worker.fetch(request('/internal/%65mail/send', mail(tA, sA)), testEnv(env), ctx);
+          await waitOnExecutionContext(ctx);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      expect(lines.map((l) => [l.substrat, l.path, l.family])).toEqual([
+        ['up-call', '/internal/email/send', 'email-relay'],
+        ['up-call', '/internal/email/send', 'email-relay'],
+        ['relay-refused', '/internal/email/send', 'email-relay'],
+      ]);
     });
 
     it('an unknown name is warned about, and the names beside it still hold', async () => {
@@ -750,7 +802,7 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
 
   it('a credential call over a service binding (the router kick) is the platform\'s: told apart by origin, never attributed, no read', async () => {
     const { reads, values } = valuesCounting();
-    expect(await upCallLineOf(at('https://control-plane/internal/drain-scope'), { admitted: 'credential' }, named, values)).toEqual({
+    expect(await upCallLineOf(at('https://control-plane/internal/drain-scope'), '/internal/drain-scope', { admitted: 'credential' }, named, values)).toEqual({
       substrat: 'up-call', family: 'drain-prompt', path: '/internal/drain-scope', admitted: 'credential', proven: false, origin: 'binding', vertical: null, deploymentRef: null,
     });
     expect(reads.scope).toBe(0);
@@ -760,10 +812,10 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
     const { reads, values } = valuesCounting();
     const t0 = Date.now() + 60 * 60_000;
     const proof = { admitted: 'proof', caller: { vertical: 'crm', tenantId: tenantId.parse(named.tenantId), scopeId: scopeId.parse(named.scopeId) } } as const;
-    expect(await upCallLineOf(at('https://control-plane/internal/connections/bindings'), proof, named, values, t0)).toMatchObject({ family: 'synchronous-read', admitted: 'proof', proven: true, origin: 'binding', ...script });
-    expect(await upCallLineOf(at('https://cp.test/internal/elsewhere'), { admitted: 'credential' }, named, values, t0 + 1)).toMatchObject({ family: null, path: '/internal/elsewhere', ...script });
+    expect(await upCallLineOf(at('https://control-plane/internal/connections/bindings'), '/internal/connections/bindings', proof, named, values, t0)).toMatchObject({ family: 'synchronous-read', admitted: 'proof', proven: true, origin: 'binding', ...script });
+    expect(await upCallLineOf(at('https://cp.test/internal/elsewhere'), '/internal/elsewhere', { admitted: 'credential' }, named, values, t0 + 1)).toMatchObject({ family: null, path: '/internal/elsewhere', ...script });
     expect(reads.scope).toBe(1);
-    await upCallLineOf(at('https://cp.test/internal/drain-scope'), { admitted: 'credential' }, named, values, t0 + 60_001);
+    await upCallLineOf(at('https://cp.test/internal/drain-scope'), '/internal/drain-scope', { admitted: 'credential' }, named, values, t0 + 60_001);
     expect(reads.scope).toBe(2);
   });
 });
