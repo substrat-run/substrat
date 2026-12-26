@@ -24,6 +24,7 @@ interface Env {
 
 export default {
   async fetch(request: Request, env: Env) {
+    (globalThis as { __endLoad?: () => void }).__endLoad?.(); // set by the workerd bundle's banner (setup.mjs)
     if (request.method !== 'POST' || request.headers.get('authorization') !== env.TOKEN) {
       return new Response(superjson.stringify({ error: 'Forbidden' }));
     }
