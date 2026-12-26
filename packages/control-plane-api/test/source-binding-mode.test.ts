@@ -104,6 +104,13 @@ describe('the tenant door to a bound folder’s mode', () => {
     });
   });
 
+  it('reads and sets the mode of a connection in error, whose last use failed', async () => {
+    const w = world({ conn: connection({ status: 'error' }) });
+    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read' });
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'HOLDER' }, w.options);
+    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read-write' });
+  });
+
   it('sets read-write for this very binding, audited with the mode and the person, intent then outcome', async () => {
     const w = world();
     const set = await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options);
@@ -169,6 +176,7 @@ describe('the tenant door to a bound folder’s mode', () => {
     ['a binding with no root to build a key under', { noRoot: true }, 'source_presign_unsupported'],
     ['a folder the connection does not bind', { prepared: 'disconnected' as const }, 'source_disconnected'],
     ['a revoked connection', { conn: connection({ status: 'revoked' }) }, 'source_disconnected'],
+    ['a connection whose grant lapsed', { conn: connection({ status: 'expired' }) }, 'source_disconnected'],
   ])('refuses %s, on the read and the change alike, writing nothing', async (_name, over, reason) => {
     const w = world(over);
     await expect(readSourceBindingMode(w.host, actor, target, w.options)).rejects.toMatchObject({ extensions: { reason } });
