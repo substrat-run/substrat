@@ -48,12 +48,8 @@ function changeLeaf(args: Args, path: string[]): Args {
 /** The value at `path` (`2.switchOff.at`) of the arguments. */
 const valueAt = (args: Args, path: string): unknown => path.split('.').reduce<unknown>((v, key) => (v as Record<string, unknown> | undefined)?.[key], args);
 
-/** Every leaf value of what a call signs: its body's, and its query's. */
-const signedValues = (call: Call): string[] => {
-  const leaves = (v: unknown): unknown[] => (v !== null && typeof v === 'object' ? Object.values(v).flatMap(leaves) : [v]);
-  const url = new URL(call.target, 'https://door.invalid');
-  return [...leaves(call.body ? JSON.parse(call.body) : {}), ...url.searchParams.values()].map(String);
-};
+/** Everything a call signs, as text: its target decoded (the query's encoded strings too), and its body. */
+const signedText = (call: Call): string => `${decodeURIComponent(call.target)}\n${call.body ?? ''}`;
 
 /** Where a call that does not reach a row's method is signed instead: any route but the ones that do. */
 const elsewhere = (row: Row): string => {
@@ -99,7 +95,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
         if (row.free?.[`${i}+`] === undefined && a !== null && typeof a === 'object' && !Array.isArray(a)) await refused(`an unlisted key in argument ${i}`, at(asked, i, { ...(a as object), unlisted: 1 }));
       }
       // A leaf left free is a leaf nothing signed holds (each admitted change spends its own proof): it names a leaf of the arguments (a), the supervisor admits it
-      // changed (b), and its value is no value the control plane signed (c). So a free entry cannot hide a field
+      // changed (b), and its value occurs nowhere in what the control plane signed (c). So a free entry cannot hide a field
       // that is compared, or one the call signs.
       for (const path of Object.keys(row.free ?? {}).filter((p) => !p.endsWith('+'))) {
         expect(leafPaths(asked), `${row.method}: free '${path}' names no leaf of the arguments`).toContain(path);
@@ -108,7 +104,11 @@ describe("every argument of the control plane's signed calls, changed once", () 
           (error: unknown) => String((error as Error).message),
         );
         expect(changed, `${row.method}: free '${path}' is refused when changed`).not.toMatch(FINALLY);
-        expect(signedValues(row.call(t, s)), `${row.method}: free '${path}' carries a signed value`).not.toContain(String(valueAt(asked, path)));
+        // A free leaf is a non-empty scalar whose value occurs nowhere in what the call signs, encoded or not.
+        const value = valueAt(asked, path);
+        expect(['string', 'number', 'boolean'], `${row.method}: free '${path}' is not a scalar`).toContain(typeof value);
+        expect(String(value).length, `${row.method}: free '${path}' is empty`).toBeGreaterThan(0);
+        expect(signedText(row.call(t, s)), `${row.method}: free '${path}' occurs in what the call signs`).not.toContain(String(value));
       }
       // Every leaf of every argument, nested ones too, changed once: the comparator holds it, or the row names why not.
       for (const path of leafPaths(asked)) {
