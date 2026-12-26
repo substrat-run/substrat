@@ -10,7 +10,6 @@ permissions:
   contents: write
   pull-requests: write
   id-token: write # npm provenance
-  actions: read # tools/builder-in-service.mjs reads this workflow's earlier runs
 
 jobs:
   release:
@@ -151,30 +150,25 @@ jobs:
       - name: Build for prod deploy
         if: steps.gate.outputs.release == 'true'
         run: pnpm -r build
+      # A person may hold the builder's deploy for one version (tools/builder-hold.mjs, which lists what
+      # to check before setting BUILDER_DEPLOY_HELD_FOR). Held, the builder step below is skipped whole.
+      - name: Builder deploy held?
+        id: hold
+        if: steps.gate.outputs.release == 'true'
+        run: node tools/builder-hold.mjs
+        env:
+          BUILDER_DEPLOY_HELD_FOR: ${{ vars.BUILDER_DEPLOY_HELD_FOR }}
       # Every push uses the source build service (D-66); deploy it before its caller.
       # Its image push has stalled with no error and held the job to its limit, so each try is
       # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more,
       # a minute later. A deploy failing for any other reason fails at once
       # (tools/deploy-try-twice.sh says why the second try is safe). The step's own limit
       # is the backstop if the script itself hangs.
-      # Stopped twice (exit 124), and only then, the other deploys go on with the builder already in
-      # service, if nothing between the builder and the control plane changed since it was deployed
-      # (tools/builder-in-service.mjs); the job then ends red at its last step. Otherwise it stops here.
       - name: Deploy builder studio
-        id: builder
-        if: steps.gate.outputs.release == 'true'
-        run: |
-          status=0
-          bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy || status=$?
-          if [ "$status" -eq 124 ] && node tools/builder-in-service.mjs release.yml release; then
-            echo "stopped=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::The builder's deploy was stopped at its limit; the other deploys go on with the builder already in service."
-            exit 0
-          fi
-          exit "$status"
+        if: steps.gate.outputs.release == 'true' && steps.hold.outputs.held != 'true'
+        run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy
         timeout-minutes: 20
         env:
-          GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           # Account ids the committed wrangler configs deliberately do not name, so a fork
@@ -188,10 +182,6 @@ jobs:
           CF_PIPELINE_BROKER_DELIVERY_STREAM_ID: ${{ vars.CF_PIPELINE_BROKER_DELIVERY_STREAM_ID }}
           CF_KV_ROUTES_ID: ${{ vars.CF_KV_ROUTES_ID }}
           CF_KV_ROUTES_ID_TEST: ${{ vars.CF_KV_ROUTES_ID_TEST }}
-      # Marks a run that deployed the builder, for tools/builder-in-service.mjs. Keep the name.
-      - name: Builder deployed
-        if: steps.gate.outputs.release == 'true' && steps.builder.outputs.stopped != 'true'
-        run: echo "The builder was deployed from ${{ github.sha }}."
       # The two signers (control plane, router) each run the signers' release gate inside their
       # cf:deploy, before `wrangler deploy` (tools/wire-release-gate.mjs, RFC wire-signing §7): while
       # any environment may be signed-only, a signer whose flag is off, or a build that would not
@@ -262,12 +252,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      # The builder's deploy was stopped above and the rest went on: the job is red for that alone.
-      - name: The builder was not deployed
-        if: always() && steps.builder.outputs.stopped == 'true'
-        run: |
-          echo "::error::The builder was not deployed: its deploy was stopped at its limit twice, so production keeps the builder the Deploy builder studio step names. To deploy it, use Re-run failed jobs on this run, only if no later release run has started (the publish step above says why), or from a checkout of ${{ github.sha }} run: pnpm build && pnpm --filter @substrat-run/builder cf:deploy"
-          exit 1
 
   # This deploy publishes `llms-full.txt` too — the reference pages print the version
   # numbers this release just moved — so the support desk has to re-read it here as
