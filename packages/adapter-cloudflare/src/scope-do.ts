@@ -16115,7 +16115,9 @@ function scopeClass(
       } catch {
         // An id that is not a ULID tells no time: the read leaves it out.
       }
-      return { sealed: this.sealedForFacetHere(), sourceReadAt: touched === undefined ? null : Number(touched), lastEventAt };
+      const held = this.ctx.storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      const claim = held && held.until > Date.now() ? held.to : null;
+      return { sealed: this.sealedForFacetHere(), sourceReadAt: touched === undefined ? null : Number(touched), lastEventAt, claim };
     }
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */

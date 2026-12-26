@@ -208,6 +208,8 @@ export interface FacetMoveProgressFacts {
   sourceReadAt: number | null;
   /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
   lastEventAt: number | null;
+  /** Where a live transition claim on the scope points (a wake's toward the facet, a rollback's toward the object form), or null. */
+  claim: ScopeClass | null;
 }
 
 /**
@@ -222,11 +224,13 @@ export function facetMoveProgressOf(registration: FacetMoveRegistration | null, 
   };
   const tryNumber = registration.attempts + 1;
   if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
+  const run = facts.claim === 'supervised' ? 'running' : facts.claim === 'object' ? 'held' : 'idle';
   const copy = registration.copy;
-  if (!copy) return { phase: 'waiting', try: tryNumber, ...times };
+  if (!copy) return { phase: 'waiting', run, try: tryNumber, ...times };
   const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
   return {
     phase,
+    run,
     try: tryNumber,
     copy: (copy.restarts ?? 0) + 1,
     pages: copy.pages,

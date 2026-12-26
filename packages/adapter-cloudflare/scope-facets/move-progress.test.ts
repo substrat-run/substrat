@@ -10,12 +10,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type FacetMoveRunProgress, type ScopeId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, ulidTime } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import {
   copyAndSeal,
   FACET_MOVE_KEY,
   FacetMovePaused,
+  SCOPE_TRANSITION_KEY,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveSide,
@@ -69,7 +70,7 @@ it('reads a move under way as its phase and how far it came, through to the seal
 
   let copy = await wake(t, s);
   const first = await readAs(s, { ...base, copy: copy! });
-  expect(first.progress).toEqual({ phase: 'copying', try: 1, copy: 1, pages: 1, sourceReadAt: iso, lastEventAt: iso });
+  expect(first.progress).toEqual({ phase: 'copying', run: 'idle', try: 1, copy: 1, pages: 1, sourceReadAt: iso, lastEventAt: iso });
 
   // Every later wake, until the copy is sealed: the phases follow one another and never go back.
   const seen: FacetMoveRunProgress[] = [first.progress!];
@@ -93,7 +94,24 @@ it('numbers the try and the copy of a move that copied again, and shows none onc
   // The third try, on its second copy: a write landed after its first copy's final batch.
   expect((await readAs(s, { ...base, copy: { ...copy, restarts: 1 } })).progress).toMatchObject({ phase: 'copying', try: 3, copy: 2 });
   // Between two tries: the next one's number, and no copy yet.
-  expect((await readAs(s, base)).progress).toEqual({ phase: 'waiting', try: 3, lastEventAt: iso });
+  expect((await readAs(s, base)).progress).toEqual({ phase: 'waiting', run: 'idle', try: 3, lastEventAt: iso });
+
+  // A live claim says who holds the scope: a wake copying now, or a rollback the move waits for.
+  const claimed = async (to: 'object' | 'supervised') => {
+    await runInDurableObject(stub(s), (_i, state) => state.storage.put(SCOPE_TRANSITION_KEY, { id: ulid(), to, until: Date.now() + 60_000, fence: 1 }));
+    return (await readAs(s, { ...base, copy })).progress?.run;
+  };
+  expect([await claimed('supervised'), await claimed('object')]).toEqual(['running', 'held']);
+  await runInDurableObject(stub(s), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+
+  // The time of the scope's newest event, not of any other: a later write moves it.
+  await new Promise((r) => setTimeout(r, 5));
+  await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'late' });
+  const [oldest, newest] = await runInDurableObject(stub(s), (_i, state) =>
+    (state.storage.sql.exec(`SELECT MIN(id) AS a, MAX(id) AS b FROM _substrat_outbox`).one() as { a: string; b: string }),
+  ).then((r) => [ulidTime(r.a), ulidTime(r.b)]);
+  expect(newest).toBeGreaterThan(oldest!);
+  expect((await readAs(s, base)).progress?.lastEventAt).toBe(new Date(newest!).toISOString());
   const stopped = { at: new Date().toISOString(), reason: 'tries' as const, detail: 'stopped', rows: 1, bytes: 1 };
   expect((await readAs(s, { ...base, stopped })).progress).toBeUndefined();
 });
