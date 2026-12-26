@@ -53,3 +53,32 @@ bridge requires the timer, so it does not start without it. Root loads `tcp-brid
 start, and the unit refuses unless the file and `/etc/tcp-bridge` are owned by root and writable by
 root alone: whoever can write that file controls the node's whole firewall. The node's signing key is
 `signing.jwk` in that directory; the app holds only its public half.
+
+## Memory rounds on a node
+
+The load tool (`load/run.ts`) starts its own bridge, so a run on a node measures that node's
+memory and CPU, not a laptop's. Run it on a node of the planned size, with nothing else on it, as
+a user other than the bridge's, and never against a running bridge.
+
+```sh
+pnpm --filter @substrat-run/tcp-bridge build
+cd apps/tcp-bridge
+tsx load/run.ts readers --n 1000 --budget 32 --msg 1024 --hold 30 --rounds 8 > rounds.jsonl
+systemctl show tcp-bridge -p MemoryPeak    # or read memory.peak in the unit's cgroup, if the bridge ran as a unit
+```
+
+`readers` opens signed-in clients that never read, so the node holds buffered output for each of
+them until the budget closes the slowest. Each round prints one JSON line after the wave (`afterWave`)
+and one after everything is closed and 20 seconds have passed (`afterClose`), each with the bridge's
+resident size, the kernel's socket memory and the process's memory regions.
+
+What to read:
+
+- `afterClose.bridgeRssMB` per round. The allocator keeps memory after a close, so a level is expected;
+  what matters is whether it rises from round 4 to round 8.
+- `kernel` socket memory per round, which should fall back after a close.
+- `memory.peak` of the unit (or the highest `afterWave` resident size) against `MemoryMax`.
+
+**Pass:** `memory.peak` stays under `MemoryMax` with margin, and `afterClose.bridgeRssMB` does not
+rise from round 4 to round 8. A rise, or a peak close to the cap, means the cap on connections
+does not hold on that node and must not be raised.
