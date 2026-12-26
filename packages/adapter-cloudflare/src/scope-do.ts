@@ -510,6 +510,7 @@ import {
   type FacetRollbackWithdrawn,
   facetRollbackDueAt,
   type RouteBackRefusal,
+  type ServeCallOptions,
   ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
@@ -536,6 +537,8 @@ import {
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
   FACET_MOVE_CALL_HOLD_MS,
+  FACET_ROUTE_BACK_PENDING,
+  FACET_ROUTE_BACK_WAIT_MS,
   facetMoveDueAt,
   lifecycleKey,
   stalledOnce,
@@ -15810,14 +15813,17 @@ function scopeClass(
      * the method run in one request, so a scope the object form serves costs what it costs an app that
      * runs no other class. Listed RPC methods only.
      */
-    async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
+    async serveCall(method: string, args: unknown[], opts?: ServeCallOptions): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
       if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
-      return this.#throughDoor(() => this.#serveCallHere(method, args));
+      return this.#throughDoor(() => this.#serveCallHere(method, args, opts?.routeBack === true));
     }
 
-    /** `serveCall` past the door: the record read, then the method run here or the caller sent on. */
-    async #serveCallHere(method: string, args: unknown[]): Promise<ServedCall> {
+    /**
+     * `serveCall` past the door: the record read, then the method run here or the caller sent on. `routeBack`: the
+     * route's second ask after the supervisor answered moved, which may finish a rollback's route back first.
+     */
+    async #serveCallHere(method: string, args: unknown[], routeBack = false): Promise<ServedCall> {
       if ((await this.scopeClassHere()) === 'supervised') {
         // An erasure or a deletion reaches a copy a rollback left here first, or is refused before the
         // facet runs it (`servingScopeStub` never sends either under a moved hint).
@@ -15829,8 +15835,9 @@ function scopeClass(
             throw err;
           }
         }
-        // Reaching the copy may have moved the route back here (the facet was sealed toward this copy).
-        if ((await this.scopeClassHere()) === 'supervised') {
+        // Reaching the copy may have moved the route back here (the facet was sealed toward this copy), and so
+        // may the route's second ask meeting a rollback between its seal and its route back (`routeBackForCall`).
+        if ((await this.scopeClassHere()) === 'supervised' && !(routeBack && (await this.routeBackForCall()))) {
           const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
           return { moved: true, ...(under !== undefined ? { under } : {}), upTo: this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0 };
         }
@@ -15844,13 +15851,15 @@ function scopeClass(
      * the control plane's calls to one; an object is not Track B's), so it serves the call as
      * `serveCall` does.
      */
-    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown, opts?: ServeCallOptions): Promise<ServedCall> {
       this.assertObjectForm('serveSigned');
       if (!SCOPE_RPC.has(method) || NOT_SERVED.has(method)) throw new Error(`scope: no method '${String(method)}' to serve`);
+      const routeBack = opts?.routeBack === true;
       return this.#throughDoor(async () => {
         // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
-        // only where this object serves the call, so a moved scope's answer costs no parse.
-        if ((await this.scopeClassHere()) === 'supervised') return this.#serveCallHere(method, args);
+        // only where this object serves the call, so a moved scope's answer costs no parse. A route back the
+        // call finishes first leaves it served here, with its dump read back.
+        if ((await this.scopeClassHere()) === 'supervised' && !(routeBack && (await this.routeBackForCall()))) return this.#serveCallHere(method, args);
         return this.#serveCallHere(method, argsWithSignedTables(method, args, proof));
       });
     }
@@ -16234,12 +16243,12 @@ function scopeClass(
      * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
      * this scope's own work, so a scope not mid-rollback pays one key read.
      */
-    private async routeSealedRollback(): Promise<void> {
+    private async routeSealedRollback(): Promise<'none' | 'not-sealed' | 'held' | 'routed' | { refused: RouteBackRefusal }> {
       const kv = this.ctx.storage.kv;
       const scopeId = kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
-      if (!scopeId || !target) return;
-      if (this.carriedAwayCopy || this.loadInPieces) return;
+      if (!scopeId || !target) return 'none';
+      if (this.carriedAwayCopy || this.loadInPieces) return 'none';
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
       const sealed = unwrapReply(await facet.moveCheck());
       if (sealed.carriedAwayTo !== classMoveTarget('object')) {
@@ -16247,20 +16256,54 @@ function scopeClass(
         // With none, nothing is left to finish here: the platform's next rollback continues the copy.
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
         if (held?.to === 'object' && held.until > Date.now()) await this.armAlarmBy(held.until);
-        return;
+        return 'not-sealed';
       }
       const claim = ulid();
       const claimed = await this.claimScopeTransition(claim, 'object');
       if ('refused' in claimed) {
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
         if (claimed.refused === 'held' && held) await this.armAlarmBy(held.until);
-        return;
+        // Not serving: the route is back already.
+        return claimed.refused === 'held' ? 'held' : 'routed';
       }
       try {
         // Only to the load the facet's seal names; to any other copy it is refused, and the scope waits for a person.
-        await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded, 'wake');
+        const moved = await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded, 'wake');
+        return 'refused' in moved ? moved : 'routed';
       } finally {
         await this.releaseScopeTransition(claim);
+      }
+    }
+
+    /**
+     * A call the route sends here a second time as moved (`servingScopeStub`'s `routeBack`): the supervisor answered
+     * that the facet moved on, and the record still names the facet. Where that is a rollback between its seal and
+     * its route back, the facet serves nothing from its seal on, so the call finishes the route back as the scope's
+     * next wake would (`routeSealedRollback`, unchanged: its own claim, the seal checked, the route fenced and only
+     * to the load the seal names) rather than reach the sealed facet. Where another run holds the claim (the
+     * rollback itself, about to move the route), the call waits once for that run to move it, at most
+     * `FACET_ROUTE_BACK_WAIT_MS`, and is refused as not yet moved back (`FACET_ROUTE_BACK_PENDING`) otherwise; a
+     * route back that is refused refuses the call. Nothing runs here before the route is back. True once it is;
+     * false where no rollback's copy here is one the facet is sealed toward, and the call goes on as moved.
+     */
+    private async routeBackForCall(): Promise<boolean> {
+      const routed = await this.routeSealedRollback();
+      if (routed === 'routed') return true;
+      if (routed === 'none' || routed === 'not-sealed') return false;
+      if (routed !== 'held') {
+        throw substratError(
+          'conflict',
+          `the scope's facet is sealed toward the object form, and its route cannot move back there (${routed.refused}); ` +
+            'nothing ran — the scope waits for its rollback to land again',
+        );
+      }
+      const until = Date.now() + (facetMoveWake.routeBackWaitMs ?? FACET_ROUTE_BACK_WAIT_MS);
+      for (;;) {
+        if ((await this.scopeClassHere()) !== 'supervised') return true;
+        const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        // The holder let the claim go without moving the route, or the wait is over: answered, not tried again.
+        if (!held || held.until <= Date.now() || Date.now() >= until) throw substratError('conflict', FACET_ROUTE_BACK_PENDING);
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }
 
