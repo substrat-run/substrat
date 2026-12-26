@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.workerd-test.json --noEmit",
+    "test:region-cluster": "vitest run -c vitest.region-cluster.config.ts",
     "test": "vitest run && vitest run -c vitest.region-workerd.config.ts && vitest run -c vitest.supervisor-relay.config.ts && vitest run -c vitest.request-body.config.ts",
     "dev": "wrangler dev",
     "cf:deploy": "node ../../tools/wrangler-config.mjs --app router && node ../../tools/wire-release-gate.mjs --signer router --config wrangler.generated.jsonc && wrangler deploy -c wrangler.generated.jsonc --x-provision=false",

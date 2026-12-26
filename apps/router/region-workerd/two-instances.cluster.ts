@@ -1,0 +1,199 @@
+/**
+ * OPT-IN proof (`pnpm --filter @substrat-run/router test:region-cluster`, in no CI gate): the region bundle on TWO
+ * workerd nodes in cluster mode, over one local MinIO bucket (tools/local-env/cluster.mjs, the pinned binary at
+ * ~/.substrat-local/bin/minio). It shows, on this machine only, what the region needs of a cluster:
+ *   - one directory and one app database for both nodes: a publish through A is seen by B's very next request, and a
+ *     counter in the app's SQLite counts calls made through either node;
+ *   - a planned stop of a node under a steady stream of calls through the other one loses no acknowledged write, and the
+ *     gap is a number, printed;
+ *   - kill -9 of a node is survived too, after the lease gap.
+ * Loopback only; nothing leaves this machine.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, request as httpRequest } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { EncryptJWT } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fleetDirectoryKey } from '@substrat-run/contracts';
+// @ts-expect-error plain JS
+import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
+// @ts-expect-error plain JS
+import { clusterEnv } from '../../../tools/local-env/cluster.mjs';
+// @ts-expect-error plain JS
+import { workerdBin } from './workerd-bin.mjs';
+
+const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+const REGION = 'west';
+const SECRET = crypto.randomUUID() + crypto.randomUUID();
+const HOST = 'app.region.example.test';
+const TENANT = '01JZ0000000000000000000001';
+const SCOPE = '01JZ0000000000000000000002';
+const haveMinio = existsSync(join(homedir(), '.substrat-local', 'bin', 'minio')) || Boolean(process.env.LOCAL_ENV_MINIO);
+
+const appSource = `
+import { DurableObject } from 'cloudflare:workers';
+export class AppFacet extends DurableObject {
+  async fetch() {
+    const sql = this.ctx.storage.sql;
+    sql.exec('create table if not exists hits (n integer)');
+    sql.exec('insert into hits values (1)');
+    return Response.json({ hits: sql.exec('select count(*) as c from hits').one().c });
+  }
+}
+export default { fetch: () => new Response('not an entry') };
+`;
+
+const freePort = () => new Promise<number>((ok) => {
+  const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); });
+});
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type Node = { name: 'a' | 'b'; http: number; cluster: number; child?: ChildProcess };
+let dir = '';
+let stopStore: () => Promise<void> = async () => {};
+let store: { env: Record<string, string> };
+let config = '';
+let envFile = '';
+const nodes: Node[] = [{ name: 'a', http: 0, cluster: 0 }, { name: 'b', http: 0, cluster: 0 }];
+
+const call = (n: Node, path: string, init: { method?: string; host?: string; body?: string } = {}, timeoutMs = 3000) =>
+  new Promise<{ status: number; text: string }>((ok, fail) => {
+    const req = httpRequest({ host: '127.0.0.1', port: n.http, path, method: init.method ?? 'GET', timeout: timeoutMs, headers: {
+      host: init.host ?? HOST, ...(init.body ? { 'content-length': String(Buffer.byteLength(init.body)) } : {}) } }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => ok({ status: res.statusCode!, text }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', fail);
+    req.end(init.body);
+  });
+
+const start = async (n: Node) => {
+  n.child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do-' + n.name)}`, '-s', `http=127.0.0.1:${n.http}`,
+    '--cluster-addr', `127.0.0.1:${n.cluster}`, '--cluster-advertise', `127.0.0.1:${n.cluster}`, '--env-file', envFile, config, 'config'],
+  { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '', ...store.env } });
+  await new Promise<void>((ok, fail) => {
+    let log = '';
+    const timer = setTimeout(() => fail(new Error(`node ${n.name} did not start: ${log}`)), 60_000);
+    for (const s of [n.child!.stdout!, n.child!.stderr!]) s.on('data', (d) => { log += d; if (log.includes('Listening')) { clearTimeout(timer); ok(); } });
+    n.child!.once('exit', (code) => fail(new Error(`node ${n.name} exited ${code}: ${log}`)));
+  });
+};
+const stop = async (n: Node, signal: 'SIGTERM' | 'SIGKILL') => {
+  const c = n.child!;
+  const gone = new Promise((r) => c.once('exit', r));
+  c.kill(signal);
+  await gone;
+  n.child = undefined;
+};
+
+const publish = async (n: Node, startedAt: number) => {
+  const directory = { regionId: REGION, startedAt, entries: [{ hostname: HOST, release: 'r1',
+    target: { tenantId: TENANT, scopeId: SCOPE, verticalSlug: 'todo', deploymentRef: 'stable', region: null, surface: 'app', primary: true } }] };
+  const body = await new EncryptJWT({ directory }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+    .setAudience(REGION).setIssuedAt().setExpirationTime('90s').encrypt(await fleetDirectoryKey(REGION, SECRET));
+  return call(n, '/internal/region-directory', { method: 'PUT', body, host: 'control.example.test' });
+};
+const hits = async (n: Node) => (JSON.parse((await call(n, '/')).text) as { hits: number }).hits;
+
+/** Calls through `via` every 100 ms while `during` runs; each answer is recorded with when it came. */
+async function stream(via: Node, during: () => Promise<unknown>) {
+  const acked: number[] = [];
+  let failed = 0;
+  let last = Date.now();
+  let longest = 0;
+  let live = true;
+  const loop = (async () => {
+    while (live) {
+      try {
+        const r = await call(via, '/', {}, 2500);
+        if (r.status === 200) { acked.push((JSON.parse(r.text) as { hits: number }).hits); longest = Math.max(longest, Date.now() - last); last = Date.now(); }
+        else failed++;
+      } catch { failed++; }
+      await sleep(100);
+    }
+  })();
+  await during();
+  await sleep(500);
+  live = false;
+  await loop;
+  return { acked, failed, longestGapMs: longest };
+}
+
+describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'region-cluster-'));
+    const releases = { [JSON.stringify(['todo', 'r1'])]: appSource };
+    const bundle = (await build({
+      entryPoints: [resolve(ROOT, 'apps/router/src/region.ts')], bundle: true, minify: true, format: 'esm', platform: 'neutral',
+      target: 'es2022', conditions: ['workerd', 'worker', 'browser'], mainFields: ['module', 'main'],
+      external: ['cloudflare:*', 'node:*'], define: { __REGION_RELEASES__: JSON.stringify(releases) }, write: false, logLevel: 'silent',
+    })).outputFiles[0]!.contents;
+    config = await writeCapnp({
+      compatibility_date: '2026-01-01',
+      vars: { REGION_ID: REGION, RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
+      durable_objects: { bindings: [
+        { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
+      ] },
+      worker_loaders: [{ binding: 'LOADER' }],
+      migrations: [{ new_sqlite_classes: ['AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
+    }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true });
+    envFile = join(dir, 'region.env');
+    writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
+    const s3 = await freePort();
+    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, () => {}, (stopper: () => Promise<void>) => { stopStore = stopper; });
+    store = started;
+    stopStore = started.stop;
+    for (const n of nodes) { n.http = await freePort(); n.cluster = await freePort(); mkdirSync(join(dir, 'do-' + n.name)); }
+    await start(nodes[0]!);
+    await start(nodes[1]!);
+  });
+
+  afterAll(async () => {
+    for (const n of nodes) if (n.child) await stop(n, 'SIGKILL');
+    await stopStore();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const [a, b] = nodes as [Node, Node];
+
+  it('a publish through one node is seen by the other, and both count into one app database', async () => {
+    expect((await call(b, '/')).status).toBe(404);
+    expect((await publish(a, Date.now() - 1000)).status).toBe(204);
+    const seen: number[] = [];
+    for (const n of [b, a, b, a, b, a]) seen.push(await hits(n));
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('a planned stop of either node, under a steady stream through the other, loses no acknowledged write', async () => {
+    for (const [leaving, staying] of [[a, b], [b, a]] as const) {
+      const before = await hits(staying);
+      const run = await stream(staying, async () => { await sleep(1000); await stop(leaving, 'SIGTERM'); await sleep(1500); });
+      const stored = await hits(staying);
+      // Every acknowledged call is a distinct stored row; a call that failed may or may not have been stored.
+      expect(new Set(run.acked).size).toBe(run.acked.length);
+      expect(stored - before - 1).toBeGreaterThanOrEqual(run.acked.length);
+      expect(stored - before - 1).toBeLessThanOrEqual(run.acked.length + run.failed);
+      console.log(`planned stop of ${leaving.name}: ${run.acked.length} acknowledged, ${run.failed} failed, longest gap ${run.longestGapMs} ms`);
+      await start(leaving);
+      expect((await call(leaving, '/')).status).toBe(200);
+    }
+  });
+
+  it('kill -9 of a node is survived after the lease gap, with the same accounting', async () => {
+    const before = await hits(b);
+    const run = await stream(b, async () => { await sleep(1000); await stop(a, 'SIGKILL'); await sleep(30_000); });
+    const stored = await hits(b);
+    expect(new Set(run.acked).size).toBe(run.acked.length);
+    expect(stored - before - 1).toBeGreaterThanOrEqual(run.acked.length);
+    expect(stored - before - 1).toBeLessThanOrEqual(run.acked.length + run.failed);
+    expect(run.longestGapMs).toBeLessThan(40_000);
+    console.log(`kill -9 of a: ${run.acked.length} acknowledged, ${run.failed} failed, longest gap ${run.longestGapMs} ms`);
+    await start(a);
+  });
+});

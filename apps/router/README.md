@@ -102,6 +102,10 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
 - Bundle first, previous release kept: a directory naming a release the bundle does not hold gets `503` with
   `Retry-After` before the working facet is touched, so the app keeps its release until a bundle holding the new one
   is in. The directory's owner not answering gives the same `503` for a request and for the health probe.
+- Two nodes: `pnpm --filter @substrat-run/router test:region-cluster` (opt-in, in no CI gate, needs the pinned local MinIO
+  of `tools/local-env`) runs the bundle on two nodes in cluster mode. On one Mac: a publish through one node is seen by
+  the other's next request, both count into one app database, a planned stop of either node under a steady stream loses no
+  acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap.
 - Not built there: the operator-staged adoption row (it lived in KV) and the egress binding of #4648.
 
 A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls
