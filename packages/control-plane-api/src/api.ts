@@ -1211,10 +1211,10 @@ export interface ControlPlaneApiOptions {
   platformHost?: boolean;
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
-   * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
-   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration and a rollback are refused before the app is
-   * asked. Reading where a move stands, and withdrawing one, are never refused by it, so a selection
-   * taken back still lets staff see and stop what was registered.
+   * into a facet: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
+   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration is refused before the app is asked. Reading
+   * where a move stands, withdrawing one and rolling a moved scope back are never refused by it, so a
+   * selection taken back still lets staff see, stop and undo what was moved.
    */
   scopeFacetMoveApps?: ReadonlySet<string> | 'all';
   /**
@@ -10436,9 +10436,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
   // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
   // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
-  // while the request waits. Registering and rolling back are refused for an app the selection does not
-  // name; reading and withdrawing are not, so staff can always see and stop what was registered. Each
-  // write lands in the admin log with the scope's own answer.
+  // while the request waits. Registering is refused for an app the selection does not name; reading,
+  // withdrawing and rolling back are not, so staff can always see, stop and undo what was moved, also
+  // after taking the app out of the selection (a rollback needs only the supervisor class on the
+  // script, never the move switch). Each write lands in the admin log with the scope's own answer.
   /**
    * Track B: the version that serves `scope`, or is about to, when it has no supervisor class, said as
    * the reason a move into a facet is refused; null when every one of them declares it. Read from the
@@ -10629,7 +10630,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
     const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
     if ('refused' in at) return at.refused;
-    if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
+    // Whatever the selection says, and only for a scope a facet serves: one its object still serves is
+    // not asked and leaves no admin-log row, as in a wave, and a registration it holds is named, since
+    // that move may yet run (withdraw it). The rollback door never registers anything.
+    let state: Awaited<ReturnType<VerticalClient['facetMoveState']>>;
+    try {
+      state = await at.vertical.facetMoveState(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    if (state.class !== 'supervised') {
+      const reason = state.registration ? 'move-registered' : 'not-moved';
+      return refuse(
+        c,
+        'conflict',
+        state.registration
+          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not run yet, and withdrawing it stops it. Nothing was asked'
+          : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
+        { reason },
+      );
+    }
     const step = await facetMoveStep(c, at, 'rollback');
     if (!step.ok) return relayRefusal(c, step.error);
     return c.json(step.answer);
@@ -10654,7 +10675,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/facet-moves', async (c) => {
     if (confinedTenant(c.get('principal')) !== null) return refuse(c, 'forbidden', 'forbidden: a wave of scope moves is staff-only');
     const input = await readJsonBody(c, facetMoveWaveInput);
-    if (input.action !== 'withdraw' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
+    // Only a new move is the selection's to refuse: withdrawing and rolling back stay open after an app
+    // is taken out of it, and a rollback wave asks only the scopes a facet serves (below).
+    if (input.action === 'request' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
     const tenantIds = [...new Set(input.tenantIds)].map((t) => tenantIdSchema.parse(t));
     const scopes = await facetMoveWaveScopes(c, input.vertical, tenantIds);
     if (scopes.length > FACET_MOVE_WAVE_SCOPES_MAX) {
