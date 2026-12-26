@@ -411,6 +411,8 @@ Later:
 - TLS passthrough to the app (certificates and keys on the Cloudflare side only), if the
   WebAssembly TLS cost per connection turns out acceptable.
 - The real app's session and mailbox objects, and its app-specific passwords.
+  The protocol half is `packages/imap-server`, written against the inbound contract and tested
+  with a real client over an in-memory store; nothing deployed uses it.
 
 ## 14. One contract, two ways in: the bridge and Spectrum
 

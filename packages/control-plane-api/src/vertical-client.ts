@@ -219,7 +219,7 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
@@ -543,6 +543,28 @@ export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
  * waits for the step in flight, then waits this long at most past the step's own budget.
  */
 export const PAGE_CALL_DEADLINE_MS = 60_000;
+
+/** #5260: what `/internal/attachment-text` answers: a page of the source's text rows. */
+const attachmentTextPage = z.object({
+  rows: z.array(z.object({
+    attachmentId: z.string().min(1),
+    status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+    extractor: z.string().nullable(),
+    body: z.string().nullable(),
+    bodyBytes: z.number().int().nonnegative().nullable(),
+    truncated: z.boolean(),
+    detail: z.string().nullable(),
+    updatedAt: z.string().min(1),
+    sha256: z.string().nullable().optional(),
+  })),
+  next: z.string().nullable(),
+});
+const loadMarkerWire = z.object({ loadStamp: z.string().nullable(), revision: z.string().nullable() });
+/** #5260: what the take answers: the page taken and the store's marker after it, or a refusal. */
+const attachmentTextTaken = z.union([
+  z.object({ refused: z.literal('changed') }),
+  z.object({ taken: z.number().int().nonnegative(), queued: z.number().int().nonnegative().optional(), marker: loadMarkerWire }),
+]);
 
 /**
  * Run the WHOLE exchange `run` under one deadline (#2064): the request, its status, and the
@@ -2732,6 +2754,9 @@ export class VerticalClient {
       markCopy?: ScopeLineage;
       /** #1722: the copy move's lease, carried to the store; a load after `notAfter` is refused. */
       fence?: CopyRestoreFence;
+      /** #5260: the platform carries the scope's attachment text after the load (`takeAttachmentText`),
+       *  so the load queues no extraction for its attachments. A deployment built before it ignores it. */
+      carriesAttachmentText?: boolean;
     },
   ): Promise<{ tables: number; switchedOff?: SwitchedOffInUnit[]; moduleObjects: ModuleObjectsRecord }> {
     // `exact` vouches for a named source; the vertical refuses it without one, so say so here.
@@ -2756,6 +2781,7 @@ export class VerticalClient {
         ...(opts?.expect ? { expect: opts.expect } : {}),
         ...(opts?.markCopy ? { markCopy: opts.markCopy } : {}),
         ...(opts?.fence ? { fence: opts.fence } : {}),
+        ...(opts?.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       },
       'restore',
     );
@@ -2813,6 +2839,48 @@ export class VerticalClient {
       this.routeAnswer('stage', FENCED, () => this.postRaw('/internal/stage', { scopeId, stageId, seq, tables }, signal)));
     if (answer === PREDATES) return 'predates';
     return { staged: (answer as { staged?: unknown } | null)?.staged === true };
+  }
+
+  /**
+   * One page of the attachment text `scopeId` holds (#5260), after `after` (an attachment id), each row
+   * naming the digest of the bytes it was read from. No dump carries it. `'predates'` from a
+   * deployment that cannot serve it: the load then queues extraction as it always did.
+   */
+  async exportAttachmentTextPage(scopeId: ScopeId, after: string | null): Promise<AttachmentTextCarryPage | 'predates'> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const query = `scopeId=${encodeURIComponent(scopeId)}${after === null ? '' : `&after=${encodeURIComponent(after)}`}`;
+    const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('attachment-text', FENCED, () =>
+        this.options.fetch(`${base}/internal/attachment-text?${query}`, {
+          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          signal,
+        }),
+      ));
+    if (answer === PREDATES) return 'predates';
+    const page = attachmentTextPage.safeParse(answer);
+    if (!page.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a page of attachment text');
+    return page.data;
+  }
+
+  /**
+   * Take one page of the attachment text of a scope just loaded here (#5260). `first` replaces what the
+   * store held; `last` queues extraction for every attachment still without a row, which includes each
+   * one whose bytes are not the ones the text was read from. `expect` fences it on the marker the
+   * previous call answered. `'predates'` from a deployment that cannot take it (it queued extraction
+   * itself in its load, as it always did); `'changed'` when the store moved since `expect`.
+   */
+  async takeAttachmentText(
+    scopeId: ScopeId,
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
+  ): Promise<{ taken: number; queued: number; marker: LoadMarker } | 'changed' | 'predates'> {
+    const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('attachment-text', FENCED, () =>
+        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: opts.expect } : {}) }, signal)));
+    if (answer === PREDATES) return 'predates';
+    const taken = attachmentTextTaken.safeParse(answer);
+    if (!taken.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a take');
+    return 'refused' in taken.data ? 'changed' : { taken: taken.data.taken, queued: taken.data.queued ?? 0, marker: taken.data.marker };
   }
 
   /** Drop a stage a carry gave up on (#2450). Best effort: the next stage replaces it anyway. */
@@ -3927,6 +3995,91 @@ export interface TransferState {
  * was built before captures (`predates`), or the destination was built before it could stage one's changes.
  */
 export type QuietReason = 'expressionIndex' | 'predates' | 'destination';
+
+/**
+ * The attachment text of a scope carried onto another script (#5260). No dump carries it, so a load
+ * queues extraction for every attachment it brings back: the text reads `pending`, out of the search
+ * index, until a job driver has re-read every attachment's bytes. The source holds that text already.
+ *
+ * `begin` runs before the load: it reads the source's first page (after the copy's final batch, so a
+ * text write after it moves the source's revision, which the wipe of the source is fenced on) and
+ * answers it, or `null` when the text is not carried: a source built before it, or one that cannot be
+ * read now. The caller then loads as it always did and the load queues extraction. Unsure is extracted
+ * again, never trusted.
+ *
+ * `finish` runs after a load that said `carriesAttachmentText`. It takes the pages onto the
+ * destination, which keeps a row only for an attachment holding the digest the row names, and on the
+ * last page queues extraction for every attachment left without one. A source page that fails
+ * midway ends the carry early the same way, so what was not carried is read again. A destination built
+ * before the take already queued its own, and nothing is left to do. A destination the store moved under
+ * is refused (409): nothing is bound after it, and the carry is tried again.
+ */
+export type TextCarryEnds = {
+  source: Pick<VerticalClient, 'exportAttachmentTextPage'>;
+  dest: Pick<VerticalClient, 'takeAttachmentText' | 'loadMarker'>;
+};
+
+export async function beginTextCarry(
+  source: TextCarryEnds['source'],
+  scopeId: ScopeId,
+  retry: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
+): Promise<AttachmentTextCarryPage | null> {
+  if (typeof source.exportAttachmentTextPage !== 'function') return null;
+  try {
+    const first = await retry(() => source.exportAttachmentTextPage(scopeId, null));
+    return first === 'predates' ? null : first;
+  } catch {
+    return null;
+  }
+}
+
+export async function finishTextCarry(
+  ends: TextCarryEnds,
+  scopeId: ScopeId,
+  first: AttachmentTextCarryPage,
+  retry: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
+): Promise<{ pages: number; rows: number; queued: number } | 'predates'> {
+  const { source, dest } = ends;
+  // The store as the load left it: each take answers the marker the next one is fenced on.
+  const loaded = await retry(() => dest.loadMarker(scopeId));
+  let expect: LoadMarker | undefined = loaded === 'unfenced' ? undefined : loaded;
+  let page: AttachmentTextCarryPage = first;
+  let pages = 0;
+  let rows = 0;
+  for (;;) {
+    const last = page.next === null;
+    const taken = await dest.takeAttachmentText(scopeId, page.rows, { first: pages === 0, last, ...(expect ? { expect } : {}) });
+    if (taken === 'predates') return 'predates';
+    if (taken === 'changed') {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scopeId}'s store was loaded or written while its attachment text was carried into it, so nothing ` +
+          'was bound (#5260). Retry.',
+      );
+    }
+    pages++;
+    rows += taken.taken;
+    expect = taken.marker;
+    if (last) return { pages, rows, queued: taken.queued };
+    const after: string = page.next!;
+    let more: AttachmentTextCarryPage | 'predates' | 'failed';
+    try {
+      more = await retry(() => source.exportAttachmentTextPage(scopeId, after));
+    } catch {
+      more = 'failed';
+    }
+    if (more === 'predates' || more === 'failed') {
+      // The source went away part way: end the carry with what it brought, and read the rest again.
+      const ended = await dest.takeAttachmentText(scopeId, [], { first: false, last: true, expect });
+      if (ended === 'predates') return 'predates';
+      if (ended === 'changed') {
+        throw new ControlPlaneError(409, `scope ${scopeId}'s store moved while its attachment text was carried into it (#5260). Retry.`);
+      }
+      return { pages, rows, queued: ended.queued };
+    }
+    page = more;
+  }
+}
 
 /** A copy finished (`done`), or one still to move (`state`). */
 export type TransferProgress = { done: TransferredScope } | { state: TransferState };

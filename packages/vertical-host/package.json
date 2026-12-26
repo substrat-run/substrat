@@ -71,6 +71,7 @@
   "devDependencies": {
     "@scalar/api-reference": "1.89.0",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/app-client": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",

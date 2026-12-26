@@ -2515,6 +2515,15 @@ importers:
         specifier: 'catalog:'
         version: 7.1.2
 
+  packages/imap-server:
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(jsdom@26.1.0)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
+
   packages/kernel:
     dependencies:
       '@substrat-run/contracts':
@@ -2861,6 +2870,9 @@ importers:
       '@substrat-run/adapter-sqlite':
         specifier: workspace:^
         version: link:../adapter-sqlite
+      '@substrat-run/app-client':
+        specifier: workspace:^
+        version: link:../app-client
       '@substrat-run/contract-tests':
         specifier: workspace:^
         version: link:../contract-tests
