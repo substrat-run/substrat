@@ -264,8 +264,13 @@ async function stepOnce(c: StepContext): Promise<StepRecord> {
 const done = (s: StepRecord, id?: string, outcome?: string): StepRecord => ({
   key: s.key, status: 'done', attempts: s.attempts, ...(id ? { id } : {}), ...(outcome ? { outcome } : {}),
 });
+/** A refusal keeps what the step knew about its creates: a capped step is still one an undo must wait out and look for. */
 const refused = (s: StepRecord, error: string): StepRecord => ({
-  key: s.key, status: 'refused', attempts: s.attempts, ...(s.failedCreates ? { failedCreates: s.failedCreates } : {}), error,
+  key: s.key, status: 'refused', attempts: s.attempts,
+  ...(s.failedCreates ? { failedCreates: s.failedCreates } : {}),
+  ...(s.since ? { since: s.since } : {}),
+  ...(s.absentLists !== undefined ? { absentLists: s.absentLists } : {}),
+  error,
 });
 
 /** The provider id of an earlier step's resource. */
@@ -298,7 +303,17 @@ async function findMine(record: RunRecord, spec: ResourceSpec, deps: RunDeps): P
 
 /** Absent from enough lists over enough time since the create began: only then may it be made again. */
 function settled(step: StepRecord, now: Date, settle: Settle): boolean {
-  return (step.absentLists ?? 0) >= settle.lists && now.getTime() - Date.parse(step.since ?? '') >= settle.ms;
+  const began = sinceOf(step);
+  return began !== undefined && (step.absentLists ?? 0) >= settle.lists && now.getTime() - began >= settle.ms;
+}
+
+/**
+ * When the step's create (or registry write) began, or undefined when its record does not say: a record
+ * written before `since` was kept, or a damaged one. Such a step is never proven settled.
+ */
+function sinceOf(step: StepRecord): number | undefined {
+  const began = Date.parse(step.since ?? '');
+  return Number.isFinite(began) ? began : undefined;
 }
 
 const unsure = (s: StepRecord): boolean => s.status === 'creating' || s.status === 'uncertain';
@@ -317,7 +332,10 @@ export function stepOpen(s: StepRecord, now: Date, settle: Settle = UNCERTAIN_SE
   if (s.status === 'uncertain' && settled(s, now, settle)) return false;
   return true;
 }
-const waitAbsent = (s: StepRecord): StepRecord => ({ ...s, status: 'uncertain', absentLists: (s.absentLists ?? 0) + 1 });
+/** One more list without it. A step whose record does not say when its create began starts the settle time now. */
+const waitAbsent = (s: StepRecord, now: Date): StepRecord => ({
+  ...s, status: 'uncertain', absentLists: (s.absentLists ?? 0) + 1, ...(sinceOf(s) === undefined ? { since: now.toISOString() } : {}),
+});
 const capRefusal = (s: StepRecord): StepRecord | undefined =>
   (s.failedCreates ?? 0) >= UNCERTAIN_CAP
     ? refused(s, `${s.failedCreates} creates of ${s.key} began and were not seen to succeed: a person looks before anything more is made`)
@@ -329,7 +347,7 @@ function holdBack(current: StepRecord, deps: RunDeps, removed = 0): StepRecord |
   const capped = capRefusal(current);
   if (capped) return capped;
   if (removed > 0) return undefined; // what showed up was removed: nothing of ours is left unseen
-  const waited = waitAbsent(current);
+  const waited = waitAbsent(current, deps.now());
   return settled(waited, deps.now(), deps.settle ?? UNCERTAIN_SETTLE) ? undefined : waited;
 }
 
@@ -533,9 +551,11 @@ export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptio
   const register = record.steps.find((s) => s.key === 'register');
   let registerSettled: StepRecord | undefined;
   if (register && (register.status === 'done' || register.status === 'registering')) {
-    if (register.status === 'registering') {
-      const until = Date.parse(register.since ?? '') + ms;
-      if (!(now >= until)) throw new UndoRefused(`the register step may still be writing the fleet registry until ${new Date(until).toISOString()}: undo after that`);
+    // A record that does not say when the write began has no wait to sit out: the registry's answer decides.
+    const began = sinceOf(register);
+    if (register.status === 'registering' && began !== undefined) {
+      const until = began + ms;
+      if (now < until) throw new UndoRefused(`the register step may still be writing the fleet registry until ${new Date(until).toISOString()}: undo after that`);
     }
     let held: boolean;
     try {
@@ -555,12 +575,19 @@ export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptio
   const open = record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE));
   const listedNow = await listedSteps(open, planned, runId, deps);
   const judged = open.filter((s) => !listedNow.has(s.key));
+  const undated: string[] = [];
   for (const s of judged) {
-    const until = Date.parse(s.since ?? '') + ms;
-    if (!(now >= until)) throw new UndoRefused(`step ${s.key} may still show what it made until ${new Date(until).toISOString()}: undo after that`);
+    const began = sinceOf(s);
+    if (began === undefined) {
+      undated.push(s.key);
+      continue;
+    }
+    const until = began + ms;
+    if (now < until) throw new UndoRefused(`step ${s.key} may still show what it made until ${new Date(until).toISOString()}: undo after that`);
   }
   if (judged.length > 0 && !options.acceptUnaccounted) {
-    throw new UndoRefused(`steps ${judged.map((s) => s.key).join(', ')} may have made something no list shows: confirm the undo without them`);
+    const why = undated.length > 0 ? ` (the record of ${undated.join(', ')} does not say when its create began, so there is no settle time to wait out: look at the provider first)` : '';
+    throw new UndoRefused(`steps ${judged.map((s) => s.key).join(', ')} may have made something no list shows${why}: confirm the undo without them`);
   }
 
   const servers = planned.filter((p) => p.kind === 'server').map((p) => nameOf(p.key));
