@@ -445,6 +445,12 @@ export const READS = [
     paths: /^engines\/[^/]+\/src\/index\.ts$/,
     suite: 'packages/contracts/test/entitlement-namespace.test.ts',
   },
+  // The IMAP handler's types held assignable to the inbound contract's real ones, which it imports by path (#5228).
+  {
+    reader: '@substrat-run/imap-server',
+    paths: /^apps\/tcp-bridge\/src\/inbound\.ts$/,
+    suite: 'packages/imap-server/test/contract.test.ts',
+  },
   // The builder studio's node dev server, compiled against the template by template-check's
   // typecheck script (tools/template-sync.mjs materializes it into packages/template-check/builder,
   // #3524, #3591). A file copy, like the template's own, and the builder is too heavy a build to declare.
