@@ -17,7 +17,7 @@ import { EncryptJWT, jwtDecrypt } from 'jose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fleetDirectoryKey, fleetHealthKey } from '@substrat-run/contracts';
 // @ts-expect-error plain JS
-import { workerdBin } from '../../../tools/workerd-bin.mjs';
+import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
 // @ts-expect-error the generator is plain JS
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
@@ -101,6 +101,7 @@ beforeAll(async () => {
   writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
   mkdirSync(join(dir, 'do'));
   port = await freePort();
+  killOnExit(() => { if (child && child.exitCode === null) child.kill('SIGKILL'); if (dir) rmSync(dir, { recursive: true, force: true }); });
   child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do')}`, '-s', `http=127.0.0.1:${port}`, '--env-file', envFile, config, 'config'], { stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise<void>((ok, fail) => {
     const timer = setTimeout(() => fail(new Error(`workerd did not start: ${log}`)), 30_000);
