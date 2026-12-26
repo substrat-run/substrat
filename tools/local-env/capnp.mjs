@@ -17,9 +17,11 @@ const q = (s) => JSON.stringify(String(s));
 /**
  * @param {Record<string, any>} cfg  `localConfigFor`'s answer
  * @param {string} dir  where `config.capnp` and the files it embeds are written
- * @param {{ cluster?: boolean, workerJs?: Uint8Array, internet?: string[] }} [opts]  with `cluster`: a `cluster` block whose bucket and key
+ * @param {{ cluster?: boolean, workerJs?: Uint8Array, internet?: string[], secrets?: string[], networks?: { name: string, allow: string[] }[] }} [opts]  with `cluster`: a `cluster` block whose bucket and key
  *   come from the environment; with `workerJs`: a bundle the caller made (a suite whose entry needs its own bundling rules) written
- *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default
+ *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default;
+ *   `secrets`: names read from the instance's environment at start (`fromEnvironment`), never written to this file;
+ *   `networks`: named network services bound to the worker under their name (`allow` as workerd reads it)
  * @returns {Promise<string>} the path of `config.capnp`
  */
 export async function writeCapnp(cfg, dir, opts = {}) {
@@ -35,6 +37,8 @@ export async function writeCapnp(cfg, dir, opts = {}) {
   for (const b of cfg.durable_objects?.bindings ?? []) {
     bindings.push(`(name = ${q(b.name)}, durableObjectNamespace = (className = ${q(b.class_name)}))`);
   }
+  for (const name of opts.secrets ?? []) bindings.push(`(name = ${q(name)}, fromEnvironment = ${q(name)})`);
+  for (const n of opts.networks ?? []) bindings.push(`(name = ${q(n.name)}, service = ${q(`net-${n.name}`)})`);
   for (const l of cfg.worker_loaders ?? []) bindings.push(`(name = ${q(l.binding)}, workerLoader = ())`);
   const classes = new Map();
   for (const m of cfg.migrations ?? []) {
@@ -60,7 +64,7 @@ const config :Workerd.Config = (
       ) ),
     ( name = "do-storage", disk = (writable = true) ),
     # Loopback only: the worker reaches the local issuer and nothing else, never the internet.
-    ( name = "internet", network = (allow = [${(opts.internet ?? ['local']).map(q).join(', ')}]) )
+${(opts.networks ?? []).map((n) => `    ( name = ${q(`net-${n.name}`)}, network = (allow = [${n.allow.map(q).join(', ')}]) ),\n`).join('')}    ( name = "internet", network = (allow = [${(opts.internet ?? ['local']).map(q).join(', ')}]) )
   ],
   sockets = [ ( name = "http", address = "127.0.0.1:0", http = (), service = "main" ) ]${
     opts.cluster ? `,\n  cluster = ( address = "127.0.0.1:0" )` : ''

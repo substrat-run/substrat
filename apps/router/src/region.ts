@@ -12,7 +12,8 @@ export { RateLimitDO } from './celld.js';
 declare const __REGION_RELEASES__: Record<string, string>;
 
 interface RegionEnv extends DirectoryEnv {
-  RELEASES: KVNamespace;
+  /** Bound on celld. A workerd region has no KV: its directory is read from the object that owns it, its releases are embedded, its secret comes from the environment. */
+  RELEASES?: KVNamespace;
   LOADER: WorkerLoader;
   APPS: DurableObjectNamespace<AppSupervisor>;
   RATE_LIMIT_DO: Env['RATE_LIMIT_DO'];
@@ -46,7 +47,7 @@ function publishedInstall(entry: FleetDirectory['entries'][number] | undefined, 
 async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number]): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
-  const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES, tenant, app, scope);
+  const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES!, tenant, app, scope);
   if (typeof install?.team !== 'string' || !install.team || typeof install.release !== 'string' || !install.release) {
     return answerProblem(502, 'This application is not installed.');
   }
@@ -96,7 +97,8 @@ async function configure(request: Request, env: RegionEnv) {
   // Never take a provision payload from dashboard settings or public requests.
   let adoption;
   if (vertical === 'meridian' && entries.some(e => e.key === 'substrat:auth')) {
-    const staged = await env.ROUTES.get<{ tenantId: string; scopeId: string; issuer: string; owner: string; ownerEmail: string; entitlements: unknown[] }>(
+    // No KV on workerd: nothing is staged there yet, and an install is then adopted as one that was not staged.
+    const staged = await env.ROUTES?.get<{ tenantId: string; scopeId: string; issuer: string; owner: string; ownerEmail: string; entitlements: unknown[] }>(
       `adopt/${tenantId}/${scopeId}`, 'json');
     if (staged) {
       const auth = entries.filter(e => e.key === 'substrat:auth');
@@ -201,7 +203,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       // Check on cold start too. Another call may have switched or entered while KV answered.
       const latest = this.env.REGION_ID
         ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
-        : await installation(this.env.ROUTES, tenant, app, scope);
+        : await installation(this.env.ROUTES!, tenant, app, scope);
       current = this.active.get(name);
       if (
         latest?.team !== team || latest.deploymentRef !== deploymentRef ||
@@ -223,7 +225,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
         const worker = this.env.LOADER.get(id, async () => {
           const key = JSON.stringify([app, release]);
           const source = typeof __REGION_RELEASES__ === 'undefined'
-            ? await this.env.RELEASES.get(key)
+            ? await this.env.RELEASES?.get(key)
             : __REGION_RELEASES__[key];
           if (!source) throw new Error('Missing region release');
           return {
@@ -269,7 +271,7 @@ export default {
     // in the fleet's local KV so no deployment artifact contains it.
     if (typeof __REGION_RELEASES__ !== 'undefined' && !env.REGION_PLATFORM_SECRET) {
       if (!env.REGION_ID) return answerProblem(503, 'Regional directory unavailable.');
-      env = { ...env, REGION_PLATFORM_SECRET: await env.ROUTES.get('platform-secret/' + env.REGION_ID) ?? '' };
+      env = { ...env, REGION_PLATFORM_SECRET: await env.ROUTES?.get('platform-secret/' + env.REGION_ID) ?? '' };
     }
     const url = new URL(request.url);
     if (url.pathname === FLEET_DIRECTORY_PATH) return receiveDirectory(request, env);
@@ -281,7 +283,7 @@ export default {
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
     const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
     return router.fetch(request, {
-      ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES }),
+      ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES! }),
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
       RATE_LIMITS: env.RATE_LIMITS,
       CONTROL_PLANE: noDirectory,
