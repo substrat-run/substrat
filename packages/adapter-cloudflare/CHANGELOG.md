@@ -1,5 +1,30 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.300.0
+
+### Minor Changes
+
+- f10ebe8: A scope move's state read says how far a move under way has come: its phase (waiting, copying, loading, checking, sealed), the try and the copy within it, the pages, change batches and load steps done, when it last read the scope and when the scope last emitted an event. It also says whether a wake runs it now, a rollback holds the scope, or it is between wakes. It reads only what the move and the scope keep anyway, and a reader takes a phase it does not know as `unknown` and leaves out a progress of another shape, so the read in front of a rollback never fails on it.
+
+### Patch Changes
+
+- b85e9a8: The routes that read one scope (`tables`, `tables/:table`, `query`, `history`, `migrations`, `database-size`, `bookmarks`, `effects`, `dead-letters`, `undrained-events`, `invocation`, `cause`, `facets`, `lifecycle-flow`, `operation-series`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+
+  A call to one of those routes keeps no replay record at the supervisor only when it is one of these reads: it changes nothing, so it is not spent once. Every other call, a GET that stamps a load or opens a capture included, is spent once. A GET that names no scope in its target is refused.
+
+  The statements of a staff read an app declares (`/internal/staff-read/:name`) are held to the platform's call of that route, like the reads above.
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/model-view@0.19.0
+  - @substrat-run/kernel@0.300.0
+
 ## 0.299.0
 
 ### Patch Changes

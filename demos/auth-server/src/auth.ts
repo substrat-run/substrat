@@ -74,7 +74,16 @@ import { betterAuthRateLimit, limitClientAuth, type AuthRateLimits } from './rat
  *  module imports no runtime-specific (node-only) drizzle driver types. */
 export type AuthDatabase = ReturnType<typeof drizzleAdapter>;
 
+/** The library's routes that send a mail to the address they are given. */
+const MAIL_SENDING_PATHS = new Set(['/request-password-reset', '/forget-password', '/send-verification-email']);
+
 export interface AuthDeps {
+  /**
+   * Set where mail cannot be sent (a region that offers none). Called, before the account is looked up, by every
+   * route that would send a mail, and throws the refusal. Requirement: the answer must be the same whatever
+   * address was named, so the refusal itself says nothing about whether an account exists.
+   */
+  refuseMail?: () => void;
   /** `drizzleAdapter(db, { provider: 'sqlite', schema })` — built by the caller. */
   database: AuthDatabase;
   /** The session-signing / private-key-encryption secret (per-instance, persisted). */
@@ -1227,6 +1236,9 @@ function betterAuthFor(deps: AuthDeps) {
        * the moment it tries to become a code, not merely on the way in.
        */
       before: createAuthMiddleware(async (ctx) => {
+        if (deps.refuseMail && (MAIL_SENDING_PATHS.has(ctx.path) || (deps.requireEmailVerification && ctx.path === '/sign-up/email'))) {
+          try { deps.refuseMail(); } catch (e) { throw new APIError('SERVICE_UNAVAILABLE', { code: 'REGION_DOES_NOT_OFFER_MAIL', message: e instanceof Error ? e.message : 'This region does not offer outgoing mail.' }); }
+        }
         const callbackMethod = callbackProviderOf(ctx.path, ctx.params);
         if (deps.recordSignIn && callbackMethod) {
           diagnoseSignInCallback(ctx.context, callbackMethod, ctx.request, deps.fetchSignInDiagnostic);
