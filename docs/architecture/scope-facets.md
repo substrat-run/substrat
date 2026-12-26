@@ -318,8 +318,12 @@ where it was, whole, records why and how often it tried (`facetMoveState`), and 
 backoff. The wake's transition claim is leased for the wake's own bound (`facetMoveWakeLeaseMs`: its budget,
 the longest call hold and one step, 90 s by default), not the fifteen minutes a rollback's single request may
 copy for: a wake reset in the middle of its copy (a deploy resets every object) never releases its claim, and
-until the lease lapses every later wake is refused it and a withdrawal answers `in-flight`. Shown in local
-workerd (`move-wake-reset.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+until the lease lapses every later wake is refused it and a withdrawal answers `in-flight`. A wake can still
+run past its lease (one step slower than the slack): a withdrawal after the lease takes the lapsed claim with
+the next token, so that wake's load, tombstone and route are refused, and the wake writes its registration
+only while it still holds the claim and the registration it started from, checked in the write's own
+transaction, so it neither writes a withdrawn move back nor arms a retry. Shown in local workerd
+(`move-wake-reset.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move

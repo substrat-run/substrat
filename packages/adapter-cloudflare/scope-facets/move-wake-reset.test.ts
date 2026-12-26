@@ -83,6 +83,8 @@ it('continues a move whose wake was reset mid-copy once the wake\'s lease lapses
 
 // A wake past its 300 ms lease, met by a withdrawal while it copies pages (which ends its capture) and
 // while it loads them into the facet.
+// About 3 s for the loading form: 20,000 rows to reach a load step past the lease, and 1 s after the wake
+// ends for a write it should not make to show; the timeout is ten times that.
 it.each([
   ['copying', (copy: { pages: number; loading?: number }) => copy.pages >= 2 && !copy.loading],
   ['loading', (copy: { pages: number; loading?: number }) => (copy.loading ?? 0) >= 1],
@@ -105,7 +107,7 @@ it.each([
   // The wake ends at its next boundary (unfixed, it releases its claim as it ends); whatever it does
   // after, the withdrawal stands: nothing registered, nothing armed to retry, and the source serves.
   await vi.waitFor(async () => expect(await claimOf(s)).toBeUndefined(), { timeout: 20_000, interval: 20 });
-  await new Promise((r) => setTimeout(r, 1000));
+  await new Promise((r) => setTimeout(r, 1000)); // what a stopped wake would still write lands well inside this
   expect(await host.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
   expect(await (await host.getScope(owner, t, s)).invoke('facets/count', {})).toBe(20_001);
 });

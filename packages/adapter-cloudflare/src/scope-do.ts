@@ -497,6 +497,7 @@ import {
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
+  FacetMoveClaimLost,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
@@ -15650,6 +15651,29 @@ function scopeClass(
     }
 
     /**
+     * Write a move's registration from the wake running it, only while that wake still holds the
+     * scope's transition claim `claim` and the registration it started from (`from`) is still the one
+     * stored: checked and written in one transaction. False when either is gone (a withdrawal took the
+     * registration and the lapsed claim, or another transition holds the scope): the wake then stops
+     * and writes nothing, so a withdrawal it meets after its lease stands.
+     */
+    private putWakeRegistration(claim: string, from: FacetMoveRegistration, next: FacetMoveRegistration): boolean {
+      const { storage } = this.ctx;
+      return storage.transactionSync(() => {
+        if (!this.wakeHolds(claim, from)) return false;
+        storage.kv.put(FACET_MOVE_KEY, next);
+        return true;
+      });
+    }
+
+    /** Whether the wake that claimed `claim` for the registration `from` still holds both. */
+    private wakeHolds(claim: string, from: FacetMoveRegistration): boolean {
+      const { kv } = this.ctx.storage;
+      const current = kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      return kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY)?.id === claim && current?.requestedAt === from.requestedAt && current.scopeId === from.scopeId;
+    }
+
+    /**
      * Register a move of this scope into a facet, run by its own wake (K-69: register once, perform
      * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
      * supervisor class bound; idempotent.
@@ -15679,7 +15703,17 @@ function scopeClass(
       const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
       if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
       const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
+      // A lapsed claim may belong to a run still going past its lease: the withdrawal takes it, with
+      // the next token as any successor does, so that run's load, tombstone and route are refused, and
+      // the registration goes in the same step, so it writes neither back (`putWakeRegistration`).
+      const { storage } = this.ctx;
+      storage.transactionSync(() => {
+        if (claim) {
+          storage.kv.delete(SCOPE_TRANSITION_KEY);
+          storage.kv.put(SCOPE_TRANSITION_ISSUED_KEY, (storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1);
+        }
+        if (held) storage.kv.delete(FACET_MOVE_KEY);
+      });
       // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
       // would refuse another copy's until it aged out: both end with the move.
       if (held?.copy) await this.endPausedCopy(held.scopeId, held.copy);
@@ -15934,7 +15968,7 @@ function scopeClass(
                 `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
             );
           }
-          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: resume } satisfies FacetMoveRegistration);
+          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume })) throw new FacetMoveClaimLost();
         }
         await copyAndSeal({
           scopeId: scope,
@@ -15948,12 +15982,17 @@ function scopeClass(
           // Recorded at every boundary, not only at a pause: a wake evicted between two steps leaves the
           // next one this copy to continue (or, a step behind the target, to start again), never a
           // capture and a stage nobody holds.
-          onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
+          // Only while this wake still holds the scope: one that lost it stops here (`FacetMoveClaimLost`).
+          onProgress: async (copy) => {
+            if (!this.putWakeRegistration(claim, registration, { ...registration, copy })) throw new FacetMoveClaimLost();
+          },
           ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           // A busy scope: from this try's first copy again, the calls the route sends here wait at the seal.
           holdCallsMs: facetMoveWake.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
           beforeAttempt: async () => {
+            // A withdrawal that took the lapsed claim took the registration with it: never claimed again.
+            if (!this.wakeHolds(claim, registration)) throw new FacetMoveClaimLost();
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised', leaseMs))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
             }
@@ -15967,21 +16006,22 @@ function scopeClass(
       } catch (err) {
         if (err instanceof FacetMovePaused) {
           // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
-          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: err.progress } satisfies FacetMoveRegistration);
-          await this.armAlarmBy(Date.now());
+          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress })) await this.armAlarmBy(Date.now());
           return false;
         }
         // A failed attempt ended its capture and discarded its stage, a continuation that failed before
         // it copied included (`copyAndSeal` releases the ones it was handed): the next try starts again.
+        // A wake that lost the scope (withdrawn, or another transition holds it) records nothing and arms
+        // no retry: what took the scope decides what follows. Its copy in the facet is still wiped below.
         const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
-        await this.ctx.storage.put(FACET_MOVE_KEY, {
+        const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,
           lastError: err instanceof Error ? err.message : String(err),
           lastTriedAt: new Date().toISOString(),
-        } satisfies FacetMoveRegistration);
-        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        });
+        if (recorded) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
         failed = true;
         return false;
       } finally {
