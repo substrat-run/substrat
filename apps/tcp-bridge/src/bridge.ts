@@ -50,6 +50,7 @@ let seq = 0;
 /** Frames from the app this version does not know, ignored. */
 let unknownFrames = 0;
 const loggedNone = new Set<string>();
+const roomLog = { count: 0, at: -Infinity };
 
 function log(fields: Record<string, unknown>): void {
   console.log(JSON.stringify({ at: new Date().toISOString(), ...fields }));
@@ -132,11 +133,17 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
   }
   const ticket = admission.admit(address, now, listener.name, needsSignal);
+  if (admission.preAuthMadeRoom + admission.preAuthRefused > roomLog.count && now - roomLog.at >= 60_000) {
+    // At most once a minute: a flood makes room constantly, and one line a minute is what an operator reads.
+    roomLog.count = admission.preAuthMadeRoom + admission.preAuthRefused;
+    roomLog.at = now;
+    log({ event: 'pre-auth-room', madeRoom: admission.preAuthMadeRoom, refused: admission.preAuthRefused, freePlaces: admission.freePlaces, notSignedIn: admission.notSignedIn, open: admission.open });
+  }
   if (admission.takeWarning())
     log({
       event: 'sign-in-signal',
       listener: listener.name,
-      warning: 'the share for connections not yet signed in is full and no app has ever sent a sign-in signal: connections beyond it are refused or close the oldest of the biggest source. If this app does not send {"t":"auth"}, set signInSignal to none for this listener, or fix the app',
+      warning: 'the share for connections not yet signed in is full and no app has ever sent a sign-in signal: connections beyond it are refused or close the oldest of the source holding most. If this app does not send {"t":"auth"}, set signInSignal to none for this listener, or fix the app',
     });
   if (typeof ticket === 'string') {
     const refusal = ticket;
@@ -403,7 +410,7 @@ export default {
     return handle(socket, env);
   },
 
-  async fetch(req: Request): Promise<Response> {
+  async fetch(req: Request, env?: Env): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === 'GET' && url.pathname === '/health') {
       const listeners: Record<string, number> = {};
@@ -415,6 +422,7 @@ export default {
         notSignedIn: admission?.notSignedIn ?? 0,
         preAuthRefused: admission?.preAuthRefused ?? 0,
         preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
+        freePlaces: (admission ?? new Admission({ ...DEFAULT_LIMITS, ...env?.CONFIG?.limits })).freePlaces, // before the first connection: every place
         unknownFrames,
         buffered: budget?.used ?? 0,
         bufferEvicted: budget?.evicted ?? 0,

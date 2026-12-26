@@ -200,7 +200,7 @@ describe('the routes facet opt-in', () => {
     expect(declaresRoutesFacet(root)).toBe(true);
     expect(() => assertScopesDeployable(root)).toThrow(/substrat push --check refused: substrat\.entry\.routesFacet is true[^]*remove substrat\.entry\.routesFacet/);
     // A build told the plane ships scope facets is still not told it ships the routes facet.
-    expect((await entryVerdict(root, () => undefined, { scopeFacets: true }))?.refusal).toMatch(/runs its routes in their facet[^]*Remove substrat\.entry\.routesFacet/);
+    expect((await entryVerdict(root, () => undefined, { scopeFacets: true }))?.refusal).toMatch(/runs its routes in their facet[^]*setting of the platform's build service \(ROUTES_FACETS\), not a fault in the app[^]*remove substrat\.entry\.routesFacet/);
     const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
     expect(told?.refusal).not.toMatch(/routes in their facet/);
   });
@@ -209,7 +209,7 @@ describe('the routes facet opt-in', () => {
     write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { ...ENTRY, platformHost: true } } }));
     const routesOnly = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
     expect(routesOnly?.line).toMatch(/platformHost is true, and this build is not told the platform uploads it/);
-    expect(routesOnly?.refusal).toMatch(/runs on the platform's own host[^]*Remove substrat\.entry\.platformHost/);
+    expect(routesOnly?.refusal).toMatch(/runs on the platform's own host[^]*setting of the platform's build service \(PLATFORM_HOST\), not a fault in the app[^]*remove substrat\.entry\.platformHost/);
     const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformHost: true });
     expect(told?.refusal).not.toMatch(/platform's own host/);
   });
@@ -246,4 +246,34 @@ describe('a push asks the plane whether it ships the routes facet', () => {
     plane(`${PLATFORM_FEATURE_ROUTES_FACET}, ${PLATFORM_FEATURE_PLATFORM_HOST}`);
     await expect(assertPlaneShipsPlatformHost(opts)).resolves.toBeUndefined();
   });
+
+});
+
+describe("a platform whose build service and control plane are set differently", () => {
+  // Three switches by three declarations, and an app that declares none: a switch that differs refuses the app
+  // that declares what it decides, and no other.
+  const DECLARATIONS: Record<string, Record<string, unknown>> = {
+    supervisedScopes: { scopes: 'supervised' },
+    routesFacet: { routes: 'src/routes.ts', routesFacet: true },
+    platformHost: { platformHost: true },
+    none: { routes: 'src/routes.ts' },
+  };
+  const SWITCHES = ['SCOPE_FACETS', 'ROUTES_FACETS', 'PLATFORM_HOST'] as const;
+  const DECIDES: Record<string, string | undefined> = { supervisedScopes: 'SCOPE_FACETS', routesFacet: 'ROUTES_FACETS', platformHost: 'PLATFORM_HOST', none: undefined };
+  it.each(SWITCHES.flatMap((name) => Object.keys(DECLARATIONS).map((declares) => [name, declares] as const)))(
+    'a difference in %s refuses an app declaring %s only if that is what it decides',
+    async (name, declares) => {
+      write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: DECLARATIONS[declares] } }));
+      const sentence = `${name} is on in the control plane and not in the build service: set it in both, or turn it off in both.`;
+      const verdict = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformHost: true, platformSettings: { [name]: sentence } });
+      if (DECIDES[declares] === name) {
+        // The operator's instruction is in the log line; the author's sentence tells them nothing to set.
+        expect(verdict?.line).toContain(sentence);
+        expect(verdict?.refusal).toMatch(/setting of the platform, and nothing in the app changes it: the platform's operator has to/);
+        expect(verdict?.refusal).not.toMatch(/\bSet\b|set it|_FACETS|PLATFORM_HOST/);
+      } else {
+        expect(verdict?.line ?? '').not.toContain(sentence);
+      }
+    },
+  );
 });
