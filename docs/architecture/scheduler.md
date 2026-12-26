@@ -449,7 +449,8 @@ visit: the drain says its alarm takes every delivery's retries and first attempt
 (`byAlarm`), the visit recorded no error of that scope's, the alarm had not lost work, and the sweeper drives
 no jobs. Anything less drops the mark, and the scope is visited on every pass as before. Lost work is
 `overdue`: an arm a visit makes, for work the alarm already held, that finds it due (within
-`OVERDUE_SLACK_MS`) with the alarm unset while no run of it is in progress, or set later. The scope notes it
+`OVERDUE_SLACK_MS`) with the alarm unset while no run of it is in progress, set later, or set well in the past
+and never fired (a runtime that stopped delivering it). The scope notes it
 (`OVERDUE_SEEN_KEY`) and the next answer of a pass says so (`overdue` on the drain, schedule and freshness
 reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) makes the mark
 due (its `at` set to 0, the mark kept) and a new version makes it not hold; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
@@ -498,8 +499,7 @@ sweeper and no counterpart.
 3. *Before `on`*, all of: the two `compare` windows above, read as they say; `passMs` under fifty seconds on
    every `scope-sweep-net` line of every script (below); and `repaired` read too. It restarts no window, but a
    steady count means alarms are being lost and found by passes, which matters once `on` stops most of those
-   passes: a script whose `repaired` does not stay near zero waits. Recommended, not required: an alarm set in
-   the past that never fired is judged late (`armAlarmBy`).
+   passes: a script whose `repaired` does not stay near zero waits.
    *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
    visits every scope, so it cannot show the pulse under `on`: this is where it is read. A scope's pulse holds
    while a whole pass takes under about fifty seconds: the sweeper arms its next pass two minutes after one

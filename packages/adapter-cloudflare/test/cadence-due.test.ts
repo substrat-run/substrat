@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { moduleId, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
-import { PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { OVERDUE_SEEN_KEY, PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, FIRST_DUE_NET_MODE, firstDueScript, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
@@ -146,6 +146,31 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     // Not lost but late: the alarm is set, a day after the work it holds.
     expect(await pass(s)).toMatchObject({ fired: 0, overdue: 1 });
     expect(await alarmAt(s)).toBeLessThan(Date.now() + HOUR);
+  });
+
+  it('a pass that finds the alarm set in the past and never fired calls it late (overdue); one just due is not', async () => {
+    const s = await running();
+    const seen = await runInDurableObject(scopeDo(s), async (instance, state) => {
+      const arm = (at: number) => (instance as unknown as { armAlarmBy(at: number, byPass: boolean): Promise<void> }).armAlarmBy(at, true);
+      const noted = () => state.storage.kv.get(OVERDUE_SEEN_KEY) !== undefined;
+      state.storage.kv.delete(OVERDUE_SEEN_KEY);
+      await state.storage.setAlarm(Date.now());
+      await arm(Date.now());
+      const justDue = noted();
+      // workerd stores a past time as now and its clock stands still inside a call, so the alarm a runtime
+      // never delivered is what `getAlarm` reads once the clock has moved on: two minutes past.
+      const real = state.storage.getAlarm.bind(state.storage);
+      state.storage.getAlarm = async () => Date.now() - 2 * MINUTE;
+      try {
+        await arm(Date.now());
+      } finally {
+        state.storage.getAlarm = real;
+      }
+      const stale = noted();
+      state.storage.kv.delete(OVERDUE_SEEN_KEY);
+      return { justDue, stale };
+    });
+    expect(seen).toEqual({ justDue: false, stale: true });
   });
 
   it('a due: event schedule whose alarm was lost is re-armed by the pass, which says so (overdue)', async () => {

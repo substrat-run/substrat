@@ -6708,7 +6708,10 @@ function scopeClass(
       // alarm's own run, which arms for what it leaves due.
       // Set later is not late where the alarm's own run already met this work and chose to wait (`metAt`).
       if (byPass && at <= Date.now() + OVERDUE_SLACK_MS) {
-        const missing = current === null ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        // An alarm set well in the past with no run of it in progress never fired: late as well.
+        const missing = current === null || current < Date.now() - OVERDUE_SLACK_MS
+          ? this.#alarmRuns === 0
+          : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
         if (missing) this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
       }
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
