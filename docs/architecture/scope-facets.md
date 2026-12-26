@@ -324,7 +324,9 @@ interleave with. Before the seal the withdrawal wins, with the move under way or
 move's claim with the next token, so that run's load, tombstone and route are refused, and the run writes its
 registration only while it still holds the claim and the registration it started from, checked in the write's
 own transaction, so it neither writes a withdrawn move back nor arms a retry. From the seal on a withdrawal is
-refused `sealed`: the move finishes, and a rollback is the way back. Shown in local workerd
+refused `sealed`: the move finishes, and a rollback is the way back. That holds while the sealed move is
+still registered; once it has finished, its registration is gone and a withdrawal answers
+`withdrawn: false` with the class `supervised`. Shown in local workerd
 (`move-wake-reset.test.ts`, `move-withdraw-seal.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
 its database size: the stage beside the loaded copy and its indexes) is refused when asked (`too-large`), and
 stopped by its wake if it grew past the limit since. A move that failed `FACET_MOVE_MAX_COPIED_TRIES` (3) tries
@@ -356,7 +358,7 @@ environment). It is plain text, so it follows the setting at each upload and ser
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
 `requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one before its
 seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
-finishes and a rollback is the way back, and `in-flight` while a rollback holds the scope's transition claim,
+finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
@@ -379,7 +381,7 @@ transition lease), since its copy runs inside the call and is as large as the mo
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
-`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves), `rollback` rolls each moved scope back. A rollback wave
+`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves; one moved already answers `withdrawn: false`), `rollback` rolls each moved scope back. A rollback wave
 reads each scope's class first and asks only those a facet serves: one its object still serves answers
 `not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
 neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
