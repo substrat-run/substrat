@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
 import { ensureDirectorySummaryProjection, type DirectorySummaryConfig } from '../src/directory-object-summary.js';
 import { ensureInstallProjection, type InstallProjectionConfig } from '../src/app-install-index.js';
@@ -82,18 +83,11 @@ describe('a directory reads its schema once per installer when it starts', () =>
     await directory().directoryBackfillStatus();
     const held = await runInDurableObject(directory(), (_i, state) =>
       new Set((state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'trigger'`).toArray() as { name: string }[]).map((t) => t.name)));
-    await runInDurableObject(directory(), (_i, state) => {
-      useStorage(state.storage);
-      try {
-        state.abort('a cold start');
-      } catch {
-        // The abort ends this call: the next one constructs the object again.
-      }
-    }).catch(() => undefined);
+    await runInDurableObject(directory(), (_i, state) => useStorage(state.storage));
     const rows = countRowsWritten();
     rows.take();
     rows.takeReads();
-    await directory().directoryBackfillStatus();
+    await coldStart(directory());
     const reads = rows.takeReads();
     const repeated = Object.entries(reads)
       .filter(([statement, r]) => statement.includes('sqlite_master') && r.statements > SCHEMA_LOOKUPS_PER_STATEMENT)
@@ -110,6 +104,7 @@ describe('a directory reads its schema once per installer when it starts', () =>
     });
     expect(held.size).toBeGreaterThan(0);
     expect(touched.map((k) => k.slice(0, 90)), 'a cold start drops or remakes no trigger it holds').toEqual([]);
+    await noPassLeft(directory());
   });
 });
 
@@ -135,22 +130,39 @@ describe('a directory start still holds its triggers to the switch', () => {
       return { triggers, changed: [mirror[0], mirror[1], cutover[0]] };
     });
     expect(before.changed.every(Boolean)).toBe(true);
-    await runInDurableObject(directory(), (_i, state) => {
-      try {
-        state.abort('a cold start');
-      } catch {
-        // The abort ends this call: the next one constructs the object again.
-      }
-    }).catch(() => undefined);
-    await directory().directoryBackfillStatus();
+    await coldStart(directory());
     const after = await runInDurableObject(directory(), (_i, state) => ({
       triggers: held(state.storage.sql),
       probe: state.storage.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'dmirrorx_probe'`).toArray().length,
     }));
     expect(after.triggers).toEqual(before.triggers);
     expect(after.probe).toBe(1);
+    await noPassLeft(directory());
   });
 });
+
+/**
+ * A start over the storage as it stands, as a deploy constructs it: the constructor and the work it waits on.
+ * In place rather than through `state.abort()`, whose reset the pool may still be reporting as the file ends.
+ */
+async function coldStart(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, async (instance, state) => {
+    const started = new ControlPlaneDO(state, (instance as unknown as { env: object }).env as never);
+    await (started as unknown as { backfillArmed: Promise<unknown> }).backfillArmed;
+    started.directoryBackfillStatus();
+  });
+}
+
+/**
+ * A directory's start arms a backfill and verify pass a second out. One still running after the file has ended asks
+ * the registry through a pool already closing (`EnvironmentTeardownError`, seen in CI): each case lets it finish last.
+ */
+async function noPassLeft(stub: DurableObjectStub<ControlPlaneDO>): Promise<void> {
+  await runInDurableObject(stub, (_i, state) => state.storage.deleteAlarm());
+  // A pass already running holds the mirror's turn: these wait for it, and leave nothing for another.
+  await stub.settleDirectoryBackfill();
+  await stub.settleDirectoryVerify();
+}
 
 /** The most times one sqlite_master statement may run in a start (the table and index DDL checks run twice). */
 const SCHEMA_LOOKUPS_PER_STATEMENT = 3;
