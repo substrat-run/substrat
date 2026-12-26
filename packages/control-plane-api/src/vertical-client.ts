@@ -219,8 +219,9 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
+import type { OutboxPruneAlarmAnswer } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { outboxPruneAlarmAnswer, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
@@ -3306,6 +3307,33 @@ export class VerticalClient {
         'prune-drained',
       );
       return answer.pruned;
+    } catch (err) {
+      if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * #3540: `pruneDrainedEvents`, with the scope's alarm prune set beside it (`alarmCompare`). The prune is
+   * the same call: a deployment older than the field strips it at its body parse and prunes as before,
+   * answering no `alarm`, which reads as `undefined` here; one whose answer does not parse is `unreadable`.
+   * The scope's alarm judges and deletes nothing either way.
+   */
+  async pruneDrainedEventsCompared(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm?: OutboxPruneAlarmAnswer | 'unreadable' } | null> {
+    try {
+      const answer = await this.postInternal<{ pruned: number; alarm?: unknown }>(
+        '/internal/prune-drained',
+        { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), alarmCompare: true },
+        'prune-drained',
+      );
+      if (answer.alarm === undefined) return { pruned: answer.pruned };
+      const alarm = outboxPruneAlarmAnswer.safeParse(answer.alarm);
+      return { pruned: answer.pruned, alarm: alarm.success ? alarm.data : 'unreadable' };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;

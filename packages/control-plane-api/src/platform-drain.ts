@@ -332,6 +332,17 @@ export interface PlatformDrainReport {
    * never what any request carries. Nothing here was settled or dropped for being old.
    */
   stale?: StaleIntentKind[];
+  /**
+   * #3540, with `PlatformDrainOptions.reportOldest`: when the oldest intent this drain listed was requested, before it ran any. Read off the rows
+   * listed anyway; a row whose content did not decode is left out, since its stored time is not trusted.
+   * Absent when it listed none.
+   */
+  oldestListedAt?: string;
+  /**
+   * #3540, with `PlatformDrainOptions.reportOldest`: when the oldest intent still pending after this drain was requested, among the rows it listed
+   * (pages are read oldest first, so a row on a page it did not read is newer). Absent when none of them is.
+   */
+  oldestPendingAt?: string;
 }
 
 /** One kind of {@link PlatformDrainReport.stale}. */
@@ -556,6 +567,11 @@ export interface PlatformDrainOptions {
    * is judged and `stale` is never set.
    */
   staleAfter?: (kind: string) => number;
+  /**
+   * #3540: set `oldestListedAt` and `oldestPendingAt` on the report, read off the rows listed anyway. Unset,
+   * neither is set and the report is what it was.
+   */
+  reportOldest?: boolean;
 }
 
 /**
@@ -928,7 +944,22 @@ export async function drainScopePlatformRequests(
   // What is still pending after the drain, per kind, past the kind's threshold. Read off the rows already
   // listed, so it costs no call; a row whose content did not decode is left out, since its stored time is
   // not trusted and the drain refuses it anyway.
+  // #3540: the oldest listed and the oldest still pending, read off the same rows, for the due index.
+  const withOldest = (out: PlatformDrainReport): PlatformDrainReport => {
+    if (opts?.reportOldest !== true) return out;
+    let listed: string | undefined;
+    let pending: string | undefined;
+    for (const [id, e] of listedInOrder) {
+      if (e.decodeError !== undefined) continue;
+      if (listed === undefined || e.requestedAt < listed) listed = e.requestedAt;
+      if (!settledHere.has(id) && (pending === undefined || e.requestedAt < pending)) pending = e.requestedAt;
+    }
+    if (listed !== undefined) out.oldestListedAt = listed;
+    if (pending !== undefined) out.oldestPendingAt = pending;
+    return out;
+  };
   const withStale = (out: PlatformDrainReport): PlatformDrainReport => {
+    withOldest(out);
     const staleAfter = opts?.staleAfter;
     if (!staleAfter) return out;
     const byKind = new Map<string, StaleIntentKind>();
@@ -1029,9 +1060,9 @@ export async function drainScopePlatformRequests(
         // attempt and the ceiling would give up on an intent nobody tried. Rows on later pages are
         // counted from the page's total rather than read.
         if (lifecycleRefusal(ctx.lifecycle) !== null) {
-          return {
+          return withOldest({
             drained: 0, done: 0, failed: 0, pending: untried.length + Math.max(0, page.pending - listed.length), held: true, ...reported,
-          };
+          });
         }
         report = { drained: 0, done: 0, failed: 0, pending: 0, ...reported };
       } else {

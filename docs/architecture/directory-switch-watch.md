@@ -283,6 +283,7 @@ The way back from each of the first three, while no tenant is cut over (producti
 | `DIRECTORY_MIRROR` | the stop call, then `off` | the objects' rows (read by nothing while no tenant is cut over), the directory's queue and version | a full backfill, since a run's signature holds when the mirror went on; after a stop call, `{"to": "resume"}` first |
 | `DIRECTORY_BACKFILL` | `off` (minutes); the stop call if it must end now, which stops the mirror too | what it filled, kept current by the mirror | the run resumes where it stood |
 | `DIRECTORY_VERIFY` | `off` (minutes); the stop call if it must end now | its last report | a new run at `nextRunAt` |
+| `DIRECTORY_REFILL_REMOVE` | `off` (minutes); the page in flight may still remove | the copies already removed (they were surplus: the directory no longer held them) | the next refill page removes again; nothing runs until a refill does |
 
 The seven later switches in step 4 are outside this runbook: each gets its own way back, written here, before
 it is first turned on in production. Their trials in the test environment, in order, with what each must show and its way back there,

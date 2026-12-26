@@ -405,6 +405,8 @@ export interface KeyedSweepResult {
   /** Each scope that landed something, with the connector's own account of it. */
   synced: Record<string, unknown>[];
   unchanged: number;
+  /** What every binding landed together: the count the pass reads to tell a sweep that changed nothing. */
+  landed: number;
   /** `error` is staff's; `said`, when present, is what the binding's tenant may read about it (#3235). */
   failed: { scopeId: string; error: string; said?: string }[];
 }
@@ -439,7 +441,7 @@ async function inTurn(
 export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
   const bindings = keyedBindings(spec.provider);
   return async (host, connectionId, opts): Promise<KeyedSweepResult> => {
-    const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, failed: [] };
+    const result: KeyedSweepResult = { found: 0, synced: [], unchanged: 0, landed: 0, failed: [] };
     const bound = (await bindings.list(host, connectionId, opts.of)).filter((b) => !opts.inactiveScopes?.has(b.scopeId));
     for (const binding of await inTurn(host, spec.provider, connectionId, bound, opts.of)) {
       result.found += 1;
@@ -475,6 +477,7 @@ export function keyedSweeper(spec: KeyedConnectorSpec): ConnectorSweeper {
         if (!outcome.ok) {
           result.failed.push({ scopeId: outcome.scopeId, error: outcome.error, ...(outcome.said === undefined ? {} : { said: outcome.said }) });
         } else if (landed > 0) {
+          result.landed += landed;
           const { ok: _, ...synced } = outcome;
           result.synced.push(synced);
         } else {
