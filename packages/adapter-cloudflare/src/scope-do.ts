@@ -15339,6 +15339,18 @@ function scopeClass(
       return this.revokeCapabilityAsPlatform(id, actor);
     }
 
+    /** `changeScopeRoleBoundedFor` as the platform's member role move asks for it (`/internal/members/role`). */
+    changeScopeRoleBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,
+    ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
+      return this.changeScopeRoleBoundedFor(tenantId, scopeId, caller, principal, from, to, writer);
+    }
+
+    /** `revokeTuple` as the platform's take-back of one role seat asks for it (`/internal/role-seats/take-back`). */
+    revokeScopeRolePlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
     /** `switchSystemSchedules` as the platform's schedule switch asks for it (`/internal/system-switch`). */
     switchSystemSchedulesPlatform(
       moduleId: string,

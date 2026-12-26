@@ -1031,6 +1031,8 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /** `revokeScopeRole`, as the platform's own take-back of a seat asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolePlatform?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
   /**
    * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
    * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
@@ -1054,6 +1056,10 @@ export interface VerticalScopeHost {
   ): Promise<Coverage>;
   listScopeRoleHolders?(tenantId: TenantId, scopeId: ScopeId, principal?: PrincipalId): Promise<ScopeRoleHolder[]>;
   changeScopeRoleBounded?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage>;
+  /** `changeScopeRoleBounded`, as the platform's own member role move asks for it. Optional: a host without it answers 501 there. */
+  changeScopeRoleBoundedPlatform?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage>;
   revokeScopeRolesBounded?(
@@ -3191,12 +3197,15 @@ export function mountPlatformSurface<Env extends object>(
   // as on the member routes. The read and the tombstone are two steps, not one scope task, so two
   // take-backs at once could both pass the last-seat check; staff-only and rare, so it is said here
   // rather than closed. One seat per call; there is no bulk form.
-  const seatHost = (env: Env, verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[]) => {
-    const host = deps.hostFor(env);
+  const seatHost = (
+    env: Env,
+    verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRolePlatform')[],
+    host: VerticalScopeHost = deps.hostFor(env),
+  ) => {
     if (verbs.some((v) => typeof host[v] !== 'function')) {
       throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     }
-    return host as VerticalScopeHost & Required<Pick<VerticalScopeHost, 'listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole'>>;
+    return host as VerticalScopeHost & Required<Pick<VerticalScopeHost, 'listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRolePlatform'>>;
   };
   const ownerOf = async (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) =>
     deps.resolveOwner ? await deps.resolveOwner(env, ref) : null;
@@ -3220,7 +3229,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/role-seats/take-back', async (c) => {
     const body = roleSeatTakeBackBody.parse(await c.req.json());
-    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole']);
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRolePlatform'], await signedHostFor(c));
     const [held, state, owner] = await Promise.all([
       host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
       host.roleStateLocal(body.tenantId, body.scopeId),
@@ -3262,7 +3271,7 @@ export function mountPlatformSurface<Env extends object>(
           '(substrat scope unseat --system-held). Nothing was taken back',
       });
     }
-    await host.revokeScopeRole(body.scopeId, body.principal, body.roleKey);
+    await host.revokeScopeRolePlatform(body.scopeId, body.principal, body.roleKey);
     return c.json(roleSeatTakeBack.parse({ principal: body.principal, roleKey: body.roleKey, remaining }));
   });
 
@@ -4548,10 +4557,9 @@ export function mountPlatformSurface<Env extends object>(
   >>;
 
   /** The hook, the host's member verbs and the vertical's directory every member route needs, or a 501. */
-  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) => {
+  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, host: VerticalScopeHost = deps.hostFor(env)) => {
     const members = deps.members;
     if (!members) throw new HTTPException(501, { message: 'this app declares no member roles' });
-    const host = deps.hostFor(env);
     const verbs: (keyof MemberVerbs)[] = [
       'assignScopeRoleBounded', 'listScopeRoleHolders', 'changeScopeRoleBounded', 'revokeScopeRolesBounded', 'revokeScopeRole',
       'mintBecomeCapabilityBounded', 'revokeBecomeCapability', 'becomeLinkStates',
@@ -4678,7 +4686,11 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/members/role', async (c) => {
     const body = memberRoleBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    if (typeof host.changeScopeRoleBoundedPlatform !== 'function') {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member role move — update @substrat-run/adapter-cloudflare' });
+    }
     if (!surface.members.roles.includes(body.to)) {
       throw new HTTPException(400, { message: `'${body.to}' is not a role this app lets the dashboard assign` });
     }
@@ -4697,7 +4709,7 @@ export function mountPlatformSurface<Env extends object>(
       });
     }
     // One scope task: both bounds, then the tombstone and the grant together, or nothing.
-    const bound = await surface.host.changeScopeRoleBounded(body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
+    const bound = await host.changeScopeRoleBoundedPlatform(body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
     assertCovered(bound, `${body.from}' to '${body.to}`, 'move a member from');
     return c.json({ principal: body.principal, from: body.from, to: body.to });
   });

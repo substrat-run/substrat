@@ -354,6 +354,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
+  '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
   '/internal/system-switch': ['switchSystemSchedulesPlatform'],
   '/internal/system-grants': ['systemGrantsStatusPlatform'],
   '/internal/peer-grants': ['peerGrantsStatusPlatform'],
@@ -665,6 +667,34 @@ function signedArguments(
         writer.tenantId === body.tenantId &&
         writer.door === 'revokeEntityGrant' &&
         writer.actor === body.actor,
+      );
+    }
+    case 'changeScopeRoleBoundedPlatform': {
+      const writer = args[6] as { door?: unknown; actor?: unknown } | undefined;
+      return held(
+        args.length === 7 &&
+        args[0] === body.tenantId &&
+        args[1] === body.scopeId &&
+        args[2] === body.caller &&
+        args[3] === body.principal &&
+        args[4] === body.from &&
+        args[5] === body.to &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'changeScopeRoleBounded' &&
+        writer.actor === body.caller,
+      );
+    }
+    case 'revokeScopeRolePlatform': {
+      const writer = args[4] as { door?: unknown } | undefined;
+      return held(
+        args.length === 5 &&
+        args[0] === `principal:${String(body.principal)}` &&
+        args[1] === `role:${String(body.roleKey)}` &&
+        args[2] === `scope:${scopeId}` &&
+        body.scopeId === scopeId &&
+        typeof args[3] === 'string' &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'revokeScopeRole',
       );
     }
     case 'discardStagedDumpPlatform':

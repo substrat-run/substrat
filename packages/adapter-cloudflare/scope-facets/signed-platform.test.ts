@@ -238,6 +238,23 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
     expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
 
+    // A member's role move and the take-back of one seat: every argument is the signed one.
+    const holder = ulid() as never;
+    const caller = ulid() as never;
+    const move = { tenantId: t, scopeId: s, caller, principal: holder, from: 'admin', to: 'member' };
+    const moved = await signed(t, s, post('/internal/members/role', move));
+    await expect(host.withPlatformProof(null).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'member')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'other')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, ulid() as never, holder, 'admin', 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, ulid() as never, 'admin', 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'member')).rejects.toThrow(/does not hold|not hold/);
+    const takeBack = { tenantId: t, scopeId: s, principal: holder, roleKey: 'admin' };
+    const taken = await signed(t, s, post('/internal/role-seats/take-back', takeBack));
+    await expect(host.withPlatformProof(null).revokeScopeRolePlatform(s, holder, 'admin')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(taken).revokeScopeRolePlatform(s, holder, 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(taken).revokeScopeRolePlatform(s, ulid() as never, 'admin')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(taken).revokeScopeRolePlatform(s, holder, 'admin')).toBe(false);
+
     // The schedule switch: module, direction, tenant-held flag and fence are the signed ones; its status reads are held too.
     const mod = MODULES[0]!.id as never;
     const fence = 'f-1';

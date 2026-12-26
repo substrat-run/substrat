@@ -2943,6 +2943,8 @@ interface ScopeStubRpc {
   revokeEntityGrantPlatform: ScopeStubRpc['revokeTuple'];
   revokeCapabilityPlatform: ScopeStubRpc['revokeCapabilityAsPlatform'];
   switchSystemSchedulesPlatform: ScopeStubRpc['switchSystemSchedules'];
+  changeScopeRoleBoundedPlatform: ScopeStubRpc['changeScopeRoleBoundedFor'];
+  revokeScopeRolePlatform: ScopeStubRpc['revokeTuple'];
   systemGrantsStatusPlatform: ScopeStubRpc['systemGrantsStatus'];
   peerGrantsStatusPlatform: ScopeStubRpc['peerGrantsStatus'];
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
@@ -9026,12 +9028,27 @@ export class CloudflareScopeHost implements ScopeHost {
   async changeScopeRoleBounded(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage> {
+    return this.changeScopeRoleBoundedBy(false, tenantId, scopeId, caller, principal, from, to);
+  }
+
+  /** `changeScopeRoleBounded` for the platform's own member role move, which its supervisor holds to a signed call. */
+  async changeScopeRoleBoundedPlatform(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage> {
+    return this.changeScopeRoleBoundedBy(true, tenantId, scopeId, caller, principal, from, to);
+  }
+
+  private async changeScopeRoleBoundedBy(
+    platformCall: boolean, tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage> {
     await this.scopeRoleGate(tenantId, scopeId, 'changeScopeRoleBounded');
     const target = principalId.parse(principal);
     const by = principalId.parse(caller);
-    const bound = await this.scopeStub(scopeId).changeScopeRoleBoundedFor(
-      tenantId, scopeId, by, target, from, to, this.roleWriter('changeScopeRoleBounded', by),
-    );
+    const stub = this.scopeStub(scopeId);
+    const writer = this.roleWriter('changeScopeRoleBounded', by);
+    const bound = await (platformCall
+      ? stub.changeScopeRoleBoundedPlatform(tenantId, scopeId, by, target, from, to, writer)
+      : stub.changeScopeRoleBoundedFor(tenantId, scopeId, by, target, from, to, writer));
     if (bound === 'not-held') throw substratError('conflict', `${target} does not hold '${from}' at this scope`);
     if (bound === 'unknown-to') throw unknownRoleError(to);
     if ('refused' in bound) throw substratError('forbidden', bound.refused);
@@ -17476,6 +17493,17 @@ export class CloudflareScopeHost implements ScopeHost {
 
   async revokeScopeRole(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean> {
     return this.scopeStub(scopeId).revokeTuple(
+      `principal:${principal}`,
+      `role:${roleKey}`,
+      `scope:${scopeId}`,
+      new Date().toISOString(),
+      this.roleWriter('revokeScopeRole'),
+    );
+  }
+
+  /** `revokeScopeRole` for the platform's own take-back of a seat, which its supervisor holds to a signed call. */
+  async revokeScopeRolePlatform(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean> {
+    return this.scopeStub(scopeId).revokeScopeRolePlatform(
       `principal:${principal}`,
       `role:${roleKey}`,
       `scope:${scopeId}`,

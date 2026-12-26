@@ -100,6 +100,7 @@ describe('/internal/members — an installed vertical’s members, managed from 
     assignScopeRoleBounded: host.assignScopeRoleBounded.bind(host),
     listScopeRoleHolders: host.listScopeRoleHolders.bind(host),
     changeScopeRoleBounded: host.changeScopeRoleBounded.bind(host),
+    changeScopeRoleBoundedPlatform: host.changeScopeRoleBounded.bind(host),
     revokeScopeRolesBounded: host.revokeScopeRolesBounded.bind(host),
     mintBecomeCapabilityBounded: host.mintBecomeCapabilityBounded.bind(host),
     revokeBecomeCapability: host.revokeBecomeCapability.bind(host),

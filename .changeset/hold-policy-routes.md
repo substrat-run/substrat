@@ -3,4 +3,4 @@
 "@substrat-run/vertical-host": patch
 ---
 
-The routes that deliver a scope's lifecycle and revoke one entity grant or one capability (`lifecycle`, `entity-grants/revoke`, `capabilities/revoke`) are held by the supervisor like the other transfer routes: with the signed relay on, each reaches the scope only with the control plane's signed call, for the arguments it was signed for.
+The routes that deliver a scope's lifecycle, revoke one entity grant or capability, move one member's role, take back one seat, switch a schedule and read the two switch statuses (`lifecycle`, `entity-grants/revoke`, `capabilities/revoke`, `members/role`, `role-seats/take-back`, `system-switch`, `system-grants`, `peer-grants`) are held by the supervisor like the other transfer routes: with the signed relay on, each reaches the scope only with the control plane's signed call, for the arguments it was signed for.
