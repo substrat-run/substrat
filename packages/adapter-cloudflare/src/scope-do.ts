@@ -829,6 +829,7 @@ import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSett
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
+import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -13331,8 +13332,8 @@ function scopeClass(
         // Raw positional rows, cells as-is (blobs kept as bytes, not nulled like a UI
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
-        const cursor = this.sql.exec(`SELECT * FROM "${name}" WHERE ${where}`, ...bindings);
-        const columns = cursor.columnNames;
+        const { columns } = this.tableShape(name, sql);
+        const cursor = this.sql.exec(`SELECT ${quotedColumnList(columns)} FROM "${name}" WHERE ${where}`, ...bindings);
         const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
         return { name, ddl: sql, columns, rows, ...objects(name) };
       });
@@ -13413,16 +13414,17 @@ function scopeClass(
         const after = at && name === at.table ? at.after : null;
         const { where, bindings } = sampledRowFilter(name, sampling?.filters);
         const { columns, byRowid } = this.tableShape(name, sql);
+        const select = quotedColumnList(columns);
         // In batches, each read to its end: a cursor left part-read keeps its table locked, and
         // the next statement that drops or alters it fails with SQLITE_LOCKED.
         const batch = (from: number | null): unknown[][] =>
           Array.from(
             !byRowid
-              ? this.sql.exec(`SELECT * FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
+              ? this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
               : from === null
-                ? this.sql.exec(`SELECT rowid, * FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
+                ? this.sql.exec(`SELECT rowid, ${select} FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
                 : this.sql
-                    .exec(`SELECT rowid, * FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
+                    .exec(`SELECT rowid, ${select} FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
                     .raw(),
             (raw) => raw as unknown[],
           );
@@ -13492,13 +13494,16 @@ function scopeClass(
     }
 
     /** A dumped table's columns, and whether its rows are read, and named, by rowid. */
-    private tableShape(name: string, sql: string): { columns: string[]; byRowid: boolean } {
+    private tableShape(name: string, sql: string): { columns: string[]; allColumns: string[]; byRowid: boolean } {
       // Read to its end (it holds no row), as every cursor here is: see `dumpPage`'s batches.
       const probe = this.sql.exec(`SELECT * FROM ${quoteIdent(name)} WHERE 0`);
       probe.toArray();
-      const columns = probe.columnNames;
+      const allColumns = probe.columnNames;
+      // A dump carries what the table stores: a generated column is computed again by the table's own DDL.
+      const generated = (this.sql.exec(GENERATED_COLUMNS_SQL, name).toArray() as { name: string }[]).map((r) => r.name);
+      const columns = generated.length === 0 ? allColumns : withoutGeneratedColumns(allColumns, generated).columns;
       // A table without a rowid, or with a column that takes the name, is read by offset.
-      return { columns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !columns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
+      return { columns, allColumns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !allColumns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
     }
 
     /**
@@ -13527,8 +13532,8 @@ function scopeClass(
       // Every trigger is worked out before anything is written, so a table a capture cannot follow
       // refuses it with nothing left behind.
       const triggers = defs.flatMap(({ name, sql }) => {
-        const { columns, byRowid } = this.tableShape(name, sql);
-        return captureTriggers(name, byRowid, columns, byRowid ? this.uniqueKeysOf(name, columns) : []);
+        const { allColumns, byRowid } = this.tableShape(name, sql);
+        return captureTriggers(name, byRowid, allColumns, byRowid ? this.uniqueKeysOf(name, allColumns) : []);
       });
       const schema = this.captureSchema(defs);
       this.revision.untracked(() => {
@@ -13748,9 +13753,11 @@ function scopeClass(
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
           const { from, where, bindings } = readFrom(name);
+          // A cut's rows were set aside as the stored columns alone (`cutCapture`), under the names c0, c1, …
+          const selected = cut ? '*' : quotedColumnList(columns);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT * FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = Array.from(this.sql.exec(`SELECT ${selected} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -13761,7 +13768,7 @@ function scopeClass(
               const found = new Map<number, unknown[]>();
               for (const cells of this.sql
                 .exec(
-                  `SELECT rowid, * FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
+                  `SELECT rowid, ${selected} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
                   ...bindings, ...chunk,
                 )
                 .raw()) {
@@ -13876,7 +13883,7 @@ function scopeClass(
         const kept = quoteIdent(cutRowsTable(copyId, n));
         // Untyped columns, as a stage's: no affinity, so a cell is kept exactly as it is.
         this.sql.exec(`CREATE TABLE IF NOT EXISTS ${kept} (${cells})`);
-        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
+        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, select: quotedColumnList(columns), where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
       }
       this.sql.exec(`UPDATE _substrat_capture_changes SET copy_id = ?, batch = NULL WHERE copy_id = ?`, cutLogOf(copyId), copyId);
       this.sql.exec(`INSERT INTO _substrat_capture_cut (copy_id, revision) VALUES (?, ?)`, copyId, this.metaValue(WRITE_REVISION_KEY));
@@ -14437,6 +14444,22 @@ function scopeClass(
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
+    /**
+     * What a load inserts of a dumped table, once the table is built: the columns it stores, and how to cut
+     * a row to them. A column the table's own DDL generates is computed again, so a dump naming one (taken
+     * before dumps left them out) loads without it.
+     */
+    private insertShape(t: { name: string; columns: readonly string[] }): {
+      table: { name: string; columns: string[] };
+      pick: ((row: readonly unknown[]) => unknown[]) | null;
+    } {
+      const { columns, pick } = withoutGeneratedColumns(
+        t.columns,
+        (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name),
+      );
+      return { table: { name: t.name, columns }, pick };
+    }
+
     private loadRows(replayable: LoadTable[]): void {
       const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
       for (const t of replayable) {
@@ -14447,8 +14470,11 @@ function scopeClass(
           const at = t.columns.indexOf('id');
           refuseCondemnedInDump(doSpineSql(this.sql), [{ name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) }]);
         }
-        const insert = dumpRowsInsert(t, columnsOf);
-        for (const row of t.rows()) this.sql.exec(insert, ...row);
+        // A column the table's own DDL generates is computed again, so a dump naming one (one taken before
+        // dumps left them out) loads without it: the table is built by now, and says which they are.
+        const { table, pick } = this.insertShape(t);
+        const insert = dumpRowsInsert(table, columnsOf);
+        for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
       }
     }
 
@@ -15042,8 +15068,9 @@ function scopeClass(
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
               // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
               refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
-              const insert = dumpRowsInsert(d.table, columnsOf);
-              for (const row of rows) this.sql.exec(insert, ...row.slice(1));
+              const { table: shape, pick } = this.insertShape(d.table);
+              const insert = dumpRowsInsert(shape, columnsOf);
+              for (const row of rows) this.sql.exec(insert, ...(pick ? pick(row.slice(1)) : row.slice(1)));
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
               // Fewer than asked for: the table is in.
@@ -16595,22 +16622,30 @@ function scopeClass(
       const claimed = await this.claimScopeTransition(claim, 'supervised');
       if ('refused' in claimed) return { wiped: false, reason: claimed.refused === 'held' ? 'held' : 'serving' };
       try {
-        if ((await this.scopeClassHere()) !== 'object') return { wiped: false, reason: 'serving' };
-        const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-        const marker = await facet.loadMarker();
-        const wiped = await facet.wipeCarried(
-          scopeId as ScopeId,
-          marker.loadStamp,
-          { to: classMoveTarget('object'), at: new Date().toISOString() },
-          // A copy staged and not loaded is the scope's rows too.
-          { expectRevision: marker.revision, transitionFence: claimed.fence, dropStage: true },
-        );
-        if (!wiped) return { wiped: false, reason: 'changed' };
-        this.ctx.storage.kv.delete(FACET_COPY_KEY);
-        return { wiped: true };
+        return await this.wipeFacetCopyUnder(claimed.fence);
       } finally {
         await this.releaseScopeTransition(claim);
       }
+    }
+
+    /** `wipeFacetCopy` under a transition claim the caller already holds (`fence`), which it also releases. */
+    private async wipeFacetCopyUnder(fence: number): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'changed' }> {
+      const scopeId = this.ctx.storage.kv.get<string>(FACET_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return { wiped: false, reason: 'none' };
+      if ((await this.scopeClassHere()) !== 'object') return { wiped: false, reason: 'serving' };
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      const marker = await facet.loadMarker();
+      const wiped = await facet.wipeCarried(
+        scopeId as ScopeId,
+        marker.loadStamp,
+        { to: classMoveTarget('object'), at: new Date().toISOString() },
+        // A copy staged and not loaded is the scope's rows too.
+        { expectRevision: marker.revision, transitionFence: fence, dropStage: true },
+      );
+      if (!wiped) return { wiped: false, reason: 'changed' };
+      this.ctx.storage.kv.delete(FACET_COPY_KEY);
+      return { wiped: true };
     }
 
     /** Before a rollback stages anything here (`copyAndSeal`): this object may hold a copy of the scope it does not serve. */
@@ -16737,25 +16772,56 @@ function scopeClass(
 
     /**
      * Erasure and deletion reach what a move left of this scope outside this object: a paused copy's
-     * capture and stage (the copy starts again) and an unserved copy in the facet. Refused while a move
-     * or a rollback holds the scope, or when the facet moved under the wipe: the caller is retried, so
-     * neither finishes with a copy it never reached.
+     * capture and stage (the copy starts again) and an unserved copy in the facet. They hold the scope's
+     * transition claim from here until their own work is done (the answer is its release), so no move's
+     * wake can start a copy between the wipe and the redaction or the deletion: the wake is refused, and
+     * comes back after a backoff, to a scope already redacted. Refused while a move or a rollback holds the
+     * scope, or when the facet moved under the wipe: the caller is retried, so neither finishes with a copy
+     * it never reached. A scope the facet serves takes no move from here, and is reached as before. A run that
+     * dies holding the claim frees it when its lease lapses (`SCOPE_TRANSITION_LEASE_MS`, 15 minutes): a move's
+     * wake and another erasure are refused meanwhile, and retried.
      */
-    private async reachFacetCopies(door: string): Promise<void> {
-      if (runtime !== 'object') return;
-      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (held?.copy) {
-        const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-        if (claim && claim.until > Date.now()) {
-          throw substratError('conflict', `${door} waits for the move under way on this scope; nothing was changed, retry`);
+    private async reachFacetCopies(door: string): Promise<() => Promise<void>> {
+      const none = async (): Promise<void> => {};
+      if (runtime !== 'object') return none;
+      if (!this.env.SCOPE_SUPERVISED) {
+        // No facet class bound: no move's wake can run here, and no facet holds a copy; a paused copy's capture ends.
+        const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held?.copy) {
+          await this.endPausedCopy(held.scopeId, held.copy);
+          const { copy: _ended, ...rest } = held;
+          await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
-        await this.endPausedCopy(held.scopeId, held.copy);
-        const { copy: _ended, ...rest } = held;
-        await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+        return none;
       }
-      const wipe = await this.wipeFacetCopy();
-      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
-        throw substratError('conflict', `${door} could not reach this scope's copy in its facet (${wipe.reason}); nothing was changed, retry`);
+      const claim = ulid();
+      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      if ('refused' in claimed) {
+        if (claimed.refused === 'held') {
+          throw substratError('conflict', `${door} waits for the transition under way on this scope (a move, a rollback, an erasure or a deletion); nothing was changed, retry`);
+        }
+        const wipe = await this.wipeFacetCopy();
+        if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+          throw substratError('conflict', `${door} could not reach this scope's copy in its facet (${wipe.reason}); nothing was changed, retry`);
+        }
+        return none;
+      }
+      const release = () => this.releaseScopeTransition(claim).then(() => undefined);
+      try {
+        const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held?.copy) {
+          await this.endPausedCopy(held.scopeId, held.copy);
+          const { copy: _ended, ...rest } = held;
+          await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
+        }
+        const wipe = await this.wipeFacetCopyUnder(claimed.fence);
+        if (!wipe.wiped && wipe.reason === 'changed') {
+          throw substratError('conflict', `${door} could not reach this scope's copy in its facet (changed); nothing was changed, retry`);
+        }
+        return release;
+      } catch (err) {
+        await release();
+        throw err;
       }
     }
 
@@ -17006,8 +17072,17 @@ function scopeClass(
     async destroyStorage(): Promise<void> {
       // Track B: what a move left of this scope in its facet goes first, while the mark that finds it is
       // still here (`deleteAll` takes it); refused, nothing is deleted and the deletion is retried.
-      await this.reachFacetCopies('a deletion');
-      await this.ctx.storage.deleteAll();
+      // Held to the end: `deleteAll` takes the claim with everything else. The alarm goes too, so no move's
+      // wake runs on the emptied object: `deleteAll` takes it itself at a recent compatibility date, and a
+      // script on an older one keeps it unless it is dropped here.
+      const release = await this.reachFacetCopies('a deletion');
+      try {
+        await this.ctx.storage.deleteAll();
+      } catch (err) {
+        await release();
+        throw err;
+      }
+      await this.ctx.storage.deleteAlarm();
       this.applied.clear();
       // The tombstone is written AFTER the wipe, on purpose: `deleteAll()` takes
       // everything, so a marker written before would go with it and a reaped DO
@@ -17065,11 +17140,22 @@ function scopeClass(
     async redactSubject(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
       // Track B: a copy a move left in the facet, or a paused copy's stage there, holds the subject's
       // rows too and serves nothing: wiped first, or the erasure is refused before anything changes.
+      let release: () => Promise<void>;
       try {
-        await this.reachFacetCopies('an erasure');
+        release = await this.reachFacetCopies('an erasure');
       } catch (err) {
         return { failure: toWireFailure(err) };
       }
+      // Held until the redaction and the broker's are done, so no move copies the subject's rows meanwhile.
+      try {
+        return await this.redactSubjectHeld(subjectId);
+      } finally {
+        await release();
+      }
+    }
+
+    /** `redactSubject` once a move left nothing of the scope outside this object, under its claim. */
+    private async redactSubjectHeld(subjectId: string): Promise<SubjectRedactionCounts | { failure: WireFailure }> {
       // #2068: the module half reaches the scope's own tables, so they have to exist.
       await this.ensureMigrations();
       // One instant for the whole erasure — the intent tombstones must not disagree with

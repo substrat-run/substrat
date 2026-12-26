@@ -1357,6 +1357,7 @@ import {
   type DeclaredEntitlementSource,
   type DeclaredRoleSource,
 } from '@substrat-run/kernel';
+import { GENERATED_COLUMNS_SQL, STORED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -6059,10 +6060,16 @@ export class SqliteScopeHost implements ScopeHost {
         if (isSpineTable(t.name)) for (const alter of spineColumnAdditions(t, columnsOf(t.name))) db.exec(alter);
       }
       for (const t of loadable) {
-        const insert = dumpRowsInsert(t, columnsOf);
+        // A column the table's own DDL generates is computed again, so a dump naming one (one taken before
+        // dumps left them out) loads without it: the table is built by now, and says which they are.
+        const { columns, pick } = withoutGeneratedColumns(
+          t.columns,
+          (db.prepare(GENERATED_COLUMNS_SQL).all(t.name) as { name: string }[]).map((r) => r.name),
+        );
+        const insert = dumpRowsInsert({ name: t.name, columns }, columnsOf);
         if (t.rows.length === 0) continue;
         const stmt = db.prepare(insert);
-        for (const row of t.rows) stmt.run(...(row as unknown[]));
+        for (const row of t.rows) stmt.run(...(pick ? pick(row) : (row as unknown[])));
       }
       // #2350: the orphan sweep's licence describes this store's last dry run, never the dump's.
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
@@ -16367,8 +16374,13 @@ export class SqliteScopeHost implements ScopeHost {
           // nulled as in a UI read) so the dump is byte-faithful. The name is from the live
           // schema, never user input, so the quoted identifier is safe.
           // #2350: the orphan sweep's licence is this store's own, so its rows never leave in a dump.
+          // A dump carries the columns a table stores: a generated one is computed again by its own DDL.
+          const select =
+            (db.prepare(GENERATED_COLUMNS_SQL).all(name) as unknown[]).length === 0
+              ? '*'
+              : quotedColumnList((db.prepare(STORED_COLUMNS_SQL).all(name) as { name: string }[]).map((c) => c.name));
           const stmt = db
-            .prepare(name === ATTACHMENT_SWEEP_LICENCE_TABLE ? `SELECT * FROM "${name}" WHERE 0` : `SELECT * FROM "${name}"`)
+            .prepare(name === ATTACHMENT_SWEEP_LICENCE_TABLE ? `SELECT ${select} FROM "${name}" WHERE 0` : `SELECT ${select} FROM "${name}"`)
             .raw(true);
           const rows = stmt.all() as unknown[][];
           const columns = stmt.columns().map((c) => c.name);

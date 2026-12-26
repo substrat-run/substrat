@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Button, Checkbox, Dialog, Input, Select, Table, type TableColumn } from '@substrat-run/ui/wa';
+import { downloadAppExport } from '../lib/export-download';
 import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
 import {
   boundScopesSummary,
@@ -84,6 +85,10 @@ export function BoundScopes({
   const [review, setReview] = useState<MoveReviewRow[] | null>(null);
   const [reviewChanged, setReviewChanged] = useState(false);
   const [typed, setTyped] = useState('');
+  // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
+  const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string }[]>([]);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const [withoutExport, setWithoutExport] = useState(false);
   const [showForks, setShowForks] = useState(false);
 
   // The caller keys this component by vertical, so a request still in flight when the person
@@ -122,6 +127,9 @@ export function BoundScopes({
     setRefusal(null);
     forgetReview();
     setTyped('');
+    setPluginAmong([]);
+    setWithoutExport(false);
+    setExportErr(null);
   };
 
   const openMove = () => {
@@ -191,6 +199,21 @@ export function BoundScopes({
     }
   };
 
+  const exportOne = async (scopeId: string) => {
+    setExportErr(null);
+    try {
+      if (!DEV_MOCK) await downloadAppExport(teamId, scopeId);
+    } catch (e) {
+      setExportErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // The confirmation belongs to the selection it was asked for: a different one asks again.
+  useEffect(() => {
+    setPluginAmong([]);
+    setWithoutExport(false);
+  }, [selected]);
+
   const retire = async () => {
     setBusy(true);
     setRefusal(null);
@@ -198,12 +221,15 @@ export function BoundScopes({
       const ids = chosen.map((s) => s.id);
       const result = DEV_MOCK
         ? { retired: ids, failure: null }
-        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed });
+        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed, ...(withoutExport ? { exportOffered: true } : {}) });
       if (DEV_MOCK) setView((v) => dropScopes(v, result.retired));
       else await load();
       if (result.retired.length > 0) onChanged();
-      setSelected((sel) => new Set([...sel].filter((id) => !result.retired.includes(id))));
-      if (result.failure) {
+      setSelected((sel) => (result.retired.length === 0 ? sel : new Set([...sel].filter((id) => !result.retired.includes(id)))));
+      if (result.needsExport?.length) {
+        setPluginAmong(result.needsExport);
+        setRefusal(result.failure?.message ?? null);
+      } else if (result.failure) {
         const who = scopes.find((s) => s.id === result.failure!.scopeId)?.slug ?? result.failure.scopeId;
         setRefusal(`${result.retired.length > 0 ? `${plural(result.retired.length, 'install')} retired. ` : ''}Stopped at ${who}: ${result.failure.message}`);
       } else {
@@ -460,6 +486,19 @@ export function BoundScopes({
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
           />
+          {pluginAmong.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+              {pluginAmong.map((p) => (
+                <div key={p.scopeId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <MonoTag>{p.name}</MonoTag>
+                  <span style={{ color: 'var(--text-tertiary)' }}>is a plugin; its data is deleted with it.</span>
+                  <Button variant="ghost" onClick={() => void exportOne(p.scopeId)}>Export</Button>
+                </div>
+              ))}
+              {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
+              <Checkbox checked={withoutExport} onChange={setWithoutExport} label="I have exported what I need, or I retire them without an export." />
+            </div>
+          )}
           {refusal && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{refusal}</div>}
         </div>
       </Dialog>
