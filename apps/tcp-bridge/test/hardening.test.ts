@@ -20,7 +20,7 @@ beforeEach(async () => {
     bufferBudget: 700 * 1024, // two stuck readers' windows fit, three do not
     stallMs: 30_000, // far beyond the test: the budget closes them, not the stall limit
     idleMs: 60_000,
-  });
+  }, { preAuthMs: 120_000 }); // far beyond the test: only the bridge's making room can close a stranger, never the app's sign-in deadline
 });
 afterEach(async () => {
   for (const s of sockets.splice(0)) s.destroy(); // a failed test leaves nothing behind
@@ -31,19 +31,21 @@ interface Raw {
   s: tls.TLSSocket;
   text: () => string;
   ended: Promise<void>;
+  isClosed: () => boolean;
 }
 
 function raw(): Promise<Raw> {
   return new Promise((resolve, reject) => {
     let buf = '';
+    let closed = false;
     let ended!: () => void;
     const endedP = new Promise<void>((r) => (ended = r));
     const s = tls.connect({ host: '127.0.0.1', port: w.bridgePort, ca: w.ca, servername: 'localhost' }, () =>
-      resolve({ s, text: () => buf, ended: endedP }),
+      resolve({ s, text: () => buf, ended: endedP, isClosed: () => closed }),
     );
     sockets.push(s);
     s.on('data', (d) => (buf += d.toString()));
-    s.on('close', () => ended());
+    s.on('close', () => ((closed = true), ended()));
     s.on('error', reject);
   });
 }
@@ -82,6 +84,8 @@ describe('connections not yet signed in', () => {
     await until(() => fifth.text().startsWith('* OK'));
     await strangers[0]!.ended;
     expect(strangers[0]!.text()).toMatch(/^\* OK/);
+    // Only the oldest went: the other three and the fifth are still open.
+    expect([...strangers.slice(1), fifth].map((c) => c.isClosed())).toEqual([false, false, false, false]);
     expect((await health()).preAuthMadeRoom).toBe(1);
     expect(refused('pre-auth')).toBe(0);
     strangers.push(fifth);
