@@ -1,0 +1,85 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { AppSupervisor, RegionEgress } from '../src/region.js';
+import { egressAllowOf, egressRefusal } from '../src/region-egress.js';
+
+vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {
+    constructor(readonly ctx: unknown, readonly env: unknown) {}
+  },
+  DurableObject: class {
+    constructor(readonly ctx: DurableObjectState, readonly env: unknown) {}
+  },
+}));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const props = { app: 'todo', tenant: 'team-a', hosts: ['models.example.com', 'files.example.com'], allow: egressAllowOf(' Models.Example.com ,other.example.com') };
+const entry = () => new RegionEgress({ props } as never, {});
+
+it.each([
+  ['https://models.example.com/v1/chat?q=1', null],
+  ['https://MODELS.example.com./v1', null],
+  ['http://models.example.com/', 'only https'],
+  ['https://models.example.com:8443/', 'standard port'],
+  ['https://user:pw@models.example.com/', 'credentials'],
+  ['https://files.example.com/', 'not allowed in this region'], // declared, but the region does not list it
+  ['https://other.example.com/', 'not declared'], // the region lists it, the app does not declare it
+  ['https://127.0.0.1/', 'address'],
+  ['https://2130706433/', 'address'],
+  ['https://[::1]/', 'address'],
+  ['https://[::ffff:169.254.169.254]/', 'address'],
+  ['https://169.254.169.254/', 'address'],
+])('a call to %s: %s', (url, refused) => {
+  const verdict = egressRefusal(new URL(url), props);
+  if (refused === null) expect(verdict).toBeNull();
+  else expect(verdict).toContain(refused);
+});
+
+it('a region that lists nothing, or an app that declares nothing, reaches nothing', () => {
+  expect(egressRefusal(new URL('https://models.example.com/'), { hosts: props.hosts, allow: [] })).not.toBeNull();
+  expect(egressRefusal(new URL('https://models.example.com/'), { hosts: null, allow: props.allow })).not.toBeNull();
+});
+
+it('refuses before any fetch, answers a redirect unfollowed, and logs the host only', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const fetchMock = vi.fn(async (request: Request) =>
+    new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/' } }));
+  vi.stubGlobal('fetch', fetchMock);
+  const refused = await entry().fetch(new Request('https://files.example.com/secret/path?token=abc'));
+  expect(refused.status).toBe(403);
+  expect(fetchMock).not.toHaveBeenCalled();
+  const redirected = await entry().fetch(new Request('https://models.example.com/v1/x?token=abc'));
+  expect(redirected.status).toBe(302); // handed back, so the app's next call is judged as a new one
+  expect(fetchMock.mock.calls[0]![0].redirect).toBe('manual');
+  const lines = log.mock.calls.map(([line]) => String(line));
+  expect(lines.map((l) => JSON.parse(l))).toMatchObject([
+    { event: 'region_egress', app: 'todo', tenant: 'team-a', host: 'files.example.com', verdict: 'refused' },
+    { host: 'models.example.com', verdict: 'redirect', status: 302 },
+  ]);
+  for (const l of lines) expect(l).not.toMatch(/token|secret|\/v1/);
+  log.mockRestore();
+});
+
+it('an app is handed the egress only behind the switch, carrying its own declared hosts', async () => {
+  const placement = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
+  const run = async (extra: Record<string, unknown>) => {
+    const load = vi.fn((_id: string, _code: () => Promise<WorkerLoaderWorkerCode>) => ({ getDurableObjectClass: () => ({}) }));
+    const stub = vi.fn((options: unknown) => ({ stub: options }));
+    const env = {
+      ROUTES: { get: () => placement }, LOADER: { get: load }, RELEASES: { get: () => 'code' }, ...extra,
+    } as never;
+    const supervisor = new AppSupervisor({ facets: { get: (_n: string, start: () => void) => (start(), { fetch: () => new Response('ok') }), abort() {} }, exports: { RegionEgress: stub } } as never, env);
+    const request = new Request('https://region.example.com/', {
+      headers: { 'x-substrat-placement': JSON.stringify({ ...placement, app: 'todo', tenant: 't', scope: 's', hosts: ['models.example.com'] }) },
+    });
+    await (await supervisor.fetch(request)).text();
+    return { code: await load.mock.calls[0]![1](), stub };
+  };
+  const off = await run({});
+  expect(off.code.globalOutbound).toBeNull();
+  expect(off.stub).not.toHaveBeenCalled();
+  const on = await run({ REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: 'models.example.com' });
+  expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
+  expect(on.code.globalOutbound).toBeTruthy();
+  expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
+});

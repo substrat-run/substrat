@@ -7,6 +7,8 @@ import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type D
 
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
+export { RegionEgress } from './region-egress.js';
+import { REGION_EGRESS_ON, egressAllowOf, type EgressProps } from './region-egress.js';
 
 // Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
 declare const __REGION_RELEASES__: Record<string, string>;
@@ -17,6 +19,10 @@ interface RegionEnv extends DirectoryEnv {
   APPS: DurableObjectNamespace<AppSupervisor>;
   RATE_LIMIT_DO: Env['RATE_LIMIT_DO'];
   RATE_LIMITS: string;
+  /** `on`: an app's outbound is the region's egress policy; anything else, and it has none (#4648). */
+  REGION_EGRESS?: string;
+  /** The hosts this region lets an app reach, comma-separated; none by default. */
+  REGION_EGRESS_HOSTS?: string;
 }
 
 interface Installation {
@@ -29,6 +35,7 @@ interface Placement extends Installation {
   tenant: string;
   app: string;
   scope: string;
+  hosts?: string[] | null;
 }
 
 // The scope owns one current installation. A ref may still serve other scopes after this one moves.
@@ -55,7 +62,7 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, e
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
   // stripped the caller's x-substrat-* headers. Only this hop sees placement.
-  const placement: Placement = { team, app, tenant, scope, release, deploymentRef };
+  const placement: Placement = { team, app, tenant, scope, release, deploymentRef, hosts: target.outboundHosts };
   request.headers.set('x-substrat-placement', JSON.stringify(placement));
   return supervisor.fetch(request);
 }
@@ -198,7 +205,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 
   private async forward(request: Request): Promise<Response> {
-    const { team, app, tenant, scope, release, deploymentRef } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const { team, app, tenant, scope, release, deploymentRef, hosts } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
@@ -246,7 +253,10 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
               }).RegionalIssuer({ props: { tenant } }),
             } : {}),
-            globalOutbound: null,
+            globalOutbound: this.env.REGION_EGRESS === REGION_EGRESS_ON
+              ? (this.ctx.exports as unknown as { RegionEgress(options: { props: EgressProps }): Fetcher })
+                  .RegionEgress({ props: { app, tenant, hosts: hosts ?? null, allow: egressAllowOf(this.env.REGION_EGRESS_HOSTS) } })
+              : null,
           };
         });
         return { class: worker.getDurableObjectClass('AppFacet') };
