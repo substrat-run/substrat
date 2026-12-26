@@ -127,13 +127,12 @@ describe('a connection', () => {
     for (let attempt = 1; ; attempt += 1) {
       const known = new Set(w.logs().map((l) => l.connection));
       const c = await raw();
-      let over = false;
-      void c.ended.then(() => (over = true));
-      await until(() => over || c.text().includes('* OK'));
-      if (over && attempt < 3) continue; // ended before the app greeted it: the upgrade was cut, not idleness
-      expect(c.text(), 'the app greeted the connection').toContain('* OK');
       await c.ended;
+      // This attempt's own close is read before anything is decided, so a cut connection's id is logged
+      // (it has no 'open' line to put it there) before the next attempt takes its snapshot.
       const closed = await until(() => w.logs().find((l) => l.event === 'close' && !known.has(l.connection)));
+      if (!c.text().includes('* OK') && attempt < 3) continue; // ended before the app greeted it: the upgrade was cut, not idleness
+      expect(c.text(), 'the app greeted the connection').toContain('* OK');
       const why = w.logs().filter((l) => l.connection === closed.connection && l.event === 'error').map((l) => l.error);
       expect(closed.reason, `closed after the greeting: ${why.join('; ')}`).toBe('idle');
       return;
