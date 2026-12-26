@@ -1615,14 +1615,28 @@ mutate the directory, so a copy is of a settled directory rather than one mid-sw
   the interim [D-78](../decisions/D-078-a-directory-object-recovers-by-point-in-time-restore-and-an-incremental-export-not-a-daily-whole-copy.md)
   names until the tenant-scale RFC's step 3). The snapshot wrote one row per directory row a
   day, 44 % of the directory's rows written, and most of it was five tables: the admin log and
-  the version migrations (append-only) and the access log, ops failures and sweep runs (logs).
+  the version migrations (append-only) and the admin log, access log, ops failures and sweep runs
+  (logs). The admin log is a **log**, not append-only, because the K-70 window prune can take its rows.
   With `DIRECTORY_BACKUP_BY_REFERENCE=on` those are not copied; their pages read the live table
   up to the rowid it held at the first page. An append-only table that loses a row under that
   horizon while the copy is read refuses the copy, and a deploy that alters one of the tables
   does too; what each log may lose or change, and why the copy is still right, is in
   `adapter-cloudflare/src/directory-copy-reference.ts`. `verify` copies as before and reports
-  what a by-reference copy would have held; unset or `off` is the copy as before. Nothing is
-  left out of the copy: none of these tables is in the lake yet.
+  what a by-reference copy would have held; unset or `off` is the copy as before.
+
+  **What a restore brings back, and where to read it.** A copy holds the rows its tables held when it
+  was read, so a restore from it brings back every row the directory still had that day. It does **not**
+  bring back what had already left the directory: drained access-log rows (in R2 under `access-log/`),
+  ledger rows past their retention (gone by policy), and, once an admin-log window prune is on
+  (`DIRECTORY_LAKE_PRUNE` naming `admin_log` with `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, off everywhere
+  today), the **admin-log rows older than that window, which are in the lake only**, sealed in its
+  archive (`directory-lake-archive.md`). The person restoring reads this here, in the registry's header
+  and entry (`directory-copy-reference.ts`), and after a restore finds those older rows through the
+  lake's admin-log read, not in the restored directory. Which copy is whole is
+  `GET /api/directory/backups/reference`. **Open decision for the owner:** after a tenant is deleted its
+  archive key is gone, so that tenant's pruned admin-log rows cannot be opened once the copies that still
+  hold them have aged out (30 days). No prune is on, so nothing is lost today; it must be decided before
+  one is switched on.
 - **A PITR bookmark with every copy** (#3325). The first page takes the directory's
   point-in-time-recovery bookmark right after the snapshot, and the copy's manifest carries it,
   so a rewind of the live object (within Cloudflare's 30 days) and a restore of the copy name
