@@ -22,9 +22,12 @@ permissions:
 on:
   push:
     branches: [main]
-    # Only changes that can affect demos/ticket0 deploy it. If this package depends on other
-    # directories of the repo (workspace packages, shared config), add their paths here —
-    # or remove the filter to build on every merge.
+    # A deploy follows the demo's own directory, on purpose: a merge to the kernel, contracts, the CLI
+    # or an engine does not redeploy demos/ticket0 (CLAUDE.md: a release does not redeploy the demos). Each
+    # deploy holds the one `substrat-platform-build` group that production deploys wait in, and over the
+    # last 60 merges the closure would have started 132 deploys of the three demos where these filters
+    # started 21. A PR's preview covers the closure (`tools/preview-scope.mjs`, below). To deploy, change
+    # something under demos/ticket0/: raising its `version` in package.json is the usual way.
     paths:
       - 'demos/ticket0/**'
       # The CLI built from this checkout is the code that runs inside these jobs (it packages and
