@@ -109,6 +109,8 @@ const FLAGS = '(\\Seen \\Answered \\Flagged \\Deleted \\Draft)';
 const STATUS_ITEMS = new Set(['MESSAGES', 'RECENT', 'UIDNEXT', 'UIDVALIDITY', 'UNSEEN']);
 /** How many messages one FETCH reads from the store at a time. */
 const FETCH_PAGE = 100;
+/** How much of one message's bytes goes out between two asks of the account. */
+const FETCH_PIECE = 64 * 1024;
 const dec = new TextDecoder();
 
 export const quote = (s: string): string => `"${s.replace(/[\\"]/g, '\\$&')}"`;
@@ -442,7 +444,7 @@ export class ImapHandler implements Handler<ImapState> {
           const page = await store.messages(s.selected!.name, { by, ranges }, FETCH_PAGE);
           for (const m of page) {
             if (!(await this.recheck(c))) return this.ended(c);
-            await this.fetchOne(c, store, s.selected!.name, m, items);
+            if (!(await this.fetchOne(c, store, s.selected!.name, m, items))) return;
           }
           if (page.length < FETCH_PAGE) break;
           const last = page.at(-1)!;
@@ -481,10 +483,10 @@ export class ImapHandler implements Handler<ImapState> {
   }
 
   /** One message's untagged FETCH response. Bytes are read only when an item needs them. */
-  private async fetchOne(c: Connection<ImapState>, store: MailStore, folder: string, m: MessageInfo, items: FetchItem[]): Promise<void> {
+  private async fetchOne(c: Connection<ImapState>, store: MailStore, folder: string, m: MessageInfo, items: FetchItem[]): Promise<boolean> {
     const needsBytes = items.some((i) => i.kind === 'section' || (i.kind === 'simple' && (i.name === 'ENVELOPE' || i.name === 'BODY' || i.name === 'BODYSTRUCTURE')));
     const raw = needsBytes ? await store.raw(folder, m.uid) : null;
-    if (needsBytes && !raw) return; // expunged since the page was read: a client learns of it by its own EXPUNGE
+    if (needsBytes && !raw) return true; // expunged since the page was read: a client learns of it by its own EXPUNGE
     let parsed: ParsedMessage | undefined;
     const msg = () => (parsed ??= parseMessage(raw!));
     let head = `* ${m.seq} FETCH (`;
@@ -501,8 +503,19 @@ export class ImapHandler implements Handler<ImapState> {
         field(data ? `${i.label} {${data.byteLength}}\r\n` : `${i.label} NIL`);
         if (data) {
           await c.write(fromBinaryString(head));
-          await c.write(data);
           head = '';
+          // In slices, so the account is asked about again inside one long message: the host's wait for credit is inside a
+          // write, where nothing here can look, and a reader that takes a little at a time never trips the bridge's per-write
+          // stall. A refusal in the middle of a literal ends the connection WITHOUT a BYE (the client would read it as message
+          // bytes), and nothing more of the message and no tagged OK goes out; between messages `ended` says goodbye instead.
+          for (let at = 0; at < data.byteLength; at += FETCH_PIECE) {
+            if (at > 0 && !(await this.recheck(c))) {
+              this.deps.log?.({ event: 'access-ended', connection: c.id });
+              this.closing(c, 'access ended');
+              return false;
+            }
+            await c.write(data.subarray(at, at + FETCH_PIECE));
+          }
         }
         continue;
       }
@@ -531,6 +544,7 @@ export class ImapHandler implements Handler<ImapState> {
       }
     }
     await c.write(fromBinaryString(`${head})\r\n`));
+    return true;
   }
 
   private async login(c: Connection<ImapState>, s: ImapState, cmd: ParsedCommand): Promise<void> {

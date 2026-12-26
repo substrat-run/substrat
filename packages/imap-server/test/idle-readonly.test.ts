@@ -321,17 +321,22 @@ describe('a revoke does not wait for a long read', () => {
   }
   const slow = new Slow([{ name: 'INBOX' }]);
   for (let i = 0; i < 250; i++) slow.deliver('INBOX', enc.encode(`Subject: s${i}\r\n\r\nbody\r\n`));
+  const HUGE = 64_000_000;
+  const huge = new MemoryStore([{ name: 'INBOX' }]);
+  huge.deliver('INBOX', enc.encode(`Subject: big\r\n\r\n${'x'.repeat(HUGE)}\r\n`));
   const heavy = new MemoryStore([{ name: 'INBOX' }]);
   for (let i = 0; i < 6; i++) heavy.deliver('INBOX', enc.encode(`Subject: h${i}\r\n\r\n${'x'.repeat(3_000_000)}\r\n`));
   let calls = 0;
   let allowNow = true;
   let h: TestHost;
   let big: TestHost;
+  let hugeHost: TestHost;
   beforeAll(async () => {
     h = await serve(() => new ImapHandler(deps({ store: () => slow, watch: { everyMs: 60, allowed: async () => ++calls < 4 } })), { sleep: true });
+    hugeHost = await serve(() => new ImapHandler(deps({ store: () => huge, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
     big = await serve(() => new ImapHandler(deps({ store: () => heavy, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
   });
-  afterAll(() => Promise.all([h.stop(), big.stop()]));
+  afterAll(() => Promise.all([h.stop(), big.stop(), hugeHost.stop()]));
 
   it('closes in the middle of a FETCH, and in the middle of a pipelined burst, rather than at their end', async () => {
     calls = 0;
@@ -349,7 +354,7 @@ describe('a revoke does not wait for a long read', () => {
     await b.closed();
   });
 
-  it('lets a reader that held back and then resumes receive at most the message being written, then the goodbye', async () => {
+  it('lets a reader that held back and then resumes receive no more than part of the message being written, and the connection closes with no goodbye in the literal', async () => {
     const { connect } = await import('node:net');
     calls = 0;
     allowNow = true;
@@ -364,9 +369,41 @@ describe('a revoke does not wait for a long read', () => {
     allowNow = false;
     await new Promise((r) => setTimeout(r, 150));
     socket.resume();
-    await vi.waitFor(() => expect(got).toContain('* BYE access to this account has ended'), { timeout: 5000 });
-    expect(got.match(/\* \d+ FETCH/g)?.length).toBeLessThanOrEqual(2);
+    await new Promise<void>((r) => (socket.destroyed ? r() : socket.once('close', () => r())));
+    expect(got.match(/\* \d+ FETCH/g)).toHaveLength(1);
+    expect(got).not.toContain('BYE'); // inside a literal it would be read as message bytes
     expect(got).not.toContain('f OK');
+    expect(got.length).toBeLessThan(3_000_000);
+  });
+
+  it('stops inside one long message for a reader that takes a little at a time and never stalls', async () => {
+    const { connect } = await import('node:net');
+    allowNow = true;
+    const socket = connect(hugeHost.port, '127.0.0.1');
+    socket.on('error', () => {});
+    let got = 0;
+    let tail = '';
+    socket.on('data', (b) => {
+      got += b.length;
+      tail = (tail + b.toString('latin1', Math.max(0, b.length - 300))).slice(-300);
+    });
+    await new Promise<void>((r) => socket.once('connect', () => r()));
+    socket.write('l LOGIN ann pw\r\ns SELECT INBOX\r\nf FETCH 1 (BODY[])\r\n');
+    // A drip: a little read, a pause, a little read; always making progress, so no single write ever waits long.
+    socket.pause();
+    const drip = setInterval(() => {
+      socket.resume();
+      setTimeout(() => socket.pause(), 3);
+    }, 20);
+    await vi.waitFor(() => expect(got).toBeGreaterThan(50_000), { timeout: 5000 });
+    allowNow = false;
+    await new Promise((r) => setTimeout(r, 200)); // past everyMs, still dripping
+    clearInterval(drip);
+    socket.resume(); // from here the reader takes everything the server still sends
+    await new Promise<void>((r) => (socket.destroyed ? r() : socket.once('close', () => r())));
+    expect(tail).not.toContain('BYE');
+    expect(tail).not.toContain('f OK');
+    expect(got).toBeLessThan(HUGE * 0.6); // what the sockets could already hold, not the message
     socket.destroy();
   });
 });
