@@ -5831,7 +5831,7 @@ export interface HostAdmin {
    * one's stamp instead of one row each. Only a scope of `vertical` is held (a script vouches for its own).
    * Optional: a host without it records the pulse as rows through `recordSweepRun`.
    */
-  recordSweepPulses?(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: ScopeId; operation: string }[] }): Promise<{ held: number }>;
+  recordSweepPulses?(input: { carrierScopeId: ScopeId; vertical: string | null; version: string | null; at: string; pulses: { scopeId: ScopeId; operation: string }[] }): Promise<{ held: number }>;
 
   /**
    * The recorded operational failures, newest first by default — the console's

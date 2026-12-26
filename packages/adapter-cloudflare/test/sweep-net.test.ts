@@ -45,7 +45,7 @@ const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) 
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [] });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], scriptPulse: true, refuse: 0, perReport: 1000, attempts: [] });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
@@ -63,6 +63,41 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(sent[0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
     const entriesSent = Object.values(sweepNetTest().reported ?? {}).flat().filter((e) => e.kind === 'schedule');
     expect(entriesSent.length, 'the carrier’s own entry and nothing for the other scopes').toBe(sent.length);
+  });
+
+  it('a carrier whose room is full is passed over for the next idle scope, so the window is not lost', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().refuse = 2;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    const { attempts, pulseReports } = sweepNetTest();
+    expect(new Set(attempts).size, 'each refusal went to another scope').toBe(3);
+    expect(pulseReports!.length).toBeGreaterThanOrEqual(1);
+    expect(pulseReports![0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
+    expect(pulseReports![0]!.carrier).toBe(attempts![2]);
+  });
+
+  it('a script with more idle scopes than one report names sends several, each in a different carrier’s queue', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().perReport = 2;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    const sent = sweepNetTest().pulseReports!;
+    expect(sent.map((r) => r.pulses.length).sort()).toEqual([1, 2, 2]);
+    expect(sent.flatMap((r) => r.pulses.map((p) => p.scopeId)).sort()).toEqual([...idle].sort());
+    expect(new Set(sent.map((r) => r.carrier)).size).toBe(3);
+  });
+
+  it('where the platform does not read the list (scriptPulse off), each idle scope reports its own pulse, as before', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().scriptPulse = false;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports).toEqual([]);
+    for (const s of idle) expect(sweepNetTest().reported?.[s]).toMatchObject([{ kind: 'schedule', outcome: 'skipped' }]);
   });
 
   it('off by default: every pass visits every scope, and nothing is marked', async () => {

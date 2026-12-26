@@ -11940,27 +11940,37 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * A script's whole liveness pulse in one call: each named scope the directory holds for `vertical` gets
-   * the row a pulse of its own would (`recordSweepRunIn` holds it back while the scope's newest is young),
-   * so a script vouches only for its own scopes and a tenant cut over keeps its own object's rows. A scope
-   * of another vertical, a reaped or an unknown one is passed over.
+   * A script's whole liveness pulse in one call: each named scope the directory holds gets the row a pulse of
+   * its own would (`recordSweepRunIn` holds it back while the scope's newest is young), so a tenant cut over
+   * keeps its own object's rows. The list is the sender's word and is judged here: a scope is vouched for only
+   * when it is on the SAME vertical version as the scope whose queue carried the report (one script serves
+   * all of a version's tenants, and no other copy's scopes), and `at` is never later than now, so a forged
+   * future time cannot hold off the honest pulses behind it. A scope of another vertical or version, a reaped
+   * or an unknown one is passed over.
    */
-  async recordSweepPulses(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
+  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
     if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+    const carrier = this.sql
+      .exec(`SELECT vertical, vertical_version_id FROM scopes WHERE scope_id = ? AND status <> 'reaped'`, input.carrierScopeId)
+      .toArray()[0] as unknown as { vertical: string | null; vertical_version_id: string | null } | undefined;
+    if (!carrier || carrier.vertical !== input.vertical) return { held: 0 };
     const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
     const scopes = this.sql
       .exec(
-        `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND status <> 'reaped'`,
+        `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND vertical_version_id IS ? AND status <> 'reaped'`,
         JSON.stringify([...operations.keys()]),
         input.vertical,
+        carrier.vertical_version_id,
       )
       .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    const now = new Date().toISOString();
+    const at = input.at > now ? now : input.at;
     for (const s of scopes) {
       const operation = operations.get(s.scope_id)!;
       await this.recordSweepRun({
         id: ulid(), kind: 'schedule', unit: `${s.scope_id}:${operation}`, outcome: 'skipped', tenant_id: s.tenant_id, scope_id: s.scope_id,
         vertical: input.vertical, version: input.version, operation, connection_id: null, error: null, elapsed_ms: null,
-        request_id: null, event_type: null, observed_at: null, platform_requests: null, at: input.at,
+        request_id: null, event_type: null, observed_at: null, platform_requests: null, at,
       });
     }
     return { held: scopes.length };

@@ -1840,7 +1840,7 @@ export interface ControlPlaneStub {
   redactSubjectText(target: SubjectTextTarget): Promise<void>;
   listOpsFailures(query: OpsFailureQuery): Promise<OpsFailureEntry[]>;
   recordSweepRun(row: SweepRunRow): Promise<void>;
-  recordSweepPulses(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
+  recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */

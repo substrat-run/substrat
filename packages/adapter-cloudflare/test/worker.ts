@@ -1418,6 +1418,14 @@ export interface SweepNetTestState {
   /** The sweep-run entries each scope's visits reported, in order. */
   reported?: Record<string, SweepRunsPayload['entries']>;
   /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
+  /** Whether the script reports its idle scopes as one (the platform reads that); on unless a test says not. */
+  scriptPulse?: boolean;
+  /** The next this many report attempts find the carrier's room full (`null`). */
+  refuse?: number;
+  /** The most scopes one pulse report names; the payload's cap unless a test lowers it. */
+  perReport?: number;
+  /** Every attempt to put a pulse report in a queue, the carrier first. */
+  attempts?: string[];
   pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
@@ -1427,6 +1435,8 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
   intervalMs: 3_600_000,
   netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
   schedulePulse: () => sweepNetTest().pulse !== false,
+  scriptPulse: () => sweepNetTest().scriptPulse !== false,
+  pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
   versionId: () => sweepNetTest().version,
   host: () => {
     const state = sweepNetTest();
@@ -1452,6 +1462,11 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
         return answer(s).freshness ?? { checks: [], byAlarm: true };
       },
       enqueueSweepRuns: async (s, payload) => {
+        if (payload.pulses) (state.attempts ??= []).push(s);
+        if (payload.pulses && (state.refuse ?? 0) > 0) {
+          state.refuse = (state.refuse ?? 0) - 1;
+          return null;
+        }
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
         if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
