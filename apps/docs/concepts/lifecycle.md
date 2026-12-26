@@ -71,6 +71,7 @@ TypeScript rather than a schema file:
 | `initial` | the declared states |
 | an edge target | the declared states |
 | an operation id | the module's declared operations |
+| an `onEvent` event type | the event types the module consumes |
 
 Two of those bite in both directions. A state the column cannot hold is refused — and so is
 a value the column *can* hold that the machine has never heard of, which is where an entity
@@ -102,6 +103,50 @@ them. It never says *when*, and it never runs anything.
 `{ before, predicate, config }` and evaluated by the kernel inside the guarded operation's
 own transaction. Every edge names its operation, so a guard on the operation already *is* a
 guard on the edge — the emitters join the two rather than making anyone write it twice.
+
+## An edge an event consumer performs {#event-edges}
+
+Some state changes are not made by an operation. A container pass ends, the scope announces
+`job.run-ended`, and the *consumer* of that event writes the new state. There is no operation
+to name, so a state may also declare `onEvent`: the event types whose registered consumer
+moves the entity out of it.
+
+```ts
+export const encodeLifecycles = defineLifecycles(
+  encodeEntities,
+  encodeOperations,
+  ['job.run-ended'], // what the module consumes — or its `consumers` map itself
+)({
+  episode: {
+    field: 'status',
+    initial: 'queued',
+    states: {
+      queued: { on: { 'encode/start': 'encoding' } },
+      encoding: { onEvent: { 'job.run-ended': 'encoded' } },
+      encoded: { terminal: true },
+    },
+  },
+});
+```
+
+The consumer asks the way an operation does, with the event type where the operation's name
+goes: `assertTransition(lc, 'episode', row.status, 'job.run-ended')`. `lint:lifecycle-writes`
+therefore holds a consumer's state write to the same question as an operation's.
+
+An event edge is checked like any other, and one thing more: the event type must be one the
+module consumes. The third argument of `defineLifecycles` is that list, or the `consumers` map
+whose keys are the types. An edge naming an event outside it is a compile error and a refusal at
+module load, and so is one when no third argument is given. An event type may not also be an
+operation id in the same state.
+
+Two states may list the same event, each with its own target. One state holds one target per
+event: a consumer whose outcome depends on the payload (success to one state, failure to another)
+is declared as two events, or stays an operation's business. The lifecycle never branches.
+
+It is emitted as `onEvent` beside `on` in `model.json`, drawn in the model view and in the
+Mermaid diagram as `event job.run-ended`, and rendered as an XState transition on the event
+type. A lifecycle that declares none emits exactly what it did before. Adding, removing or
+retargeting one is ranked as the same change to an operation edge is.
 
 ## Substates
 

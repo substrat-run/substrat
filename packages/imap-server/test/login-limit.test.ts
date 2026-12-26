@@ -114,13 +114,28 @@ describe('the login limiter', () => {
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(paused);
   });
 
-  it('gives back the place of a check that throws, and counts it as a wrong password', async () => {
+  it('gives back the place of a check that throws, and counts it on the pair', async () => {
     const w = world();
     for (let i = 0; i < pair.inFlight; i++) expect(await w.login('ann@example.test', 'throw')).toEqual(unavailable);
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann); // no place was kept
     for (let i = pair.inFlight; i < pair.refuseAfter; i++) await w.login('ann@example.test', 'throw');
-    expect(await w.login('ann@example.test', 'throw')).toEqual(refused);
+    expect(await w.login('ann@example.test', 'throw')).toEqual(unavailable); // full, and refused without a check
     expect(w.checked).toHaveLength(pair.refuseAfter + 1);
+  });
+
+  it('slows no new place after an hour-long outage of the check', async () => {
+    const w = world();
+    for (let minute = 0; minute < 60; minute++) {
+      for (let i = 0; i < 30; i++) await w.login('ann@example.test', 'throw', `203.0.113.${(minute * 30 + i) % 250}`);
+      for (let i = 0; i < 30; i++) await w.login(`u${i}@office.test`, 'throw', '192.0.2.50');
+      for (let i = 0; i < 30; i++) await w.login(`n${minute}-${i}@example.test`, 'throw', `2001:db8:1:${(minute * 30 + i).toString(16)}::1`);
+      w.advance(60_000);
+    }
+    expect(w.waits).toEqual([]);
+    expect(await w.login('ann@example.test', PASSWORD, '198.51.100.9')).toEqual(ann); // a new place for a guessed-at account
+    expect(await w.login('u1@office.test', PASSWORD, '192.0.2.50')).toMatchObject({ ok: true }); // the office address
+    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:ffff::1')).toEqual(ann); // the /48
+    expect(w.waits).toEqual([]);
   });
 
   it('gives the place back even when the store refuses to count the attempt', async () => {
@@ -132,12 +147,25 @@ describe('the login limiter', () => {
     expect(w.now()).toBe(started); // no place was left to expire
   });
 
-  it('answers a check that outlasts its time as unavailable, counts it, and gives its place back', async () => {
+  it('answers a check that outlasts its time as unavailable, counts it, gives its place back, and never says too many attempts', async () => {
     const w = world({ limits: { pair: { ...pair, checkMs: 5, holdMs: 60_000 } } });
     expect(await Promise.all(Array.from({ length: pair.inFlight }, () => w.login('ann@example.test', 'hang')))).toEqual(Array(pair.inFlight).fill(unavailable));
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann); // no place was kept
     for (let i = pair.inFlight; i < pair.refuseAfter; i++) await w.login('ann@example.test', 'hang');
-    expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused); // every one was counted
+    const checked = w.checked.length;
+    // A right password whose hash is slower than checkMs fills the pair, and is told the check is unavailable.
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(unavailable);
+    expect(w.checked).toHaveLength(checked); // refused before its check: every one was counted
+  });
+
+  it('says too many attempts only when the checked wrong passwords alone fill the pair', async () => {
+    const w = world();
+    for (let i = 0; i < pair.refuseAfter - 1; i++) await w.login('ann@example.test', 'wrong');
+    await w.login('ann@example.test', 'throw');
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(unavailable);
+    w.advance(pair.decayMs); // the undecided one and one wrong password have decayed
+    await w.login('ann@example.test', 'wrong');
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused);
   });
 
   it('answers and counts an unknown account as it does a wrong password', async () => {
@@ -229,7 +257,7 @@ describe('the login limiter', () => {
     const w = world<AttemptStore>({ store: { add: (changes, now) => (keys.push(...changes.map((c) => c.key)), inner.add(changes, now)) } });
     await w.login('ann@example.test', 'wrong', '2001:db8:1:2::3');
     expect(keys.every((k) => /^[0-9a-f]{64}$/.test(k))).toBe(true);
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(5); // the four, and the pair's count of checks that did not decide
   });
 });
 

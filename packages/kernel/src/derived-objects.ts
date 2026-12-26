@@ -49,7 +49,18 @@
  * mid-upgrade has declared a trash its column migration has not added yet, and a restored dump
  * carries the journal of the scope it came from. A column is owed once the migration that added
  * it is journaled; a derived object once the migration that derived it, for the CURRENT
- * declaration, is. An object from a withdrawn declaration is not this module's business.
+ * declaration, is.
+ *
+ * ## A withdrawn searchable's index is removed
+ *
+ * A searchable no module declares any more has no migration that would drop its index, so the
+ * repair does: a `_substrat_search_*` FTS table no registered plan names goes, with the triggers
+ * that kept it in step. Left alone it outlived its content table once that was dropped, and every
+ * read of it then failed with `no such table` — the table listing did until #2922. It is derived
+ * data, so nothing is lost; a searchable declared again is rebuilt from its rows by the same repair,
+ * since its migration is journaled. The attachment text tables share the prefix and are the
+ * kernel's own, not a plan's: their names start `_substrat_search__`, which a plan's never does.
+ * Other objects of a withdrawn declaration (list indexes, guard triggers) are left as they are.
  */
 import { SubstratError } from '@substrat-run/contracts';
 import type { DerivedObject } from './derived-object.js';
@@ -249,7 +260,24 @@ export function repairDerivedObjects(
     if (catalogue.get(table.table.toLowerCase())?.type !== 'table') continue;
     for (const d of table.derived) if (wrongIn(catalogue, d)) run(d.ddl);
   }
+  const withdrawn = withdrawnSearchIndexes(catalogue, plans);
+  if (withdrawn.length) run(withdrawn.map(withdrawnSearchIndexDdl).join('\n'));
 }
+
+/** `_substrat_search_` and not `_substrat_search__`: a plan's index, never the attachment text tables. */
+const PLAN_INDEX = /^_substrat_search_[^_]/;
+
+/** The search indexes in the catalogue that no plan names (lowercased names, as `catalogueOf` keys them). */
+function withdrawnSearchIndexes(catalogue: Map<string, CatalogueEntry>, plans: DerivedPlans): string[] {
+  const declared = new Set([...plans.search.values()].map((p) => p.indexTable.toLowerCase()));
+  return [...catalogue]
+    .filter(([name, e]) => e.type === 'table' && PLAN_INDEX.test(name) && /^\s*create\s+virtual\s+table\b/i.test(e.sql ?? '') && !declared.has(name))
+    .map(([name]) => name);
+}
+
+/** Its three triggers (`searchIndexObjects` names them), then the FTS table, which takes its shadow tables with it. */
+const withdrawnSearchIndexDdl = (index: string): string =>
+  [...['ai', 'ad', 'au'].map((t) => `DROP TRIGGER IF EXISTS "${index}_${t}";`), `DROP TABLE IF EXISTS "${index}";`].join('\n');
 
 /**
  * Both adapters' migration pass, after one migration's SQL and inside its transaction: the

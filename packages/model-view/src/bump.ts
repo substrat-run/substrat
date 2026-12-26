@@ -773,7 +773,7 @@ function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h:
 }
 
 const LIFECYCLE_KEYS = new Set(['field', 'initial', 'states']);
-const STATE_KEYS = new Set(['on', 'allow', 'terminal']);
+const STATE_KEYS = new Set(['on', 'onEvent', 'allow', 'terminal']);
 
 function classifyLifecycle(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
   if (b.field !== h.field) push('major', `${path}.field`, `state field changed from ${String(b.field)} to ${String(h.field)}`);
@@ -790,6 +790,14 @@ function classifyLifecycle(push: Push, path: string, b: Record<string, unknown>,
         added: (op) => push('minor', `${at}.on.${op}`, 'transition added'),
         both: (op, bt, ht) => {
           if (bt !== ht) push('major', `${at}.on.${op}`, `now leads to ${String(ht)} instead of ${String(bt)}`);
+        },
+      });
+      // #3824: an edge a registered consumer performs ranks as an operation's edge does.
+      keyed(recordOf(bS.onEvent), recordOf(hS.onEvent), {
+        removed: (ev) => push('major', `${at}.onEvent.${ev}`, 'event transition removed'),
+        added: (ev) => push('minor', `${at}.onEvent.${ev}`, 'event transition added'),
+        both: (ev, bt, ht) => {
+          if (bt !== ht) push('major', `${at}.onEvent.${ev}`, `now leads to ${String(ht)} instead of ${String(bt)}`);
         },
       });
       const allow = setDiff(bS.allow, hS.allow);

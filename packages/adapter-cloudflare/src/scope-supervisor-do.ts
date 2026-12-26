@@ -108,6 +108,7 @@ import {
   admitSignedRelay,
   PLATFORM_HELD_SCOPE_METHODS,
   PLATFORM_ONLY_NAMES,
+  PLATFORM_READ_TWINS,
   supervisorPlatformKeys,
   supervisorRouterKeys,
 } from './supervisor-identity.js';
@@ -1096,6 +1097,11 @@ export function defineScopeSupervisorDO(
       // A method the platform holds under a name of its own is not served by its plain name while the relay is on.
       if (Object.hasOwn(PLATFORM_ONLY_NAMES, method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
         throw substratError('forbidden', `scope supervisor: '${method}' is answered only through the control plane's signed call (${PLATFORM_ONLY_NAMES[method]})`);
+      }
+      // A read the platform holds is answered to its platform name alone while the relay is on: the plain
+      // name of it is not served, from any caller, so no call reaches it by that name instead.
+      if (Object.hasOwn(PLATFORM_READ_TWINS, method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
+        throw substratError('forbidden', `scope supervisor: '${method}' is answered only through the control plane's signed call (${PLATFORM_READ_TWINS[method]})`);
       }
       if (PLATFORM_HELD_SCOPE_METHODS.has(method)) {
         // A held restore's dump travels once, in the proof's body (`SIGNED_DUMP_METHODS`): read back after
