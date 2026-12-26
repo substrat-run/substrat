@@ -165,6 +165,40 @@ export const PULSE_ROW_REFRESH_MS = 8 * 60_000;
 
 const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.outcome === 'skipped' && row.error == null && row.scope_id != null;
 
+/**
+ * A schedule a scope cannot run says so on every pass while it stays due: `skipped` with its reason
+ * (switched off, held by the scope's lifecycle, deferred) or `failed` with its error. While the unit's
+ * newest row says the same (outcome, reason or error, version) and is younger than this, the entry writes
+ * nothing; a change of any of them, a run that fired, or an entry older than the newest is written at once.
+ *
+ * - A skip with a reason, twenty minutes: the scope's newest row is its liveness (`lastScopeSweepAt`, silent
+ *   after thirty), and a pass that carries such an entry sends no pulse, so the row has to be renewed inside
+ *   thirty with a pass or two to spare.
+ * - A failure, fifteen: the newest failure is also the schedule's `lastRun`, called overdue at its cadence plus
+ *   fifteen minutes, and the finding it observes reopens a resolved one only when a row is written.
+ *
+ * What a collapsed entry no longer adds: one row per pass, so a failure's count on its finding and the
+ * attempts a failing sync shows are one per window, not one per pass.
+ */
+export const SKIP_REPEAT_REFRESH_MS = 20 * 60_000;
+export const FAILURE_REPEAT_REFRESH_MS = 15 * 60_000;
+
+const repeatRefreshOf = (row: SweepRunRow): number | null =>
+  row.kind !== 'schedule' || row.scope_id == null ? null
+  : row.outcome === 'failed' ? FAILURE_REPEAT_REFRESH_MS
+  : row.outcome === 'skipped' && row.error != null ? SKIP_REPEAT_REFRESH_MS
+  : null;
+
+/** Whether the unit's newest row already says what `row` says, and is younger than `refreshMs` by `row`'s time. */
+function repeatsNewest(store: TouchStore, row: SweepRunRow, refreshMs: number): boolean {
+  const newest = store.sql
+    .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? ORDER BY id DESC LIMIT 1`, row.unit)
+    .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
+  if (!newest || newest.outcome !== row.outcome || newest.error !== row.error || (newest.version ?? null) !== (row.version ?? null)) return false;
+  const age = Date.parse(row.at) - Date.parse(newest.at);
+  return age >= 0 && age < refreshMs;
+}
+
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
   if (isPulse(row)) {
     const newest = store.sql
@@ -173,6 +207,8 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
     const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
     if (age >= 0 && age < PULSE_ROW_REFRESH_MS) return;
   }
+  const refresh = repeatRefreshOf(row);
+  if (refresh !== null && repeatsNewest(store, row, refresh)) return;
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs
        (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,
