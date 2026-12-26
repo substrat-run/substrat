@@ -113,7 +113,7 @@ jobs:
           corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
           # On main, deploy-test builds and checks the builder image itself; this job is the PR's.
           if [ "$EVENT" = "pull_request" ]; then
-            corner builder_image '^(builder\.Dockerfile|\.dockerignore|apps/builder/src/(install-inputs|held-store)\.mjs|tools/builder-(deploy|image-check)\.sh|pnpm-(lock|workspace)\.yaml)$'
+            corner builder_image '^(builder\.Dockerfile|\.dockerignore|apps/builder/src/(install-inputs|held-store)\.mjs|tools/builder-(deploy|image-check)\.sh|tools/builder-image-layers\.mjs|pnpm-(lock|workspace)\.yaml)$'
           else
             echo "builder_image=false" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -1104,7 +1104,7 @@ jobs:
   # what source builds rely on (tools/builder-image-check.sh), on a pull request that changes the
   # Dockerfile, the scripts it runs, the image's deploy script, the lockfile or the workspace file.
   # Nothing is pushed and no secret is read, so it builds with no cache. The last step prints each
-  # layer's size. On main the deploy builds and checks the image itself (tools/builder-deploy.sh).
+  # layer's size, as stored and gzipped, and where the install's bytes sit (tools/builder-image-layers.mjs). On main the deploy builds and checks the image itself (tools/builder-deploy.sh).
   builder-image:
     needs: checks
     if: ${{ !cancelled() && needs.checks.outputs.builder_image == 'true' }}
@@ -1118,8 +1118,8 @@ jobs:
         run: docker build --file builder.Dockerfile --platform linux/amd64 --provenance=false --tag substrat-builder-image-check --load .
       - name: Check the builder image
         run: bash tools/builder-image-check.sh substrat-builder-image-check
-      - name: Layer sizes
-        run: docker history --format '{{.Size}}\t{{.CreatedBy}}' substrat-builder-image-check | cut -c1-200
+      - name: Where the image's bytes are
+        run: node tools/builder-image-layers.mjs substrat-builder-image-check
 
   # The one verdict: green only when the checks, every shard and the Windows CLI suite
   # succeeded. A skipped or cancelled job is not a pass — with one exception, stated: a corner

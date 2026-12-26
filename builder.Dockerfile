@@ -27,9 +27,30 @@ WORKDIR /workspace/substrat
 
 # Warm node_modules (native modules built for linux/amd64 here — the one thing mode A can never
 # verify, §3.1), from the install inputs alone. The copy is keyed on their content, so it and the
-# install are reused from the cache while they are unchanged.
+# installs are reused from the cache while they are unchanged.
+#
+# Only the members the image runs or copies from are installed: the root (whose node_modules is
+# /workspace/node_modules), the toolchain a gate runs from here (cli, boundary-lint, model-emit and
+# what they build on), the builder and its workspace packages, and the references the generator
+# copies (demos/todo, portal-starter, the template through template-check). The docs, the
+# dashboard, the console and the other platform apps and demos are not, so neither are their
+# dependencies. A studio project and a source build install their own dependencies from the
+# registry, in their own directories.
+#
+# The installs come in four steps, each its own layer and each selecting everything the one
+# before it did, so a later step adds packages and takes none away. A push that stops part way
+# leaves the registry holding the layers it finished, and the next try sends only the rest.
+# pnpm installs the root with every selection, so the first layer is the root's own tooling.
 COPY --from=install-inputs /inputs/ ./
-RUN pnpm install --frozen-lockfile
+ARG INSTALL_1="--filter @substrat-run/kernel..."
+ARG INSTALL_2="${INSTALL_1} --filter @substrat-run/adapter-sqlite..."
+ARG INSTALL_3="${INSTALL_2} --filter @substrat-run/adapter-cloudflare... --filter ./engines/*... --filter ./connectors/*... --filter @substrat-run/cli... --filter @substrat-run/control-plane-api..."
+ARG INSTALL_4="${INSTALL_3} --filter @substrat-run/builder... --filter @substrat-run/demo-todo... --filter @substrat-run/portal-starter... --filter @substrat-run/template-check... --filter @substrat-run/ui... --filter @substrat-run/elements... --filter @substrat-run/dev-issuer... --filter @substrat-run/platform-host..."
+# `set -f`: the selections are pnpm's patterns, not the shell's.
+RUN set -f && pnpm install --frozen-lockfile ${INSTALL_1}
+RUN set -f && pnpm install --frozen-lockfile ${INSTALL_2}
+RUN set -f && pnpm install --frozen-lockfile ${INSTALL_3}
+RUN set -f && pnpm install --frozen-lockfile ${INSTALL_4}
 
 COPY . .
 
@@ -40,8 +61,9 @@ COPY . .
 # (apps/builder cf:deploy).
 RUN node apps/builder/src/held-store.mjs store /workspace/substrat /workspace/held
 
-# Every package's dist, so the tier-1 gates and the generated apps' dev servers start instantly.
-RUN pnpm -r build
+# Every installed member's dist, so the tier-1 gates and the generated apps' dev servers start
+# instantly. The same selection as the last install: a member left out has no dependencies to build with.
+RUN set -f && pnpm -r ${INSTALL_4} build
 
 # The model phase precedes a project's package manifest. Published project deps
 # take precedence once installed; this ancestor supplies the initial contract types.

@@ -12,6 +12,12 @@
 #    (a symlink's own mode means nothing, so links are left out), so a project's install or build
 #    script, run as substrat-build, cannot change it.
 # 4. better-sqlite3 loads: the native module is built for the image's platform.
+# 5. What runs from the toolchain resolves with the members the image installs: every import of the
+#    entry points a session runs there (the four tools/*.mts gates, stage-source, the CLI and
+#    boundary-lint), and of the template, materialized as the gates materialize it, is bundled
+#    without running anything, so a member or a dependency left out of the install is named here;
+#    and from a studio project's directory, each workspace package the root lends through
+#    /workspace/node_modules resolves.
 set -euo pipefail
 
 image="${1:?usage: builder-image-check.sh <image>}"
@@ -38,4 +44,21 @@ docker run --rm --entrypoint sh -v "$work/index.json:/tmp/index.json:ro" "$image
   cd /workspace/substrat/packages/adapter-sqlite
   node -e "new (require(\"better-sqlite3\"))(\":memory:\")"
   echo "4. better-sqlite3: loads on $(uname -m)"
+  cd /workspace/substrat
+  node tools/template-sync.mjs >/dev/null
+  for entry in tools/model-diff.mts tools/migrations-emit.mts tools/permission-diff.mts tools/api-diff.mts \
+    apps/builder/src/stage-source.ts packages/cli/dist/cli.js packages/boundary-lint/dist/cli.js \
+    packages/template-check/src/provision.ts packages/template-check/src/seed.ts \
+    packages/template-check/src/entry-routes.ts packages/template-check/src/worker.generated.ts; do
+    node_modules/.bin/esbuild "$entry" --bundle --platform=node --format=esm --outfile=/dev/null --log-level=error \
+      "--loader:.node=empty" "--external:cloudflare:*" || { echo "toolchain: $entry does not resolve" >&2; exit 1; }
+  done
+  cd /workspace/projects
+  node --input-type=module -e "
+    import { readFileSync } from \"node:fs\";
+    const root = JSON.parse(readFileSync(\"/workspace/substrat/package.json\", \"utf8\"));
+    const lent = Object.entries({ ...root.dependencies, ...root.devDependencies }).filter(([, v]) => String(v).startsWith(\"workspace:\")).map(([n]) => n);
+    for (const name of lent) import.meta.resolve(name);
+    console.log(\"5. resolves: the toolchain entry points, the template, and \" + lent.length + \" packages from a studio project\");
+  "
 '
