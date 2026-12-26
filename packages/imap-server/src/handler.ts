@@ -5,7 +5,7 @@ import type { ParsedCommand, Token } from './tokens.js';
 import { after, imapDate, parseFetchItems, type FetchItem } from './fetch.js';
 import { bodyStructure, envelope, fromBinaryString, parseMessage, sectionOf, type ParsedMessage } from './mime.js';
 import { parseSequenceSet, resolveSequenceSet } from './sequence.js';
-import type { Authenticator, FolderInfo, MailStore, MessageInfo } from './store.js';
+import type { Authenticator, FolderInfo, LoginResult, MailStore, MessageInfo } from './store.js';
 import { MAX_WILDCARDS, matchGlob, wildcardCount } from './glob.js';
 import { decodeMailboxName, encodeMailboxName } from './utf7.js';
 
@@ -22,9 +22,11 @@ export interface ImapDeps {
   preAuthMs?: number;
   /**
    * The signed-in connections of each account, kept by the app across every connection and node. With
-   * none, the number is not limited. The handler claims at sign-in and releases on every close it sees;
-   * a connection can also end without its handler hearing it (the bridge's idle limit, a reset), so an
-   * app drops a claim when the host removes the connection's subscription to `accountTopic(account)`.
+   * none, the number is not limited. The handler claims at sign-in and releases on every close it sees,
+   * and at once if subscribing after the claim fails; a connection can also end without its handler
+   * hearing it (the bridge's idle limit, a reset), so an app drops a claim when the host removes the
+   * connection's subscription to `accountTopic(account)`, and gives every claim an expiry of its own
+   * (renewed while the connection lives) so that one lost both ways still goes.
    */
   sessions?: SessionRegistry;
   /** The most connections one account may hold signed in at once. Default 20: a phone and a few desktops, each opening several. */
@@ -372,7 +374,14 @@ export class ImapHandler implements Handler<ImapState> {
     const password = text(cmd.args[1]);
     if (cmd.args.length !== 2 || user === null || password === null) return void (await c.write(`${tag} BAD LOGIN takes a user and a password\r\n`));
     const from = { address: c.client.address, connection: c.id };
-    const r = await this.deps.auth.login(user, password, from);
+    // An authenticator (or the store behind it) that throws refuses the attempt, even after a correct
+    // password: the client gets a tagged NO [UNAVAILABLE], never a dropped connection or a sign-in.
+    const r = await this.deps.auth.login(user, password, from).catch((): LoginResult => ({ ok: false, reason: 'unavailable' }));
+    const unavailable = async (why: string) => {
+      this.deps.log?.({ event: 'login', outcome: 'unavailable', connection: c.id, client: c.client.address });
+      await c.write(`${tag} NO [UNAVAILABLE] sign-in is unavailable, try again later\r\n* BYE ${why}\r\n`);
+      this.closing(c, why);
+    };
     if (r.ok) {
       const sessions = this.deps.sessions;
       if (sessions && !(await sessions.claim(r.account, c.id, this.deps.maxSessionsPerAccount ?? DEFAULT_MAX_SESSIONS_PER_ACCOUNT))) {
@@ -380,7 +389,15 @@ export class ImapHandler implements Handler<ImapState> {
         await c.write(`${tag} NO [LIMIT] too many connections for this account\r\n* BYE too many connections\r\n`);
         return this.closing(c, 'session limit');
       }
-      if (sessions) await c.subscribe(accountTopic(r.account));
+      if (sessions) {
+        try {
+          await c.subscribe(accountTopic(r.account));
+        } catch {
+          // Without the subscription nothing would tell the app the connection is gone: give the claim back now.
+          await sessions.release(r.account, c.id).catch(() => {});
+          return unavailable('sign-in unavailable');
+        }
+      }
       s.phase = 'auth';
       s.account = r.account;
       c.save(s);
@@ -389,6 +406,7 @@ export class ImapHandler implements Handler<ImapState> {
       this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
     }
+    if (r.reason === 'unavailable') return unavailable('sign-in unavailable');
     s.failures++;
     c.save(s);
     this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id, client: c.client.address });

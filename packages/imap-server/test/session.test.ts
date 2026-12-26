@@ -337,6 +337,49 @@ describe('limits before sign-in', () => {
     await h.stop();
   });
 
+  function fake(over: Partial<Connection<ImapState>> = {}) {
+    const written: string[] = [];
+    let state: ImapState = { phase: 'notauth', failures: 0 };
+    const c: Connection<ImapState> = {
+      id: 'c1',
+      serverName: 'test',
+      client: { address: '192.0.2.1', port: 1, vouchedBy: 'socket' },
+      tlsEnded: true,
+      get state() {
+        return state;
+      },
+      save: (next) => void (state = next),
+      write: async (d) => void written.push(String(d)),
+      close: () => {},
+      deadline: () => {},
+      hold: () => {},
+      release: () => {},
+      subscribe: async () => {},
+      unsubscribe: async () => {},
+      ...over,
+    };
+    return { c, written: () => written.join('') };
+  }
+  const signIn = new TextEncoder().encode(`1 LOGIN ann@example.test "${PASSWORD}"\r\n`);
+
+  it('answers an authenticator that throws with a tagged NO [UNAVAILABLE], and signs no one in', async () => {
+    const f = fake();
+    const handler = new ImapHandler(deps({ auth: { login: () => Promise.reject(new Error('store down')) } }));
+    await handler.data(f.c, signIn);
+    expect(f.written()).toContain('1 NO [UNAVAILABLE]');
+    expect(f.c.state.phase).toBe('logout');
+  });
+
+  it('gives the session claim back when subscribing after it fails', async () => {
+    const released: string[] = [];
+    const sessions: SessionRegistry = { claim: async () => true, release: async (a, id) => void released.push(`${a}/${id}`) };
+    const f = fake({ subscribe: () => Promise.reject(new Error('gone')) });
+    await new ImapHandler(deps({ sessions })).data(f.c, signIn);
+    expect(released).toEqual(['ann/c1']);
+    expect(f.written()).toContain('1 NO [UNAVAILABLE]');
+    expect(f.c.state.phase).toBe('logout');
+  });
+
   it('gives a connection 15 s to sign in by default, and tells the host once it has', async () => {
     const deadlines: (number | null)[] = [];
     let signedIn = 0;
