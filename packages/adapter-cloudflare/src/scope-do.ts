@@ -1061,6 +1061,12 @@ export interface PurgeAlarmState {
    * record, as `firstAttempts` is: no table, no column.
    */
   readonly firstBackoff?: { readonly misses: number; readonly until: number; readonly newest: string };
+  /**
+   * K-69: when the alarm's own run last began, epoch milliseconds. Work due by then is work that run met:
+   * an alarm it set later for that work (a back-off, a full journal's wait, a held claim) is waiting, not
+   * late, so a pass's arm does not call it lost (`armAlarmBy`). An alarm that is unset is still judged.
+   */
+  readonly metAt?: number;
 }
 
 /** K-69, K-74: the longest the alarm waits to ask for a first attempt its drain could not make. */
@@ -6681,6 +6687,12 @@ function scopeClass(
       return true;
     }
 
+    /** K-69: whether the alarm's own last run began at or after `at`, so met the work due then (`metAt`). */
+    private async alarmMet(at: number): Promise<boolean> {
+      const metAt = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.metAt;
+      return metAt !== undefined && metAt >= at;
+    }
+
     private async armAlarmBy(at: number, byPass = false): Promise<void> {
       if (runtime === 'facet') {
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
@@ -6694,9 +6706,10 @@ function scopeClass(
       // pass's answer takes it, so its sweeper sees what it rescued. Only a pass's arms are judged, and
       // passed as an argument rather than read off the object: a pass's calls interleave with the
       // alarm's own run, which arms for what it leaves due.
-      const missing = current === null ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS;
-      if (byPass && at <= Date.now() + OVERDUE_SLACK_MS && missing) {
-        this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
+      // Set later is not late where the alarm's own run already met this work and chose to wait (`metAt`).
+      if (byPass && at <= Date.now() + OVERDUE_SLACK_MS) {
+        const missing = current === null ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        if (missing) this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
       }
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
@@ -7397,10 +7410,8 @@ function scopeClass(
       const lifted = cadenceAt !== undefined && held?.untilPass === true;
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      // K-69: what this pass gives the alarm that it did not hold. A lifted hold is not one: the alarm held
-      // that work, and the pass is re-arming it.
-      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers);
-      if (handover || lifted) {
+      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
@@ -7611,6 +7622,8 @@ function scopeClass(
           ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
           ...(retriesKept && firstKept ? { firstAttempts: firstKept } : {}),
           ...(retriesKept && firstKept && backoff ? { firstBackoff: backoff } : {}),
+          // K-69: the run met the work due by its start (`metAt`); written with the record it writes anyway.
+          metAt: now,
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {

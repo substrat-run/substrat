@@ -136,7 +136,8 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
   it('a pass that finds the alarm set a day after a schedule came due re-arms it, and says so (overdue)', async () => {
     const s = await running();
     await runInDurableObject(scopeDo(s), async (_i, state) => {
-      const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      // The run that met nothing due: the last run is moved two hours back below, so its `metAt` goes too.
+      const { notBefore: _n, untilPass: _u, metAt: _m, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
       await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
       await state.storage.setAlarm(Date.now() + DAY);
     });
@@ -593,6 +594,15 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       return { s, id };
     };
 
+    it('a pass during the back-off does not call the alarm lost: its run met the attempt and chose to wait', async () => {
+      const { s } = await lost();
+      await vi.waitFor(async () => expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 }), { timeout: 5_000, interval: 20 });
+      // The run's own short wait lapsed, as the clock would; the alarm is set for the back-off, minutes after the attempt.
+      await opened(fdDo(s));
+      expect(await armedIn(s)).toBeGreaterThan(60_000);
+      expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).overdue).toBeUndefined();
+    });
+
     it('backs off, bounded: a day of it is a few dozen wakes, not one a minute', async () => {
       const { s } = await lost();
       const delays: number[] = [];
@@ -878,6 +888,23 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       await netDue(net as unknown as DurableObjectStub, s);
       expect(await netPass()).toMatchObject({ skipped: 0, proven: 0, overdue: 1, overdueScopes: [s] });
       await doneOnce(work, s);
+    });
+
+    it.each(['compare', 'on'] as const)('%s: a hold the net saw and let go of, then lifted, is the pass’s own repair: not overdue, no row', async (mode) => {
+      const { s, net, netPass } = await provenIn(mode);
+      await fdHost.setLifecycleLocal(s, lifecycle('suspended'), tenant);
+      // The net comes due inside the hold: its visit sees the hold and drops the mark, so every pass visits it.
+      await netDue(net as unknown as DurableObjectStub, s);
+      expect(await netPass()).toMatchObject({ skipped: 0, overdue: 0 });
+      const { ticked } = await hourDue(s);
+      await vi.waitFor(async () => expect((await fdState(s))?.untilPass).toBe(true), { timeout: 5_000, interval: 50 });
+      expect(await netPass()).toMatchObject({ skipped: 0, overdue: 0 });
+      await fdHost.setLifecycleLocal(s, lifecycle('active'), tenant);
+      // The lift's re-arm is a repair the pass makes as it would with the net off: counted apart, and no row.
+      const lifted = await netPass();
+      expect(lifted).toMatchObject({ overdue: 0, repaired: 1, ...(mode === 'compare' ? { wouldSkip: 0, missed: 0 } : { skipped: 0 }) });
+      expect(lifted.overdueScopes).toBeUndefined();
+      await vi.waitFor(async () => expect(Number((await fdSql(s, 'SELECT COUNT(*) AS n FROM sched_ticks'))[0]!['n'])).toBe(ticked + 1), { timeout: 5_000, interval: 50 });
     });
 
     it('compare: a hold placed and lifted with only the hour come round is counted too', async () => {

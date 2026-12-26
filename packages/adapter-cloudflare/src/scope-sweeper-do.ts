@@ -96,6 +96,14 @@ export interface SweepNetReport {
    */
   overdue: number;
   overdueScopes?: ScopeId[];
+  /**
+   * Visits that found overdue work on a scope the net was not leaving (no mark under this version and
+   * switches): the pass re-armed it as it would with the net off, so nothing waited on the net. Counted
+   * apart from `overdue`, with no row: a hold the pass saw and then lifted reads here.
+   */
+  repaired?: number;
+  /** Scopes whose row this pass did not write, over `SWEEP_NET_ROWS_PER_PASS`; one summary row says how many. */
+  rowsHeld?: number;
   wouldSkip?: number;
   missed?: number;
   missedScopes?: ScopeId[];
@@ -135,6 +143,14 @@ const MISSED_NAMED = 10;
  * read it in the fleet's sweep record, and the control plane keeps it because it carries a reason.
  */
 export const SWEEP_NET_OPERATION = 'substrat:sweep-net';
+/**
+ * K-69: the most rows a pass writes for its net (`SWEEP_NET_OPERATION`), plus one summary row for the rest.
+ * A scope writes its row only when its reason changes (`SWEEP_NET_ROW_PREFIX`), so a fault that lasts writes
+ * one row per scope, at most this many a pass, and nothing once each is written.
+ */
+export const SWEEP_NET_ROWS_PER_PASS = 20;
+/** K-69: the sweeper's storage key of the reason a scope's last net row gave; cleared by a clean visit. */
+export const SWEEP_NET_ROW_PREFIX = 'netrow:';
 /** K-69: that row's reason. */
 export const sweepNetReason = (overdue: boolean, missed: boolean): string =>
   [
@@ -559,6 +575,8 @@ export function defineScopeSweeperDO<Env>(
       const concurrency = config.concurrency ?? 8;
       // K-69: the net (`SWEEP_NET_BINDING`). Off, nothing below reads or writes a mark.
       const netMode = sweepNetOf(this.env);
+      // K-69: how long the pass takes (`passMs` on the net's line): a scope's pulse under `on` holds while it is under about 50 s.
+      const passStartedAt = Date.now();
       const net: SweepNetReport | undefined = netMode === null
         ? undefined
         : { mode: netMode, skipped: 0, proven: 0, overdue: 0, ...(netMode === 'compare' ? { wouldSkip: 0, missed: 0 } : {}) };
@@ -566,6 +584,9 @@ export function defineScopeSweeperDO<Env>(
       const netVersion = config.versionId?.(this.env) ?? null;
       const netSwitches = netSwitchesOf(this.env);
       const netIntervalMs = config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS;
+      // K-69: the net's rows this pass, and the scopes over the cap, the first of which carries the summary.
+      let netRows = 0;
+      let netRowsHeldAt: ScopeId | null = null;
       let next = 0;
       const worker = async (): Promise<void> => {
         while (next < entries.length) {
@@ -574,10 +595,16 @@ export function defineScopeSweeperDO<Env>(
           // the same version, is left to that alarm. Compared, it is visited and counted.
           let wouldSkip = false;
           let marked = false;
+          // The net was leaving this scope: a mark under this version and switches, due or not.
+          let heldMark = false;
+          let lastRow: string | undefined;
           if (net) {
-            const mark = await this.ctx.storage.get<SweepNetMark>(`${SWEEP_NET_PREFIX}${scopeId}`);
+            const kept = await this.ctx.storage.get<SweepNetMark | string>([`${SWEEP_NET_PREFIX}${scopeId}`, `${SWEEP_NET_ROW_PREFIX}${scopeId}`]);
+            const mark = kept.get(`${SWEEP_NET_PREFIX}${scopeId}`) as SweepNetMark | undefined;
+            lastRow = kept.get(`${SWEEP_NET_ROW_PREFIX}${scopeId}`) as string | undefined;
             marked = mark !== undefined;
-            wouldSkip = mark !== undefined && mark.at > Date.now() && mark.version === netVersion && mark.switches === netSwitches;
+            heldMark = mark !== undefined && mark.version === netVersion && mark.switches === netSwitches;
+            wouldSkip = heldMark && mark!.at > Date.now();
             if (wouldSkip && net.mode === 'on') {
               net.skipped += 1;
               continue;
@@ -746,11 +773,16 @@ export function defineScopeSweeperDO<Env>(
           if (net) {
             // This scope's own errors only: the other visits of the pass push to the same list meanwhile.
             if (report.errors.slice(errorsBefore).some((e) => e.id === scopeId || e.id.startsWith(`${scopeId}:`))) netOwned = false;
-            // Overdue work the alarm had not taken is the visit's work: it is what re-armed that alarm.
+            // Overdue work the alarm had not taken is the visit's work: it is what re-armed that alarm. It is
+            // the net's to answer for only where the net was leaving the scope; elsewhere every pass visited
+            // it, as with the net off, and the pass repaired it as that would (`repaired`).
+            const lostToNet = netOverdue && heldMark;
             if (netOverdue) {
               netWorked = true;
-              net.overdue += 1;
-              if ((net.overdueScopes ??= []).length < MISSED_NAMED) net.overdueScopes.push(scopeId);
+              if (lostToNet) {
+                net.overdue += 1;
+                if ((net.overdueScopes ??= []).length < MISSED_NAMED) net.overdueScopes.push(scopeId);
+              } else net.repaired = (net.repaired ?? 0) + 1;
             }
             const missed = wouldSkip && netWorked;
             let netAt: number | null = null;
@@ -760,8 +792,21 @@ export function defineScopeSweeperDO<Env>(
             }
             // Seen by staff, not only logged: a row in the scope's own sweep record (Operations → Sweeps),
             // `skipped` with the reason, under an operation no app declares, so no app's schedule reads it.
-            if (netOverdue || missed) {
-              passRuns.push({ kind: 'schedule', operation: SWEEP_NET_OPERATION, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'], error: sweepNetReason(netOverdue, missed) });
+            // Written when the scope's reason changes, not on every pass, and at most `SWEEP_NET_ROWS_PER_PASS`
+            // a pass: a scope over the cap is written on a later pass, and the pass writes one summary row.
+            const reason = lostToNet || missed ? sweepNetReason(lostToNet, missed) : null;
+            if (reason === null) {
+              // A clean visit ends the reason; a repaired one keeps it, as the cause may not have ended.
+              if (lastRow !== undefined && !netOverdue) await this.ctx.storage.delete(`${SWEEP_NET_ROW_PREFIX}${scopeId}`);
+            } else if (reason !== lastRow) {
+              if (netRows < SWEEP_NET_ROWS_PER_PASS) {
+                netRows += 1;
+                passRuns.push({ kind: 'schedule', operation: SWEEP_NET_OPERATION, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'], error: reason });
+                await this.ctx.storage.put(`${SWEEP_NET_ROW_PREFIX}${scopeId}`, reason);
+              } else {
+                net.rowsHeld = (net.rowsHeld ?? 0) + 1;
+                netRowsHeldAt ??= scopeId;
+              }
             }
             // Compared (`wouldSkip`): the mark stays as `on` would have kept it, so the comparison follows the
             // net's own schedule.
@@ -797,11 +842,28 @@ export function defineScopeSweeperDO<Env>(
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
+      // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.
+      if (net?.rowsHeld && netRowsHeldAt !== null && host.enqueueSweepRuns) {
+        try {
+          await host.enqueueSweepRuns(netRowsHeldAt, {
+            version: config.versionId?.(this.env) ?? null,
+            entries: [{
+              kind: 'schedule',
+              operation: SWEEP_NET_OPERATION,
+              outcome: 'skipped',
+              at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'],
+              error: `K-69 net: ${net.rowsHeld} scopes this pass, this one among them, had a net row over the cap of ${SWEEP_NET_ROWS_PER_PASS}; each is written on a later pass, and the scope-sweep-net line counts them`,
+            }],
+          });
+        } catch {
+          // Telemetry never sinks a pass.
+        }
+      }
       // K-69: the net's own line, the evidence its comparison is read from: on every pass that missed
       // anything or found an alarm lost, and otherwise on the passes that report a pulse (about one in
       // five), counts and the first few scope ids only.
-      if (net && ((net.missed ?? 0) > 0 || net.overdue > 0 || schedulePulseDue(Date.now()))) {
-        console.log(JSON.stringify({ substrat: 'scope-sweep-net', scopes: report.scopes, ...net }));
+      if (net && ((net.missed ?? 0) > 0 || net.overdue > 0 || (net.repaired ?? 0) > 0 || schedulePulseDue(Date.now()))) {
+        console.log(JSON.stringify({ substrat: 'scope-sweep-net', scopes: report.scopes, passMs: Date.now() - passStartedAt, ...net }));
       }
       return report;
     }

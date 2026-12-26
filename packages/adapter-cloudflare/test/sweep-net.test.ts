@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
 /**
@@ -200,6 +200,32 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(netRows(s)[0]!.error).not.toContain('compare');
   });
 
+  it('a row is written when a scope’s reason changes, not on every pass, and a pass writes at most its cap and one summary', async () => {
+    sweepNetTest().mode = 'compare';
+    const sweeper = sweeperOf();
+    const scopes: ScopeId[] = [];
+    for (let i = 0; i < SWEEP_NET_ROWS_PER_PASS + 2; i++) scopes.push(await noted(sweeper));
+    expect((await reportOf(sweeper)).net).toMatchObject({ proven: scopes.length });
+    // A fault on every scope that lasts: each visit the net would leave does work, pass after pass.
+    for (const s of scopes) sweepNetTest().answers[s] = { drain: { ...drained, attempted: 1, delivered: 1 } };
+    const summary = (s: ScopeId) => netRows(s).filter((e) => e.error?.includes('over the cap'));
+    const own = (s: ScopeId) => netRows(s).filter((e) => !e.error?.includes('over the cap'));
+    expect((await reportOf(sweeper)).net).toMatchObject({ missed: scopes.length, rowsHeld: 2 });
+    expect(scopes.filter((s) => own(s).length === 1)).toHaveLength(SWEEP_NET_ROWS_PER_PASS);
+    expect(scopes.flatMap(summary)).toEqual([expect.objectContaining({ error: expect.stringContaining('2 scopes this pass') })]);
+    // The next pass writes the two it held; after that, the fault writes nothing more.
+    expect((await reportOf(sweeper)).net!.rowsHeld).toBeUndefined();
+    await reportOf(sweeper);
+    expect(scopes.map((s) => own(s).length)).toEqual(scopes.map(() => 1));
+    // A clean visit ends a scope's reason, so the fault coming back is written again.
+    const [s] = scopes;
+    delete sweepNetTest().answers[s!];
+    await reportOf(sweeper);
+    sweepNetTest().answers[s!] = { drain: { ...drained, attempted: 1, delivered: 1 } };
+    await reportOf(sweeper);
+    expect(own(s!)).toHaveLength(2);
+  });
+
   it('a visit outside the pulse window starts no net: the scope is visited as before until one inside it does', async () => {
     const sweeper = sweeperOf();
     const s = await noted(sweeper);
@@ -212,21 +238,24 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(visits(s)).toBe(2);
   });
 
-  it('on, a scope the net leaves still pulses within the thirty minutes after which the dashboard calls its sweeper silent', () => {
+  it('on, a scope the net leaves still pulses within the thirty minutes after which the dashboard calls its sweeper silent, while a pass takes under about 50 s', () => {
     // The dashboard's verdict (apps/dashboard/src/schedules.ts, SWEEPER_SILENT_AFTER_MS): no sweep row for 30 minutes.
     const silentAfter = 30 * 60_000;
-    // A pass every two minutes, for a day, from every phase of the pulse period. The scope's visit lands at its
-    // place in the pass (up to ten minutes in: a long pass over a large roster), moving by up to a minute from
-    // pass to pass. A visit in the pulse window reports the scope's pulse; the net leaves the scope until its mark.
-    const worstGap = (offsetMs: number, phaseMs: number): number => {
-      let seed = offsetMs + phaseMs + 1;
-      const spread = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648) * 60_000;
+    // The sweeper arms its next pass two minutes after a pass ENDS, so a longer pass spaces them further apart.
+    // Each pass takes `passMs` give or take a fifth; the scope's visit is at its place in the pass; a day, from
+    // every phase of the pulse period. A visit in the pulse window reports the pulse; the net leaves the scope
+    // until its mark.
+    const worstGap = (passMs: number, place: number, phaseMs: number): number => {
+      let seed = Math.round(passMs + place * 1e6 + phaseMs) + 1;
+      const jitter = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
       const start = Date.UTC(2026, 11, 26) + phaseMs;
       let mark: number | null = null;
       let lastPulse = start;
       let worst = 0;
-      for (let pass = start; pass < start + 24 * 3_600_000; pass += 120_000) {
-        const visit = pass + offsetMs + spread();
+      for (let pass = start; pass < start + 24 * 3_600_000; ) {
+        const length = passMs * (0.8 + 0.4 * jitter());
+        const visit = pass + place * length;
+        pass += length + 120_000;
         if (mark !== null && mark > visit) continue;
         if (schedulePulseDue(visit)) {
           worst = Math.max(worst, visit - lastPulse);
@@ -236,11 +265,16 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
       }
       return worst;
     };
-    let worst = 0;
-    for (let offset = 0; offset <= 10 * 60_000; offset += 30_000) {
-      for (let phase = 0; phase < 10 * 60_000; phase += 13_000) worst = Math.max(worst, worstGap(offset, phase));
-    }
-    expect(worst).toBeLessThan(silentAfter);
+    const worstFor = (passMs: number) => {
+      let worst = 0;
+      for (const place of [0, 0.25, 0.5, 0.75, 1]) {
+        for (let phase = 0; phase < 10 * 60_000; phase += 13_000) worst = Math.max(worst, worstGap(passMs, place, phase));
+      }
+      return worst;
+    };
+    for (const passMs of [5_000, 30_000, 50_000]) expect(worstFor(passMs)).toBeLessThan(silentAfter);
+    // The limit scheduler.md §3.3 states, from the other side: a pass of a minute can leave the scope silent past it.
+    expect(worstFor(60_000)).toBeGreaterThan(silentAfter);
   });
 
   it('a net that spans a pulse window is due at the start of one, so the dashboard still hears from the scope', () => {

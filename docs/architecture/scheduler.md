@@ -454,14 +454,23 @@ no jobs. Anything less drops the mark, and the scope is visited on every pass as
 reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) and a new version
 drop it too; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
 most the net, never for ever, and that visit counts the scope `overdue`, names it and drops its mark; a late
-or repeated alarm runs nothing twice, as before. A pass that lifts what a lifecycle hold left on the alarm is
-judged like any other re-arm. `compare` visits every scope as off does, keeps the marks as `on` would, and
+or repeated alarm runs nothing twice, as before. Set later is not late where the alarm's own run already met
+the work and chose to wait (`metAt` on its record: a first attempt's back-off, a full journal's wait, a held
+claim); an unset alarm is still judged. The sweeper answers for `overdue` only on a scope the net was leaving,
+one that held a mark under this version and switches when the visit began. Overdue work found on any other
+scope was found by a pass that visited it as off would (a hold the net's visit saw, then lifted, reads so):
+it is counted `repaired`, writes no row and restarts no window. `compare` visits every scope as off does, keeps the marks as `on` would, and
 counts the visits `on` would have left that did work or found work overdue (`missed`), which is the evidence
 that both give the same result. Both modes log a `scope-sweep-net` line, counts and at most ten scope ids, on
-every pass that missed anything or found work overdue, and on the passes that report a pulse. Each overdue
-or missed scope also writes one row to its own sweep record, `skipped` under the operation
-`substrat:sweep-net` with the reason, which the control plane keeps (it carries a reason) and staff read in
-Operations → Sweeps; no app declares the operation, so no app's schedule panel shows it. The pure host has no
+every pass that missed, found work overdue or repaired anything, and on the passes that report a pulse, with
+the pass's length (`passMs`). A scope counted overdue or missed also writes a row to its own sweep record,
+`skipped` under the operation `substrat:sweep-net` with the reason, which the control plane keeps (it carries a
+reason) and staff read in Operations → Sweeps; no app declares the operation, so no app's schedule panel shows
+it. The row is written when the scope's reason changes, not on every pass: the first such visit after a clean
+one, or a different reason (`SWEEP_NET_ROW_PREFIX`), so a fault that lasts writes it once. A pass writes at most
+`SWEEP_NET_ROWS_PER_PASS` (20) of them; the scopes over that are written on later passes, and the pass writes
+one summary row with their number in the first one's record (`rowsHeld` on the line). A fleet-wide fault so
+writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
 **Binding the net.** The order, and what must hold at each step. Nothing here is bound yet.
@@ -469,8 +478,8 @@ sweeper and no counterpart.
 1. *Before `compare`*: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` is bound on the scripts, since without it no drain
    answers `alarmOwned` and the net proves nothing; the scopes provisioned before the roster note are reconciled.
    The detector is tested, on a real scope, for each kind of work it vouches for: a lost first attempt, retry,
-   cadence schedule, `due: 'event'` schedule, purge and freshness check, an alarm set later than its work, and a
-   lifted hold (cadence-due.test.ts, purge-due.test.ts). A kind added to the alarm later is vouched for only once
+   cadence schedule, `due: 'event'` schedule, purge and freshness check, and an alarm set later than its work;
+   and an alarm its back-off holds past work it met is not called late (cadence-due.test.ts, purge-due.test.ts). A kind added to the alarm later is vouched for only once
    it has such a test; until then a zero for it means only that nothing was seen.
 2. *`compare` in TEST, seven days*, then *`compare` in production, seven days*. Each window must read, on every
    script it is bound on: `missed: 0` and `overdue: 0` on every `scope-sweep-net` line, and no `substrat:sweep-net`
@@ -483,11 +492,13 @@ sweeper and no counterpart.
    records of a few would-skip scopes (the executor journal's attempts, the freshness verdicts' last run). The
    window must also hold at least one promote, one alarm switch re-bound without a push, one restore
    and one lifecycle hold placed and lifted. Any `missed` or `overdue` restarts the window once its scope has
-   been looked at. A week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight.
+   been looked at; `repaired` restarts nothing. A week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight.
 3. *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
    visits every scope, so it cannot show the pulse under `on`: this is where it is read. A scope's pulse holds
-   while its place in the sweeper's pass moves by up to about a minute between passes (sweep-net.test.ts); a
-   pass whose timing varies more than that can go past thirty minutes, as off can.
+   while a whole pass takes under about fifty seconds: the sweeper arms its next pass two minutes after one
+   ends, so a longer pass spaces them further, and from about fifty-five seconds `on` can leave a scope silent
+   past thirty minutes while off does not; from about ninety, off can too (sweep-net.test.ts). Read `passMs` on
+   the `scope-sweep-net` lines here, and in `compare` before it: over fifty seconds, `on` waits.
 4. *`on` in production*, with the same reading kept: a `substrat:sweep-net` row is the alert.
 
 *The way back*, at any step: unset `SUBSTRAT_SWEEP_NET` (or set it back to `compare`). The next pass visits
