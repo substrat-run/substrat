@@ -9,6 +9,10 @@
 	// `name (worker.js:1:<column>)`, which the map of a build of the same commit resolves.
 	"upload_source_maps": true,
 	"compatibility_date": "2025-01-01",
+	// `node:async_hooks` alone (its AsyncLocalStorage), no other node builtin: the meter of the rows each
+	// of this worker's objects' methods reads and writes keeps one call's rows from another's with it
+	// (`platform-object-work.ts`, `src/object-work-als.ts`). Without it every row is booked as `unattributed`.
+	"compatibility_flags": ["nodejs_als"],
 	// Ship console logs to Workers Observability (#559). Without this, the worker's own
 	// diagnostics — `deploy.upload.failed`, `control-plane.unhandled`, every unmapped 500 —
 	// existed ONLY in a live `wrangler tail`: an unwatched failure left no queryable trace
@@ -539,6 +543,8 @@
 	// no ACM (a two-level console.test.substrat.net would need an advanced cert).
 	"env": {
 		"test": {
+			// Repeated, as the keys below are: the object-work meter needs `node:async_hooks` here too.
+			"compatibility_flags": ["nodejs_als"],
 			// Non-inheritable, exactly like the bindings below: wrangler does NOT carry the
 			// top-level `triggers` into a named env, so without this line `substrat-control-plane-test`
 			// deploys with NO cron and its scheduled pass — the platform-intent drain included —

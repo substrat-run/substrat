@@ -1,3 +1,4 @@
+import './object-work-als.js';
 import { projectClone } from './project-clone.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';

@@ -1027,7 +1027,9 @@ count them per entry with the meter the scope objects have (`platform-object-wor
 each RPC method the class has, its alarm, and the constructor's work at a cold start (`wake`), from the
 runtime's own cursors, plus the key-value rows (one per key; a `list` by what it returned). Alarms are not
 counted. A method that calls another is one entry, the outer, and two calls interleaved across an `await`
-are not booked on each other. Where the runtime gives no `AsyncLocalStorage`, everything is `unattributed`.
+are not booked on each other. Where the runtime gives no `AsyncLocalStorage`, everything is `unattributed`:
+the control plane has the flag `nodejs_als` for it in `wrangler.jsonc` (both environments), which gives `node:async_hooks`
+alone and no other node builtin, and its worker hands the class to the meter (`object-work-als.ts`); a test holds both.
 
 It writes no row and waits for nothing: a point is one `writeDataPoint` when the entry ends, a dataset that
 throws drops the point, and a call that touched no row writes none, so there is at most one point per call.
