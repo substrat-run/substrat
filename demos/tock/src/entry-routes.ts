@@ -72,6 +72,19 @@ export function mountRoutes(app: Hono<{ Bindings: RoutesEnv }>, { door, stub }: 
   app.get('/openapi.json', (c) => c.json(API_DOCUMENT));
 
   /**
+   * The connections this workspace holds, for the person who may read its reports: the read a route
+   * cannot make on its own, since a routes facet has no network. It asks the platform through the door
+   * (`door.platform`, scope-facets.md §9), for the routed workspace and no other. The operation is the
+   * authorizing act, as for every platform call: a person who may not read reports gets its refusal
+   * before anything is asked.
+   */
+  app.get('/api/connections', async (c) => {
+    await (await stub(c)).invoke('tock/list-sources', {});
+    const { connections } = await door.platform.listOwnConnections(c);
+    return c.json({ connections });
+  });
+
+  /**
    * Upload a delivered file and open a run over it.
    *
    * The body is the file. The route hashes it, stores it, reads the period out of it, and calls

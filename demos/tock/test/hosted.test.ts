@@ -14,7 +14,7 @@
  *
  * The host is this checkout's build of `@substrat-run/platform-host`, so its digest is in no row of
  * `PLATFORM_HOST_BUILDS` between releases (the Version PR records it, so the state is whatever the list says). That changes nothing here: the mark it would get is the egress gate's to read,
- * and this suite makes no call out.
+ * and the only call out this suite lets through is the platform relay's, from the door handle.
  *
  * Built output (the CLI, control-plane-api, platform-host and every package Tock imports): build first.
  */
@@ -41,6 +41,7 @@ const DIR = new URL('..', import.meta.url).pathname;
 const ROUTER_SECRET = 'test-router-secret';
 const PLATFORM_SECRET = 'test-platform-secret';
 const ISSUER = 'https://issuer.test';
+const PLATFORM = 'https://platform.test';
 const APP = 'https://tock.test';
 /**
  * The installs whose files this suite keeps. The platform binds an attachment bucket per installed tenant,
@@ -151,6 +152,8 @@ async function uploaded(
       PLATFORM_SECRET,
       SUBSTRAT_VERSION_ID: '01JTESTHOSTEDV1000000000000',
       SUBSTRAT_VERTICAL: 'tock',
+      // The platform's address, a script secret of an upload: the door handle's platform calls are made through it.
+      CONTROL_PLANE_URL: PLATFORM,
     },
     // What the platform binds for each installed tenant, from the release's declared blob store.
     r2Buckets: FILED.map((t) => `ATTACHMENTS__${t}`),
@@ -159,9 +162,19 @@ async function uploaded(
 }
 
 const issuer = createDevIssuer({ personas: PERSONAS, issuer: ISSUER, allowedRedirectPrefixes: [`${APP}/`] });
-/** The script's requests out: the issuer, and nothing else. */
-const toIssuer = async (request: Request): Promise<Response> =>
-  new URL(request.url).origin === ISSUER ? issuer.fetch(request) : new Response('no network but the issuer', { status: 502 });
+/** What the script asked of the platform, as a stand-in for the control plane's relay: only the door handle makes these calls. */
+const platformAsked: { path: string; body: unknown; headers: string[] }[] = [];
+let platformAnswers: () => Response = () => Response.json({ bindings: [], connections: [] });
+/** The script's requests out: the issuer and the platform's relay, and nothing else. */
+const toIssuer = async (request: Request): Promise<Response> => {
+  const origin = new URL(request.url).origin;
+  if (origin === ISSUER) return issuer.fetch(request);
+  if (origin === PLATFORM) {
+    platformAsked.push({ path: new URL(request.url).pathname, body: await request.clone().json(), headers: [...request.headers.keys()] });
+    return platformAnswers();
+  }
+  return new Response('no network but the issuer and the platform', { status: 502 });
+};
 
 const routed = (t: string, s: string) => ({
   'x-substrat-router': ROUTER_SECRET,
@@ -240,6 +253,39 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     const at = await provisioned();
     const res = await mf.dispatchFetch(`${APP}/api/sources/nothing/upload`, { method: 'POST', headers: routed(at.t, at.s), body: 'a,b\n1,2\n' });
     expect(res.status, await res.clone().text()).toBe(401);
+  });
+
+  it("reads the workspace's connections for a person who may read reports, through the door handle, as the routed workspace and no other", async () => {
+    const at = await provisioned();
+    const cookie = await signedIn(at, 'dev|ines');
+    platformAsked.length = 0;
+    platformAnswers = () => Response.json({ bindings: [], connections: [] });
+    const res = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toEqual({ connections: [] });
+    // The facet has no network: this call was made by the handle, for the pinned tenant and the routed scope, with no credential.
+    expect(platformAsked).toEqual([{ path: '/internal/connections/bindings', body: { tenantId: at.t, scopeId: at.s, connections: true }, headers: expect.not.arrayContaining(['authorization', 'x-substrat-platform']) }]);
+  });
+
+  it('answers what the platform refuses as the platform refused it, and asks it nothing for nobody signed in', async () => {
+    const at = await provisioned();
+    platformAsked.length = 0;
+    const nobody = await mf.dispatchFetch(`${APP}/api/connections`, { headers: routed(at.t, at.s) });
+    expect(nobody.status).toBe(401);
+    expect(platformAsked).toEqual([]);
+    const cookie = await signedIn(at, 'dev|ines');
+    platformAnswers = () => new Response(JSON.stringify({ status: 403, code: 'forbidden', detail: 'not this caller' }), { status: 403, headers: { 'content-type': 'application/problem+json' } });
+    const refused = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie } });
+    expect(refused.status, await refused.clone().text()).toBe(403);
+    // The platform's own refusal says so, in its words and its code: a 403 here is told from the app's own refusal,
+    // which is `permission_denied` from the operation (a person without `report:read`), and from a person who is no one here (401).
+    expect(await refused.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/^the platform refused to list own connections \(403\): not this caller/) });
+    const petra = await signedIn(at, 'dev|petra');
+    platformAnswers = () => Response.json({ bindings: [], connections: [] });
+    platformAsked.length = 0;
+    const unseated = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie: petra } });
+    expect(unseated.status).toBe(401);
+    expect(platformAsked).toEqual([]);
   });
 
   it('signs a person in through the real round trip at the issuer, from the script, and seats them as the owner', async () => {
