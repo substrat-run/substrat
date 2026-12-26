@@ -8,6 +8,7 @@ import {
   migrationScopeTypeLabel,
   planMigration,
   planPermission,
+  promotedToast,
   promoteFailureToast,
   promoteWithCheckpoint,
   readyToPromote,
@@ -818,6 +819,20 @@ describe('the review binding (#2333)', () => {
     });
     await expect(run).rejects.toThrow(/kept changing/);
     expect(promotes).toBe(3);
+  });
+});
+
+describe('the toast after a promote (K-79)', () => {
+  it('names each install it took no safety copy of, why, and that the migration runs on it without a copy', () => {
+    expect(promotedToast('acme/helpdesk', 'prod')).toEqual({
+      status: 'success', title: 'Promoted to prod', detail: 'acme/helpdesk now serves prod from this version.',
+    });
+    const toast = promotedToast('acme/helpdesk', 'prod', [{ scopeId: 's2', reason: 'its script serves a copy that holds none of its data' }]);
+    expect(toast.status).toBe('warning');
+    expect(toast.title).toBe('Promoted to prod, without a copy of 1 install');
+    expect(toast.detail).toContain(
+      'Install s2 was not copied before the release: its script serves a copy that holds none of its data. The migration runs on it without a copy.',
+    );
   });
 });
 
