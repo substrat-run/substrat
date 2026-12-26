@@ -574,6 +574,9 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const run = host.withPlatformProof(proof);
     expect((await run.introspectScopeQuery(s, { sql: statement })).rows).toHaveLength(1);
     expect((await run.introspectScopeQuery(s, { sql: statement, params: [] })).rows).toHaveLength(1);
+    // That proof opens no other twin and no write.
+    await expect(run.introspectScopeTables(s)).rejects.toThrow(FINALLY);
+    await expect(run.redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
     // Off: the same statement is answered with no proof, as before.
     const off = platformHost(e.PLATFORM_SCOPE);
     const t2 = tenantId.parse(ulid());
