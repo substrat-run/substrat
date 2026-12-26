@@ -12,6 +12,7 @@ import {
   bareSlug, declarableEntitlementKey,
   migrationDigestOf,
   permissionDigestOf,
+  excludedSourcePath,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -1455,6 +1456,30 @@ export function assertUiIsServed(
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
 
 /**
+ * The files the push would upload, relative to `dir`: what git lists (tracked, and untracked but not
+ * ignored) less `excludedSourcePath`, as the source snapshot judges them. Outside a git checkout the
+ * disk is walked instead, with the same exclusions. `node_modules` and dot directories are left out
+ * either way (dependencies ship their own lockfiles; a dot directory is a tool's cache).
+ */
+function pushedFiles(dir: string): string[] {
+  let names: string[];
+  try {
+    names = execFileSync('git', ['-C', dir, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+  } catch {
+    const walk = (prefix: string): string[] => readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((e) => {
+      const path = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) return e.name === 'node_modules' || e.name.startsWith('.') ? [] : walk(path);
+      return e.isFile() ? [path] : [];
+    });
+    names = walk('');
+  }
+  return [...new Set(names)]
+    .filter((n) => !excludedSourcePath(n) && !n.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.')) && existsSync(join(dir, n)))
+    .sort();
+}
+
+/**
  * A vertical is one pnpm package with one lockfile (#4656). A lockfile BELOW the vertical's root
  * makes its directory a separate project: the root `pnpm install` leaves it empty, so the next
  * machine fails on a missing dependency, its install follows none of the root's pnpm policy, and
@@ -1462,27 +1487,15 @@ const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.loc
  * else says it is wrong. It warned for one release
  * (0.104.0, #5131) and refuses since. The root's own lockfile is the push's to judge (#2959), not this one's.
  *
+ * Judged on the files the push uploads (`pushedFiles`), so an ignored or excluded directory is not read.
  * Only a lockfile whose directory also holds a `package.json` counts: that pair is a project of its
  * own, while a fixture, a static folder or a vendored example with a stray lockfile is not one.
  *
- * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
- * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
  */
 export function assertNoNestedLockfile(dir: string): void {
-  const found: string[] = [];
-  const walk = (at: string, nested: boolean): void => {
-    const entries = readdirSync(at, { withFileTypes: true });
-    const isProject = entries.some((e) => e.isFile() && e.name === 'package.json');
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-        walk(join(at, entry.name), true);
-      } else if (nested && isProject && entry.isFile() && LOCKFILES.has(entry.name)) {
-        found.push(relative(dir, join(at, entry.name)).split('\\').join('/'));
-      }
-    }
-  };
-  walk(dir, false);
+  const names = pushedFiles(dir);
+  const projects = new Set(names.filter((n) => basename(n) === 'package.json').map((n) => dirname(n)));
+  const found = names.filter((n) => n.includes('/') && LOCKFILES.has(basename(n)) && projects.has(dirname(n)));
   if (found.length === 0) return;
   found.sort();
   const lines = found.map((file) => {
@@ -1496,7 +1509,6 @@ export function assertNoNestedLockfile(dir: string): void {
     '',
     "  Move its dependencies into the root package.json and build it from the root (for an app/,",
     '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
-    '  (A lockfile in a directory with no package.json is not counted; delete one that is only a leftover.)',
     '  Then delete its lockfile, run `pnpm install` at the root, and change `runtimeNeeds.build`',
     '  in package.json from `npm --prefix app …` to `vite build app`.',
   ];
