@@ -36,7 +36,7 @@ export interface EmailEnv {
 export function transportFor(env: EmailEnv): EmailTransport {
   // A region with no mail refuses in its own words rather than accepting and dropping: a person
   // who asked for a password reset is told, not left waiting for a mail that never comes.
-  if (!env.EMAIL && regionLacks(env, 'mail')) return new RefusingEmailTransport();
+  if (regionMailRefused(env)) return new RefusingEmailTransport();
   return env.EMAIL ? new CloudflareEmailTransport(env.EMAIL) : new MockEmailTransport();
 }
 
@@ -232,8 +232,13 @@ function escapeAttr(s: string): string {
   return escapeHtml(s).replace(/"/g, '&quot;');
 }
 
+/** Whether this env belongs to a region that offers no mail, and has no binding of its own to send with. */
+export function regionMailRefused(env: EmailEnv): boolean {
+  return !env.EMAIL && regionLacks(env, 'mail');
+}
+
 /** The transport of a region that offers no mail: every send is refused with the region's words. */
-class RefusingEmailTransport implements EmailTransport {
+export class RefusingEmailTransport implements EmailTransport {
   async send(_message: EmailMessage): Promise<SendResult> {
     throw regionRefusal('mail');
   }
