@@ -650,6 +650,28 @@ describe('VerticalClient.pruneDrainedEvents (#1334)', () => {
     });
     await expect(client.pruneDrainedEvents(scopeId.parse(ulid()), '2026-01-01T00:00:00.000Z', 500)).rejects.toThrow();
   });
+
+  // #3540: the compare rides the same prune. A deployment older than the field strips it and prunes as
+  // before, answering no `alarm`; an answer that does not parse is counted, never trusted.
+  const summary = { count: 0, oldestId: null, newestId: null, digest: 'd' };
+  it.each([
+    [JSON.stringify({ pruned: 2 }), { pruned: 2 }],
+    [JSON.stringify({ pruned: 2, alarm: { state: 'ran', compare: { pass: summary, alarm: summary, onlyPass: 0, onlyAlarm: 0, cutoffMs: 4 } } }),
+      { pruned: 2, alarm: { state: 'ran', compare: { pass: summary, alarm: summary, onlyPass: 0, onlyAlarm: 0, cutoffMs: 4 } } }],
+    [JSON.stringify({ pruned: 2, alarm: { state: 'later' } }), { pruned: 2, alarm: 'unreadable' }],
+  ])('compared, reads %s', async (body, expected) => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    await expect(client.pruneDrainedEventsCompared(s, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, alarmCompare: true }]);
+  });
 });
 
 /**

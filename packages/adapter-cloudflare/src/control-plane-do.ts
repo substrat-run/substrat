@@ -392,7 +392,7 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readGatedCaller, type GatedCallerAnswer } from './gated-caller.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
-import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
+import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, NOT_MIRRORED, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
 import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, tenantClaimKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
@@ -1365,6 +1365,8 @@ export interface SweepRunRow {
   /** #1840: a `platform-request` row's drain totals, as JSON text. NULL on every other kind. */
   platform_requests: string | null;
   at: string;
+  /** The sender's `mayRepeat` (kernel `SweepRunInput`): never stored, read by `recordSweepRunIn`'s repeat rule. */
+  may_repeat?: boolean;
 }
 
 /** The sweep-run filter, flattened for the RPC hop (#1232). */
@@ -1982,7 +1984,6 @@ const DIRECTORY_DDL = `
     drained_at   TEXT,
     at           TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
   CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
   -- Per-subject encryption keys (#37). In the DIRECTORY, never in the scope DO whose rows
   -- they protect: these keys seal PII inside platform-retained COPIES of a scope, so a key
@@ -2259,6 +2260,12 @@ const DIRECTORY_DDL = `
  * Checked at module load: it is a constant, so a drift is a build that never works rather
  * than a directory that quietly skips or double-runs a statement.
  */
+/**
+ * K-73: the access log's index by actor, dropped (`ensureDirectoryColumns`, and each directory object's
+ * schema): no read outside the tests filtered on it, and every log row paid an entry in it.
+ */
+export const ACCESS_LOG_ACTOR_INDEX_DROP = 'DROP INDEX IF EXISTS _substrat_access_log_actor';
+
 export const DIRECTORY_DDL_PLAN = assertDirectoryDdlPlan(planDirectoryDdl(DIRECTORY_DDL));
 
 /** The scope columns added after the directory's first shape shipped. */
@@ -3060,7 +3067,7 @@ export class ControlPlaneDO extends DurableObject {
   /** Staff can read whether a flip on currently passes the gate without attempting it. */
   async directoryCutoverPreflight(tenantId: string): Promise<CutoverPreflight> {
     if (!this.directoryCutover) {
-      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound' };
+      return { tenantId, status: 'blocked', reason: 'the directory cut-over is off (DIRECTORY_CUTOVER), or the split’s objects are not bound', notMirrored: NOT_MIRRORED };
     }
     return this.directoryCutover.preflight(tenantId);
   }
@@ -4031,6 +4038,10 @@ export class ControlPlaneDO extends DurableObject {
     // external-account leg so one tenant can hold the same provider under
     // several accounts. Existing rows always satisfy the wider key.
     this.sql.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: the access log's index by actor served only a filtered read tests make; the drain to R2
+    // reads by primary key. Each log row paid an index entry for it, at rest several thousand an hour.
+    // Added back by restoring the CREATE in the DDL above (it rebuilds from the rows on the next construction).
+    this.sql.exec(ACCESS_LOG_ACTOR_INDEX_DROP);
     for (const ddl of SCOPE_COLUMNS_ADDED) {
       this.addColumn('scopes', ddl);
     }

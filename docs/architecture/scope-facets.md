@@ -319,7 +319,7 @@ in the object form: the facet answers that it is sealed toward the object form a
 from then on refuses a tombstone under a lower one. The facet's tombstone names the load it hands the scope to
 (`CarriedAway.loaded`), and the route moves back only to a whole store holding that load: never to a tombstone or
 an empty object (`no-rows`), a copy still loading (`loading`) or another load (`other-load`), each refusal saying
-in words what state the scope is left in (`ROUTE_BACK_STATE`). A stage left beside the load is dropped. A tombstone
+in words what state the scope is left in (`ROUTE_BACK_STATE`). The platform's call answers such a refusal `conflict` with the reason `facet_route_refused` (a superseded one stays a plain refusal), and the scope's move state shows it to staff, read live while the facet is sealed toward the object form and the route has not moved back (`routeBack`). A route the scope's own wake moves (a move on its wake, a seal finished before its record, a rollback's route moved back after its seal) is seen in that state read, not in the admin log: the object form keeps the last one (`lastWakeRoute`: to which class, when, by the wake), and a move or rollback by the platform's call, which the admin log records, clears it. The read leaves it out where it is not known, as from an older adapter, so its absence never says that no wake moved the route. A stage left beside the load is dropped. A tombstone
 written before it names no load, so there the whole store is the only check, as it was.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
@@ -371,6 +371,30 @@ its own load into the object replaces the seal there, and the record is what kee
 facet until the rollback moves it back itself. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
+
+**A rollback run by the scope's own wakes.** A rollback that does not fit one platform call is registered on
+the moved scope instead (`requestFacetRollbackLocal`), as a key-value record in its object form
+(`FACET_ROLLBACK_REQUEST_KEY`: when it was asked, the move it undoes, its tries, its last error, its stop), and
+run by that object's wakes as a move is: each wake copies from the facet into the object form for its budget,
+pauses at a boundary and records how far it came (`FACET_ROLLBACK_KEY`), and the next continues; the facet's
+seal and the route back end it, and the route back drops the record. The claim a wake takes is marked as a
+wake's. The rollback's seal is the facet's tombstone, in another object than the claim, so every new holder of
+the claim (a wake, the platform's call, a withdrawal, an erasure or a deletion) first asks the facet
+(`fenceRollback`), which answers in one step that it is sealed toward the object form already, or admits the
+holder's token, after which a tombstone under a lower one is refused. A withdrawal
+(`withdrawFacetRollbackLocal`) and an erasure or a deletion take the scope from a wake at once with the next
+token, rather than wait out its lease. Before the seal a withdrawal wipes the copy in the object form and drops
+the record, and an erasure or a deletion wipes the copy and keeps the record, so the next wake copies from the
+start. From the seal on a withdrawal is refused `sealed`, and an erasure or a deletion moves the route back to
+the copy, which is the scope, before it runs. A wake never pauses while it holds the scope's calls. A try that
+fails waits out the move's backoff, and after `FACET_MOVE_MAX_COPIED_TRIES` failed tries that copied the
+rollback stops by itself (`stopped` on the record). The platform's single rollback call is refused while one is
+registered, and fences the facet when it claims. The record names the move it undoes (the class record's `since`
+and `under`): one whose move is no longer routed, and one found while the object form serves the scope again,
+is dropped by the next wake. A script built on an older adapter never reads the record, so the rollback does not
+run there and the facet goes on serving the scope; withdraw a registered rollback before promoting such a
+version. No wake runs the rollback without the supervisor class bound, and nothing registers one in any
+environment. Shown in local workerd (`rollback-wakes.test.ts`).
 
 **The platform's reach on a deployed app.** The uploader writes `SUBSTRAT_SCOPE_FACET_MOVE=on` only on a
 script that ships the facet and binds the supervisor class beside the object form, and only for an app
