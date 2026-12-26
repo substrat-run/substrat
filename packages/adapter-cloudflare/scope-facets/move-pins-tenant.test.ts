@@ -75,8 +75,8 @@ async function quietScope(): Promise<{ t: TenantId; s: ScopeId }> {
 
 /**
  * Count the supervisor's own writes from here on, per table: each statement's rows (index entries
- * included) under its table, each key a `put` or `delete` touches under `kv`, each alarm set or deleted
- * under `alarm`. Installed on the object's own storage, so the writes later calls make are counted.
+ * included) under its table (the pin's own row as `_substrat_supervisor (tenant)`), each key a `put` or
+ * `delete` touches under `kv`, each alarm set or deleted under `alarm`. Installed on the object's own storage, so the writes later calls make are counted.
  */
 const TALLY = Symbol.for('substrat.test.pin-tally');
 const tallied = (s: ScopeId) =>
@@ -92,7 +92,9 @@ const tallied = (s: ScopeId) =>
     sqlApi.exec = (q, ...b) => {
       const cursor = exec(q, ...b);
       const table = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(q)?.[1];
-      if (table) queueMicrotask(() => add(table, cursor.rowsWritten));
+      // The pin's own row apart from the supervisor's other keys (its wake bookkeeping among them).
+      const key = table === '_substrat_supervisor' && b[0] === 'tenant' ? `${table} (tenant)` : table;
+      if (key) queueMicrotask(() => add(key, cursor.rowsWritten));
       return cursor;
     };
     for (const method of ['put', 'delete', 'setAlarm', 'deleteAlarm'] as const) {
@@ -105,6 +107,32 @@ const tallied = (s: ScopeId) =>
     }
   });
 const tallyOf = () => ({ ...(globalThis as Record<symbol, Record<string, number>>)[TALLY] });
+
+/**
+ * The object form's class as a host reaches it, each `get` a stub of its own, with `around` given the first
+ * call of each method it names: the real stub and the call to make on it (as move-reset.test.ts does).
+ */
+function objectFormWith(around: Record<string, (stub: DurableObjectStub, call: () => Promise<unknown>) => Promise<unknown>>) {
+  return {
+    idFromName: (name: string) => e.PIN_OBJECT_SCOPE.idFromName(name),
+    get: (id: DurableObjectId) => {
+      const stub = e.PIN_OBJECT_SCOPE.get(id);
+      const methods = stub as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      return new Proxy(methods, {
+        get: (target, name) => {
+          if (typeof name !== 'string' || name === 'then') return undefined;
+          return (...args: unknown[]) => {
+            const call = () => target[name]!(...args);
+            const wrap = around[name];
+            if (!wrap) return call();
+            delete around[name];
+            return wrap(stub, call);
+          };
+        },
+      });
+    },
+  } as unknown as DurableObjectNamespace;
+}
 
 describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', () => {
   it('an idle scope moved with a purge and a schedule due runs both, with nobody calling it', async () => {
@@ -125,6 +153,28 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     await routed.moveScopeIntoFacetLocal(s);
     expect(await routed.scopeClassLocal(s)).toBe('supervised');
     expect(await pinned(s)).toBe(t);
+  });
+
+  it('a move whose objects reset after its done step, before the route moved, keeps the pin, and its retry writes none', async () => {
+    const { t, s } = await quietScope();
+    // After the load's final step the move seals the source (`wipeCarried`) and then moves the route: both
+    // objects reset before the seal, which never arrives, so the source still serves.
+    const resetBeforeRoute = async (stub: DurableObjectStub) => {
+      expect(await pinned(s)).toBe(t);
+      await runInDurableObject(supervisor(s), (_i, state) => state.abort('reset after the done step')).catch(() => undefined);
+      await runInDurableObject(stub, (_i, state) => state.abort('reset before the seal')).catch(() => undefined);
+      throw new Error('reset before the seal');
+    };
+    await expect(pinHost(objectFormWith({ wipeCarried: resetBeforeRoute }), e.PIN_SCOPE).moveScopeIntoFacetLocal(s)).rejects.toThrow();
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await pinned(s)).toBe(t);
+    // The retry moves the scope and leaves the pin as it stood: no row of it written again.
+    await tallied(s);
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect(await pinned(s)).toBe(t);
+    expect(tallyOf()['_substrat_supervisor (tenant)'] ?? 0).toBe(0);
+    await eventually(async () => expect(await done(s)).toEqual({ bins: 0, fires: 1 }));
   });
 
   it('a scope moved before a move pinned its tenant is pinned by the sweeper\'s next pass, and its alarm then runs its due work', async () => {
@@ -151,8 +201,8 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect((await done(s)).fires).toBe(0);
     // The sweeper's pass names the tenant its roster holds; the facet's receipt agrees, so it pins.
     // The budget: the pin is one row of `_substrat_supervisor` (2 with its index entry), written by the first
-    // pass and never again. The rest is the supervisor's two alarm writes for each call it forwards (nine
-    // on this pass), which the pin does not change.
+    // pass and never again. The rest is the supervisor's two alarm writes for each call it forwards, which
+    // the pin does not change: the same on both passes: nine calls on this pass, ten seen on a loaded machine.
     await tallied(s);
     const outcome = await sweeper().sweepNow();
     const first = tallyOf();
@@ -160,7 +210,14 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect(await pinned(s)).toBe(t);
     await tallied(s);
     await sweeper().sweepNow();
-    expect({ first, second: tallyOf() }).toEqual({ first: { _substrat_supervisor: 2, alarm: 18 }, second: { alarm: 18 } });
+    const second = tallyOf();
+    expect({ first: { ...first, alarm: undefined }, second: { ...second, alarm: undefined } }).toEqual({
+      first: { '_substrat_supervisor (tenant)': 2, alarm: undefined },
+      second: { alarm: undefined },
+    });
+    expect(second.alarm).toBe(first.alarm);
+    expect(first.alarm).toBeGreaterThanOrEqual(18);
+    expect(first.alarm).toBeLessThanOrEqual(20);
     // The refused run left the alarm to ask again after the cadence (an hour): that hour passes, as the
     // clock would, and the alarm now reaches the sweeper.
     const probe = supervisor(s) as unknown as { fixtureGet(k: string): Promise<unknown>; fixturePut(k: string, v: unknown): Promise<void> };
