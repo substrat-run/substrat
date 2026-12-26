@@ -140,6 +140,14 @@ export interface SupervisedReply<T = unknown> {
    * due: a missing mark means unknown, never unchanged.
    */
   readonly writes?: string;
+  /**
+   * The facet ran this call, and answers a call sent without the supervisor's pre-arm (`unarmed`) with
+   * `cold` until it has run one since it started. Absent from older facet code, whose every call the
+   * supervisor arms.
+   */
+  readonly warm?: true;
+  /** The call was sent without the pre-arm and the facet had just started: nothing ran. Arm, and ask again. */
+  readonly cold?: true;
 }
 
 /** A signal socket the supervisor holds, as it hands it to the facet: its tag and the state kept with it. */

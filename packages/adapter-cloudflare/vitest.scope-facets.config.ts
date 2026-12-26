@@ -86,6 +86,8 @@ writeFileSync(
         { name: 'FIRST_DUE_FACET_SCOPE', class_name: 'FirstDueFacetScopeDO' },
         { name: 'FIRST_DUE_OBJECT_SCOPE', class_name: 'FirstDueObjectScopeDO' },
         { name: 'FIRST_DUE_FACET_SWEEPER', class_name: 'FirstDueFacetSweeperDO' },
+        // `alarm-writes.test.ts`: a supervised scope whose alarm runs are noted, under a short pre-arm.
+        { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
       ],
     },
     migrations: [
@@ -107,7 +109,8 @@ writeFileSync(
       { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
       { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
       { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
-      { tag: 'v19', new_sqlite_classes: ['FirstDueFacetScopeDO', 'FirstDueObjectScopeDO', 'FirstDueFacetSweeperDO'] },
+      { tag: 'v19', new_sqlite_classes: ['AlarmLogScopeDO'] },
+      { tag: 'v20', new_sqlite_classes: ['FirstDueFacetScopeDO', 'FirstDueObjectScopeDO', 'FirstDueFacetSweeperDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
