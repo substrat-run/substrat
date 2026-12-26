@@ -268,6 +268,12 @@ export interface FacetMoveRegistration {
    * almost nothing, and is counted in `attempts` alone.
    */
   copiedTries?: number;
+  /**
+   * When the paused copy (`copy`) last got further: written at each boundary it reaches. A wake that finds
+   * it older than `FACET_MOVE_STALL_MS` counts a failed try (`FacetMoveStalled`). Absent: no copy paused, or
+   * a record from before the field, whose clock the first wake that reads it starts.
+   */
+  progressAt?: string;
   /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
 }
@@ -358,8 +364,10 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
 }
 
 /** The stop after the last failed try that copied: what happened and what a person can do. */
-export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
-  `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
+export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
+  (stalledTwice
+    ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
+    : `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and `) +
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
   'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
   'adapter, which tries a stopped move again without this bound';
@@ -615,6 +623,55 @@ export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
  * it, an error that keeps repeating, and that says nothing about the copy, would be continued for ever.
  */
 export const FACET_MOVE_MAX_STALLS = 3;
+
+/**
+ * How long a paused copy may go without getting further before a wake counts a failed try, ms. Counted only
+ * while a copy is paused (`FacetMoveRegistration.progressAt`), never in a back-off, where no copy is held. The
+ * longest pause measured in a move that went on is a reset's wait for the lapsed wake lease
+ * (`facetMoveWakeLeaseMs`, 90 s), so this is ten times it.
+ */
+export const FACET_MOVE_STALL_MS = 15 * 60_000;
+
+/**
+ * A move that stopped by itself says so, once (the wake that records the stop): one error line an operator
+ * finds by `facet-move-stopped`, beside the staff read that keeps `stopped`. `lastError` is the move's own
+ * message, capped: the copy's errors name tables, steps and counts, never a row's values.
+ */
+export function noteFacetMoveStopped(scopeId: string, stopped: FacetMoveStopped, also: { attempts?: number; copiedTries?: number; lastError?: string } = {}): void {
+  console.error(
+    JSON.stringify({
+      substrat: 'facet-move-stopped',
+      level: 'error',
+      scopeId,
+      reason: stopped.reason,
+      at: stopped.at,
+      rows: stopped.rows,
+      bytes: stopped.bytes,
+      ...(also.attempts !== undefined ? { attempts: also.attempts } : {}),
+      ...(also.copiedTries !== undefined ? { copiedTries: also.copiedTries } : {}),
+      ...(also.lastError !== undefined ? { lastError: also.lastError.slice(0, 300) } : {}),
+    }),
+  );
+}
+
+/** A paused copy that got no further for `FACET_MOVE_STALL_MS`: counted as a failed try, and a second in a row stops the move. */
+export class FacetMoveStalled extends Error {
+  static readonly PREFIX = 'the paused copy got no further for ';
+  constructor(stalledMs: number, copy: FacetMoveCopyProgress) {
+    super(
+      `${FacetMoveStalled.PREFIX}${Math.round(stalledMs / 60_000)} min (after ${copy.pages} pages${copy.loading ? `, ${copy.loading} load steps` : ''}); ` +
+        'it was ended, and the source still serves the scope, whole',
+    );
+  }
+  /** Whether a recorded error is a stall's: the try before this one stalled too. */
+  static was(lastError: string | undefined): boolean {
+    return lastError?.startsWith(FacetMoveStalled.PREFIX) === true;
+  }
+}
+
+/** How long the paused copy of `registration` has gone without getting further at `now`, ms; 0 with none paused or no clock yet. */
+export const facetMoveStalledFor = (registration: FacetMoveRegistration, now: number): number =>
+  registration.copy && registration.progressAt ? Math.max(0, now - Date.parse(registration.progressAt)) : 0;
 
 /** The progress a run continues, counted as one more run from that point (`FacetMoveCopyProgress.stalls`). */
 export const stalledOnce = (copy: FacetMoveCopyProgress): FacetMoveCopyProgress => ({ ...copy, stalls: (copy.stalls ?? 0) + 1 });

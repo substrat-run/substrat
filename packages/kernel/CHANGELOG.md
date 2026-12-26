@@ -1,5 +1,11 @@
 # @substrat-run/kernel
 
+## 0.303.0
+
+### Minor Changes
+
+- 51781c5: A table with generated columns (VIRTUAL or STORED) is exported and copied as the columns it stores, and a restore computes the generated ones again; a dump that names them still loads.
+
 ## 0.302.0
 
 ### Minor Changes
