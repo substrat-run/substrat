@@ -1,0 +1,302 @@
+import type { Connection, ConnectionInfo, Handler } from './contract.js';
+import { ImapSyntaxError } from './errors.js';
+import { CommandReader, type ReaderEvent } from './reader.js';
+import type { ParsedCommand, Token } from './tokens.js';
+import type { Authenticator, FolderInfo, MailStore } from './store.js';
+import { MAX_WILDCARDS, matchGlob, wildcardCount } from './glob.js';
+import { decodeMailboxName, encodeMailboxName } from './utf7.js';
+
+export interface ImapDeps {
+  auth: Authenticator;
+  /** The store of a signed-in account. Called once per command, so it must be cheap to make. */
+  store(account: string): MailStore;
+  /** One structured line per event, never a byte of a password or a message. The app decides where it goes. */
+  log?(event: Record<string, unknown>): void;
+  /** How long a connection may stay unauthenticated. Default 60 s. */
+  preAuthMs?: number;
+  /**
+   * How long a signed-in connection may be silent before it is closed with a goodbye; renewed by every
+   * byte received. Unset, none: the host's own idle limit applies (RFC 3501 §5.4 asks for 30 minutes at least).
+   */
+  idleMs?: number;
+}
+
+export interface ImapState {
+  phase: 'notauth' | 'auth' | 'selected' | 'logout';
+  account?: string;
+  failures: number;
+  selected?: { name: string; readOnly: boolean };
+}
+
+export const MAX_FAILURES = 3;
+/** Before sign-in a line holds a tag, LOGIN, a user name and a password: nothing needs more. */
+const PRE_AUTH_LINE = 2 * 1024;
+const PRE_AUTH_LITERAL = 1024;
+/** A signed-in client's long lines are sequence sets and search keys. */
+const LINE = 64 * 1024;
+/** A literal is a name or a search string until a command takes a message: no command does yet. */
+const SMALL_LITERAL = 8 * 1024;
+const MAX_LITERALS = 8;
+/** What one command may hold in memory, its lines and literals together, once signed in. */
+const MAX_COMMAND = 1024 * 1024;
+const CAPABILITIES = 'IMAP4rev1 ID NAMESPACE CHILDREN UNSELECT SPECIAL-USE LITERAL+';
+const FLAGS = '(\\Seen \\Answered \\Flagged \\Deleted \\Draft)';
+const STATUS_ITEMS = new Set(['MESSAGES', 'RECENT', 'UIDNEXT', 'UIDVALIDITY', 'UNSEEN']);
+const dec = new TextDecoder();
+
+export const quote = (s: string): string => `"${s.replace(/[\\"]/g, '\\$&')}"`;
+
+/** An argument that is an atom, a quoted string or a literal, as text. */
+function text(t: Token | undefined): string | null {
+  if (!t) return null;
+  if (t.t === 'atom' || t.t === 'string') return t.v;
+  return t.t === 'literal' ? dec.decode(t.v) : null;
+}
+
+function mailboxName(t: Token | undefined): string {
+  const wire = text(t);
+  if (wire === null) throw new ImapSyntaxError('a mailbox name was expected');
+  const name = decodeMailboxName(wire);
+  return name.toUpperCase() === 'INBOX' ? 'INBOX' : name;
+}
+
+/**
+ * IMAP4rev1 for the inbound-connection contract. The handler object may be dropped and rebuilt
+ * between events, so what must live on is in `ImapState`; only a partial command is kept in the
+ * reader, under `hold()`.
+ */
+export class ImapHandler implements Handler<ImapState> {
+  private readonly reader: CommandReader;
+  private holding = false;
+  private signedIn = false;
+
+  constructor(private readonly deps: ImapDeps) {
+    const self = this;
+    this.reader = new CommandReader({
+      get maxLine() {
+        return self.signedIn ? LINE : PRE_AUTH_LINE;
+      },
+      get maxCommand() {
+        return self.signedIn ? MAX_COMMAND : 4 * PRE_AUTH_LINE;
+      },
+      maxLiteral: () => (self.signedIn ? SMALL_LITERAL : PRE_AUTH_LITERAL),
+      maxLiterals: MAX_LITERALS,
+    });
+  }
+
+  initial(_info: ConnectionInfo): ImapState {
+    return { phase: 'notauth', failures: 0 };
+  }
+
+  async open(c: Connection<ImapState>): Promise<void> {
+    // Port 993 is implicit TLS. A stream nobody decrypted is ciphertext here: refuse rather than answer it.
+    if (!c.tlsEnded) {
+      this.deps.log?.({ event: 'refused', reason: 'tls not ended', connection: c.id });
+      return this.closing(c, 'tls not ended');
+    }
+    c.deadline(this.deps.preAuthMs ?? 60_000);
+    await c.write(`* OK [CAPABILITY ${CAPABILITIES}] substrat IMAP ready\r\n`);
+  }
+
+  /** Closes, and remembers that the session is over, so no byte that follows is read, even after a sleep. */
+  private closing(c: Connection<ImapState>, reason: string): void {
+    c.save({ ...c.state, phase: 'logout' });
+    c.close(reason);
+  }
+
+  async data(c: Connection<ImapState>, bytes: Uint8Array): Promise<void> {
+    // A session that is closing reads nothing more: what the client pipelined behind a goodbye is not run.
+    if (c.state.phase === 'logout') return;
+    if (this.deps.idleMs && c.state.phase !== 'notauth') c.deadline(this.deps.idleMs);
+    this.signedIn = c.state.phase !== 'notauth';
+    for (const ev of this.reader.push(bytes)) {
+      if ((c.state.phase as ImapState['phase']) === 'logout') break;
+      if (!(await this.event(c, ev))) break;
+      this.signedIn = c.state.phase !== 'notauth';
+    }
+    // Unsaved bytes pin the handler in memory; with none, the host may let it sleep.
+    const pending = this.reader.pending;
+    if (pending && !this.holding) c.hold();
+    if (!pending && this.holding) c.release();
+    this.holding = pending;
+  }
+
+  async end(c: Connection<ImapState>): Promise<void> {
+    this.closing(c, 'client eof');
+  }
+
+  async timeout(c: Connection<ImapState>): Promise<void> {
+    await c.write('* BYE timed out\r\n');
+    this.closing(c, 'timeout');
+  }
+
+  async drain(c: Connection<ImapState>): Promise<void> {
+    await c.write('* BYE server restarting, please reconnect\r\n');
+    this.closing(c, 'drain');
+  }
+
+  async notify(_c: Connection<ImapState>, _topic: string, _payload: unknown): Promise<void> {}
+
+  /** False when the connection is over and no later event of this chunk may run. */
+  private async event(c: Connection<ImapState>, ev: ReaderEvent): Promise<boolean> {
+    switch (ev.kind) {
+      case 'continue':
+        await c.write('+ Ready for literal data\r\n');
+        return true;
+      case 'reject':
+        if (ev.fatal) {
+          await c.write(`* BYE ${ev.text}\r\n`);
+          this.closing(c, ev.text);
+          return false;
+        }
+        await c.write(`${ev.tag ?? '*'} ${ev.code === 'TOOBIG' ? 'NO [TOOBIG]' : 'BAD'} ${ev.text}\r\n`);
+        return true;
+      case 'command':
+        try {
+          await this.command(c, ev.command);
+        } catch (e) {
+          if (!(e instanceof ImapSyntaxError)) throw e;
+          await c.write(`${ev.command.tag} BAD ${e.message}\r\n`);
+        }
+        return c.state.phase !== 'logout';
+    }
+  }
+
+  private async command(c: Connection<ImapState>, cmd: ParsedCommand): Promise<void> {
+    const { tag, args } = cmd;
+    const s: ImapState = { ...c.state };
+    const ok = (t: string) => c.write(`${tag} OK ${t}\r\n`);
+    const no = (t: string) => c.write(`${tag} NO ${t}\r\n`);
+    const bad = (t: string) => c.write(`${tag} BAD ${t}\r\n`);
+
+    // A UID prefix only means something to the commands that take one, and none do yet.
+    if (cmd.uid) return bad(`UID does not go with ${cmd.name || 'that'}`);
+    switch (cmd.name) {
+      case 'CAPABILITY':
+        await c.write(`* CAPABILITY ${CAPABILITIES}\r\n`);
+        return ok('CAPABILITY completed');
+      case 'NOOP':
+        return ok('NOOP completed');
+      case 'ID':
+        // The client's name is no business of ours: read, bounded by the line, and not kept.
+        if (args.length !== 1 || (args[0]!.t !== 'nil' && args[0]!.t !== 'list')) return bad('ID takes a list or NIL');
+        await c.write('* ID ("name" "substrat-imap")\r\n');
+        return ok('ID completed');
+      case 'LOGOUT':
+        s.phase = 'logout';
+        c.save(s);
+        await c.write('* BYE logging out\r\n');
+        await ok('LOGOUT completed');
+        return this.closing(c, 'logout');
+      case 'LOGIN':
+        return this.login(c, s, cmd);
+    }
+    if (s.phase === 'notauth') return bad('authenticate first');
+    const store = this.deps.store(s.account!);
+
+    switch (cmd.name) {
+      case 'NAMESPACE':
+        await c.write('* NAMESPACE (("" "/")) NIL NIL\r\n');
+        return ok('NAMESPACE completed');
+      case 'LIST':
+      case 'LSUB': {
+        if (args.length !== 2) return bad(`${cmd.name} takes a reference and a pattern`);
+        const reference = text(args[0]) ?? '';
+        const pattern = text(args[1]) ?? '';
+        if (pattern === '') {
+          await c.write(`* ${cmd.name} (\\Noselect) "/" ""\r\n`);
+          return ok(`${cmd.name} completed`);
+        }
+        const wanted = decodeMailboxName(reference + pattern);
+        if (wildcardCount(wanted) > MAX_WILDCARDS) return bad('pattern too complex');
+        const all = await store.folders();
+        const names = all.map((f) => f.name);
+        for (const f of all) {
+          if (!matchGlob(wanted, f.name) || (cmd.name === 'LSUB' && !f.subscribed)) continue;
+          const attrs = [names.some((n) => n.startsWith(`${f.name}/`)) ? '\\HasChildren' : '\\HasNoChildren'];
+          if (f.specialUse && cmd.name === 'LIST') attrs.push(f.specialUse);
+          await c.write(`* ${cmd.name} (${attrs.join(' ')}) "/" ${quote(encodeMailboxName(f.name))}\r\n`);
+        }
+        return ok(`${cmd.name} completed`);
+      }
+      case 'STATUS': {
+        const list = args[1];
+        if (args.length !== 2 || list?.t !== 'list') return bad('STATUS takes a mailbox and a list of items');
+        const items = list.v.map((t) => (text(t) ?? '').toUpperCase());
+        if (items.length === 0 || items.length > STATUS_ITEMS.size || items.some((i) => !STATUS_ITEMS.has(i))) return bad('unknown status item');
+        const name = mailboxName(args[0]);
+        const f = await store.folder(name);
+        if (!f) return no('[NONEXISTENT] no such mailbox');
+        const value = (i: string) => ({ MESSAGES: f.exists, RECENT: 0, UIDNEXT: f.uidNext, UIDVALIDITY: f.uidValidity, UNSEEN: f.unseen })[i]!;
+        await c.write(`* STATUS ${quote(encodeMailboxName(name))} (${[...new Set(items)].map((i) => `${i} ${value(i)}`).join(' ')})\r\n`);
+        return ok('STATUS completed');
+      }
+      case 'SELECT':
+      case 'EXAMINE': {
+        if (args.length !== 1) return bad(`${cmd.name} takes a mailbox`);
+        // A failed SELECT leaves nothing selected, whatever was before.
+        if (s.phase === 'selected') {
+          s.phase = 'auth';
+          delete s.selected;
+          c.save(s);
+        }
+        const name = mailboxName(args[0]);
+        const f = await store.folder(name);
+        if (!f) return no('[NONEXISTENT] no such mailbox');
+        const readOnly = cmd.name === 'EXAMINE';
+        s.phase = 'selected';
+        s.selected = { name, readOnly };
+        c.save(s);
+        await c.write(selectResponse(f));
+        return ok(`[${readOnly ? 'READ-ONLY' : 'READ-WRITE'}] ${cmd.name} completed`);
+      }
+      case 'UNSELECT':
+      case 'CLOSE':
+        if (s.phase !== 'selected') return bad('no mailbox selected');
+        s.phase = 'auth';
+        delete s.selected;
+        c.save(s);
+        return ok(`${cmd.name} completed`);
+      default:
+        return bad('unknown or unsupported command');
+    }
+  }
+
+  private async login(c: Connection<ImapState>, s: ImapState, cmd: ParsedCommand): Promise<void> {
+    const tag = cmd.tag;
+    if (s.phase !== 'notauth') return void (await c.write(`${tag} BAD already authenticated\r\n`));
+    const user = text(cmd.args[0]);
+    const password = text(cmd.args[1]);
+    if (cmd.args.length !== 2 || user === null || password === null) return void (await c.write(`${tag} BAD LOGIN takes a user and a password\r\n`));
+    const from = { address: c.client.address, connection: c.id };
+    const r = await this.deps.auth.login(user, password, from);
+    if (r.ok) {
+      s.phase = 'auth';
+      s.account = r.account;
+      c.save(s);
+      c.deadline(this.deps.idleMs ?? null);
+      this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
+      return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
+    }
+    s.failures++;
+    c.save(s);
+    this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id, client: c.client.address });
+    if (r.reason === 'throttled') {
+      await c.write(`${tag} NO [UNAVAILABLE] too many attempts, try again later\r\n* BYE too many attempts\r\n`);
+      return this.closing(c, 'throttled');
+    }
+    await c.write(`${tag} NO [AUTHENTICATIONFAILED] invalid credentials\r\n`);
+    if (s.failures >= MAX_FAILURES) {
+      await c.write('* BYE too many failures\r\n');
+      this.closing(c, 'failures');
+    }
+  }
+}
+
+function selectResponse(f: FolderInfo): string {
+  return (
+    `* FLAGS ${FLAGS}\r\n* ${f.exists} EXISTS\r\n* 0 RECENT\r\n` +
+    (f.firstUnseen === null ? '' : `* OK [UNSEEN ${f.firstUnseen}] first unseen\r\n`) +
+    `* OK [PERMANENTFLAGS ()] flags cannot be changed yet\r\n* OK [UIDVALIDITY ${f.uidValidity}] UIDs valid\r\n* OK [UIDNEXT ${f.uidNext}] predicted next UID\r\n`
+  );
+}

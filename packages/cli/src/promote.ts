@@ -226,14 +226,18 @@ export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionI
   ].join(' ');
 }
 
-/** What a promote says of the copies it took, one line each (K-79). */
-export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies'>): string[] {
-  return (result.safetyCopies ?? []).map((copy) => {
+/** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped'>): string[] {
+  const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
       ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
+  const skipped = (result.safetyCopiesSkipped ?? []).map(
+    (skip) => `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. The migration runs on it without a copy`,
+  );
+  return [...taken, ...skipped];
 }
 
 /**

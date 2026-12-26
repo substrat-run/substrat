@@ -25,6 +25,7 @@ the client is, and knows no mail protocol. It holds no state, so it runs as a pl
 | `deploy/tcp-bridge-firewall.{service,timer}` | Restarts the bridge, drained, if its firewall table was removed; the table itself (`tcp-bridge.nft`, the limits before the TLS handshake, RFC §7) is written per node by `scripts/config.ts` |
 | `src/admission.ts` | Who may open a connection: per source (IPv4 address or IPv6 /64), in total, with bounded tables |
 | `trial-backend/` | **Throwaway.** Just enough IMAP (`src/imap.ts`, written against the contract) served both ways: behind the bridge and in `connect()`. It runs only under workerd, in the tests: the package has no way to deploy it |
+| `load/` | **Opt-in, never part of the test gate.** A load trial (#5274): many TLS clients through real workerd processes to the trial backend, measuring memory, descriptors and CPU per connection count, a node taking over the other's, the rate of new connections, and the per-source limits. `pnpm --filter @substrat-run/tcp-bridge load idle`; header of `load/run.ts` lists the rest. It guards the machine it runs on: stops below 25 % free memory, opens at most 2,000 connections between waits for TIME_WAIT to fall under 1,000, and never more than 4,000 at once |
 | `test/` | Two real workerd processes and real sockets: the contract suite and a real IMAP client over both hosts, and the bridge's own refusals, limits, half-close, stall and drain |
 
 ```sh

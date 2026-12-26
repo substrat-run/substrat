@@ -1,6 +1,6 @@
 import { ApiError as TeamApiError } from '../web/src/lib/api.generated.js';
 import { describe, expect, it } from 'vitest';
-import type { MigrationDiff } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type MigrationDiff } from '@substrat-run/contracts';
 import { diffRegistries, grantShapeHolderNotes, hasRegistryChange, registryDirection, type RegistryLike } from '../web/src/lib/registry-diff.js';
 import {
   classifyRefusal,
@@ -8,6 +8,8 @@ import {
   migrationScopeTypeLabel,
   planMigration,
   planPermission,
+  promotedToast,
+  promoteFailureToast,
   promoteWithCheckpoint,
   readyToPromote,
   type Acks,
@@ -817,5 +819,33 @@ describe('the review binding (#2333)', () => {
     });
     await expect(run).rejects.toThrow(/kept changing/);
     expect(promotes).toBe(3);
+  });
+});
+
+describe('the toast after a promote (K-79)', () => {
+  it('names each install it took no safety copy of, why, and that the migration runs on it without a copy', () => {
+    expect(promotedToast('acme/helpdesk', 'prod')).toEqual({
+      status: 'success', title: 'Promoted to prod', detail: 'acme/helpdesk now serves prod from this version.',
+    });
+    const toast = promotedToast('acme/helpdesk', 'prod', [{ scopeId: 's2', reason: 'its script serves a copy that holds none of its data' }]);
+    expect(toast.status).toBe('warning');
+    expect(toast.title).toBe('Promoted to prod, without a copy of 1 install');
+    expect(toast.detail).toContain(
+      'Install s2 was not copied before the release: its script serves a copy that holds none of its data. The migration runs on it without a copy.',
+    );
+  });
+});
+
+describe('a promote refused while installs live in facets (Track B)', () => {
+  it('is titled as that refusal, with the plane\'s sentence as it is; any other failure keeps its title', () => {
+    const said = facetScopesWithoutClassRefusal({ inFacets: 1, unread: 0 })!;
+    expect(promoteFailureToast(new TeamApiError(409, said, { reason: FACET_SCOPES_NEED_CLASS_REASON }))).toEqual({
+      title: 'Not promoted: installs live in facets',
+      detail: said,
+    });
+    expect(promoteFailureToast(new TeamApiError(409, 'version v2 is pending, not admitted', {}))).toEqual({
+      title: 'Promotion failed',
+      detail: 'version v2 is pending, not admitted',
+    });
   });
 });

@@ -1,0 +1,372 @@
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { previewScopeSlug, ulid } from '@substrat-run/kernel';
+import { FACET_SCOPES_NEED_CLASS_REASON, platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { heldManifest } from './held-manifest.js';
+import {
+  ControlPlaneError,
+  createWfpUploader,
+  DEV_ACTOR_HEADER,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+
+/**
+ * Track B: a version whose bundle lacks the supervisor class (`SupervisedScopeDO`) cannot serve a scope
+ * a facet holds. The serving record keeps the union of classes and the uploader sends no deleted class,
+ * so nothing is deleted, and before this guard nothing refused either: the promote (and so a rollback,
+ * which is a promote of an older version) uploaded the class-less bundle over scopes living in facets.
+ *
+ * Driven through the real uploader with Cloudflare stubbed at `fetch`, so "nothing was uploaded" is
+ * read off the script PUTs the runtime would have been sent. Each scope's standing is its deployment's
+ * answer to `facetMoveState`, stubbed per scope.
+ */
+describe('a version without the supervisor class is refused while scopes live in facets', () => {
+  const ENTRY = 'export default {}';
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const auth = { [DEV_ACTOR_HEADER]: staff };
+  const json = { ...auth, 'content-type': 'application/json' };
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  /** Script PUTs, by script name. */
+  const puts: string[] = [];
+  /** What each scope's deployment answers. */
+  const supervised = new Set<string>();
+  const registered = new Set<string>();
+  const unreachable = new Set<string>();
+  const asked: string[] = [];
+  const moveCalls: string[] = [];
+  /** Run when a move is registered, before the door reads what serves the scope again. */
+  let onRegister: (() => Promise<void>) | null = null;
+  const deployment = {
+    requestFacetMove: async (s: string) => {
+      moveCalls.push(`request ${s}`);
+      registered.add(s);
+      await onRegister?.();
+      return { registered: { scopeId: s, requestedAt: '2026-12-26T00:00:00.000Z', attempts: 0 } };
+    },
+    withdrawFacetMove: async (s: string) => {
+      moveCalls.push(`withdraw ${s}`);
+      return { withdrawn: registered.delete(s), class: 'object' };
+    },
+    facetMoveState: async (s: string) => {
+      asked.push(s);
+      if (unreachable.has(s)) throw new ControlPlaneError(502, 'the deployment did not answer');
+      return {
+        class: supervised.has(s) ? 'supervised' : 'object',
+        registration: registered.has(s) ? { scopeId: s, requestedAt: '2026-12-26T00:00:00.000Z', attempts: 0 } : null,
+      };
+    },
+  } as unknown as VerticalClient;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-facet-serve-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' }),
+      fetchVerticalModules: async () => [
+        { name: 'worker.js', content: new TextEncoder().encode(ENTRY), contentType: 'application/javascript+module' },
+      ],
+      resolveVerticalRef: async () => deployment,
+      resolveVerticalVersion: async () => deployment,
+      scopeFacetMoveApps: 'all',
+      platformBaseDomains: ['global.substrat.run'],
+    });
+    await host.admin.createTenant(staff, { id: t, slug: 'facet-serve', name: 'facet-serve' });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    supervised.clear();
+    registered.clear();
+    unreachable.clear();
+    asked.length = 0;
+    moveCalls.length = 0;
+    onRegister = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+        if (init?.method === 'PUT' && init.body instanceof FormData) puts.push(decodeURIComponent(String(url).split('/scripts/')[1] ?? ''));
+        return new Response('{}', { status: 200 });
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const BASE = [
+    { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
+  ];
+  const SUPERVISED = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' };
+  const push = async (name: string, version: string, withClass: boolean): Promise<{ id: string; verticalSlug: string }> => {
+    const bindings = withClass ? [...BASE, SUPERVISED] : BASE;
+    const manifest = await heldManifest({
+      version,
+      entry: 'worker.js',
+      compatibilityDate: '2025-01-01',
+      doClasses: bindings.map((b) => b.class_name),
+      bindings,
+      digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+      registry: { permissions: [], roles: [], entityGrants: [] },
+    });
+    const fd = new FormData();
+    fd.set('manifest', JSON.stringify(manifest));
+    fd.set('tenant', 'facet-serve');
+    fd.set('worker.js', new Blob([ENTRY], { type: 'application/javascript+module' }), 'worker.js');
+    const res = await app.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return res.json();
+  };
+  /** Promote with the migration acknowledgement a class change asks for, read off the review as a person would. */
+  const promote = async (slug: string, versionId: string) => {
+    const base = (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId;
+    let acknowledge: object | undefined;
+    if (base && base !== versionId) {
+      const shown = await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/migrations?base=${base}`, { headers: auth });
+      const review = ((await shown.json()) as { review: object }).review;
+      acknowledge = { migrationChange: true, review, withoutCopy: true };
+    }
+    return app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
+    });
+  };
+  const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((ch) => ch.channel === 'prod')?.versionId;
+
+  /**
+   * An app whose old version has no supervisor class and whose new one does, served at the new one,
+   * with `installs` scopes on its serving script.
+   */
+  const world = async (name: string, installs = 2) => {
+    const without = await push(name, '0.1.0', false);
+    const withClass = await push(name, '0.2.0', true);
+    const slug = withClass.verticalSlug;
+    const first = await promote(slug, withClass.id);
+    expect(first.status, await first.clone().text()).toBe(200);
+    const serving = await host.admin.verticalServing(staff, slug);
+    expect(serving?.doClasses).toContain('SupervisedScopeDO');
+    const scopes: ScopeId[] = [];
+    for (let i = 0; i < installs; i++) {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.setScopeServingRef(staff, t, s, serving!.ref);
+      scopes.push(s);
+    }
+    return { slug, without, withClass, scopes, ref: serving!.ref };
+  };
+
+  it('refuses a rollback to a version without the class while an install lives in a facet: 409, its text, nothing uploaded or moved', async () => {
+    const w = await world('rollback-moved');
+    supervised.add(w.scopes[0]!);
+    const putsBefore = puts.length;
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string; reason?: string };
+    expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
+    expect(body.error).toContain('a version without the class cannot serve scopes that live in facets'.replace(/^a/, 'A'));
+    expect(body.error).toContain('1 install of this app lives in a facet');
+    expect(body.error).toContain('keeps substrat.entry.scopes: "new-supervised"');
+    expect(body.error).toContain('moving it back out of its facet is done by platform staff');
+    expect(puts.length).toBe(putsBefore);
+    expect(await prodOf(w.slug)).toBe(w.withClass.id);
+    expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.withClass.id);
+  });
+
+  it('refuses while a move is registered (moving), and counts every install that is in or moving', async () => {
+    const w = await world('rollback-moving', 3);
+    registered.add(w.scopes[0]!);
+    supervised.add(w.scopes[1]!);
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toContain('2 installs of this app live in a facet or are moving into or out of one');
+    expect(await prodOf(w.slug)).toBe(w.withClass.id);
+  });
+
+  it('fails closed when an install\'s deployment does not answer, and says it could not read it', async () => {
+    const w = await world('rollback-unread');
+    unreachable.add(w.scopes[1]!);
+    const putsBefore = puts.length;
+    const res = await promote(w.slug, w.without.id);
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string; reason?: string };
+    expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
+    expect(body.error).toContain('whether 1 install of this app lives in one could not be read');
+    expect(puts.length).toBe(putsBefore);
+  });
+
+  it('behaves as today for a target with the class, and for an app with no install in a facet', async () => {
+    const w = await world('as-today');
+    // Nothing in a facet: the rollback runs as before.
+    const back = await promote(w.slug, w.without.id);
+    expect(back.status, await back.clone().text()).toBe(200);
+    expect(await prodOf(w.slug)).toBe(w.without.id);
+    // A target with the class asks no deployment, even with a scope in a facet.
+    supervised.add(w.scopes[0]!);
+    asked.length = 0;
+    const forward = await promote(w.slug, w.withClass.id);
+    expect(forward.status, await forward.clone().text()).toBe(200);
+    expect(asked).toEqual([]);
+  });
+
+  it('asks no deployment for an app whose serving script never had the class', async () => {
+    const a = await push('never-class', '0.1.0', false);
+    const b = await push('never-class', '0.2.0', false);
+    expect((await promote(a.verticalSlug, a.id)).status).toBe(200);
+    const serving = await host.admin.verticalServing(staff, a.verticalSlug);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: a.verticalSlug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, serving!.ref);
+    supervised.add(s);
+    const res = await promote(a.verticalSlug, b.id);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(asked).toEqual([]);
+  });
+
+  /** A scope of `slug` in tenant `tenant`, bound to `versionId` and kept on that version's own script. */
+  const scopeOn = async (slug: string, versionId: string, extra: { kind?: 'preview'; slug?: string; tenant?: typeof t } = {}) => {
+    const s = scopeId.parse(ulid());
+    const tenant = extra.tenant ?? t;
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical: slug, ...(extra.kind ? { kind: extra.kind } : {}), ...(extra.slug ? { slug: extra.slug } : {}) });
+    await host.admin.activateScope(staff, tenant, s);
+    await host.admin.bindScopeVersion(staff, tenant, s, versionId);
+    return s;
+  };
+  const refusedWith = async (res: Response, text: string) => {
+    expect(res.status, await res.clone().text()).toBe(409);
+    const body = (await res.json()) as { error: string; reason?: string };
+    expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
+    expect(body.error).toContain(text);
+  };
+
+  it('holds against a move registered after the promote\'s own check: judged again right before the upload', async () => {
+    const w = await world('late-move');
+    // The move lands once the promote has moved its channel, after the early check found nothing.
+    const real = host.admin.promoteVersion.bind(host.admin);
+    const spy = vi.spyOn(host.admin, 'promoteVersion').mockImplementation(async (...args) => {
+      await real(...args);
+      if (!args[5]?.judgeOnly) registered.add(w.scopes[0]!);
+    });
+    const putsBefore = puts.length;
+    try {
+      const res = await promote(w.slug, w.without.id);
+      await refusedWith(res, 'Nothing was uploaded: the version that ran before still serves');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(puts.length).toBe(putsBefore);
+    expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.withClass.id);
+  });
+
+  it('the move door registers nothing while a version without the class is about to serve the scope, and withdraws one that lost the race', async () => {
+    const w = await world('move-door');
+    const move = (s: string) => app.request(`/tenants/${t}/scopes/${s}/facet-move`, { method: 'POST', headers: json });
+    // A promote moving the channel to the class-less version while this registration is in flight:
+    // the door reads the channel after registering, and withdraws. The channel move needs the migration acknowledgement; read the review the way the promote does.
+    const shown = await app.request(`/verticals/${encodeURIComponent(w.slug)}/versions/${w.without.id}/migrations?base=${w.withClass.id}`, { headers: auth });
+    const review = ((await shown.json()) as { review: object }).review;
+    onRegister = async () => {
+      onRegister = null;
+      await host.admin.promoteVersion(staff, w.slug, 'prod', w.without.id, { migrationChange: true, review } as never);
+    };
+    const lost = await move(w.scopes[0]!);
+    expect(lost.status, await lost.clone().text()).toBe(409);
+    expect(((await lost.json()) as { error: string }).error).toContain('the move was registered and withdrawn again');
+    expect(moveCalls).toEqual([`request ${w.scopes[0]}`, `withdraw ${w.scopes[0]}`]);
+    expect(registered.has(w.scopes[0]!)).toBe(false);
+    // Now the channel names it: the next request asks the deployment nothing.
+    moveCalls.length = 0;
+    const refused = await move(w.scopes[1]!);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toContain('nothing was registered');
+    expect(moveCalls).toEqual([]);
+  });
+
+  it('refuses an environment serve of a version without the class while its preview lives in a facet, before anything is uploaded', async () => {
+    const w = await world('env-serve', 0);
+    const s = await scopeOn(w.slug, w.withClass.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
+    const base = `/verticals/${encodeURIComponent(w.slug)}`;
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    unreachable.add(s);
+    const putsBefore = puts.length;
+    // The environment's own migration checkpoint, answered as its review asks, so this guard is what refuses.
+    const { review } = (await (await app.request(`${base}/versions/${w.without.id}/migrations?base=${w.withClass.id}`, { headers: auth })).json()) as { review: unknown };
+    const res = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
+    });
+    await refusedWith(res, 'could not be read');
+    expect(puts.length).toBe(putsBefore);
+  });
+
+  it('asks the deployment of a preview whose script classes cannot be read, and refuses the environment serve when it stands in a facet', async () => {
+    const w = await world('env-unread-classes', 0);
+    const bound = await push('env-unread-classes', '0.2.1', true);
+    const s = await scopeOn(w.slug, bound.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
+    const base = `/verticals/${encodeURIComponent(w.slug)}`;
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    // The preview's bound version keeps a manifest whose classes cannot be read: the script it runs on is unknown.
+    const db = (host as unknown as { directory: { prepare(q: string): { get(...a: unknown[]): unknown; run(...a: unknown[]): unknown } } }).directory;
+    const { manifest_json } = db.prepare('SELECT manifest_json FROM vertical_versions WHERE id = ?').get(bound.id) as { manifest_json: string };
+    db.prepare('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(manifest_json), doClasses: 'unreadable' }), bound.id);
+    supervised.add(s);
+    const putsBefore = puts.length;
+    const { review } = (await (await app.request(`${base}/versions/${w.without.id}/migrations?base=${bound.id}`, { headers: auth })).json()) as { review: unknown };
+    const res = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
+    });
+    await refusedWith(res, '1 install of this app lives in a facet');
+    expect(puts.length).toBe(putsBefore);
+  });
+
+  it('counts an archived install in a facet, and never refuses the repair: the version with the class again', async () => {
+    const w = await world('archived', 1);
+    await host.admin.archiveScope(staff, t, w.scopes[0]!);
+    supervised.add(w.scopes[0]!);
+    await refusedWith(await promote(w.slug, w.without.id), '1 install of this app lives in a facet');
+    // The version with the class serves it again whatever stands in facets.
+    expect((await promote(w.slug, w.withClass.id)).status).toBe(200);
+  });
+
+  it('refuses a release into an earlier major without the class, judged against that major\'s record', async () => {
+    const admitted = async (version: string, withClass: boolean) => {
+      const v = await push('majors', version, withClass);
+      if ((await host.admin.getVersion(staff, v.id, v.verticalSlug))?.admission !== 'admitted') await host.admin.admitVersion(staff, v.id);
+      return v;
+    };
+    const first = await admitted('0.0.1', true);
+    const slug = first.verticalSlug;
+    await host.admin.setVerticalListed(staff, slug, true);
+    const one = await admitted('1.0.0', true);
+    expect((await promote(slug, one.id)).status).toBe(200);
+    const stem = (await host.admin.verticalServing(staff, slug))!.ref;
+    const two = await admitted('2.0.0', true);
+    const next = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: two.id, earlierMajorEndsAt: '2099-01-01T00:00:00.000Z' }),
+    });
+    expect(next.status, await next.clone().text()).toBe(200);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.setScopeServingRef(staff, t, s, stem);
+    supervised.add(s);
+    const back = await admitted('1.1.0', false);
+    const { review } = (await (await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${back.id}/migrations?base=${one.id}`, { headers: auth })).json()) as { review: unknown };
+    const putsBefore = puts.length;
+    const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: back.id, earlierMajor: 1, acknowledge: { migrationChange: true, review } }),
+    });
+    await refusedWith(res, '1 install of this app lives in a facet');
+    expect(puts.length).toBe(putsBefore);
+  });
+});

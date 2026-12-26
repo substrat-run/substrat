@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.287.0
+
+### Minor Changes
+
+- 0d97032: A promote or rollback, a release into an earlier major and an environment serve to a version without the supervisor class (`SupervisedScopeDO`) are refused with 409 while installs of the app live in facets, are moving into or out of one, or cannot be read; the CLI and the dashboard's rollback say so.
+
 ## 0.286.0
 
 ### Minor Changes
