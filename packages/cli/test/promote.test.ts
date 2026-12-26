@@ -610,6 +610,15 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(text).not.toContain('--without-copy');
   });
 
+  it('installs that get no copy at all are counted, and the promote naming both counts is printed', async () => {
+    const digest = 'd'.repeat(64);
+    plane({ refusal: 'nothing was changed: no safety copy is taken of 7 installs in 3 teams', reason: 'pre_promote_no_copy', migrations: diff(), review: { base: 'v1', digest }, extra: { noCopy: { installs: 7, teams: 3 } } });
+    const text = await promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge: { migrationChange: true } })
+      .then(() => '', (e: Error) => e.message);
+    expect(text).toContain(`substrat promote desk --version v2 --ack-migrations --review v1:${digest} --no-copy 7:3`);
+    expect(text).not.toContain('--without-copy');
+  });
+
   describe('a promote whose answer is lost says what prod says, and never more', () => {
     /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
     const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}, servingVersionId?: string) => {

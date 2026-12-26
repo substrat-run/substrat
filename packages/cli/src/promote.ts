@@ -42,6 +42,7 @@ import {
   roleHolderNote,
   isPrePromoteCopyRefusal,
   prePromoteCopySkipsIn,
+  prePromoteNoCopyIn,
   promoteReviewReasonIn,
   clipReviewText,
   discardTally,
@@ -171,6 +172,17 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // K-79 (amended): the installs it would take no copy of, every one, and the command a PERSON runs
     // once they have read them. Said the same way to `push --promote` (a red failure, never `waiting`
     // with a flag a script could append): no automatic run may acknowledge it.
+    // K-79 (amended): installs that get no copy at all (a listed app's, an earlier major's, a platform
+    // app's past the copy cap), in counts, and the same promote naming both, for a person to run.
+    const none = prePromoteNoCopyIn(body);
+    if (none) {
+      const acknowledge = opts.acknowledge?.review ? opts.acknowledge : { ...opts.acknowledge, review: await currentBinding(opts) };
+      if (!acknowledge.review) throw new Error(`${message}\nThe current review could not be read. Promote again to read it.`);
+      throw new Error(
+        `${message}\n\na person who has read this may release it without those copies, from their own sign-in:\n  ` +
+          withoutCopyCommand({ ...opts, acknowledge }, undefined, none),
+      );
+    }
     const skips = prePromoteCopySkipsIn(body);
     if (skips) {
       const acknowledge = opts.acknowledge?.review ? opts.acknowledge : { ...opts.acknowledge, review: await currentBinding(opts) };
@@ -247,7 +259,11 @@ export function copySkipLines(skips: readonly { scopeId: string; reason: string 
  * The promote that was refused for want of a safety copy (K-79), with what it acknowledged: without
  * the copy (`--without-copy`), or, given the installs a refusal named, without theirs (`--copy-skipped`).
  */
-export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionId' | 'acknowledge'>, copySkipped?: readonly string[]): string {
+export function withoutCopyCommand(
+  opts: Pick<PromoteOptions, 'slug' | 'versionId' | 'acknowledge' | 'earlierMajor'>,
+  copySkipped?: readonly string[],
+  noCopy?: { installs: number; teams: number },
+): string {
   const ack = opts.acknowledge;
   return [
     `substrat promote ${idOf(opts.slug)} --version ${idOf(opts.versionId)}`,
@@ -256,13 +272,15 @@ export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionI
     ...(ack?.exportBreak ? ['--ack-export-break'] : []),
     ...(ack?.entitlementChange ? ['--ack-entitlement-change'] : []),
     ...(ack?.review ? [`--review ${idOf(reviewToken(ack.review))}`] : []),
-    ...(ack?.withoutCopy || !copySkipped ? ['--without-copy'] : []),
+    ...(opts.earlierMajor !== undefined ? [`--earlier-major ${opts.earlierMajor}`] : []),
+    ...(ack?.withoutCopy || (!copySkipped && !noCopy) ? ['--without-copy'] : []),
     ...(copySkipped ? [`--copy-skipped ${copySkipped.map(idOf).join(',')}`] : []),
+    ...(noCopy ? [`--no-copy ${noCopy.installs}:${noCopy.teams}`] : []),
   ].join(' ');
 }
 
 /** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
-export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved'>): string[] {
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved' | 'noCopyTaken'>): string[] {
   const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
@@ -274,7 +292,10 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
     `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. ` +
     (unmoved.has(skip.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it' : 'The migration runs on it without a copy'),
   );
-  return [...taken, ...skipped, ...(result.installsNotMoved ?? []).map(notMovedLine)];
+  const none = result.noCopyTaken
+    ? [`  took NO safety copy of ${result.noCopyTaken.installs} install(s) in ${result.noCopyTaken.teams} team(s), as acknowledged. The migration runs on them without one`]
+    : [];
+  return [...taken, ...skipped, ...none, ...(result.installsNotMoved ?? []).map(notMovedLine)];
 }
 
 /**

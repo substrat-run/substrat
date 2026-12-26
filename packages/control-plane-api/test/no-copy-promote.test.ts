@@ -1,0 +1,190 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { ulid } from '@substrat-run/kernel';
+import { platformActorId, scopeId, tenantId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import {
+  createR2BackupStore,
+  deploymentRefFor,
+  DEV_ACTOR_HEADER,
+  stableDeploymentRefFor,
+  UNSAFE_devPlatformActorAuth,
+  type VerticalClient,
+} from '../src/index.js';
+import { createControlPlaneApi } from './setup/build-fixtures.js';
+import { fakeBucket } from './fake-r2-bucket.js';
+import { heldManifest } from './held-manifest.js';
+
+/**
+ * K-79 (amended 2026-12-26): a platform-owned app's installs, in every team, are copied before a
+ * release that changes the database, up to a cap; past it, and for a listed app, no copy is taken,
+ * and the promote is refused until a person acknowledges how many installs in how many teams.
+ */
+describe('a promote of an app that is not one team’s own (K-79, amended)', () => {
+  const staff = platformActorId.parse(ulid());
+  /** The service token: staff, but no person signed in. */
+  const asToken = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const asPerson = { ...asToken, 'x-test-staff-person': '1' };
+  const CAP = 3;
+  let dir: string;
+  let host: SqliteScopeHost;
+  let app: ReturnType<typeof createControlPlaneApi>;
+  const { bucket } = fakeBucket();
+  const backups = createR2BackupStore(bucket);
+  const scripts = new Map<string, Map<string, ScopeDumpTable[]>>();
+  const at = (ref: string) => {
+    if (!scripts.has(ref)) scripts.set(ref, new Map());
+    return scripts.get(ref)!;
+  };
+  const clientFor = (ref: string) =>
+    ({
+      exportScope: async (sc: string) => at(ref).get(sc) ?? [],
+      exportScopeStamped: async (sc: string) => ({ tables: at(ref).get(sc) ?? [], loadStamp: null }),
+      snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
+        at(ref).set(newScopeId, structuredClone(at(ref).get(sourceScopeId) ?? []));
+        return { tables: 1 };
+      },
+      wipeCarriedCopy: async () => 'unfenced',
+      loadMarker: async () => 'unfenced',
+      keptCopy: async () => null,
+      readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
+      restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
+        at(ref).set(sc, tables);
+        return { tables: tables.length };
+      },
+    }) as unknown as VerticalClient;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-no-copy-'));
+    host = new SqliteScopeHost({ dir });
+    app = createControlPlaneApi({
+      host,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      deployVertical: async (ref) => void at(ref),
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
+      resolveVerticalRef: async (ref) => clientFor(ref),
+      resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
+      scopeBackups: backups,
+      platformCopyInstallCap: CAP,
+      humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
+    });
+  });
+  afterAll(async () => {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A platform-owned app (a staff push with no team), served on prod at migration digest `g1`, and two teams. */
+  const world = async () => {
+    const slug = `shared-${ulid().slice(-8).toLowerCase()}`;
+    const teams: TenantId[] = [];
+    for (const name of ['a', 'b']) {
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `${slug}-${name}`, name });
+      teams.push(t);
+    }
+    const push = async (version: string, migration: string) => {
+      const manifest = {
+        version,
+        entry: 'worker.js',
+        compatibilityDate: '2025-01-01',
+        doClasses: ['ScopeDO'],
+        bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
+        digests: { manifest: `m-${version}`, permission: 'p', migration },
+        registry: { permissions: [], roles: [], entityGrants: [] },
+      };
+      const fd = new FormData();
+      fd.set('manifest', JSON.stringify(await heldManifest(manifest)));
+      fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
+      const res = await app.request(`/verticals/${slug}/deploy`, { method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: fd });
+      expect(res.status, await res.clone().text()).toBeLessThan(300);
+      return (await res.json()) as { id: string };
+    };
+    const promote = (versionId: string, acknowledge?: object, headers: Record<string, string> = asToken) =>
+      app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+        method: 'POST', headers, body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
+      });
+    const acked = async (versionId: string) => {
+      const base = (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
+      const res = await app.request(`/verticals/${encodeURIComponent(slug)}/versions/${versionId}/migrations?base=${base}`, { headers: asToken });
+      return { migrationChange: true, review: ((await res.json()) as { review: object }).review };
+    };
+    const v1 = await push('0.1.0', 'g1');
+    expect((await promote(v1.id)).status).toBe(200);
+    const stable = stableDeploymentRefFor(slug);
+    const install = async (t: TenantId): Promise<ScopeId> => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.bindScopeVersion(staff, t, s, v1.id);
+      at(stable).set(s, [{ name: 'notes', ddl: 'CREATE TABLE notes(body TEXT)', columns: ['body'], rows: [[s]] }]);
+      return s;
+    };
+    const version = async (t: TenantId, s: ScopeId) => (await host.admin.getScopeRecord(staff, t, s))?.verticalVersionId;
+    return { slug, teams, v1, push, promote, acked, install, version };
+  };
+
+  it('copies a platform-owned app’s installs in every team, and a deploy from a token needs no person', async () => {
+    const w = await world();
+    const [a, b] = w.teams as [TenantId, TenantId];
+    const installs = [[a, await w.install(a)], [b, await w.install(b)]] as const;
+    const v2 = await w.push('0.2.0', 'g2');
+    const res = await w.promote(v2.id, await w.acked(v2.id));
+    expect(res.status, await res.clone().text()).toBe(200);
+    const body = (await res.json()) as { safetyCopies?: PromoteSafetyCopy[]; noCopyTaken?: unknown };
+    expect(body.safetyCopies?.map((x) => x.scopeId).sort()).toEqual(installs.map(([, s]) => s).sort());
+    expect(body).not.toHaveProperty('noCopyTaken');
+    for (const [t, s] of installs) expect(await backups.list({ tenantId: t, scopeId: s })).toHaveLength(1);
+  });
+
+  it('past the cap, copies nothing and asks a person for both counts, again when one grows', async () => {
+    const w = await world();
+    const [a, b] = w.teams as [TenantId, TenantId];
+    for (const t of [a, a, b]) await w.install(t);
+    const first = await w.install(b);
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    const refused = await w.promote(v2.id, ack, asPerson);
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    const problem = (await refused.json()) as { reason?: string; noCopy?: unknown };
+    expect(problem).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 4, teams: 2 } });
+    // Counts only: no install or team is named.
+    expect(JSON.stringify(problem)).not.toContain(first);
+    expect(JSON.stringify(problem)).not.toContain(b);
+    // A token may not give it, and a count a fifth install outgrew is asked again.
+    expect((await w.promote(v2.id, { ...ack, noCopy: { installs: 4, teams: 2 } })).status).toBe(403);
+    await w.install(a);
+    const grown = await w.promote(v2.id, { ...ack, noCopy: { installs: 4, teams: 2 } }, asPerson);
+    expect(grown.status, await grown.clone().text()).toBe(412);
+    expect(await grown.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
+    expect(await w.version(b, first)).toBe(w.v1.id);
+
+    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 5, teams: 2 } }, asPerson);
+    expect(res.status, await res.clone().text()).toBe(200);
+    const body = (await res.json()) as { safetyCopies?: unknown; noCopyTaken?: unknown };
+    expect(body).toMatchObject({ noCopyTaken: { installs: 5, teams: 2 } });
+    expect(body).not.toHaveProperty('safetyCopies');
+    expect(await backups.list({ tenantId: b, scopeId: first })).toEqual([]);
+    const audit = (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(v2.id));
+    expect(audit.map((e) => (e.after as { acknowledged?: { noCopy?: unknown } }).acknowledged?.noCopy)).toEqual([{ installs: 5, teams: 2 }]);
+  });
+
+  it('a listed app’s release that changes the database asks for the counts; one that does not is not asked', async () => {
+    const w = await world();
+    const [a, b] = w.teams as [TenantId, TenantId];
+    await w.install(a);
+    await w.install(b);
+    const same = await w.push('0.1.1', 'g1');
+    const v2 = await w.push('0.2.0', 'g2');
+    await host.admin.setVerticalListed(staff, w.slug, true);
+    const unchanged = await w.promote(same.id);
+    expect(unchanged.status, await unchanged.clone().text()).toBe(200);
+    expect(await unchanged.json()).not.toHaveProperty('noCopyTaken');
+    const refused = await w.promote(v2.id, await w.acked(v2.id), asPerson);
+    expect(refused.status, await refused.clone().text()).toBe(412);
+    expect(await refused.json()).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 2, teams: 2 } });
+    expect((await backups.list({ tenantId: a, scopeId: (await host.admin.listScopes(staff, { tenantId: a }))[0]!.id }))).toEqual([]);
+  });
+});

@@ -28752,6 +28752,26 @@
                           "maxLength": 64
                         }
                       },
+                      "noCopy": {
+                        "type": "object",
+                        "properties": {
+                          "installs": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "teams": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "installs",
+                          "teams"
+                        ],
+                        "additionalProperties": false
+                      },
                       "review": {
                         "type": "object",
                         "properties": {

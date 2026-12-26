@@ -108,7 +108,9 @@ import {
   promotionAcknowledgement,
   PRE_PROMOTE_COPY_REASON,
   PRE_PROMOTE_COPY_SKIPPED_REASON,
+  PRE_PROMOTE_NO_COPY_REASON,
   type PromoteCopySkip,
+  type ScopeStatus,
   type PromoteSafetyCopy,
   bindAcknowledgement,
   rebindAcknowledgement,
@@ -1121,6 +1123,12 @@ export interface ControlPlaneApiOptions {
    */
   roleStateScopeCap?: number;
   /**
+   * K-79 (amended 2026-12-26): the most installs of a platform-owned app one promote copies, in turn,
+   * inside its own request (`PLATFORM_COPY_INSTALL_CAP` unless a test needs a smaller one). Past it no
+   * copy is tried, and the promote asks a person to acknowledge that none is taken, in counts.
+   */
+  platformCopyInstallCap?: number;
+  /**
    * Uploads a built vertical bundle to the platform runtime (a WfP dispatch
    * namespace), injected by the host so this package holds no Cloudflare SDK and the
    * builder never holds a Cloudflare credential (D-34). Absent ⇒ the deploy route
@@ -2062,6 +2070,17 @@ export function entitlementRenameAnswer(
 
 /** #2446: the most scopes one promote reads the role state of (`roleStateScopeCap`). */
 export const ROLE_STATE_SCOPE_CAP = 500;
+
+/**
+ * K-79 (amended 2026-12-26): the most installs of a platform-owned app one promote copies before it
+ * serves. The copies run one after another inside the promote's own request, and each may already use
+ * a whole request's store budget on its own (D-69: 300 pages or 20 seconds); a copy's size is not
+ * known before it is taken, so the bound counts installs, not bytes. At 20 installs, each at that
+ * per-copy limit, the request still answers inside the ten minutes a CLI waits for a promote, and
+ * the subrequests (a mark read, the pages, the stored entries and a manifest per install) stay
+ * well under a Worker's thousand. Past it no copy is tried and a person acknowledges, in counts, that none is taken.
+ */
+export const PLATFORM_COPY_INSTALL_CAP = 20;
 /** #2446: how many of those reads are in flight at once. */
 const ROLE_STATE_CONCURRENCY = 8;
 /** #2446: what a promote answers about the scopes it could not ask for their roles. */
@@ -8154,40 +8173,76 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
-   * K-79: the installs whose data serving `versionId` in place would migrate: the owned, active,
-   * primary scopes of a private app (the ones `adoptAndRebindOwnedScopes` moves) that RUN a version
-   * with another migration digest. What each runs is read from the code (`runningVersionOf`: on the
-   * serving script, the version served there), never from the version its record names: a record that
-   * stayed behind would make every release look like a database change, and one that moved ahead of a
-   * failed serve would hide a real one. A version that cannot be read counts as another digest, since
-   * nothing says the data would be left as it is.
+   * K-79: the installs whose data serving `versionId` in place would migrate, and whether each gets a
+   * safety copy. What each runs is read from the code (`runningVersionOf`: on the serving script, the
+   * version served there), never from the version its record names: a record that stayed behind would
+   * make every release look like a database change, and one that moved ahead of a failed serve would
+   * hide a real one. A version that cannot be read counts as another digest, since nothing says the
+   * data would be left as it is.
    *
-   * None for a listed app, whose installs get no copy (K-65), and none where this control plane serves
-   * nothing in place: then the promote changes no running code here.
+   * - `copy`: copied before the serve. A private app's owned, active, primary scopes (the ones
+   *   `adoptAndRebindOwnedScopes` moves), and (amended 2026-12-26) a platform-owned app's active
+   *   primary scopes on its serving script, in every team, up to `platformCopyInstallCap`.
+   * - `uncopied`: migrated with no copy, which a person acknowledges in counts (`acknowledge.noCopy`).
+   *   A listed app's installs on the serving script (K-65), an earlier major's on that major's script,
+   *   and a platform-owned app's past the cap. Suspended installs count too: they migrate when they wake.
+   *
+   * None where this control plane serves nothing in place (the promote changes no running code here),
+   * and none for a listed app's new major, whose first serve moves no install.
    */
-  const installsPromoteMigrates = async (c: ReqCtx, slug: string, versionId: string): Promise<Scope[]> => {
-    if (!options.deployVertical || !options.fetchVerticalModules) return [];
+  const installsPromoteMigrates = async (
+    c: ReqCtx,
+    slug: string,
+    versionId: string,
+    earlierMajor?: number,
+  ): Promise<{ copy: Scope[]; uncopied: Scope[] }> => {
+    const none = { copy: [], uncopied: [] };
+    if (!options.deployVertical || !options.fetchVerticalModules) return none;
     const actor = c.get('actor');
     const incoming = await c.var.admin.getVersion(actor, versionId, slug);
-    if (!incoming?.deploymentRef) return []; // the host refuses the one, and rebinds the other itself
+    if (!incoming?.deploymentRef) return none; // the host refuses the one, and rebinds the other itself
     const v = await verticalOf(c.var.admin, actor, slug);
-    if (!v || v.ownerTenant === null || v.listed) return [];
-    const serving = await c.var.admin.verticalServing(actor, slug);
+    if (!v) return none;
     const digests = new Map<string, Promise<string | null>>();
     const digestOf = (id: string): Promise<string | null> => {
       let read = digests.get(id);
       if (!read) digests.set(id, (read = c.var.admin.getVersion(actor, id, slug).then((version) => version?.migrationDigest ?? null)));
       return read;
     };
-    const out: Scope[] = [];
-    for (const s of await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug, status: ['active'] })) {
-      if (!isPrimaryScope(s)) continue;
-      // On a script this promote does not replace (an earlier major's, K-65): its code stays as it is.
-      if (s.servingRef && s.servingRef !== serving?.ref) continue;
-      const running = servedVersionOf(s, serving);
-      if (running === null || (await digestOf(running)) !== incoming.migrationDigest) out.push(s);
+    const install = (s: Scope) => isPrimaryScope(s) && !s.forkedFrom && s.kind !== 'preview';
+    // K-65: a release into an earlier major migrates what runs on that major's script, when its digest moves.
+    if (earlierMajor !== undefined) {
+      const major = v.earlierMajors?.find((m) => m.major === earlierMajor);
+      if (!major || (await digestOf(major.versionId)) === incoming.migrationDigest) return none;
+      const on = await c.var.admin.listScopes(actor, { vertical: slug, status: ['active', 'suspended'] });
+      return { copy: [], uncopied: on.filter((s) => install(s) && s.servingRef === major.ref) };
     }
-    return out;
+    const serving = await c.var.admin.verticalServing(actor, slug);
+    const moves = async (s: Scope): Promise<boolean> => {
+      const running = servedVersionOf(s, serving);
+      return running === null || (await digestOf(running)) !== incoming.migrationDigest;
+    };
+    if (v.ownerTenant !== null && !v.listed) {
+      const copy: Scope[] = [];
+      for (const s of await c.var.admin.listScopes(actor, { tenantId: v.ownerTenant, vertical: slug, status: ['active'] })) {
+        if (!isPrimaryScope(s)) continue;
+        // On a script this promote does not replace (an earlier major's, K-65): its code stays as it is.
+        if (s.servingRef && s.servingRef !== serving?.ref) continue;
+        if (await moves(s)) copy.push(s);
+      }
+      return { copy, uncopied: [] };
+    }
+    // A listed app's new major is served from a script of its own, and moves no install (K-65).
+    if (v.listed && (await newMajorOf(c.var.admin, actor, slug, versionId))) return none;
+    // A platform-owned or listed app: what runs on its serving script follows the serve.
+    const statuses: ScopeStatus[] = v.listed ? ['active', 'suspended'] : ['active'];
+    const on: Scope[] = [];
+    for (const s of await c.var.admin.listScopes(actor, { vertical: slug, status: statuses })) {
+      if (install(s) && serving && s.servingRef === serving.ref && (await moves(s))) on.push(s);
+    }
+    if (v.listed) return { copy: [], uncopied: on };
+    const cap = options.platformCopyInstallCap ?? PLATFORM_COPY_INSTALL_CAP;
+    return on.length > cap ? { copy: [], uncopied: on } : { copy: on, uncopied: [] };
   };
 
   /**
@@ -17910,12 +17965,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // K-79 (amended 2026-12-26): a skipped safety copy is acknowledged by a person, never by a token. Taken
     // from a person's sign-in to the CLI, from the dashboard acting for the person signed in to it, or from
     // a staff sign-in; refused from a push token, a service token, or a credential no person stands behind.
-    if (acknowledge?.copySkipped && !(await signedInPerson(c))) {
+    if ((acknowledge?.copySkipped || acknowledge?.noCopy) && !(await signedInPerson(c))) {
       return refuse(
         c,
         'forbidden',
-        'acknowledge.copySkipped is given by a person: sign in to the CLI or the dashboard as yourself and promote from there. ' +
-          'A token acknowledges no install whose safety copy is skipped',
+        'a release without a safety copy (acknowledge.copySkipped, acknowledge.noCopy) is acknowledged by a person: sign in to ' +
+          'the CLI, the dashboard or the console as yourself and promote from there. A token acknowledges no missing copy',
       );
     }
     if (acknowledge?.roleStateUnjudged && confinedTenant(p) !== null) {
@@ -18019,8 +18074,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // with the promote's other acknowledgements. A release into an earlier major is a listed app's.
     const safetyCopies: PromoteSafetyCopy[] = [];
     const safetyCopiesSkipped: PromoteCopySkip[] = [];
-    const migrated = earlierMajor === undefined ? await installsPromoteMigrates(c, slug, versionId) : [];
-    if (migrated.length > 0) {
+    const { copy: migrated, uncopied } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
+    if (migrated.length > 0 || uncopied.length > 0) {
       const refused = await askHost(true);
       if (refused) return refused;
     }
@@ -18089,6 +18144,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const skipsUnacknowledged = skipRefusal();
     if (skipsUnacknowledged) return skipsUnacknowledged;
+    // K-79 (amended 2026-12-26): installs migrated with no copy at all (a listed app's, an earlier
+    // major's, a platform-owned app's past the cap). Refused before anything moves until a person
+    // acknowledges how many, in counts that name no team; asked again when either count grows.
+    const noCopyTaken = uncopied.length > 0
+      ? { installs: uncopied.length, teams: new Set(uncopied.map((s) => s.tenantId)).size }
+      : null;
+    if (noCopyTaken && !(acknowledge?.noCopy && acknowledge.noCopy.installs >= noCopyTaken.installs && acknowledge.noCopy.teams >= noCopyTaken.teams)) {
+      return refuse(
+        c,
+        'precondition_failed',
+        `nothing was changed: this version changes the database, and no safety copy is taken of ${noCopyTaken.installs} ` +
+          `install${noCopyTaken.installs === 1 ? '' : 's'} in ${noCopyTaken.teams} team${noCopyTaken.teams === 1 ? '' : 's'} it migrates. ` +
+          'A person may release it without those copies by acknowledging both counts (acknowledge.noCopy)',
+        { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: noCopyTaken },
+      );
+    }
     if (!acknowledge?.withoutCopy) {
       for (const scope of migrated) {
         if (safetyCopiesSkipped.some((s) => s.scopeId === scope.id)) continue;
@@ -18311,6 +18382,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
       // The installs it took no copy of, because their script answers from a copy marked as carried away.
       ...(safetyCopiesSkipped.length > 0 ? { safetyCopiesSkipped } : {}),
+      // K-79 (amended): the installs it migrated with no copy at all, in counts, as the person acknowledged them.
+      ...(noCopyTaken ? { noCopyTaken } : {}),
       // The installs it did not move onto the new version, for the same reason, each with why.
       ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
