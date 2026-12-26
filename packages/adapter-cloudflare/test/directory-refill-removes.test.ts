@@ -265,9 +265,22 @@ describe('the refill after a resume removes a row deleted while the dual-write w
     await runInDurableObject(directory, (_i, state) => {
       for (const role of kept) insertOf(state.storage.sql, ROLES, { tenant_id: t, role_key: role, permissions: '[]', source: 'vertical', holder: 'person' });
     });
-    expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
-    // Before the refill: the comparison names the table the extra keys are in.
-    expect(await compared(directory, t)).toMatchObject({ extra: planted + 2, extraByTable: { [ROLES]: planted + 2 } });
+    // Before the refill: the comparison names the table the extra keys are in. The refill is held for this
+    // tenant meanwhile (its reads fail), or the pass the resume kicks could reach the roles first.
+    const proto = DirectoryBackfill.prototype as unknown as { readPage: (...args: unknown[]) => unknown };
+    const readPage = proto.readPage;
+    proto.readPage = function (this: unknown, ...args: unknown[]) {
+      if (args[1] === `tenant:${t}`) throw new Error('held for the comparison before the refill');
+      return readPage.apply(this, args);
+    };
+    try {
+      expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
+      expect(await compared(directory, t)).toMatchObject({ extra: planted + 2, extraByTable: { [ROLES]: planted + 2 } });
+    } finally {
+      proto.readPage = readPage;
+    }
+    await runInDurableObject(directory, (_i, state) =>
+      void state.storage.sql.exec(`UPDATE directory_mirror_fill SET retry_at = NULL WHERE owner = ?`, `tenant:${t}`));
     await refilled(directory);
     expect(await rolesOf(t)).toEqual(kept);
     expect(await removedIn(t)).toEqual({ [ROLES]: planted + 2 });
