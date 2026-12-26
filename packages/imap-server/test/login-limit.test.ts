@@ -14,7 +14,7 @@ import {
 const PASSWORD = 'correct horse battery';
 const { pair, source, network, account, slow } = DEFAULT_LOGIN_LIMITS;
 
-function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S; advanceOnSleep?: boolean } = {}) {
+function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S; advanceOnSleep?: boolean; limits?: Partial<typeof DEFAULT_LOGIN_LIMITS> } = {}) {
   let clock = 1_000_000;
   const waits: number[] = [];
   const checked: string[] = [];
@@ -22,6 +22,7 @@ function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S; adva
     async login(user, password) {
       checked.push(user);
       if (password === 'hang') return new Promise(() => {});
+      if (password === 'throw') throw new Error('the directory refused the name');
       if (password === 'slow') await new Promise((r) => setTimeout(r, 1)); // so attempts in flight overlap
       if (password !== PASSWORD) return { ok: false, reason: 'invalid' };
       if (user === 'ann@example.test') return { ok: true, account: 'ann' };
@@ -31,6 +32,7 @@ function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S; adva
   const store = (o.store ?? new MemoryAttemptStore()) as S;
   const auth = limitLogins(inner, {
     store,
+    limits: o.limits,
     now: () => clock,
     sleep: async (ms) => {
       if (ms !== pair.pollMs) waits.push(ms);
@@ -43,6 +45,18 @@ function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S; adva
 }
 
 const refused = { ok: false, reason: 'throttled' };
+const paused = { ok: false, reason: 'paused' };
+const unavailable = { ok: false, reason: 'unavailable' };
+/** A store whose process is lost after taking a place, while `lost` is set: it never gives the place back. */
+function losing() {
+  const inner = new MemoryAttemptStore();
+  const s = {
+    lost: false,
+    writes: inner.writes,
+    add: (changes: Parameters<AttemptStore['add']>[0], now: number) => (s.lost && changes.some((c) => c.release !== undefined) ? Promise.reject(new Error('lost')) : inner.add(changes, now)),
+  };
+  return s;
+}
 const ann = { ok: true, account: 'ann' };
 
 describe('the login limiter', () => {
@@ -75,16 +89,55 @@ describe('the login limiter', () => {
     expect(await Promise.all(Array.from({ length: 9 }, () => w.login('ann@example.test', PASSWORD)))).toEqual(Array(9).fill(ann));
   });
 
-  it('frees a place a crashed attempt held once its reservation expires', async () => {
-    const w = world({ advanceOnSleep: true });
-    for (let i = 0; i < pair.inFlight; i++) void w.login('ann@example.test', 'hang');
-    await new Promise((r) => setTimeout(r, 10));
-    const writes = () => [...w.store.writes.values()].reduce((a, b) => a + b, 0);
+  it('delays and does not refuse the person when lost processes hold every place, and the waiting polls write nothing', async () => {
+    expect(pair.holdMs).toBeLessThan(pair.queueMs);
+    expect(slow.maxMs + pair.queueMs + pair.checkMs).toBeLessThan(15_000); // the 15 s a connection has to sign in
+    const store = losing();
+    const w = world<AttemptStore>({ store, advanceOnSleep: true });
+    store.lost = true;
+    for (let i = 0; i < pair.inFlight; i++) expect(await w.login('ann@example.test', PASSWORD)).toEqual(unavailable);
+    store.lost = false;
+    const writes = () => [...store.writes.values()].reduce((a, b) => a + b, 0);
     const before = writes();
-    expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused); // waited its queue time for a place
-    expect(writes()).toBe(before); // and its polls wrote nothing
-    w.advance(pair.holdMs);
+    const started = w.now();
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann);
+    expect(w.now() - started).toBeGreaterThanOrEqual(pair.holdMs);
+    expect(writes()).toBe(before + 2); // its place and its success: none of its polls
+  });
+
+  it('refuses as paused, not as too many attempts, when no place frees within the queue time', async () => {
+    const store = losing();
+    const w = world<AttemptStore>({ store, advanceOnSleep: true, limits: { pair: { ...pair, holdMs: 2 * pair.queueMs } } });
+    store.lost = true;
+    for (let i = 0; i < pair.inFlight; i++) await w.login('ann@example.test', PASSWORD);
+    store.lost = false;
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(paused);
+  });
+
+  it('gives back the place of a check that throws, and counts it as a wrong password', async () => {
+    const w = world();
+    for (let i = 0; i < pair.inFlight; i++) expect(await w.login('ann@example.test', 'throw')).toEqual(unavailable);
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann); // no place was kept
+    for (let i = pair.inFlight; i < pair.refuseAfter; i++) await w.login('ann@example.test', 'throw');
+    expect(await w.login('ann@example.test', 'throw')).toEqual(refused);
+    expect(w.checked).toHaveLength(pair.refuseAfter + 1);
+  });
+
+  it('gives the place back even when the store refuses to count the attempt', async () => {
+    const inner = new MemoryAttemptStore();
+    const w = world<AttemptStore>({ store: { add: (changes, now) => (changes.some((c) => c.add !== 0) ? Promise.reject(new Error('down')) : inner.add(changes, now)) }, advanceOnSleep: true });
+    for (let i = 0; i < pair.inFlight; i++) expect(await w.login('ann@example.test', 'wrong')).toEqual(unavailable);
+    const started = w.now();
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann);
+    expect(w.now()).toBe(started); // no place was left to expire
+  });
+
+  it('answers a check that outlasts its time as unavailable, counts it, and gives its place back', async () => {
+    const w = world({ limits: { pair: { ...pair, checkMs: 5, holdMs: 60_000 } } });
+    expect(await Promise.all(Array.from({ length: pair.inFlight }, () => w.login('ann@example.test', 'hang')))).toEqual(Array(pair.inFlight).fill(unavailable));
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann); // no place was kept
+    for (let i = pair.inFlight; i < pair.refuseAfter; i++) await w.login('ann@example.test', 'hang');
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused); // every one was counted
   });
 
   it('answers and counts an unknown account as it does a wrong password', async () => {
@@ -165,6 +218,9 @@ describe('the login limiter', () => {
     const w = world();
     for (let i = 0; i < network.slowAfter + 2; i++) await w.login(`user${i}@example.test`, 'wrong', `2001:db8:1:${i.toString(16)}::1`);
     expect(w.waits).toEqual([slow.firstMs]);
+    w.advance(1_000); // a step of the slowing holds for a decay period, not only at the instant of the failure
+    await w.login('another@example.test', 'wrong', '2001:db8:1:ffff::1');
+    expect(w.waits).toEqual([slow.firstMs, slow.firstMs * 2]);
   });
 
   it('keeps no user name or address in the store', async () => {
@@ -203,7 +259,7 @@ describe('what a stranger can make the store hold', () => {
     for (let i = 0; i < 2_000; i++) await w.login(`n${i}@example.test`, 'x', `2001:db8:1:${i.toString(16)}::1`);
     expect(w.store.size).toBeLessThanOrEqual(2 + 3 * ceilingOf(network.slowAfter));
     const checked = w.checked.length;
-    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:fffe::1')).toEqual(refused);
+    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:fffe::1')).toEqual(paused);
     expect(w.checked).toHaveLength(checked);
     const waited = w.waits.length;
     expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:ffff::1')).toEqual(ann);
@@ -241,8 +297,34 @@ describe('what a stranger can make the store hold', () => {
     const checked = w.checked.length;
     for (let i = 0; i < 50; i++) await w.login('ann@example.test', 'guess');
     expect(w.checked).toHaveLength(checked);
-    expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused);
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual(paused);
     expect(await w.login('ann@example.test', PASSWORD, '198.51.100.7')).toEqual(ann);
+  });
+
+  it.each([
+    ['a source', (n: number) => ['192.0.2.1', `n${n}@example.test`] as const, ceilingOf(source.slowAfter), 1 + 2 * ceilingOf(source.slowAfter)],
+    ['a /48', (n: number) => [`2001:db8:1:${(n % 60_000).toString(16)}::1`, `n${n}@example.test`] as const, ceilingOf(network.slowAfter), 1 + 3 * ceilingOf(network.slowAfter)],
+  ])('keeps %s at its ceiling as the clock moves: no new pair 1 ms, 1 s or 5 s later, and one an hour per decay', async (_, next, ceiling, rows) => {
+    const w = world();
+    let n = 0;
+    const stranger = () => {
+      const [address, user] = next(n++);
+      return w.login(user, 'x', address);
+    };
+    while (w.checked.length < ceiling) await stranger();
+    const filled = w.checked.length;
+    for (const ms of [1, 999, 4_000]) {
+      w.advance(ms);
+      expect(await stranger()).toEqual(paused);
+    }
+    expect(w.checked).toHaveLength(filled);
+    for (let second = 0; second < 3_600; second++) {
+      w.advance(1_000);
+      await stranger();
+      w.store.sweep(w.now(), 100_000); // as the app must, without waiting for another attempt
+      expect(w.store.size).toBeLessThanOrEqual(rows);
+    }
+    expect(w.checked.length - filled).toBeLessThanOrEqual(61);
   });
 
   it('lets an office of 50 known users sign in at once while a stranger on the same address floods', async () => {

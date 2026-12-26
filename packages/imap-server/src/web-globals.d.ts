@@ -7,3 +7,4 @@ declare function atob(data: string): string;
 declare function btoa(data: string): string;
 declare const crypto: { subtle: { digest(algorithm: 'SHA-256', data: Uint8Array): Promise<ArrayBuffer> }; getRandomValues<T extends Uint8Array>(array: T): T };
 declare function setTimeout(callback: () => void, ms: number): unknown;
+declare function clearTimeout(timer: unknown): void;

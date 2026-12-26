@@ -11,6 +11,7 @@ const auth: Authenticator = {
     calls++;
     attempts.push({ user, address: from.address });
     if (user === 'locked') return { ok: false, reason: 'throttled' };
+    if (user === 'newcomer') return { ok: false, reason: 'paused' };
     return user === 'ann@example.test' && password === PASSWORD ? { ok: true, account: 'ann' } : { ok: false, reason: 'invalid' };
   },
 };
@@ -144,7 +145,7 @@ describe('limits from the open internet', () => {
     await h.stop();
   });
 
-  it('closes after too many failures, and at once on a throttled answer', async () => {
+  it('closes after too many failures, and at once on a throttled or a paused answer, telling the two apart', async () => {
     const s = await raw(host.port);
     await s.until(/ready/);
     for (let i = 1; i <= MAX_FAILURES; i++) s.send(`${i} LOGIN ann@example.test wrong\r\n`);
@@ -153,8 +154,15 @@ describe('limits from the open internet', () => {
     const t = await raw(host.port);
     await t.until(/ready/);
     t.send('1 LOGIN locked x\r\n');
-    expect(await t.until(/\* BYE/)).toContain('1 NO [UNAVAILABLE]');
+    expect(await t.until(/\* BYE/)).toContain('1 NO [UNAVAILABLE] too many attempts, try again later');
     await t.closed();
+    const u = await raw(host.port);
+    await u.until(/ready/);
+    u.send('1 LOGIN newcomer x\r\n');
+    const said = await u.until(/\* BYE/);
+    expect(said).toContain('1 NO [UNAVAILABLE] sign-in from this network is paused, try again later');
+    expect(said).not.toContain('too many');
+    await u.closed();
   });
 
   it('closes on a line too long for a stranger, before the line ends', async () => {

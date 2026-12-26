@@ -407,6 +407,12 @@ export class ImapHandler implements Handler<ImapState> {
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
     }
     if (r.reason === 'unavailable') return unavailable('sign-in unavailable');
+    if (r.reason === 'paused') {
+      // Not a failure of this person: a new one in a place that is refusing strangers made no attempt.
+      this.deps.log?.({ event: 'login', outcome: 'paused', connection: c.id, client: c.client.address });
+      await c.write(`${tag} NO [UNAVAILABLE] sign-in from this network is paused, try again later\r\n* BYE sign-in paused\r\n`);
+      return this.closing(c, 'paused');
+    }
     s.failures++;
     c.save(s);
     this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id, client: c.client.address });
