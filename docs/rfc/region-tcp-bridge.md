@@ -276,11 +276,23 @@ its total (the firewall's tenth above it is the fence). Simulations in `test/adm
 share of 20, a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers
 from **one** source at 40 connections a second, every person gets in and signs in; with strangers
 from 5,000 sources at 40 a second, a person is closed before signing in (the share turns over in
-half a second and no source is a crowd). **Where it stops helping:** strangers from more sources
-than the share has places, arriving faster than a person signs in, can still push the person out;
-what bounds that is the per-source and per-/48 rates and counts, the firewall, and the app's own
-sign-in deadline (15 seconds in the trial handler), not this rule. It makes the cheap case, one
-place or a few, harmless; it does not make a botnet harmless.
+half a second and no source is a crowd). **Where it stops helping, stated as a bound:** a source
+group holds at most one more than a crowd before the rule turns on it, so it takes about the
+share divided by that many sources, each connecting at once, to keep the share full without any
+of them being the one closed; and a source may open as many connections at once as its burst
+(`perAddress`), so each of them turns the share over several times in a moment. Past that number
+of sources the person is closed before they can sign in, whatever the sign-in time. That bound is
+**far lower than the number of places in the share**, and it is the first values' to improve: a
+smaller burst of new connections per source, or a short grace during which a fresh connection is
+not the one closed, would each raise it, and neither is in place. What otherwise bounds it is the
+per-source and per-/48 rates and counts, the firewall and the app's own sign-in deadline (15
+seconds in the trial handler). The rule makes the cheap case, one place or a few, harmless; it does
+not make a botnet harmless.
+
+**Listeners without the signal.** A connection on a `none` listener is in no share. It neither closes a
+connection in the share for itself nor is closed for another: when the total is full, a newcomer on
+a `none` listener is refused, and one on a `required` listener closes the oldest of the share (never a
+`none` connection, never a signed-in one), or is refused if the share is empty.
 
 **An app that never signals, under `required`, keeps every one of its sessions in the share**,
 signed in or not, since the bridge cannot tell: they are then the ones closed first for a newcomer

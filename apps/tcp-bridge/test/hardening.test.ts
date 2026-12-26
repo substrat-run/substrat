@@ -42,7 +42,7 @@ function raw(): Promise<Raw> {
   });
 }
 
-async function health(): Promise<{ open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number }> {
+async function health(): Promise<{ unknownFrames: number; open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number }> {
   return (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as never;
 }
 
@@ -117,6 +117,25 @@ describe('buffered output', () => {
     healthy.s.write('z NOOP\r\n');
     await until(() => healthy.text().includes('z OK'));
     for (const c of [healthy, ...readers]) c.s.destroy();
+    // Everything closed, the node counts nothing as buffered: a connection that ends gives its bytes back.
+    await healthUntil((h) => h.open === 0 && h.buffered === 0, 15_000);
+  });
+});
+
+describe('a frame this bridge does not know', () => {
+  it('is ignored and counted, and the connection stays open', async () => {
+    const c = await raw();
+    c.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
+    await until(() => c.text().includes('a OK'));
+    const id = (w.logs().filter((l) => l.event === 'login' && l.outcome === 'ok').at(-1) as { connection: string }).connection;
+    const before = (await health()).unknownFrames;
+    const res = await fetch(`http://127.0.0.1:${w.backendPort}/__frame?connection=${id}&text=${encodeURIComponent('{"t":"x"}')}`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    await healthUntil((h) => h.unknownFrames === before + 1);
+    c.s.write('b NOOP\r\n');
+    await until(() => c.text().includes('b OK'));
+    expect(closes('protocol')).toBe(0);
+    c.s.destroy();
   });
 });
 

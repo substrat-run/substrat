@@ -104,6 +104,10 @@ export default {
         await env.SESSION.get(env.SESSION.idFromName(connection)).evict();
         return new Response('evicted');
       }
+      if (url.pathname === '/__frame' && connection) {
+        await env.SESSION.get(env.SESSION.idFromName(connection)).sendFrame(url.searchParams.get('text') ?? '');
+        return new Response('sent');
+      }
     }
     if (url.pathname !== new URL(env.TARGET_URL).pathname) return new Response('not found', { status: 404 });
     if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('upgrade required', { status: 426 });
@@ -279,6 +283,11 @@ export class Session extends DurableObject<Env> {
 
   async webSocketError(ws: WebSocket): Promise<void> {
     await this.host.closed(ws, 'error');
+  }
+
+  /** Tests only: a raw text frame to the bridge, as a newer app might send one this bridge does not know. */
+  sendFrame(text: string): void {
+    this.ctx.getWebSockets()[0]?.send(text);
   }
 
   /** Tests only, through the TEST_HOOKS route. */

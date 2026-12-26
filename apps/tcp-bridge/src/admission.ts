@@ -115,7 +115,9 @@ export class Admission {
     if (totalFull || shareFull) {
       if (shareFull && this.signalled.size === 0 && !this.warned) this.warned = this.pendingWarning = true;
       // A signed-in connection is never the one closed: only the share's can be.
-      victim = this.whoMakesRoom(group);
+      // Only a newcomer that is itself in the share may close one of its members: a listener without the
+      // signal is outside it, and neither closes nor is closed, so a mix of listeners cannot be played against itself.
+      victim = needsSignal ? this.whoMakesRoom(group) : undefined;
       if (!victim) {
         if (this.inShare > 0) this.preAuthRefused++;
         return totalFull ? 'total' : 'pre-auth';

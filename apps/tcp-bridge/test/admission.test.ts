@@ -189,6 +189,24 @@ describe('admission', () => {
       expect(b.admit('192.0.2.3', 1, 'imaps')).toBe('total');
     });
 
+    it('lets a listener without the signal neither close nor be closed: it is outside the share', () => {
+      const a = mk({ total: 3, preAuthShare: 1 });
+      const none = a.admit('192.0.2.1', 0, 'plain', false) as Ticket;
+      const req = [a.admit('198.51.100.1', 1, 'imaps') as Ticket, a.admit('198.51.100.2', 2, 'imaps') as Ticket];
+      // Full. A newcomer on the listener without the signal is refused, and closes no one in the share.
+      expect(a.admit('203.0.113.1', 3, 'plain', false)).toBe('total');
+      expect(req.some((t) => t.evicted)).toBe(false);
+      // A newcomer on the listener with it closes the oldest in the share, and never the other listener's connection.
+      expect(a.admit('203.0.113.2', 4, 'imaps')).not.toBeTypeOf('string');
+      expect(req[0]!.evicted).toBe(true);
+      expect(none.evicted).toBe(false);
+      // Total full of the other listener's connections only: refused.
+      const b = mk({ total: 2, preAuthShare: 1 });
+      b.admit('192.0.2.1', 0, 'plain', false);
+      b.admit('192.0.2.2', 0, 'plain', false);
+      expect(b.admit('192.0.2.3', 1, 'imaps')).toBe('total');
+    });
+
     // Strangers keep the share full, from `sources` sources, `perSecond` connections a second, each
     // held until it is closed to make room; a person arrives each 5 s and signs in after 3 s.
     function run(sources: number, perSecond: number): { signedIn: number; tried: number } {
