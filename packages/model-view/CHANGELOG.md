@@ -1,5 +1,20 @@
 # @substrat-run/model-view
 
+## 0.19.0
+
+### Minor Changes
+
+- 6fe27cc: A declared lifecycle edge may be performed by a registered event consumer: `onEvent` on a state, checked against the event types the module consumes (#3824)
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+
 ## 0.18.7
 
 ### Patch Changes

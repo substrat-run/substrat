@@ -366,6 +366,7 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/read-subject': ['readSubjectPlatform'],
   '/internal/tables': ['introspectTablesIfHeldPlatform'],
   '/internal/tables/:table': ['introspectTableIfHeldPlatform'],
   '/internal/query': ['introspectQueryIfHeldPlatform'],
@@ -417,6 +418,7 @@ export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.free
  * keep their plain names.
  */
 export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.freeze({
+  readSubject: 'readSubjectPlatform',
   introspectTablesIfHeld: 'introspectTablesIfHeldPlatform',
   introspectTableIfHeld: 'introspectTableIfHeldPlatform',
   introspectQueryIfHeld: 'introspectQueryIfHeldPlatform',
@@ -895,6 +897,13 @@ export function signedArguments(
         writer.actor === 'unattributed',
       );
     }
+    case 'readSubjectPlatform':
+      return held(
+        args.length === 2 &&
+          typeof body.subjectId === 'string' &&
+          args[0] === body.subjectId &&
+          same(args[1], { ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}) }),
+      );
     case 'markCopyPlatform':
       return held(args.length === 0);
     case 'clearCopyMarkPlatform':

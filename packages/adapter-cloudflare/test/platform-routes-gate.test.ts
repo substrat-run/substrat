@@ -24,7 +24,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 60;
+const UNHELD = 59;
 
 /** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
 function internalRoutes(supplied = false): string[] {
@@ -62,6 +62,11 @@ describe('the control plane routes the supervisor holds', () => {
     expect(internalRoutes(false)).toEqual(routes);
   });
 
+  it("holds a staff read to exactly one method, a read that keeps no nonce: the call signs no statement, so a second would open it too", () => {
+    expect(PLATFORM_SIGNED_SCOPE_CALLS['/internal/staff-read/:name']).toEqual(['introspectQueryIfHeldPlatform']);
+    expect(Object.values(PLATFORM_READ_TWINS)).toContain('introspectQueryIfHeldPlatform');
+  });
+
   it('names only routes that are registered, and holds none of those it names', () => {
     for (const r of [...held, ...named]) expect(routes, r).toContain(r);
     for (const r of named) expect(held.has(r), r).toBe(false);
@@ -82,7 +87,8 @@ describe('the control plane routes the supervisor holds', () => {
     // are read off the host: each one whose body asks a stub for a twin's plain name.
     const methods = new Set<string>();
     for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
-      const at = (hostSource as string).indexOf(`.${plain}(`);
+      // `readSubject` is an optional call on the stub (an older scope class lacks it), so its call reads `.readSubject?.(`.
+      const at = (hostSource as string).search(new RegExp(`\\.${plain}(?:\\?\\.)?\\(`));
       expect(at, plain).toBeGreaterThan(-1);
       const before = (hostSource as string).slice(0, at);
       const owner = [...before.matchAll(/\n  async (\w+)\(/g)].at(-1)?.[1];
@@ -134,7 +140,7 @@ describe('the control plane routes the supervisor holds', () => {
     // The plain name is refused to everyone once the relay is on, so a second caller (the host admin's
     // reads, say) would break with the switch. Each is called from one place in the host: the `…Local` read.
     for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
-      const calls = [...(hostSource as string).matchAll(new RegExp(`\\.${plain}\\(`, 'g'))].length;
+      const calls = [...(hostSource as string).matchAll(new RegExp(`\\.${plain}(?:\\?\\.)?\\(`, 'g'))].length;
       expect(calls, plain).toBe(plain === 'introspectQueryIfHeld' ? 2 : 1);
     }
   });

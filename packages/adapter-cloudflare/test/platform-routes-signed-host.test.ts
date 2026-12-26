@@ -9,7 +9,7 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { PLATFORM_SECRET_HEADER, SUPERVISOR_SIGNED_PLATFORM_VAR } from '@substrat-run/contracts';
-import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER, recordWireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
 import { ulid } from '@substrat-run/kernel';
 import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 
@@ -74,6 +74,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/tables/:table': { query: { scopeId, held: '1' }, onlyHost: true },
   'POST /internal/lifecycle-flow': { body: { scopeId, entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 }, onlyHost: true },
   'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
+  'POST /internal/read-subject': { body: { scopeId, subjectId: 'sub-1' }, onlyHost: true },
   'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
   // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
   'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },
@@ -128,14 +129,14 @@ describe('every held route reaches its scope through the host made for the contr
       const app = new Hono<{ Bindings: Record<string, string> }>();
       mountEverything(app, () => recorded.host);
       const url = `https://vertical.test${request.path ?? route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
-      const response = await app.fetch(
-        new Request(url, {
-          method,
-          headers: { [PLATFORM_SECRET_HEADER]: SECRET, [WIRE_ENVELOPE_HEADER]: 'envelope', [WIRE_SIGNATURE_HEADER]: 'signature', 'content-type': 'application/json' },
-          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-        }),
-        { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' },
-      );
+      // The entry records the caller of an envelope it verified to the end; a call-only route asks for it.
+      const wire = new Request(url, {
+        method,
+        headers: { [PLATFORM_SECRET_HEADER]: SECRET, [WIRE_ENVELOPE_HEADER]: 'envelope', [WIRE_SIGNATURE_HEADER]: 'signature', 'content-type': 'application/json' },
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+      });
+      recordWireVerifiedCaller(wire, { iss: 'platform', actor: 'platform' } as never);
+      const response = await app.fetch(wire, { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' });
       if (request.onlyHost === undefined) expect([response.status, await response.clone().text()], 'the route answered').toEqual([200, expect.any(String)]);
       expect(recorded.proofs, 'the route made its host for the call').toHaveLength(1);
       expect(recorded.proofs[0], 'with the call\'s proof').toMatchObject({ envelope: 'envelope', signature: 'signature' });

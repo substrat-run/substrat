@@ -47,7 +47,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
     environment: true,
     flags: env(
       'json', 'review-only', 'version', 'channel', 'review', 'ack-permissions', 'ack-migrations',
-      'ack-export-break', 'ack-entitlement-change', 'without-copy', 'earlier-major', 'earlier-major-ends',
+      'ack-export-break', 'ack-entitlement-change', 'without-copy', 'copy-skipped', 'no-copy', 'earlier-major', 'earlier-major-ends',
     ),
   },
   status: { environment: true, flags: env('json') },

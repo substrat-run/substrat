@@ -20,7 +20,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
-import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
+import { ulid, WIRE_NONCE_LEDGER, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from '../src/supervisor-identity.js';
@@ -126,8 +126,8 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const nonces = () =>
       runInDurableObject(e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)), async (_i, state) => {
         const sql = state.storage.sql;
-        if (sql.exec(`SELECT 1 FROM sqlite_master WHERE name = '_substrat_wire_nonces'`).toArray().length === 0) return 0;
-        return (sql.exec('SELECT COUNT(*) AS c FROM _substrat_wire_nonces').toArray()[0] as { c: number }).c;
+        if (sql.exec(`SELECT 1 FROM sqlite_master WHERE name = ?`, WIRE_NONCE_LEDGER).toArray().length === 0) return 0;
+        return (sql.exec(`SELECT COUNT(*) AS c FROM ${WIRE_NONCE_LEDGER}`).toArray()[0] as { c: number }).c;
       });
     const before = await nonces();
     // A read twin: admitted again with the same proof, and nothing written either time.
@@ -319,6 +319,17 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const wipe = await signed(b.t, b.s, post('/internal/wipe-carried', { scopeId: b.s, expectLoadStamp: stamp, ...away }));
     expect(await host.withPlatformProof(wipe).wipeCarriedLocal(b.s, stamp, { to: away.carriedTo, at: away.at }, {})).toBe(true);
     await vi.waitFor(() => expect(closes).toEqual([1012]), { timeout: 10_000 });
+  });
+
+  it("leaves the app's own revoke and re-drive on its own host working, where the platform's routes want the signed call", async () => {
+    const { t, s } = await freshScope();
+    const staff = platformActorId.parse(ulid());
+    const capability = ulid() as never;
+    // The platform's door, called with no proof, is refused; the app's own code on its own host is not.
+    await expect(host.revokeCapabilityLocal(s, capability, staff, t)).rejects.toThrow(FOR_NOW);
+    expect(await host.revokeOwnCapabilityLocal(s, capability, staff)).toBeNull();
+    await expect(host.retryExecutorDeliveryLocal(t, s, 'e1', 'x1')).rejects.toThrow(FOR_NOW);
+    expect(await host.retryOwnExecutorDeliveryLocal(t, s, 'e1', 'x1')).toBe(false);
   });
 
   it("holds a lifecycle, one entity grant's revoke and one capability's revoke to the control plane's signed call", async () => {
@@ -563,6 +574,9 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const run = host.withPlatformProof(proof);
     expect((await run.introspectScopeQuery(s, { sql: statement })).rows).toHaveLength(1);
     expect((await run.introspectScopeQuery(s, { sql: statement, params: [] })).rows).toHaveLength(1);
+    // That proof opens no other twin and no write.
+    await expect(run.introspectScopeTables(s)).rejects.toThrow(FINALLY);
+    await expect(run.redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
     // Off: the same statement is answered with no proof, as before.
     const off = platformHost(e.PLATFORM_SCOPE);
     const t2 = tenantId.parse(ulid());
@@ -570,6 +584,21 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
     await (await off.getScope(owner, t2, s2)).invoke('facets/touch', { noteId: 'first' });
     expect((await off.introspectScopeQuery(s2, { sql: statement })).rows).toHaveLength(1);
+  });
+
+  it("reads one person's data through the host's plain name, mapped to the twin where a proof is held, and refuses it with none", async () => {
+    const { t, s } = await freshScope();
+    const target = '/internal/read-subject';
+    const proof = await signed(t, s, post(target, { scopeId: s, subjectId: 'sub-1' }));
+    // With the proof the host names the twin; without one the plain name is refused, the switch being on.
+    expect(await host.withPlatformProof(proof).readSubjectLocal(s, 'sub-1')).toBeDefined();
+    await expect(host.readSubjectLocal(s, 'sub-1')).rejects.toThrow(/answered only through the control plane's signed call/);
+    // Off: the same call needs no proof, as before.
+    const off = platformHost(e.PLATFORM_SCOPE);
+    const t2 = tenantId.parse(ulid());
+    const s2 = scopeId.parse(ulid());
+    await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    expect(await off.readSubjectLocal(s2, 'sub-1')).toBeDefined();
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

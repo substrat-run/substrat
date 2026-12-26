@@ -50,6 +50,7 @@
  */
 import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
+  FacetMoveRunProgress,
   ScopeDumpChange,
   ScopeDumpChanges,
   ScopeDumpPage,
@@ -157,15 +158,25 @@ export function facetRollbackDueAt(request: FacetRollbackRequest): number {
 }
 
 /**
- * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one facet transaction:
- * `sealed` (its tombstone toward the object form is written: the scope is the object form's copy, and only
- * the route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
+ * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where
+ * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
+ * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
  * `superseded` (a later token was admitted here already).
  */
 export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
 
 /** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
 export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
+/** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
+export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/** The state each refusal of the route leaves the scope in, for the caller's error. */
+export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
+  'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
+  'no-rows': 'the object form holds no copy of the scope; the facet keeps it',
+  superseded: 'a later move or rollback of this scope was claimed, and this one writes nothing more',
+  loading: 'the object form is in the middle of loading a copy, which is not the scope until its last step; the route stays where it is',
+  'other-load': "the object form holds another load than the one the facet's seal names; the route stays where it is",
+};
 
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
 export interface FacetRollbackProgress {
@@ -253,6 +264,46 @@ export interface FacetMoveRegistration {
   copiedTries?: number;
   /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
+}
+
+/** What the state read knows besides the registration, all of it read and none of it written for the read. */
+export interface FacetMoveProgressFacts {
+  /** The seal is written here: a tombstone toward the facet, or the record already naming it. */
+  sealed: boolean;
+  /** When the copy under way last read this scope (its capture's last touch), epoch ms. */
+  sourceReadAt: number | null;
+  /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
+  lastEventAt: number | null;
+  /** Where a live transition claim on the scope points (a wake's toward the facet, a rollback's toward the object form), or null. */
+  claim: ScopeClass | null;
+}
+
+/**
+ * How far a move under way has come (`facetMoveRunProgress` in contracts), from its registration and what the
+ * scope keeps anyway. Null when nothing runs: no registration, or one that stopped by itself.
+ */
+export function facetMoveProgressOf(registration: FacetMoveRegistration | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
+  if (!registration || registration.stopped) return null;
+  const times = {
+    ...(facts.sourceReadAt !== null && registration.copy ? { sourceReadAt: new Date(facts.sourceReadAt).toISOString() } : {}),
+    ...(facts.lastEventAt !== null ? { lastEventAt: new Date(facts.lastEventAt).toISOString() } : {}),
+  };
+  const tryNumber = registration.attempts + 1;
+  if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
+  const run = facts.claim === 'supervised' ? 'running' : facts.claim === 'object' ? 'held' : 'idle';
+  const copy = registration.copy;
+  if (!copy) return { phase: 'waiting', run, try: tryNumber, ...times };
+  const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
+  return {
+    phase,
+    run,
+    try: tryNumber,
+    copy: (copy.restarts ?? 0) + 1,
+    pages: copy.pages,
+    ...(copy.batches ? { batches: copy.batches } : {}),
+    ...(copy.loading ? { loadSteps: copy.loading } : {}),
+    ...times,
+  };
 }
 
 /** What a request for a move answers (`requestFacetMove`): registered, or refused with nothing written. */
@@ -586,6 +637,8 @@ export interface FacetMoveCheck {
   newestOutbox: string | null;
   /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
   carriedAwayTo: string | null;
+  /** The load the tombstone names (`CarriedAway.loaded`: a rollback's, in the object form), when it names one. */
+  carriedAwayLoaded?: LoadMarker;
   /** The write revision the counts were read at. */
   revision: string | null;
   /**
@@ -1220,7 +1273,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         const sealed = await from.wipeCarried(
           scopeId,
           loadStamp,
-          { to: sealedTo, at: new Date().toISOString() },
+          // A rollback's tombstone names the load it hands the scope to, which the route back is held to.
+          { to: sealedTo, at: new Date().toISOString(), ...(toClass === 'object' && loadedAs ? { loaded: { loadStamp: loadedAs.loadStamp, revision: loadedAs.revision } } : {}) },
           {
             expectRevision: revision,
             // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.

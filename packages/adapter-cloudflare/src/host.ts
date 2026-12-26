@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -927,6 +927,8 @@ import {
   type FacetRollbackRequestAnswer,
   type FacetRollbackWithdrawn,
   type FacetMoveSide,
+  type RouteBackRefusal,
+  ROUTE_BACK_STATE,
   type ScopeClass,
 } from './scope-facet-move.js';
 
@@ -2626,7 +2628,9 @@ interface ScopeStubRpc {
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
+  /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
+  fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: register a rollback the scope's own wakes run. */
@@ -2635,10 +2639,8 @@ interface ScopeStubRpc {
   withdrawFacetRollback(): Promise<FacetRollbackWithdrawn>;
   /** Track B: the rollback by wakes registered on the scope, or null. */
   facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
-  /** Track B: the facet's answer to a rollback's new claim holder. */
-  fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -5492,6 +5494,18 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).retryExecutorDeliveryPlatform(eventId, `executor:${executorId}`);
   }
 
+  /**
+   * Re-drive one dead-lettered executor delivery of the app's OWN scope, from the app's own code
+   * (the dashboard's membership-copy re-drive). `retryExecutorDeliveryLocal` is the platform's route and
+   * sends the held twin; this one sends the plain `retryExecutorDelivery`, which the supervisor leaves
+   * open for the app's own acts, so it keeps working with the signed platform switch on.
+   */
+  async retryOwnExecutorDeliveryLocal(tenantId: TenantId, scopeId: ScopeId, eventId: string, executorId: string): Promise<boolean> {
+    await this.validateScopeAccess(tenantId, scopeId, 'retryExecutorDelivery');
+    await this.migrateAndRecord(tenantId, scopeId);
+    return this.scopeStub(scopeId).retryExecutorDelivery(eventId, `executor:${executorId}`);
+  }
+
   async listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -5708,6 +5722,17 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<CapabilityRecord | null> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal', 'revoked');
     return this.scopeStub(scopeId).revokeCapabilityPlatform(capabilityId, actor);
+  }
+
+  /**
+   * A revoke of one capability by the app's OWN code on its own host, with no platform call behind it
+   * (the owner-claim link retiring the link it replaced). `revokeCapabilityLocal` is the platform's
+   * route: it sends the held twin, which a supervised scope admits only for the control plane's signed
+   * call. This one sends the plain `revokeCapabilityAsPlatform`, which the supervisor leaves open for
+   * the app's own revokes, so it keeps working with the signed platform switch on.
+   */
+  async revokeOwnCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null> {
+    return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
   }
 
   /**
@@ -6271,7 +6296,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page)).catch((err: unknown) => {
+    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
       if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
       throw err;
     });
@@ -15867,10 +15892,9 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     try {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
-        // Decided in the facet: from now on no holder whose lease lapsed seals it (a facet sealed toward
-        // the object form already has only its route left, which the copy below finds).
-        const fenced = await from.fenceRollback(fence);
-        if ('refused' in fenced) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
+        // Shown to the facet before anything else touches it: from here on a holder whose lease lapsed
+        // cannot seal it. A facet sealed toward the object form already has only its route left.
+        if ('refused' in (await from.fenceRollback(fence))) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
@@ -15891,8 +15915,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // The route moves back inside the hold, so a call it held runs in the object form, not in the sealed facet.
         let routedBack = false;
         const routeBack = async (): Promise<void> => {
-          const routed = await to.setScopeClassHere('object', fence);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+          // Only to the load the facet's seal names.
+          const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
+          const routed = await to.setScopeClassHere('object', fence, sealedLoad);
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
           routedBack = true;
         };
         const sealed = await copyAndSeal({
@@ -15988,7 +16014,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 

@@ -187,6 +187,18 @@ describe('receiveConnectorWebhook (#4806)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('runs nothing of the app for a suspended tenant, at the ingress or after it', async () => {
+    const verified = await receive('{"ref":"main"}', await github('{"ref":"main"}', { 'x-github-delivery': 'd-1' }));
+    expect(verified.run).toBeDefined();
+    await host.admin.setTenantStatus(staff, t, 'suspended');
+    // The signing secret cannot be opened for it, so a new delivery is not verified and nothing is remembered.
+    expect(await receive('{}', await github('{}', { 'x-github-delivery': 'd-2' }))).toMatchObject({ status: 404 });
+    // One verified a moment before runs no call: the credential it would carry cannot be opened.
+    expect((await verified.run!()).landed).toBe(0);
+    expect(calls).toEqual([]);
+    expect(landed).toEqual([]);
+  });
+
   it("answers the provider before the app runs, then hands it the verified delivery without the signing secret and lands its answer", async () => {
     const ingress = await receive('{"ref":"main"}');
     expect(ingress).toMatchObject({ status: 200, run: expect.any(Function) });

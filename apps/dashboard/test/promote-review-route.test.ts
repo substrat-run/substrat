@@ -580,6 +580,17 @@ describe('the promote review and the checkpoint against the real gate (#1677)', 
       expect(classifyRefusal(problem.detail ?? '', problem.reason)).toEqual({ kind: 'copy-failed', summary: said });
     });
 
+    it('a safety copy that would be skipped reaches the dialog with every install it names (K-79)', async () => {
+      const said = 'nothing was changed: no safety copy can be taken of install s1';
+      const copySkipped = [{ scopeId: 's1', reason: 'its script serves a copy that holds none of its data' }];
+      sabotage = (p) =>
+        p.endsWith('/promote') ? Response.json({ error: said, detail: said, code: 'precondition_failed', reason: 'pre_promote_copy_skipped', copySkipped }, { status: 412 }) : undefined;
+      const res = await post({ channel: 'prod', versionId: v.v1 });
+      expect(res.status).toBe(412);
+      const problem = (await res.json()) as { reason?: string; detail?: string; copySkipped?: unknown };
+      expect(classifyRefusal(problem.detail ?? '', problem.reason, problem.copySkipped)).toEqual({ kind: 'copy-skipped', summary: said, installs: copySkipped });
+    });
+
     it('a viewer cannot promote, bound or not', async () => {
       await promoteTo(v.v1);
       const shown = ((await (await get(subs.viewer, reviewPath(v.v3))).json()) as PromoteReviewWire).review!;
