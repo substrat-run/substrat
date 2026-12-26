@@ -98,7 +98,7 @@ export const FACET_MOVE_PROGRESS_PAGE_MAX = 50;
 /**
  * A wave (broker RFC §6.6: test tenants, a few customers, then waves): one app's primary scopes in the
  * tenants it names, each asked the same thing. `request` registers a move on each; `withdraw` withdraws
- * each move not yet run (a paused or stopped wave); `rollback` rolls each moved scope back, one at a
+ * each move before its seal, under way included (a paused or stopped wave); `rollback` rolls each moved scope back, one at a
  * time, while the request waits (an aborted wave). A wave is the selection itself: nothing records it,
  * so a pause or an abort names the same tenants again.
  */

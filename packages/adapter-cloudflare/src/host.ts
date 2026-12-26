@@ -2627,7 +2627,7 @@ interface ScopeStubRpc {
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
-  /** Track B: withdraw a move registered on the scope and not yet run. */
+  /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
   wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
@@ -15912,7 +15912,7 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 
-  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
+  /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */
   async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }> {
     return this.objectFormStub(scopeId).withdrawFacetMove();
   }

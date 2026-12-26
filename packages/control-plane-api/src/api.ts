@@ -10468,7 +10468,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
   // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
-  // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
+  // (K-69), where the uploader set the move switch; a withdrawal stops one before its seal; a rollback runs
   // while the request waits. Registering is refused for an app the selection does not name; reading,
   // withdrawing and rolling back are not, so staff can always see, stop and undo what was moved, also
   // after taking the app out of the selection (a rollback needs only the supervisor class on the
