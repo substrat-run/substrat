@@ -1,5 +1,12 @@
 # @substrat-run/model-view
 
+## 0.18.5
+
+### Patch Changes
+
+- Updated dependencies [0d97032]
+  - @substrat-run/contracts@0.287.0
+
 ## 0.18.4
 
 ### Patch Changes
