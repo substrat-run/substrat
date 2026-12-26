@@ -388,6 +388,10 @@ describe('the stored run, under the run\'s guarantees', () => {
       expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
       await alarm(storage, w.deps);
       expect(w.cloud.count('server', runId)).toBe(1); // the stop held: nothing more was made
+      // A new plan for the region counts the server no list shows yet at its planned cost beside the storage.
+      const next = await submit(storage, w.deps, { form: formFor(regionId, '200'), token: TOKEN, tokenExpiresAt: new Date(w.clock.t + 2 * 3600_000).toISOString(), actor });
+      expect(next.ok && next.run.plan.earlierMonthly).toBe('31.208');
+      if (next.ok) await cancel(storage, w.deps, next.run.runId, actor);
       w.clock.t += 120_000;
       expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true })).toMatchObject({ ok: false, detail: expect.stringMatching(/confirm the undo without them/) });
       const accepted = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true });

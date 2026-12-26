@@ -7,7 +7,7 @@ import { openRunSecret, sealRunSecret } from '../region-credentials.js';
 import { plan, resourceName, stillCosting, type EarlierRun, type Plan, type ProvisionForm } from './plan.js';
 import { guardedProvider, ProviderError, type CloudProvider, type ProviderClient } from './provider.js';
 import {
-  advance, RecordChanged, runState, startRun, stopRun, TOKEN_LIFETIME_MAX_MS, undo, UndoRefused,
+  advance, RecordChanged, runState, startRun, stepOpen, stopRun, TOKEN_LIFETIME_MAX_MS, undo, UndoRefused, UNCERTAIN_SETTLE,
   type KeyVault, type LeftAlone, type RegisterInput, type RunDeps, type RunRecord, type UndoOutcome,
 } from './run.js';
 
@@ -156,8 +156,12 @@ const liveOf = (runs: readonly StoredRun[], except?: string): string[] =>
   runs.filter((r) => (r.status === 'planned' || r.status === 'running') && r.runId !== except).map((r) => r.runId);
 
 /** Earlier runs that may still cost: stopped and not undone, or undone with the bucket kept. */
-const earlierOf = (runs: readonly StoredRun[]): EarlierRun[] =>
-  runs.filter((r) => r.status === 'stopped' || (r.status === 'undone' && (r.kept ?? 0) > 0)).map((r) => ({ runId: r.runId, form: r.record.form }));
+/** Earlier runs that may still cost, each with its steps that may have made something no list shows yet: those are reserved. */
+const earlierOf = (runs: readonly StoredRun[], deps: RegionRunsDeps): EarlierRun[] =>
+  runs.filter((r) => r.status === 'stopped' || (r.status === 'undone' && (r.kept ?? 0) > 0)).map((r) => {
+    const open = r.record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE)).map((s) => s.key);
+    return { runId: r.runId, form: r.record.form, ...(open.length > 0 ? { open } : {}) };
+  });
 
 /** What a run made and still holds a month, from its plan: the steps done or uncertain. */
 function holdingMonthly(run: StoredRun): string {
@@ -211,7 +215,7 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
   await deps.index(form.regionId);
 
   const runs = await allRuns(storage);
-  const earlier = earlierOf(runs);
+  const earlier = earlierOf(runs, deps);
   const live = liveOf(runs);
   let priced: Plan;
   try {
