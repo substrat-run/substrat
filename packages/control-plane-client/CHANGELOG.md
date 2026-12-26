@@ -1,5 +1,13 @@
 # @substrat-run/control-plane-client
 
+## 0.28.4
+
+### Patch Changes
+
+- b2e82a1: A promote that took no safety copy of an install, because the install's script serves a copy marked as carried away, now says so: `PromoteResult` carries `safetyCopiesSkipped`, and `substrat promote` prints one line per such install, saying it was not copied, why, and that the migration runs on it without a copy.
+- Updated dependencies [0d97032]
+  - @substrat-run/contracts@0.287.0
+
 ## 0.28.3
 
 ### Patch Changes
