@@ -133,9 +133,9 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
   }
   const ticket = admission.admit(address, now, listener.name, needsSignal);
-  if (admission.preAuthMadeRoom > roomLog.count && now - roomLog.at >= 60_000) {
+  if (admission.preAuthMadeRoom + admission.preAuthRefused > roomLog.count && now - roomLog.at >= 60_000) {
     // At most once a minute: a flood makes room constantly, and one line a minute is what an operator reads.
-    roomLog.count = admission.preAuthMadeRoom;
+    roomLog.count = admission.preAuthMadeRoom + admission.preAuthRefused;
     roomLog.at = now;
     log({ event: 'pre-auth-room', madeRoom: admission.preAuthMadeRoom, refused: admission.preAuthRefused, freePlaces: admission.freePlaces, notSignedIn: admission.notSignedIn, open: admission.open });
   }
@@ -410,7 +410,7 @@ export default {
     return handle(socket, env);
   },
 
-  async fetch(req: Request): Promise<Response> {
+  async fetch(req: Request, env?: Env): Promise<Response> {
     const url = new URL(req.url);
     if (req.method === 'GET' && url.pathname === '/health') {
       const listeners: Record<string, number> = {};
@@ -422,7 +422,7 @@ export default {
         notSignedIn: admission?.notSignedIn ?? 0,
         preAuthRefused: admission?.preAuthRefused ?? 0,
         preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
-        freePlaces: admission?.freePlaces ?? 0,
+        freePlaces: (admission ?? new Admission({ ...DEFAULT_LIMITS, ...env?.CONFIG?.limits })).freePlaces, // before the first connection: every place
         unknownFrames,
         buffered: budget?.used ?? 0,
         bufferEvicted: budget?.evicted ?? 0,

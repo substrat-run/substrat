@@ -2,7 +2,7 @@
  * The bridge's admission limits, applied before any upgrade (docs/rfc/region-tcp-bridge.md §7).
  * Pure: no sockets, an explicit clock.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
 import { office, person, wide } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
@@ -315,6 +315,11 @@ describe('admission', () => {
       expect(wide(1000, (i) => `2001:db8:${i.toString(16)}::1`)).toBe(true);
     });
 
+    it('shows every place free before the first connection, and none once the total is taken', () => {
+      const a = new Admission({ ...limits, total: 8, preAuthShare: 0.5 });
+      expect(a.freePlaces).toBe(4);
+    });
+
     it('with few places free, still closes the oldest of the source holding most and never a signed-in connection', () => {
       const a = new Admission({ ...limits, total: 20, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.5 });
       const signed = Array.from({ length: 14 }, (_, i) => {
@@ -335,7 +340,9 @@ describe('admission', () => {
       const held = [1, 2, 3, 4].map((i) => a.admit(`10.0.${i}.1`, 0, 'imaps') as Ticket);
       for (let i = 0; i < 2; i++) a.release(a.admit('192.0.2.9', 0, 'imaps') as Ticket); // spends the bucket's two tokens
       const closed = held.filter((t) => t.evicted).length;
+      const choose = vi.spyOn(a as unknown as { whoMakesRoom: () => unknown }, 'whoMakesRoom');
       expect(a.admit('192.0.2.9', 1, 'imaps')).toBe('rate');
+      expect(choose).not.toHaveBeenCalled(); // who would pay is not even worked out
       expect(held.filter((t) => t.evicted)).toHaveLength(closed);
     });
   });

@@ -42,7 +42,7 @@ function raw(): Promise<Raw> {
   });
 }
 
-async function health(): Promise<{ unknownFrames: number; open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number; preAuthRefused: number }> {
+async function health(): Promise<{ unknownFrames: number; open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number; preAuthRefused: number; freePlaces: number }> {
   return (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as never;
 }
 
@@ -56,6 +56,10 @@ const refused = (reason: string) => w.logs().filter((l) => l.event === 'refused'
 const closes = (reason: string) => w.logs().filter((l) => l.event === 'close' && l.reason === reason).length;
 
 describe('connections not yet signed in', () => {
+  it('show every place free before the first connection', async () => {
+    expect((await health()).freePlaces).toBe(4); // the share: 20 x 0.2
+  });
+
   it('hold at most their share of the node, and a newcomer from the source holding most is refused', async () => {
     const signedIn = await raw();
     signedIn.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
