@@ -1096,6 +1096,7 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) return false;
   if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
   // S5: compared wherever both sides read their counters (a frozen load's check and a window's alike).
+  // A safety net: both loads set the counters, and a counter moves only with the revision, so nothing known makes this refuse.
   if (a.sequences && b.sequences && JSON.stringify(a.sequences) !== JSON.stringify(b.sequences)) return false;
   // S4: counts are compared only where both sides counted (a window's check counts on neither).
   return a.uncounted === true || b.uncounted === true || countsAgree(a.tables, b.tables);
@@ -1224,7 +1225,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         const ms = input.holdCallsMs ?? 0;
         if (ms <= 0 || (restarts === 0 && frozenWhy !== null) || holdUntil !== 0 || !from.holdCalls) return;
         const asked = Date.now();
-        holdUntil = (await from.holdCalls(holdId, ms)).held ? asked + ms : -1;
+        // The door caps the hold at its own bound, so the move judges a write let in by that bound, not by the one asked.
+        holdUntil = (await from.holdCalls(holdId, ms)).held ? asked + Math.min(ms, FACET_MOVE_CALL_HOLD_MAX_MS) : -1;
         heldFrom = asked;
       };
       /**

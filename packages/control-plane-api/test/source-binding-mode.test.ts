@@ -104,6 +104,17 @@ describe('the tenant door to a bound folder’s mode', () => {
     });
   });
 
+  // A person who saw uploads fail must be able to stop them: the switch to read, and its abort, go through.
+  it('reads the mode of a connection in error, and switches it to read-write and back to read, ending its uploads', async () => {
+    const w = world({ conn: connection({ status: 'error' }) });
+    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read' });
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'HOLDER' }, w.options);
+    w.order.length = 0;
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'HOLDER' }, w.options);
+    expect(w.order).toEqual(['write', 'abort']);
+    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read' });
+  });
+
   it('sets read-write for this very binding, audited with the mode and the person, intent then outcome', async () => {
     const w = world();
     const set = await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'P1' }, w.options);
@@ -169,6 +180,7 @@ describe('the tenant door to a bound folder’s mode', () => {
     ['a binding with no root to build a key under', { noRoot: true }, 'source_presign_unsupported'],
     ['a folder the connection does not bind', { prepared: 'disconnected' as const }, 'source_disconnected'],
     ['a revoked connection', { conn: connection({ status: 'revoked' }) }, 'source_disconnected'],
+    ['a connection whose grant lapsed', { conn: connection({ status: 'expired' }) }, 'source_disconnected'],
   ])('refuses %s, on the read and the change alike, writing nothing', async (_name, over, reason) => {
     const w = world(over);
     await expect(readSourceBindingMode(w.host, actor, target, w.options)).rejects.toMatchObject({ extensions: { reason } });

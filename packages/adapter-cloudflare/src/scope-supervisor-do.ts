@@ -114,7 +114,7 @@ import {
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 
 /** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
 const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
@@ -1185,7 +1185,7 @@ export function defineScopeSupervisorDO(
         const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
         if ('heldUntil' in ran) {
           deferred = true;
-          this.#deferUntil(ran.heldUntil);
+          this.#deferUntil(ran.heldUntil + HOLD_END_SLACK_MS);
         } else reply = ran.value;
       } catch (err) {
         console.error('substrat: scope facet alarm failed; armed again', err);

@@ -559,7 +559,7 @@ import {
   type ScopeClassRecord,
   type ScopeWorkState,
 } from './scope-facet-move.js';
-import { CallDoor } from './call-door.js';
+import { CallDoor, HOLD_END_SLACK_MS } from './call-door.js';
 import { OperationQueue } from './serialization.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
@@ -2406,6 +2406,17 @@ class WriteRevision {
         return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
       },
     });
+  }
+
+  /**
+   * The foreign-key switch, set to `set` when given, then read back (1 on, 0 off). On the handle itself rather
+   * than through `sql`: it changes no row, so it is no write the revision has to see, and through `sql` it would
+   * count as one and its bump would open the very transaction SQLite ignores the pragma inside. This pragma alone.
+   */
+  foreignKeys(set?: 'ON' | 'OFF'): number {
+    if (set !== undefined) this.raw.exec(`PRAGMA foreign_keys = ${set}`);
+    const row = this.raw.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+    return Number(row?.foreign_keys);
   }
 
   /**
@@ -7071,7 +7082,7 @@ function scopeClass(
           // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
           await this.runOutboxPruneAlarm();
         });
-        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil);
+        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil + HOLD_END_SLACK_MS);
       } finally {
         this.#alarmRuns--;
       }
@@ -15508,8 +15519,9 @@ function scopeClass(
      * `run` with foreign keys off, and on again after it, each read back rather than trusted. SQLite ignores the
      * pragma inside a transaction, and a call's own writes hold one open until the call ends; so `run` writes in
      * a transaction of its own (`this.revision.transaction`), the pragma is set before it and after its commit,
-     * and both are asked before this call writes anything else. On the storage's own handle: through `this.sql`
-     * the pragma counts as a write, and the revision bump written ahead of it would open that very transaction.
+     * and both are asked before this call writes anything else. Through the revision's own switch
+     * (`WriteRevision.foreignKeys`): through `this.sql` the pragma counts as a write, and the revision bump
+     * written ahead of it would open that very transaction.
      *
      * No other call runs on this object while they are off: between the two pragmas only the storage
      * transaction is awaited, and the input gate delivers no other event while a storage operation is pending.
@@ -15519,12 +15531,9 @@ function scopeClass(
      * reads them on.
      */
     private async withForeignKeysOff<T>(run: () => Promise<T>): Promise<T> {
-      const raw = this.ctx.storage.sql;
       this.foreignKeysOff = true;
-      raw.exec('PRAGMA foreign_keys = OFF');
       try {
-        const off = raw.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-        if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off; nothing was written');
+        if (this.revision.foreignKeys('OFF') !== 0) throw substratError('internal', 'foreign keys could not be turned off; nothing was written');
         return await run();
       } finally {
         if (!this.foreignKeysBackOn()) console.error('scope: foreign keys still read off after a load piece or a round of changes; calls are refused until they read on');
@@ -15534,10 +15543,7 @@ function scopeClass(
     /** Foreign keys on again after `withForeignKeysOff` left them off, read back: true once they read 1. */
     private foreignKeysBackOn(): boolean {
       if (!this.foreignKeysOff) return true;
-      const raw = this.ctx.storage.sql;
-      raw.exec('PRAGMA foreign_keys = ON');
-      const on = raw.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-      if (Number(on?.foreign_keys) === 1) this.foreignKeysOff = false;
+      if (this.revision.foreignKeys('ON') === 1) this.foreignKeysOff = false;
       return !this.foreignKeysOff;
     }
 
