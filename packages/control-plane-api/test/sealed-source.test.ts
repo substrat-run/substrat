@@ -451,6 +451,31 @@ describe('a copy marked as carried away is refused as a source', () => {
       markFails.delete(pinned.s);
     });
 
+    // The way out of that refusal: a person releasing without copies names the install, since the
+    // release may be what repairs it. The audit row names only the installs in fact skipped.
+    it('with `withoutCopy`, an install whose mark cannot be read is listed as skipped, and goes through when named', async () => {
+      const w = await world();
+      const pinned = await w.install('plain', { jurisdiction: 'eu' });
+      const v2 = await w.push('0.2.0', 'g2');
+      const ack = { ...(await w.acked(v2.id)), withoutCopy: true };
+      markFails.set(pinned.s, [500, 500, 500]);
+      const refused = await w.promote(v2.id, ack);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      expect(await refused.json()).toMatchObject({
+        reason: 'pre_promote_copy_skipped',
+        copySkipped: [{ scopeId: pinned.s, reason: 'whether its data is there could not be checked' }],
+      });
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: w.v1.id });
+      markFails.set(pinned.s, [500, 500, 500]);
+      const other = scopeId.parse(ulid());
+      const res = await w.promote(v2.id, { ...ack, copySkipped: [pinned.s, other] });
+      markFails.delete(pinned.s);
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: v2.id });
+      const audit = (await host.admin.auditLog(staff, {})).filter((e) => e.action === 'promoteVersion' && JSON.stringify(e.after).includes(v2.id));
+      expect(audit.map((e) => (e.after as { acknowledged?: { copySkipped?: string[] } }).acknowledged?.copySkipped)).toEqual([[pinned.s]]);
+    });
+
     it('a transient failure of that read is asked again, and the copy is taken', async () => {
       const w = await world();
       const pinned = await w.install('plain', { jurisdiction: 'eu' });
