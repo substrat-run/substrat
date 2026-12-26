@@ -833,6 +833,17 @@ describe('the toast after a promote (K-79)', () => {
     expect(toast.detail).toContain(
       'Install s2 was not copied before the release: its script serves a copy that holds none of its data. The migration runs on it without a copy.',
     );
+    const both = { scopeId: 's5', reason: 'a mark' };
+    const overlap = promotedToast('acme/helpdesk', 'prod', [both], [both]);
+    expect(overlap.detail).toContain('Install s5 was not copied before the release: a mark. It was not moved onto the new version either, so the migration has not run on it.');
+    expect(overlap.detail).not.toContain('runs on it without a copy');
+    const moved = promotedToast('acme/helpdesk', 'prod', [], [{ scopeId: 's3', reason: 'the copy its script serves holds only a mark; its data is not lost' }]);
+    expect(moved.status).toBe('warning');
+    expect(moved.title).toBe('Promoted to prod, 1 install not moved');
+    expect(moved.detail).toContain(
+      'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The installs that could move did. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
+    );
   });
 });
 

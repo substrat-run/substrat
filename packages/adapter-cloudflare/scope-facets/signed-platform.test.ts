@@ -26,49 +26,7 @@ import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
-const e = env as unknown as SignedRelayEnv;
-const owner = principalId.parse(ulid());
-const host = platformHost(e.SIGNED_RELAY_SCOPE);
-
-interface Call {
-  readonly method: 'GET' | 'POST';
-  readonly target: string;
-  readonly body?: string;
-}
-
-interface Change {
-  readonly iss?: 'platform' | 'router';
-  readonly tenantId?: string;
-  readonly scopeId?: string;
-  readonly aud?: string;
-  /** What the door received as the body, where it differs from what was signed. */
-  readonly bodyReceived?: string;
-}
-
-/** The door call `call` to scope `s` of tenant `t`, signed as the control plane signs one, with any one fact changed. */
-async function signed(t: string, s: string, call: Call, change: Change = {}): Promise<SignedPlatformProof> {
-  const iss = change.iss ?? 'platform';
-  const body = call.body ?? '';
-  const issued = await signWireEnvelope(await importWireSigningKey(iss === 'platform' ? e.SIGNED_PLATFORM_PRIVATE : e.SIGNED_RELAY_ROUTER_PRIVATE), {
-    iss,
-    kind: 'call',
-    aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
-    tenantId: change.tenantId ?? t,
-    scopeId: change.scopeId ?? s,
-    // The control plane's call names no app; the router's names the one it calls.
-    ...(iss === 'router' ? { vertical: PLATFORM_APP } : {}),
-    // Away from the peer invocation, both issuers' call carries the platform caller row.
-    actor: 'platform' as const,
-    method: call.method,
-    target: call.target,
-    body,
-  });
-  return { envelope: issued.header, signature: issued.signature, body: change.bodyReceived ?? body, method: call.method, target: call.target };
-}
-
-const exportCall = (s: string): Call => ({ method: 'GET', target: `/internal/export?scopeId=${s}` });
-const deleteCall = (t: string, s: string): Call => ({ method: 'POST', target: '/internal/delete-scope', body: JSON.stringify({ scopeId: s, tenantId: t }) });
-const post = (target: string, body: unknown): Call => ({ method: 'POST', target, body: JSON.stringify(body) });
+import { e, exportCall, deleteCall, FINALLY, FOR_NOW, freshScope, host, owner, post, signed } from './signed-support.js';
 
 /** A store runner that records each reserved call, as the store suite's does. */
 const recordingRunner = (log: string[]): ScopeStoreRunner => ({
@@ -80,18 +38,6 @@ const recordingRunner = (log: string[]): ScopeStoreRunner => ({
     return { result: {} };
   },
 });
-
-/** A provisioned scope, pinned by the platform's own call (its first invoke) unless `pinned` is false. */
-async function freshScope(pinned = true): Promise<{ t: TenantId; s: ScopeId }> {
-  const t = tenantId.parse(ulid());
-  const s = scopeId.parse(ulid());
-  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
-  if (pinned) await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
-  return { t, s };
-}
-
-const FOR_NOW = /refused for now: it carries no version 2 signature of the control plane/;
-const FINALLY = /refused: the control plane's call was not signed for it at this scope/;
 
 describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
   it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
@@ -173,6 +119,53 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     // A route that does not reach the method does not carry it.
     const other = await signed(t, s, post('/internal/rewind', { scopeId: s, rows: [], first: true, last: true }));
     await expect(host.withPlatformProof(other).takeAttachmentTextLocal(s, [], { first: true, last: true })).rejects.toThrow(FINALLY);
+  });
+
+  it("holds the older transfer routes to the control plane's signed call: a page read, staged and restored, and the marker", async () => {
+    const { t, s } = await freshScope();
+    const read = (extra = '') => ({ method: 'GET' as const, target: `/internal/export-page?scopeId=${s}${extra}` });
+    // Unsigned, the app's own code is refused; the signed read runs once, for the arguments it was signed for.
+    await expect(host.withPlatformProof(null).exportScopePageLocal(s, null, { stamp: true })).rejects.toThrow(FOR_NOW);
+    const pageProof = await signed(t, s, read('&stamp=1'));
+    await expect(host.withPlatformProof(pageProof).exportScopePageLocal(s, null)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(pageProof).exportScopePageLocal(s, 'elsewhere', { stamp: true })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(pageProof).exportScopePageLocal(s, null, { stamp: true, capture: 'c1' })).rejects.toThrow(FINALLY);
+    const page = await host.withPlatformProof(pageProof).exportScopePageLocal(s, null, { stamp: true });
+    expect(page.tables.map((table) => table.name)).toContain('fixture_notes');
+    // A route that does not reach the method does not carry it.
+    const wrongRoute = await signed(t, s, { method: 'GET', target: `/internal/load-marker?scopeId=${s}` });
+    await expect(host.withPlatformProof(wrongRoute).exportScopePageLocal(s, null)).rejects.toThrow(FINALLY);
+
+    // The marker: unsigned refused, signed once.
+    await expect(host.withPlatformProof(null).loadMarkerLocal(s)).rejects.toThrow(FOR_NOW);
+    const marker = await signed(t, s, { method: 'GET', target: `/internal/load-marker?scopeId=${s}` });
+    expect(await host.withPlatformProof(marker).loadMarkerLocal(s)).toMatchObject({ loadStamp: page.loadStamp });
+
+    // The stage and the restore from it, into another scope of the tenant.
+    const d = scopeId.parse(ulid());
+    await host.provisionScopeLocal({ tenantId: t, scopeId: d, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    const stageBody = { scopeId: d, stageId: 'stage-1', seq: 0, tables: page.tables };
+    await expect(host.withPlatformProof(null).stageScopePageLocal(d, 'stage-1', 0, page.tables)).rejects.toThrow(FOR_NOW);
+    const stage = await signed(t, d, post('/internal/stage', stageBody));
+    await expect(host.withPlatformProof(stage).stageScopePageLocal(d, 'stage-2', 0, page.tables)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(stage).stageScopePageLocal(d, 'stage-1', 1, page.tables)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(stage).stageScopePageLocal(d, 'stage-1', 0, page.tables.slice(1))).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(stage).stageScopePageLocal(d, 'stage-1', 0, page.tables)).toEqual({ staged: true });
+    const wrongStage = await signed(t, d, post('/internal/stage-changes', { ...stageBody, seq: 1, tables: [] }));
+    await expect(host.withPlatformProof(wrongStage).stageScopePageLocal(d, 'stage-1', 1, [])).rejects.toThrow(FINALLY);
+    const changes = await signed(t, d, post('/internal/stage-changes', { ...stageBody, seq: 1, tables: [] }));
+    expect(await host.withPlatformProof(changes).stageScopeChangesLocal(d, 'stage-1', 1, [])).toEqual({ staged: true });
+    const restore = await signed(t, d, post('/internal/restore-staged', { tenantId: t, scopeId: d, stageId: 'stage-1' }));
+    await expect(host.withPlatformProof(null).restoreStagedScopeLocal(d, 'stage-1', { tenantId: t })).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(restore).restoreStagedScopeLocal(d, 'stage-2', { tenantId: t })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(restore).restoreStagedScopeLocal(d, 'stage-1', { tenantId: t })).tables).toBe(page.tables.length);
+    expect(await (await host.getScope(owner, t, d)).invoke('facets/count', {})).toBe(1);
+
+    // A capture's batch of changes is held to its copy and sequence.
+    const batch = await signed(t, s, post('/internal/export-changes', { scopeId: s, copyId: 'c1', seq: 1 }));
+    await expect(host.withPlatformProof(null).exportScopeChangesLocal(s, 'c1', 1)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(batch).exportScopeChangesLocal(s, 'c2', 1)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(batch).exportScopeChangesLocal(s, 'c1', 1)).rejects.not.toThrow(FINALLY);
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

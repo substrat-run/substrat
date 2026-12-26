@@ -72,6 +72,9 @@ writeFileSync(
         { name: 'SIGNALS_SCOPE', class_name: 'SignalsScopeDO' },
         // `supervisor.test.ts`'s scopes: their alarm fires only when a test runs it.
         { name: 'HELD_SCOPE', class_name: 'HeldScopeDO' },
+        // A move and a rollback with the signed relay on.
+        { name: 'SIGNED_MOVE_SCOPE', class_name: 'SignedMoveScopeDO' },
+        { name: 'SIGNED_MOVE_OBJECT_SCOPE', class_name: 'SignedMoveObjectScopeDO' },
         // `move-wake-reset.test.ts`: the object form whose wake's transition claim is leased for a moment.
         { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
       ],
@@ -91,7 +94,8 @@ writeFileSync(
       { tag: 'v12', new_sqlite_classes: ['SignalsScopeDO'] },
       { tag: 'v13', new_sqlite_classes: ['ObjectScopePagedDO'] },
       { tag: 'v14', new_sqlite_classes: ['HeldScopeDO'] },
-      { tag: 'v15', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
+      { tag: 'v15', new_sqlite_classes: ['SignedMoveScopeDO', 'SignedMoveObjectScopeDO'] },
+      { tag: 'v16', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

@@ -119,6 +119,8 @@ export const ALLOWED = {
     "a load's role repair (`importDumpJudged`), judged by the ScopeDO on the seats the dump brings, in the load's own transaction (#2531)",
   'packages/adapter-cloudflare/src/host.ts#restoreStagedScopeLocal':
     "a staged load's role repair (`commitStagedDumpJudged`), judged by the ScopeDO on the seats the staged rows bring, in the load's own transaction (#2531)",
+  'packages/adapter-cloudflare/src/scope-do.ts#commitStagedDumpJudgedPlatform':
+    "the platform's name for a staged load's role repair (`commitStagedDumpJudged`), which the ScopeDO judges on the seats the staged rows bring, in the load's own transaction (#2531)",
 };
 
 const ROLE_TABLE_WRITE_ALL = /\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+["`[]?_substrat_roles\b/gi;
@@ -132,6 +134,8 @@ const PROJECTIONS = [
   'applyJudgedProjectionReply',
   'importDumpJudged',
   'commitStagedDumpJudged',
+  // The platform's name for it (`PLATFORM_SIGNED_SCOPE_CALLS`): a caller of either is a staged load's role repair.
+  'commitStagedDumpJudgedPlatform',
   // #2531: the ScopeDO's own ways into the projection's writes, so a new caller (one passing no
   // judge, say) is reported unless it is listed with its reason.
   'projectInUnit',

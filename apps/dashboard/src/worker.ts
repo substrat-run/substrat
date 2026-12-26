@@ -6879,7 +6879,7 @@ const teamPlane = ({ c, node }: TeamContext): TenantNarrowedControlPlane => cont
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[] }> {
+): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
@@ -6906,7 +6906,8 @@ async function promoteDeploymentIn(
   // K-79: an install the promote took no safety copy of is named to the person promoting, who reads
   // that the migration runs on it without one.
   const skipped = answer?.safetyCopiesSkipped ?? [];
-  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}) };
+  const notMoved = answer?.installsNotMoved ?? [];
+  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
 }
 
 /**

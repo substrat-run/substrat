@@ -777,6 +777,7 @@ export function App() {
       setPromoting(true);
       // K-79: the installs the promote took no safety copy of, named in the toast.
       let skipped: SkippedSafetyCopy[] = [];
+      let notMoved: SkippedSafetyCopy[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -798,6 +799,7 @@ export function App() {
             promote: async (acknowledge) => {
               const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
               skipped = answer?.safetyCopiesSkipped ?? [];
+              notMoved = answer?.installsNotMoved ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -817,7 +819,7 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast(promotedToast(slug, channel, skipped));
+        setToast(promotedToast(slug, channel, skipped, notMoved));
       } catch (e) {
         setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {

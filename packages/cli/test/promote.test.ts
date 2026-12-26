@@ -645,14 +645,25 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({})).toEqual([]);
   });
 
+  it('an install both uncopied and not moved is not said to run the migration', () => {
+    const marked = { scopeId: 's4', reason: 'the copy its script serves holds only a mark' };
+    const lines = safetyCopyLines({ safetyCopiesSkipped: [marked], installsNotMoved: [marked] });
+    expect(lines[0]).toContain('It was not moved onto the new version either, so the migration has not run on it');
+    expect(lines[0]).not.toContain('runs on it');
+  });
+
   it('a release names each install it did not copy, why, and that the migration runs on it without a copy', () => {
     expect(safetyCopyLines({
       safetyCopies: [{ kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' }],
       safetyCopiesSkipped: [{ scopeId: 's2', reason: 'its script serves a copy that was moved into the scope\'s facet and wiped, which holds none of its data' }],
+      installsNotMoved: [{ scopeId: 's3', reason: 'the copy its script serves was moved into the scope\'s facet and holds only that mark; its data is not lost, it is held where it went' }],
     })).toEqual([
       '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
       '  did NOT copy install s2 before the release: its script serves a copy that was moved into the scope\'s facet and wiped, ' +
         'which holds none of its data. The migration runs on it without a copy',
+      '  did NOT move install s3 onto the new version: the copy its script serves was moved into the scope\'s facet and holds only that mark; ' +
+        'its data is not lost, it is held where it went. The release is live, and the installs that could move did. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
     ]);
   });
 });

@@ -24,6 +24,7 @@ import { liveReadsThrough, readRoutesLiveAsk, ROUTES_LIVE_ASK_HEADER } from '../
 import { CloudflareScopeHost } from '../src/host.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { ASSERTED_TENANT_HEADER, ROUTES_PREFIX, routesLoads } from './fixture/routes-isolate.js';
+import type { Walked } from './fixture/walk.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
@@ -216,5 +217,36 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     const body = (await response.json()) as { reached: string; envKeys: string[] };
     expect(body.reached).toMatch(/not permitted to access the internet/);
     expect(body.envKeys.sort()).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
+  });
+
+  it("an app's facet holds no binding of the platform", async () => {
+    const t = tenantId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/walk`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
+    const body = (await response.json()) as { walked: Walked; handleCalls: Record<string, string>; envKeys: string[] };
+    const { walked } = body;
+    // The walk went everywhere it should have, and ended: from env, the context, the globals and the ambient env and exports.
+    expect(walked.capped).toBe(false);
+    expect(walked.perRoot.env).toBeGreaterThan(1);
+    expect(walked.perRoot.ctx).toBeGreaterThan(10);
+    expect(walked.perRoot.globalThis).toBeGreaterThan(100);
+    expect(walked.perRoot['ambient.exports']).toBeGreaterThan(1);
+    // The two handles are the whole env, pinned to the tenant the router asserted, never the routes' own.
+    expect(body.envKeys).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
+    expect(walked.ambientEnvKeys).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
+    expect(walked.namespaces).toEqual([]);
+    expect(walked.calls).toEqual([]);
+    // What leaves the isolate, by where it was found: the two handles, and the isolate's own entrypoints.
+    expect(walked.stubs.map((s) => s.path).sort()).toEqual([
+      'ambient.exports.RoutesHooks',
+      'ambient.exports.default',
+      'ambient.exports.default.constructor.prototype',
+      'env.SUBSTRAT_DOOR',
+      'env.SUBSTRAT_LIVE',
+    ]);
+    expect({ exportKeys: walked.exportKeys, exportHits: walked.exportHits }).toEqual({ exportKeys: ['RoutesHooks', 'default'], exportHits: [] });
+    expect(Object.values(walked.fetched).filter((r) => !/not permitted to access the internet/.test(r))).toEqual([]);
+    expect(Object.keys(walked.fetched)).toHaveLength(4);
+    expect(Object.keys(body.handleCalls)).toHaveLength(8);
+    for (const [call, answer] of Object.entries(body.handleCalls)) expect(answer, call).not.toBe('answered');
   });
 });

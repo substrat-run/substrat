@@ -1211,10 +1211,10 @@ export interface ControlPlaneApiOptions {
   platformHost?: boolean;
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
-   * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
-   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration and a rollback are refused before the app is
-   * asked. Reading where a move stands, and withdrawing one, are never refused by it, so a selection
-   * taken back still lets staff see and stop what was registered.
+   * into a facet: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
+   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration is refused before the app is asked. Reading
+   * where a move stands, withdrawing one and rolling a moved scope back are never refused by it, so a
+   * selection taken back still lets staff see, stop and undo what was moved.
    */
   scopeFacetMoveApps?: ReadonlySet<string> | 'all';
   /**
@@ -2564,6 +2564,17 @@ class SealedCopyRefused extends ControlPlaneError {
       `the copy of scope ${scopeId} its script serves was ${carriedAwayPhrase(mark)} and wiped: it holds only the ` +
         `carried_away mark and none of the scope's data, so ${what}`,
     );
+  }
+}
+
+/**
+ * A move's or a carry's own refusal of a source copy marked as carried away (#1722): 412, nothing
+ * was restored or routed. A class of its own so the promote's adoption can tell it from any other
+ * 412 and name the install it skipped (`adoptAndRebindOwnedScopes`).
+ */
+class CarriedAwaySource extends ControlPlaneError {
+  constructor(message: string, readonly mark: string | null) {
+    super(412, message);
   }
 }
 
@@ -8212,7 +8223,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the promoted one, which the promote gate judged only from the channel's previous version:
     // an install lagging behind that is judged again, and passes on the promote's ack or not at all.
     acknowledge?: BindAcknowledgement,
-  ): Promise<{ refused: ExportBreak[]; refusal?: string }> => {
+  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] }> => {
     const actor = c.get('actor');
     const none = { refused: [] };
     const serving = await c.var.admin.verticalServing(actor, slug);
@@ -8228,6 +8239,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // this, from happening. The caller answers with what was refused.
     const refused: ExportBreak[] = [];
     let refusal: string | undefined;
+    // An install whose script answers from a copy marked as carried away holds none of its data
+    // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
+    // already served, and a promote that answered 502 now would hide that and stop the others.
+    const notMoved: { scopeId: string; reason: string }[] = [];
     for (const s of owned) {
       try {
         if (!s.servingRef) {
@@ -8252,12 +8267,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
       } catch (e) {
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
-        else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
+        else if (e instanceof CarriedAwaySource) {
+          // Only the move's own refusal (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
+          notMoved.push({ scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` });
+          recordFailure({
+            actor: c.get('actor'),
+            operation: 'promote.serve',
+            stage: 'adopt-skipped',
+            tenantId: s.tenantId,
+            scopeId: s.id,
+            vertical: slug,
+            version: versionId,
+            status: e.status,
+            message: e.message,
+          }, e);
+        } else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
           refusal ??= e.message; // the host's own refusal (the answer moved under us): counts only
         } else throw e;
       }
     }
-    return { refused, ...(refusal ? { refusal } : {}) };
+    return { refused, ...(refusal ? { refusal } : {}), ...(notMoved.length > 0 ? { notMoved } : {}) };
   };
 
   /**
@@ -8475,10 +8504,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
       if (mark !== null) {
         if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scopeId, into: scopeId, stageId: dump.stageId });
-        throw new ControlPlaneError(
-          412,
+        throw new CarriedAwaySource(
           `the copy of scope ${scopeId} in '${sourceRef}' was already ${carriedAwayPhrase(mark)} and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
+          mark,
         );
       }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
@@ -9003,11 +9032,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             `moved or bound (#1722). Reload the scope and retry.`,
         );
       }
-      if (dumpMetaValue(meta, CARRIED_AWAY_KEY) !== null) {
-        throw new ControlPlaneError(
-          412,
+      const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
+      if (mark !== null) {
+        // The stage this copy made at the destination goes with the refusal: left, it refuses the
+        // next carry into that script as "a different staged load" until it ages out.
+        if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+        throw new CarriedAwaySource(
           `the copy of scope ${scope.id} in '${from}' was already carried to another script and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
+          mark,
         );
       }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, scope.tenantId, scope.id, dump, {
@@ -10436,9 +10469,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
   // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
   // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
-  // while the request waits. Registering and rolling back are refused for an app the selection does not
-  // name; reading and withdrawing are not, so staff can always see and stop what was registered. Each
-  // write lands in the admin log with the scope's own answer.
+  // while the request waits. Registering is refused for an app the selection does not name; reading,
+  // withdrawing and rolling back are not, so staff can always see, stop and undo what was moved, also
+  // after taking the app out of the selection (a rollback needs only the supervisor class on the
+  // script, never the move switch). Each write lands in the admin log with the scope's own answer.
   /**
    * Track B: the version that serves `scope`, or is about to, when it has no supervisor class, said as
    * the reason a move into a facet is refused; null when every one of them declares it. Read from the
@@ -10629,7 +10663,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
     const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
     if ('refused' in at) return at.refused;
-    if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
+    // Whatever the selection says, and only for a scope a facet serves: one its object still serves is
+    // not asked and leaves no admin-log row, as in a wave, and a registration it holds is named, since
+    // that move may yet run (withdraw it). The rollback door never registers anything.
+    let state: Awaited<ReturnType<VerticalClient['facetMoveState']>>;
+    try {
+      state = await at.vertical.facetMoveState(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    if (state.class !== 'supervised') {
+      const reason = state.registration ? 'move-registered' : 'not-moved';
+      return refuse(
+        c,
+        'conflict',
+        state.registration
+          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not run yet, and withdrawing it stops it. Nothing was asked'
+          : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
+        { reason },
+      );
+    }
     const step = await facetMoveStep(c, at, 'rollback');
     if (!step.ok) return relayRefusal(c, step.error);
     return c.json(step.answer);
@@ -10654,7 +10708,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/facet-moves', async (c) => {
     if (confinedTenant(c.get('principal')) !== null) return refuse(c, 'forbidden', 'forbidden: a wave of scope moves is staff-only');
     const input = await readJsonBody(c, facetMoveWaveInput);
-    if (input.action !== 'withdraw' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
+    // Only a new move is the selection's to refuse: withdrawing and rolling back stay open after an app
+    // is taken out of it, and a rollback wave asks only the scopes a facet serves (below).
+    if (input.action === 'request' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
     const tenantIds = [...new Set(input.tenantIds)].map((t) => tenantIdSchema.parse(t));
     const scopes = await facetMoveWaveScopes(c, input.vertical, tenantIds);
     if (scopes.length > FACET_MOVE_WAVE_SCOPES_MAX) {
@@ -17992,7 +18048,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
-    let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
+    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {
@@ -18109,6 +18165,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `${sentence}. Promote again with the export-break acknowledgement to move it`,
         {
           ...(adopted.refused.length > 0 ? { exportBreaks: { affected: adopted.refused } } : {}),
+          // The installs left behind for the marked copy beside it, so that refusal does not hide them.
+          ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
@@ -18138,6 +18196,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
       // The installs it took no copy of, because their script answers from a copy marked as carried away.
       ...(safetyCopiesSkipped.length > 0 ? { safetyCopiesSkipped } : {}),
+      // The installs it did not move onto the new version, for the same reason, each with why.
+      ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
       ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
