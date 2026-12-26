@@ -86,7 +86,7 @@ it("writes one access row for its sweep, its landing's scope read included", asy
     },
   };
 
-  let storage!: { sql: SqlStorage };
+  let storage!: { sql: SqlStorage; put: unknown };
   await runInDurableObject(directory(), async (_i, state) => {
     storage = state.storage as never;
   });
@@ -97,7 +97,7 @@ it("writes one access row for its sweep, its landing's scope read included", asy
     await runInDurableObject(sweeps.get(sweeps.idFromName(w.conn)), async (_i, state) => {
       const sweep = new ConnectionSweepDO(state, bindings as never);
       await sweep.ensure({ id: w.conn, tenantId: w.t, vertical: w.slug, provider: PROVIDER });
-      await sweep.alarm();
+      await sweep.alarm!();
     });
   } finally {
     rows.stop();
