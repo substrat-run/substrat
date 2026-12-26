@@ -1,5 +1,16 @@
 # @substrat-run/cli
 
+## 0.112.0
+
+### Minor Changes
+
+- 8c0ced8: `substrat environment rm --delete-data` lists what it will delete and asks for the environment's name; `--yes` skips the question for scripts.
+
+### Patch Changes
+
+- Updated dependencies [da86dc0]
+  - @substrat-run/contracts@0.291.0
+
 ## 0.111.0
 
 ### Minor Changes
