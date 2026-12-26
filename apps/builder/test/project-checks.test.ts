@@ -131,6 +131,6 @@ describe('the build', () => {
 		expect(at('projectChecksPlan(')).toBeLessThan(at("await log.begin('install and build'"));
 		expect(at('await checkedExec(sb, SEAL_RELEASE)')).toBeGreaterThan(at('surfaceRefusalIn('));
 		expect(at('await runProjectChecks(')).toBeLessThan(at('await collectRelease('));
-		expect(agent).toContain("form.set('origin', JSON.stringify({ ...origin, gate, checks }));");
+		expect(agent).toContain("form.set('origin', JSON.stringify({ ...origin, gate, checks, packages }));");
 	});
 });

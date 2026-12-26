@@ -55,6 +55,7 @@ export type {
   OperationEntitlement,
   ScheduleRegistration,
   ScheduleRunReport,
+  ScheduleSkipReason,
   ScheduleTick,
   ScopeAttachments,
   ScopedSql,
@@ -812,12 +813,15 @@ export {
 } from './platform-request-query.js';
 export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
 } from './platform-request-cap.js';
 export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
@@ -1124,12 +1128,17 @@ export {
   WIRE_NONCE_CAP,
   WIRE_NONCE_DDL,
   WIRE_NONCE_FULL,
+  WIRE_NONCE_LEDGER,
+  WIRE_NONCE_LEGACY_TABLE_NAMES,
   WIRE_NONCE_PURGE_BATCH,
   WIRE_NONCE_TABLE_NAMES,
+  carryWireNoncesIn,
+  claimCarryingWireNonceIn,
   claimWireNonceIn,
   isWireNonceTable,
   isWireNonceWrite,
   type WireNonceClaim,
+  type WireNonceMemo,
 } from './wire-nonce.js';
 export { ALLOWANCE_PAUSE_REASON, allowancePauseWriteRefusal, backgroundPauseRefusal, isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, pausedSql, pausedUntilAt, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, unknownScopeRefusal, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';
@@ -1843,7 +1852,11 @@ export { SCHEDULE_CLAIM_MS, SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, Schedule
 export {
   CADENCE_DUE_BINDING,
   CADENCE_DUE_BY_ALARM,
+  EXECUTOR_FIRST_DUE_BINDING,
+  EXECUTOR_FIRST_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  SWEEP_NET_BINDING,
+  SWEEP_NET_MODES,
   cadenceDueAt,
   cadenceSlackMs,
   consumeScheduleDue,
@@ -1852,6 +1865,7 @@ export {
   readScheduleDue,
   scheduleDueAt,
 } from './schedule-due.js';
+export type { SweepNetMode } from './schedule-due.js';
 export type { DueSchedule, ScheduleDueRow } from './schedule-due.js';
 export type { ScheduleSweepReport, ScheduleStateKind } from './schedule-state.js';
 export type {

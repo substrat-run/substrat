@@ -31,7 +31,7 @@ import {
   WIRE_UPLOAD_STATE,
   type WireGivenState,
 } from '@substrat-run/contracts/wire-signing';
-import { WIRE_NONCE_TABLE_NAMES } from '@substrat-run/kernel';
+import { WIRE_NONCE_LEDGER, WIRE_NONCE_LEGACY_TABLE_NAMES } from '@substrat-run/kernel';
 import { ownScripts, platformEntrySkipReason, platformHostDecision, registersScopeHost, withPlatformEntry } from './platform-entry.js';
 import type { VerticalBundle } from './deploy.js';
 
@@ -186,8 +186,11 @@ export function wireEntryOf(
 
 /** The claim as a scope host defines it, body and all: a comment or a string naming the method is not one. */
 const DEFINES_THE_CLAIM = /\bclaimWireNonceLocal\s*\([^()]*\)\s*\{/;
-/** The statement that builds the table it spends a nonce in, which the table's name alone is not. */
-const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${WIRE_NONCE_TABLE_NAMES[0]}\\b`);
+/**
+ * The statement that builds the table it spends a nonce in, which the table's name alone is not: the
+ * ledger, or the table a kernel from before it builds (#5385), which a live bundle still carries.
+ */
+const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?(?:${WIRE_NONCE_LEDGER}|${WIRE_NONCE_LEGACY_TABLE_NAMES[0]})\\b`);
 
 /**
  * Whether the vertical keeps the nonces a signed call spends (RFC wire-signing §4), read from its own

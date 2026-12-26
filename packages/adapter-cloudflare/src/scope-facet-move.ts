@@ -118,6 +118,25 @@ export const OBJECT_COPY_KEY = 'substrat:object-copy';
  */
 export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
 
+/**
+ * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where
+ * the rollback's seal is written: `sealed` (its tombstone toward the object form is written, so only the
+ * route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
+ * `superseded` (a later token was admitted here already).
+ */
+export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
+
+/** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
+export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
+/** The state each refusal of the route leaves the scope in, for the caller's error. */
+export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
+  'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
+  'no-rows': 'the object form holds no copy of the scope; the facet keeps it',
+  superseded: 'a later move or rollback of this scope was claimed, and this one writes nothing more',
+  loading: 'the object form is in the middle of loading a copy, which is not the scope until its last step; the route stays where it is',
+  'other-load': "the object form holds another load than the one the facet's seal names; the route stays where it is",
+};
+
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
 export interface FacetRollbackProgress {
   fence: number;
@@ -571,6 +590,8 @@ export interface FacetMoveCheck {
   newestOutbox: string | null;
   /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
   carriedAwayTo: string | null;
+  /** The load the tombstone names (`CarriedAway.loaded`: a rollback's, in the object form), when it names one. */
+  carriedAwayLoaded?: LoadMarker;
   /** The write revision the counts were read at. */
   revision: string | null;
   /**
@@ -680,6 +701,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
+  fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
   exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextPage>>;
   /** The target takes one page of it, fenced on the load the move committed (`expect`) and the claim's token. */
@@ -1203,7 +1226,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         const sealed = await from.wipeCarried(
           scopeId,
           loadStamp,
-          { to: sealedTo, at: new Date().toISOString() },
+          // A rollback's tombstone names the load it hands the scope to, which the route back is held to.
+          { to: sealedTo, at: new Date().toISOString(), ...(toClass === 'object' && loadedAs ? { loaded: { loadStamp: loadedAs.loadStamp, revision: loadedAs.revision } } : {}) },
           {
             expectRevision: revision,
             // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.

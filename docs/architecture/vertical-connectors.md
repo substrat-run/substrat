@@ -391,7 +391,7 @@ lands, as `sweepConnection` does, and the platform lands it. A delivery writes n
 deliveries run side by side under no lease; the sweep keeps the cursors. The sweep is the floor for
 what a delivery misses only when the connector declares one (`sweep` or `sweepConnection`): a connector
 with a webhook and no sweep has nothing that recovers a missed delivery, so one that must not miss any
-declares a sweep too.
+declares a sweep too. A scope that is not active is not carried in a delivery and is named in the run's `held` list, so for a connector with a webhook and no sweep that delivery is not recovered once the scope is active.
 
 The signing secret is withheld only from a version that declares the webhook. A version of the same
 connector that does not (an install on an earlier major) is handed the field like any other secret field.
