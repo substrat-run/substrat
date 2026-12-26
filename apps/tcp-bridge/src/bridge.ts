@@ -132,6 +132,15 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
   }
   const ticket = admission.admit(address, now, listener.name, needsSignal);
+  const pressure = admission.takePressureChange();
+  if (pressure)
+    log({
+      event: 'pre-auth-pressure',
+      state: pressure,
+      entered: admission.pressureEntered,
+      notSignedIn: admission.notSignedIn,
+      note: pressure === 'entered' ? "the share is filling from many sources: each source's burst of new connections is cut" : 'the share has eased: bursts are back to normal',
+    });
   if (admission.takeWarning())
     log({
       event: 'sign-in-signal',
@@ -415,6 +424,8 @@ export default {
         notSignedIn: admission?.notSignedIn ?? 0,
         preAuthRefused: admission?.preAuthRefused ?? 0,
         preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
+        underPressure: admission?.underPressure() ?? false,
+        pressureEntered: admission?.pressureEntered ?? 0,
         unknownFrames,
         buffered: budget?.used ?? 0,
         bufferEvicted: budget?.evicted ?? 0,

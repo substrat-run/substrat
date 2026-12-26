@@ -42,20 +42,17 @@ export interface Limits {
    */
   preAuthGroupShare: number;
   /**
-   * Under pressure (the share more than `pressureAbove` full, until it falls under `pressureBelow`), a
-   * source's burst of new connections is cut to this many: how fast sources that have never signed in
-   * can turn the share over. 0 = off.
+   * Pressure: the share is more than `pressureAbove` full (a part of its places), with at least
+   * `pressureMinGroups` source groups holding connections not yet signed in, until it falls under
+   * `pressureBelow` or the groups under the minimum. While it lasts a source's burst of new
+   * connections is cut to `pressureBurst`, so sources that never sign in cannot turn the share over
+   * faster than a person signs in; its steady rate (`newPerAddressPerMinute`) is unchanged. A calm
+   * node, and one office reconnecting alone (one group), keep the full burst.
    */
   pressureBurst: number;
   pressureAbove: number;
   pressureBelow: number;
-  /** Pressure also needs this many source groups holding connections not yet signed in: one office reconnecting is no attack. */
   pressureMinGroups: number;
-  /**
-   * A connection this young (ms) is never the one closed to make room; with none older to close, the
-   * newcomer is refused. 0 = off.
-   */
-  graceMs: number;
   /**
    * Bytes the node may hold buffered for all connections together, both directions: output the
    * client has not read, and input the app has not credited. Over it, the slowest connection is
@@ -103,11 +100,10 @@ export const DEFAULT_LIMITS: Limits = {
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
   preAuthGroupShare: 0.1,
-  pressureBurst: 0,
+  pressureBurst: 10,
   pressureAbove: 0.5,
   pressureBelow: 0.35,
   pressureMinGroups: 5,
-  graceMs: 0,
   bufferBudget: 32 * 1024 * 1024,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
@@ -150,5 +146,13 @@ export function configProblems(cfg: BridgeConfig): string[] {
   positive('perPrefix');
   positive('newPerPrefixPerMinute');
   positive('bufferBudget');
+  positive('pressureBurst');
+  positive('pressureMinGroups');
+  fraction('pressureAbove');
+  fraction('pressureBelow');
+  const above = lim.pressureAbove ?? DEFAULT_LIMITS.pressureAbove;
+  const below = lim.pressureBelow ?? DEFAULT_LIMITS.pressureBelow;
+  if (typeof above === 'number' && typeof below === 'number' && below >= above)
+    out.push(`limits.pressureBelow (${below}) must be under limits.pressureAbove (${above}): the band is what keeps pressure from flapping`);
   return out;
 }

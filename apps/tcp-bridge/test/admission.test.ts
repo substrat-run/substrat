@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
+import { office, person } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
@@ -13,6 +14,10 @@ const limits: Limits = {
   newPerPrefixPerMinute: 1000,
   preAuthShare: 1,
   preAuthGroupShare: 0.1,
+  pressureBurst: 1_000_000, // the pressure rule is off in these tests, and on in its own
+  pressureAbove: 0.5,
+  pressureBelow: 0.35,
+  pressureMinGroups: 5,
   bufferBudget: 1000,
   total: 3,
   sources: 50_000,
@@ -258,6 +263,49 @@ describe('admission', () => {
       // the person's, is closed before they can sign in in 3 s. No source is a crowd.
       const r = run(5000, 40);
       expect(r.signedIn).toBeLessThan(r.tried);
+    });
+  });
+
+  describe('under pressure a source\'s burst is cut', () => {
+    // The first values: total 1,000, a share of 250. Simulated at 10 ms steps (load/share-sim.ts).
+    it('lets a person from a never-seen address sign in against 10, 20 and 50 sources, each in its own /24, at full burst', () => {
+      for (const n of [10, 20, 50]) expect(person(n, {}), `${n} sources`).toBe('signed in');
+      // Without the rule the same person is closed before they can sign in.
+      expect(person(10, { pressureBurst: 1_000_000 })).toBe('closed before signing in');
+    });
+
+    it('leaves an office of 50 x 4 connections right after a restart unchanged: all back within 3 s', () => {
+      expect(office(0, {})).toMatch(/^200\/200 by 3 s/);
+    });
+
+    it('is entered with half the share held from at least 5 groups, not by one office, and left under the band, and counts', () => {
+      const mk = () => new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10 }); // a share of 100
+      const one = mk();
+      for (let i = 0; i < 80; i++) one.admit('192.0.2.50', i, 'imaps'); // one office: 80 % of the share, one group
+      expect(one.underPressure()).toBe(false);
+      const a = mk();
+      const tickets: Ticket[] = [];
+      for (let i = 0; i < 60; i++) tickets.push(a.admit(`10.0.${i % 6}.${i}`, i, 'imaps') as Ticket); // 60 % from 6 groups
+      expect(a.underPressure()).toBe(true);
+      expect(a.pressureEntered).toBe(1);
+      expect(a.takePressureChange()).toBe('entered');
+      expect(a.takePressureChange()).toBeUndefined();
+      // Down to 40 % it is still on (the band), under 35 % it ends.
+      for (const t of tickets.slice(0, 20)) a.signIn(t);
+      expect(a.underPressure()).toBe(true);
+      for (const t of tickets.slice(20, 26)) a.signIn(t);
+      expect(a.underPressure()).toBe(false);
+      expect(a.takePressureChange()).toBe('left');
+      expect(a.pressureEntered).toBe(1);
+    });
+
+    it('cuts the burst, not the steady rate: a source under pressure gets its 10, then 2 a second', () => {
+      const a = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, preAuthGroupShare: 1 });
+      for (let i = 0; i < 60; i++) a.admit(`10.0.${i % 6}.${i}`, 0, 'imaps'); // pressure
+      const got = Array.from({ length: 30 }, () => a.admit('198.51.100.9', 1, 'imaps')).filter((t) => typeof t !== 'string').length;
+      expect(got).toBe(10);
+      const later = Array.from({ length: 5 }, () => a.admit('198.51.100.9', 2001, 'imaps')).filter((t) => typeof t !== 'string').length;
+      expect(later).toBe(4); // two seconds at two a second
     });
   });
 });

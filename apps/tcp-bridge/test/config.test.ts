@@ -94,6 +94,11 @@ describe('a configuration out of range is refused, never read as no limit', () =
     expect(configProblems(withLimit('preAuthShare', 1))).toEqual([]);
   });
 
+  it('refuses a band that is not a band: below must be under above', () => {
+    expect(configProblems(withLimit('pressureBelow', 0.6))).toEqual([expect.stringContaining('pressureBelow')]); // 0.6 against the default 0.5
+    expect(configProblems({ ...base, limits: { pressureAbove: 0.4, pressureBelow: 0.4 } })).toHaveLength(1);
+  });
+
   it.each([['Required'], ['off'], [''], [true], [0], [null]])('refuses signInSignal %j', (v) => {
     expect(configProblems(withListener(v))).toEqual([expect.stringContaining('signInSignal')]);
     expect(() => writeBridge(join(dir, 'x'), { ...files('127.0.0.1:19995'), config: withListener(v) })).toThrow(/signInSignal/);
@@ -105,8 +110,10 @@ describe('a configuration out of range is refused, never read as no limit', () =
     ['perPrefix', 0], ['perPrefix', 1.5], ['perPrefix', -1], ['perPrefix', '800'],
     ['newPerPrefixPerMinute', 0], ['newPerPrefixPerMinute', NaN],
     ['bufferBudget', 0], ['bufferBudget', Infinity], ['bufferBudget', 1.5],
+    ['pressureBurst', 0], ['pressureBurst', 2.5], ['pressureBurst', NaN], ['pressureMinGroups', 0], ['pressureMinGroups', '5'],
+    ['pressureAbove', 0], ['pressureAbove', 1.1], ['pressureBelow', -1], ['pressureBelow', NaN],
   ])('refuses %s = %j', (k, v) => {
-    expect(configProblems(withLimit(k as string, v))).toEqual([expect.stringContaining(`limits.${k}`)]);
+    expect(configProblems(withLimit(k as string, v))).toEqual(expect.arrayContaining([expect.stringContaining(`limits.${k}`)]));
     expect(() => writeBridge(join(dir, 'y'), { ...files('127.0.0.1:19996'), config: withLimit(k as string, v) })).toThrow(/refused/);
   });
 });

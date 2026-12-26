@@ -3,7 +3,7 @@
  * strangers and one real person on a clock of 10 ms steps. OPT-IN, never in the test gate; it opens no
  * socket. `tsx load/share-sim.ts`. docs/rfc/region-tcp-bridge.md §7.
  *
- * Scenarios, each under several settings (burst while the share is under pressure, a grace period):
+ * Scenarios, each under several settings (the burst of a source while the share is under pressure):
  *   person: S strangers' sources, one address each in its own /24, each trying one connection every
  *     10 ms at full burst; a person from a never-seen address arrives at t = 1 s and signs in 2 s later.
  *   office: 50 clients x 4 connections from one address, all at t = 0 as after a restart; each signs in
@@ -21,11 +21,9 @@ interface Setting {
   over: Partial<Limits>;
 }
 const SETTINGS: Setting[] = [
-  { name: 'today (no extra rule)', over: {} },
-  { name: 'pressure burst 10, only with 5+ source groups', over: { pressureBurst: 10 } },
-  { name: 'pressure burst 10, any 1 group', over: { pressureBurst: 10, pressureMinGroups: 1 } },
-  { name: 'grace 5 s', over: { graceMs: 5000 } },
-  { name: 'both', over: { pressureBurst: 10, graceMs: 5000 } },
+  { name: 'no pressure rule', over: { pressureBurst: 1_000_000 } },
+  { name: 'pressure burst 10, with 5+ source groups (the rule)', over: {} },
+  { name: 'pressure burst 10, any 1 group', over: { pressureMinGroups: 1 } },
 ];
 
 function world(over: Partial<Limits>) {
@@ -38,7 +36,7 @@ function world(over: Partial<Limits>) {
   return { a, open, reap, addr };
 }
 
-function person(strangers: number, over: Partial<Limits>): string {
+export function person(strangers: number, over: Partial<Limits>): string {
   const { a, open, reap, addr } = world(over);
   let me: Ticket | undefined;
   let outcome = 'refused';
@@ -67,9 +65,9 @@ function person(strangers: number, over: Partial<Limits>): string {
   return outcome;
 }
 
-function office(strangers: number, over: Partial<Limits>): string {
+export function office(strangers: number, over: Partial<Limits>): string {
   const { a, open, reap, addr } = world(over);
-  const clients = Array.from({ length: 200 }, () => ({ at: 0, ticket: undefined as Ticket | undefined, done: -1 }));
+  const clients = Array.from({ length: 200 }, () => ({ at: 0, admittedAt: 0, ticket: undefined as Ticket | undefined, done: -1 }));
   for (let t = 0; t <= 20_000; t += STEP) {
     for (let s = 0; s < strangers; s++) {
       const x = a.admit(addr(s), t, 'imaps');
@@ -79,7 +77,7 @@ function office(strangers: number, over: Partial<Limits>): string {
       if (c.done >= 0) continue;
       if (c.ticket) {
         if (c.ticket.evicted) c.ticket = undefined, (c.at = t + 1000);
-        else if (t - c.ticket.at >= 500) {
+        else if (t - c.admittedAt >= 500) {
           a.signIn(c.ticket);
           c.done = t;
         }
@@ -88,6 +86,7 @@ function office(strangers: number, over: Partial<Limits>): string {
         if (typeof x === 'string') c.at = t + 1000;
         else {
           c.ticket = x;
+          c.admittedAt = t;
           open.add(x);
         }
       }
@@ -98,14 +97,19 @@ function office(strangers: number, over: Partial<Limits>): string {
   return `${by(3000)}/200 by 3 s, ${by(10_000)} by 10 s, ${by(20_000)} by 20 s`;
 }
 
-const rows: string[][] = [];
-for (const s of SETTINGS) {
-  const r = [s.name];
-  for (const n of [10, 20, 50, 100, 200, 1000]) r.push(person(n, s.over));
-  rows.push(r);
+function main(): void {
+  const rows: string[][] = [];
+  for (const s of SETTINGS) {
+    const r = [s.name];
+    for (const n of [10, 20, 50, 100, 200, 1000]) r.push(person(n, s.over));
+    rows.push(r);
+  }
+  console.log('A person from a never-seen address, signs in 2 s after arriving; strangers from N sources, one /24 each\n');
+  console.log(['setting', 'N=10', '20', '50', '100', '200', '1000'].join(' | '));
+  for (const r of rows) console.log(r.join(' | '));
+  console.log('\nAn office of 50 x 4 connections after a restart (sign-in takes 500 ms)\n');
+  for (const s of SETTINGS) console.log(`${s.name}: alone: ${office(0, s.over)}; with 20 stranger sources: ${office(20, s.over)}; with 200: ${office(200, s.over)}`);
 }
-console.log('A person from a never-seen address, signs in 2 s after arriving; strangers from N sources, one /24 each\n');
-console.log(['setting', 'N=10', '20', '50', '100', '200', '1000'].join(' | '));
-for (const r of rows) console.log(r.join(' | '));
-console.log('\nAn office of 50 x 4 connections after a restart (sign-in takes 500 ms)\n');
-for (const s of SETTINGS) console.log(`${s.name}: alone: ${office(0, s.over)}; with 20 stranger sources: ${office(20, s.over)}; with 200: ${office(200, s.over)}`);
+
+// Run as a program, not when a test imports the scenarios.
+if (process.argv[1]?.endsWith('share-sim.ts')) main();

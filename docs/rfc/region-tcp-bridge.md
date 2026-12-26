@@ -175,6 +175,7 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
 | new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
 | connections not yet signed in | 25 % of the total (`preAuthShare`, above 0 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
+| a source's burst of new connections under pressure | 10, with the rate unchanged at 2 a second | while the share is more than half full from at least five source groups (below), so sources that never sign in cannot turn the share over faster than a person signs in; a calm node, and one office alone, keep `perAddress` |
 | buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
@@ -276,18 +277,40 @@ its total (the firewall's tenth above it is the fence). Simulations in `test/adm
 share of 20, a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers
 from **one** source at 40 connections a second, every person gets in and signs in; with strangers
 from 5,000 sources at 40 a second, a person is closed before signing in (the share turns over in
-half a second and no source is a crowd). **Where it stops helping, stated as a bound:** a source
-group holds at most one more than a crowd before the rule turns on it, so it takes about the
-share divided by that many sources, each connecting at once, to keep the share full without any
-of them being the one closed; and a source may open as many connections at once as its burst
-(`perAddress`), so each of them turns the share over several times in a moment. Past that number
-of sources the person is closed before they can sign in, whatever the sign-in time. That bound is
-**far lower than the number of places in the share**, and it is the first values' to improve: a
-smaller burst of new connections per source, or a short grace during which a fresh connection is
-not the one closed, would each raise it, and neither is in place. What otherwise bounds it is the
-per-source and per-/48 rates and counts, the firewall and the app's own sign-in deadline (15
-seconds in the trial handler). The rule makes the cheap case, one place or a few, harmless; it does
-not make a botnet harmless.
+half a second and no source is a crowd). **Where it stops helping, stated as a bound:** a source group holds at most one more than a crowd
+before the rule turns on it, so it takes about the share divided by that many sources, each
+connecting at once, to keep the share full without any of them being the one closed; and a source
+may open as many connections at once as its burst (`perAddress`), so each of them turns the share
+over several times in a moment. Past that number of sources the person is closed before they can
+sign in, whatever the sign-in time. That bound is far lower than the number of places in the share.
+So the node has one more rule:
+
+**Pressure.** While the share is more than half full (`pressureAbove`) **and** at least five
+source groups hold connections not yet signed in (`pressureMinGroups`), until it falls under 35 %
+(`pressureBelow`, a band so it does not flap) or the groups under five, a source's burst of new
+connections is cut from `perAddress` to `pressureBurst` (10); its steady rate (`newPerAddressPerMinute`,
+2 a second) is not. The share is turned over at most by about `N × (burst + rate × t)` connections in
+`t` seconds from `N` sources, so a person who signs in within `t` seconds survives while that is
+under the share: with the first values (a share of 250, a burst of 10, 2 a second, `t` = 2) about
+`250 ÷ (10 + 2 × 2)` sources, a few tens; beyond that the rule does not help, and the answer is
+protection in front of the node (or more nodes), not a tighter rule here. The condition on five
+groups is what leaves **one office reconnecting after a restart** its full burst: it is one group.
+An office that reconnects **during** an attack is slow, since it shares the turnover with the
+strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, a tenth to a
+third of 200 connections back in 3 seconds, against all of them on a calm node). `/health` shows
+`underPressure` and `pressureEntered` (how many times), and the bridge logs one `pre-auth-pressure` line on
+entering and on leaving, so an attack is seen. A grace period (a fresh connection is never the one
+closed) was simulated and rejected: strangers retake each place the instant it ages out, so the
+person is refused instead of closed. **Not built, the next lever for returning users:** prefer
+sources that have signed in before (remembered on the node, bounded, expiring, admitted only on a
+real sign-in): it protects someone who comes back, not someone from a new place, and a restart
+empties it.
+
+**The share and `perAddress`.** One source may hold `perAddress` (200) connections, and the share is
+a quarter of the total (250 at 1,000): so a single address at its limit can hold four fifths of the
+share, which is an office reconnecting after a restart and is meant. It is also why the share is
+not safe against ten such sources at once without the rule above. Neither number is changed here;
+if offices grow, the share rises with the total or `perAddress` falls, together.
 
 **Listeners without the signal.** A connection on a `none` listener is in no share. It neither closes a
 connection in the share for itself nor is closed for another: when the total is full, a newcomer on

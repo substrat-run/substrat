@@ -27,9 +27,8 @@ export interface Ticket {
   counted: boolean;
   /** Closed to make room for another; the connection's own timer acts on it. */
   evicted: boolean;
-  /** Order of admission, for oldest first; and when (ms). */
+  /** Order of admission, for oldest first. */
   seq: number;
-  at: number;
 }
 
 /** The group a source belongs to for the pre-sign-in share: an IPv4 /24, or the IPv6 /48. */
@@ -118,14 +117,15 @@ export class Admission {
       // A signed-in connection is never the one closed: only the share's can be.
       // Only a newcomer that is itself in the share may close one of its members: a listener without the
       // signal is outside it, and neither closes nor is closed, so a mix of listeners cannot be played against itself.
-      victim = needsSignal ? this.whoMakesRoom(group, now) : undefined;
+      victim = needsSignal ? this.whoMakesRoom(group) : undefined;
       if (!victim) {
         if (this.inShare > 0) this.preAuthRefused++;
         return totalFull ? 'total' : 'pre-auth';
       }
     }
     const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
-    if (this.limits.pressureBurst > 0 && this.underPressure()) bucket.tokens = Math.min(bucket.tokens, this.limits.pressureBurst);
+    // Under pressure a source's burst is cut: its steady rate is not, so a person is never starved by it.
+    if (this.underPressure()) bucket.tokens = Math.min(bucket.tokens, this.limits.pressureBurst);
     const pb = prefix
       ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
       : undefined;
@@ -140,7 +140,7 @@ export class Admission {
     this.perKey.set(key, (this.perKey.get(key) ?? 0) + 1);
     if (prefix) this.perPrefixCount.set(prefix, (this.perPrefixCount.get(prefix) ?? 0) + 1);
     this.active++;
-    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, seq: this.seq++, at: now };
+    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, seq: this.seq++ };
     if (needsSignal) {
       let set = this.groups.get(group);
       if (!set) this.groups.set(group, (set = new Set()));
@@ -157,7 +157,7 @@ export class Admission {
    * group is that big, the oldest of the whole share: a few people behind one address are no more
    * likely to be closed than one person alone.
    */
-  private whoMakesRoom(own: string, now: number): Ticket | undefined {
+  private whoMakesRoom(own: string): Ticket | undefined {
     if (this.inShare === 0) return undefined;
     const crowd = Math.max(MIN_GROUP, Math.ceil(this.preAuthCap * this.limits.preAuthGroupShare));
     let biggest: Set<Ticket> | undefined;
@@ -169,23 +169,9 @@ export class Admission {
     }
     if (biggest && biggest.size > crowd) {
       if ((this.groups.get(own)?.size ?? 0) >= biggest.size) return undefined;
-      return this.eligible(this.oldest(biggest), now);
+      return this.oldest(biggest);
     }
-    return this.limits.graceMs > 0 ? this.oldestPastGrace(now) : first;
-  }
-
-  /** `t` if it is past its grace (it is the oldest of its group, so the group has no older one). */
-  private eligible(t: Ticket, now: number): Ticket | undefined {
-    return now - t.at >= this.limits.graceMs ? t : undefined;
-  }
-
-  private oldestPastGrace(now: number): Ticket | undefined {
-    let o: Ticket | undefined;
-    for (const set of this.groups.values()) {
-      const t = this.oldest(set);
-      if (now - t.at >= this.limits.graceMs && (!o || t.seq < o.seq)) o = t;
-    }
-    return o;
+    return first;
   }
 
   private oldest(set: Set<Ticket>): Ticket {
@@ -217,13 +203,33 @@ export class Admission {
   }
 
   private pressure = false;
-  /** The share is more than `pressureAbove` full, until it falls under `pressureBelow`: a band, so it does not flap. */
-  private underPressure(): boolean {
+  private change: 'entered' | 'left' | undefined;
+  /** Times pressure was entered since the node started. */
+  pressureEntered = 0;
+
+  /**
+   * Whether the share is under pressure: more than `pressureAbove` full with at least
+   * `pressureMinGroups` source groups holding connections not yet signed in, until it falls under
+   * `pressureBelow` or the groups under the minimum. A band, so it does not flap.
+   */
+  underPressure(): boolean {
     const f = this.inShare / this.preAuthCap;
     const spread = this.groups.size >= this.limits.pressureMinGroups;
+    const was = this.pressure;
     if (f > this.limits.pressureAbove && spread) this.pressure = true;
     else if (f < this.limits.pressureBelow || !spread) this.pressure = false;
+    if (this.pressure !== was) {
+      this.change = this.pressure ? 'entered' : 'left';
+      if (this.pressure) this.pressureEntered++;
+    }
     return this.pressure;
+  }
+
+  /** The last change of pressure since asked, once: for one log line on entering and on leaving. */
+  takePressureChange(): 'entered' | 'left' | undefined {
+    const c = this.change;
+    this.change = undefined;
+    return c;
   }
 
   /** Connections in the share (not yet signed in, on a listener that requires the signal). */
