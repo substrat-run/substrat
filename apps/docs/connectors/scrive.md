@@ -118,11 +118,12 @@ no signatory, so **the reminder is the whole document's**: it reaches every part
 that is why the operation is per instance and the module limits it to one a day. The documentation does
 not say whether a party whose signing-order step has not begun is left out; this is **unverified**.
 
-- **The event alone does not mean a reminder was sent.** It is the order. The connector's own delivery
-  settles it: Scrive answers `409` when the document is no longer pending, and the delivery then fails
-  with "scrive did not remind: document … is `<status>`, not pending, so no party was reminded", is retried
-  like every delivery and ends as a dead letter carrying that reason. An app that must know reads the
-  delivery's status, not the event.
+- **The event alone does not mean a reminder was sent.** It is the order. Scrive answers `409` when the
+  document is no longer pending, which is a normal race (the last party signed between the event and the
+  call): the delivery is settled at once, not retried and not failed, and the activity view's row shows
+  **Last reminder: not sent — the document was `<status>` at Scrive**. Any other refusal (a 4xx), a 5xx or a
+  transport failure is thrown as every call of this connector is: the platform settles a final 4xx failed
+  and retries the rest. An app that must know reads the delivery's status and the row, not the event.
 - **A retried delivery may remind twice** when the answer was lost after Scrive queued the reminder.
 - A tenant with no live Scrive connection, a document never sent from here and one every party has
   signed are delivered and do nothing.

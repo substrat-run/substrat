@@ -300,17 +300,27 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
       expect(await host.executorDeadLetters(t, s)).toEqual([]);
     });
 
-    it('is dead-lettered with the document\'s status in words when Scrive refuses, and nobody is reminded', async () => {
-      // A document that ended at Scrive while the instance still waits: the provider answers 409.
+    it('settles a reminder Scrive refuses as a race, at once, with the reason on the row and nothing dead-lettered', async () => {
+      // The document ended at Scrive while the instance still waits: the provider answers 409.
       const { instanceId, docId } = await issue();
       scrive.decline(docId!);
       await remind(instanceId);
-      // Retried as every delivery is (eight attempts, no wait here), then given up on with the reason.
-      for (let attempt = 0; attempt < 8; attempt++) await host.drainDue(t, s);
+      await host.drainDue(t, s);
       expect(scrive.reminded).toEqual([]);
-      expect(await host.executorDeadLetters(t, s)).toEqual([
-        expect.objectContaining({ eventType: 'protocol.signatures-reminded', error: expect.stringContaining(`document ${docId} is rejected, not pending, so no party was reminded`) }),
-      ]);
+      expect(await host.executorDeadLetters(t, s)).toEqual([]);
+      expect((await dispatchState(instanceId))!.lastReminder).toEqual({ at: expect.any(String), outcome: 'not-pending', providerStatus: 'rejected' });
+      expect((await activity()).entries[0]!.facts).toContainEqual({ label: 'Last reminder', value: 'not sent — the document was rejected at Scrive' });
+    });
+
+    it('retries what is not a race: a 5xx is attempted again and then reminds', async () => {
+      const { instanceId, docId } = await issue();
+      scrive.failOn.remind = 503;
+      await remind(instanceId);
+      expect(scrive.reminded).toEqual([]);
+      delete scrive.failOn.remind;
+      await host.drainDue(t, s);
+      expect(scrive.reminded).toEqual([docId]);
+      expect(await host.executorDeadLetters(t, s)).toEqual([]);
     });
   });
 });

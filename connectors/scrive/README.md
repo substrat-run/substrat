@@ -46,8 +46,8 @@ Scrive.
 
 **Reminder.** `protocol.signatures-reminded` (#5268) asks Scrive to remind the document
 (`POST /api/v2/documents/{id}/remind`), which reaches every party who has not signed: Scrive's call takes
-no signatory. A document that is no longer pending fails the delivery with its status, so it is retried and
-dead-lettered with that reason; the event alone does not mean a reminder was sent. One handler answers all
+no signatory. A document that is no longer pending (Scrive's 409, a normal race) settles the delivery at once and shows on
+the activity row as "Last reminder: not sent"; the event alone does not mean a reminder was sent. One handler answers all
 four events (`SCRIVE_EVENTS`).
 
 **How the platform calls it.** The control plane speaks the one call contract to it (D-73):

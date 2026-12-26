@@ -278,6 +278,13 @@ export interface ScriveDispatchState {
   /** Requests already recorded by a prior poll — so a re-poll is a no-op, not a double. */
   recordedRequestIds?: string[];
   /**
+   * What the last reminder came to (#5268), written only when it was not sent (`not-pending`: the document had
+   * ended at Scrive, `providerStatus` says how) or when it replaces such a note (`sent`). The reminder is an
+   * order the engine gave; this is the one place a refused one is readable, since a refusal that is a normal
+   * race settles the delivery rather than failing it.
+   */
+  lastReminder?: { at: string; outcome: 'sent' | 'not-pending'; providerStatus?: string };
+  /**
    * What the last poll could NOT record and a person has to look at (#1927): a
    * party the provider reports signed that this connector could not attribute, or
    * a pinned party the provider no longer shows. Rewritten by every poll, so it
@@ -1082,10 +1089,12 @@ async function withdrawScriveDispatch(
  *
  * - **No dispatch row**, a **withdrawn** one or **every party recorded**: nothing is sent from here or
  *   nothing waits to sign, so there is nobody to remind. Delivered, and says so in the log.
- * - **Scrive answers `409`** (the document is not pending): the document is read back and the delivery
- *   fails with the status in words, so it is retried and then dead-lettered with that reason, which is
- *   how nobody-was-reminded is told from a reminder sent. Any other refusal fails the same way, with
- *   Scrive's own reason, never a raw body.
+ * - **Scrive answers `409`** (the document is not pending: the last party signed, or it ended, between
+ *   the event and the call): a normal race, so the delivery is **settled, not failed** — retrying cannot
+ *   help. The document is read back and its status written on the ledger row as `lastReminder`, which the
+ *   activity view shows as "Last reminder"; that is how nobody-was-reminded is told from a reminder sent.
+ * - **Any other refusal (4xx), a 5xx or a transport failure** is thrown as every call here is: the platform
+ *   settles a final 4xx failed at once and retries the rest, a self-host executor retries all of them.
  * - **A retried delivery may remind twice**: a transport failure or a lost answer after Scrive queued
  *   the reminder is retried, and Scrive has no key to make the call repeat-safe.
  */
@@ -1096,13 +1105,19 @@ async function remindScriveDispatch(ctx: ScriveDeliveryContext, event: DomainEve
   const recorded = new Set(state.recordedRequestIds ?? []);
   if (state.parties.length > 0 && state.parties.every((p) => recorded.has(p.requestId))) return;
   const api = new ScriveApi(ctx, baseUrl);
+  const key = dispatchKey(instanceId);
   try {
     await api.remind(state.documentId);
   } catch (err) {
+    // Scrive's 409 is a normal race (the last party signed between the event and the call): retrying cannot
+    // help and a dead letter would alert nobody usefully. Settled at once, the reason kept on the row. Any
+    // other refusal (4xx) and every 5xx or transport failure is thrown, as every call of this connector is.
     if (!(err instanceof ScriveApiError) || err.status !== 409) throw err;
     const doc = await api.get(state.documentId);
-    throw new Error(`scrive did not remind: document ${state.documentId} is ${doc.status}, not pending, so no party was reminded`);
+    await ctx.state.put(key, { ...state, lastReminder: { at: event.occurredAt, outcome: 'not-pending', providerStatus: doc.status } });
+    return;
   }
+  if (state.lastReminder) await ctx.state.put(key, { ...state, lastReminder: { at: event.occurredAt, outcome: 'sent' } });
 }
 
 /** The provider statuses a withdrawal settles on. Any other is retried. */
@@ -1900,6 +1915,15 @@ export async function scriveConnectionActivity(
               : 'awaiting signature',
         })),
         { label: 'Content hash', value: state.contentHash },
+        ...(state.lastReminder
+          ? [{
+              label: 'Last reminder',
+              value:
+                state.lastReminder.outcome === 'sent'
+                  ? 'sent'
+                  : `not sent — the document was ${state.lastReminder.providerStatus ?? 'no longer pending'} at Scrive`,
+            }]
+          : []),
         // #711: which paper went out. Worth a line of its own precisely because the
         // fallback is silent otherwise — a tenant whose vertical stopped binding a
         // document would keep sending attestation sheets and nothing would say so.
