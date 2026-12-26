@@ -69,7 +69,7 @@
     "@substrat-run/oidc-rp": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "bcryptjs": "^3.0.3",
-    "better-auth": "^1.7.18",
+    "better-auth": "^1.7.31",
     "better-sqlite3": "catalog:",
     "drizzle-orm": "^0.45.2",
     "hono": "catalog:",
