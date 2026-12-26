@@ -167,9 +167,11 @@ jobs:
       # (tools/deploy-try-twice.sh says why the second try is safe). Two tries (2 x 900 + 2 x 20 + 60 s,
       # about 32 minutes) fit the step's 35 minutes. The step's own limit is the backstop if the
       # script itself hangs.
+      # The image is built and pushed by tools/builder-deploy.sh, reading its cache from the image
+      # the last deploy pushed, and the deploy names it by digest.
       - name: Deploy builder studio
         if: steps.gate.outputs.release == 'true' && steps.hold.outputs.held != 'true'
-        run: bash tools/deploy-try-twice.sh 900 pnpm --filter @substrat-run/builder cf:deploy
+        run: bash tools/deploy-try-twice.sh 900 bash tools/builder-deploy.sh prod
         timeout-minutes: 35
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
