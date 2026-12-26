@@ -393,38 +393,71 @@ interface EgressProps {
   readonly maxBytes: number | null;
   /** The chain's time limit; `PUBLIC_READ_TIMEOUT_MS` unless a test injects a small one. */
   readonly timeoutMs?: number;
+  /** Unwritten bytes of a host that force a write; `EGRESS_FLUSH_BYTES` unless a test injects a small one. */
+  readonly flushBytes?: number;
 }
 
 /**
- * The bodies of a pass's public reads that have bytes not yet on its record, by run: what a body
- * has carried is counted in memory and written when the LAST open body of the run ends, or when the
- * pass commits or fails (`flushPassEgress`, called by the door before the pass's own close, since the
- * record takes nothing once it is closed), or at a body's time limit, whichever is first: one write
- * per host, not one per body. Per isolate, as the door and the egress hop are two entrypoints of the
- * one script; a door in another isolate cannot see it, and the bytes then land when the bodies end.
+ * The bodies of a pass's public reads that have bytes not yet on its record, by run. What a body has
+ * carried is counted in memory and written, one write per host, at the first of: the last open body
+ * of the run ending, the pass committing or failing (`flushPassEgress`, called by the door before the
+ * pass's own close, since the record takes nothing once it is closed), a body's time limit, or
+ * `EGRESS_FLUSH_BYTES` unwritten bytes of a host (so a box that dies loses less than that per host,
+ * and the writes of a download grow with its size over that, not with its chunks). Per isolate, as the
+ * door and the egress hop are two entrypoints of the one script; a door in another isolate cannot see
+ * it, and the bytes then land when the bodies end.
+ *
+ * The run's flushes are one chain (`flushing`): each waits for the one before it, so the flush ahead
+ * of a commit never finds nothing owed while an earlier write is still in flight. A write that throws
+ * puts its bytes back as owed, for the next flush; one the ledger refuses (the pass is closed) is not
+ * put back, since it never takes a late report.
  */
 interface EgressBody {
   host: string;
   bytes: number;
   flushed: number;
   ended: boolean;
-  send: (host: string, bytes: number) => Promise<void>;
+  /** Write `bytes` for the body's host; false when the write threw. */
+  send: (bytes: number) => Promise<boolean>;
 }
-const openBodies = new Map<string, Set<EgressBody>>();
+interface EgressRun {
+  bodies: Set<EgressBody>;
+  flushing: Promise<void>;
+}
+const openRuns = new Map<string, EgressRun>();
+/** The most a host's bytes wait in memory before they are written: 8 MiB. */
+const EGRESS_FLUSH_BYTES = 8 * 1024 * 1024;
 
-/** Write what the run's bodies have carried since the last flush, once per host; forget the ended ones. */
-async function flushPassEgress(runId: string): Promise<void> {
-  const bodies = openBodies.get(runId);
-  if (!bodies) return;
-  const owed = new Map<string, { bytes: number; send: EgressBody['send'] }>();
-  for (const b of bodies) {
-    const more = b.bytes - b.flushed;
-    b.flushed = b.bytes;
-    if (more > 0) owed.set(b.host, { bytes: (owed.get(b.host)?.bytes ?? 0) + more, send: b.send });
-    if (b.ended) bodies.delete(b);
-  }
-  if (bodies.size === 0) openBodies.delete(runId);
-  for (const [host, o] of owed) await o.send(host, o.bytes);
+const unwritten = (run: EgressRun, host: string): number => {
+  let n = 0;
+  for (const b of run.bodies) if (b.host === host) n += b.bytes - b.flushed;
+  return n;
+};
+
+/** Write what the run's bodies have carried since the last flush, once per host, after any flush already under way. */
+function flushPassEgress(runId: string): Promise<void> {
+  const run = openRuns.get(runId);
+  if (!run) return Promise.resolve();
+  const mine = run.flushing.then(async () => {
+    const owed = new Map<string, { bytes: number; shares: [EgressBody, number][]; send: EgressBody['send'] }>();
+    for (const b of run.bodies) {
+      const more = b.bytes - b.flushed;
+      b.flushed = b.bytes;
+      if (more > 0) {
+        const o = owed.get(b.host) ?? { bytes: 0, shares: [], send: b.send };
+        o.bytes += more;
+        o.shares.push([b, more]);
+        owed.set(b.host, o);
+      }
+    }
+    for (const o of owed.values()) {
+      if (!(await o.send(o.bytes))) for (const [b, n] of o.shares) b.flushed -= n;
+    }
+    for (const b of run.bodies) if (b.ended && b.flushed === b.bytes) run.bodies.delete(b);
+    if (run.bodies.size === 0 && run.flushing === mine) openRuns.delete(runId);
+  });
+  run.flushing = mine;
+  return mine;
 }
 
 /**
@@ -447,6 +480,14 @@ async function flushPassEgress(runId: string): Promise<void> {
  * with a 429 that says when it opens (a `budget` line), and a budget that answers no verdict refuses
  * it with a 503 (`unbudgeted`). A script uploaded without the binding reads as it did before it.
  *
+ * What a read carried is on the pass record when it is written, not chunk by chunk (a write per chunk
+ * grew with the size of a download). The bound: a host's unwritten bytes never pass `EGRESS_FLUSH_BYTES`
+ * (8 MiB) when a chunk is handed to the container, so a box or isolate that dies mid-pass leaves the
+ * record short by less than that per host, and the bytes in `job.pass-ended` are a lower bound in that
+ * case alone. A body that ends, is cancelled or fails, a commit or a fail at the door and a body's time
+ * limit write what is owed first. Writes per body: the request, one per 8 MiB, one at its end: 2 for a
+ * 5 000-chunk 5 MiB body, 129 for a 1 GiB one in 1 MiB chunks (1 025 before).
+ *
  * A read that fails, before its answer or in its body, is a `failed` line and an error naming its host
  * alone, as the egress worker's are: the runtime's error is dropped, since it can repeat the address,
  * and an address can be signed (#4880).
@@ -460,14 +501,17 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     let sent = false;
     // Awaited where the answer allows, so a read is on the record before the container can commit.
     // `requests` 1 counts the request itself; 0 adds bytes its body delivered.
-    const count = async (bytes: number, requests = 1) => {
-      if (!sent || env[PASS_RECORDS_VAR] !== 'on') return;
+    const put = async (bytes: number, requests = 1): Promise<boolean> => {
+      if (!sent || env[PASS_RECORDS_VAR] !== 'on') return true;
       try {
         await hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests });
+        return true;
       } catch (err) {
         console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, uncounted: messageOf(err) }));
+        return false;
       }
     };
+    const count = async (bytes: number, requests = 1): Promise<void> => void (await put(bytes, requests));
     const line = (verdict: string, extra: Record<string, unknown> = {}) =>
       console.log(
         JSON.stringify({
@@ -600,16 +644,17 @@ export class SubstratPassEgress extends WorkerEntrypoint {
       bytes: 0,
       flushed: 0,
       ended: false,
-      send: (_host, n) => count(n, 0),
+      send: (n) => put(n, 0),
     };
     const runId = props.ticket.runId;
-    (openBodies.get(runId) ?? openBodies.set(runId, new Set()).get(runId)!).add(body);
+    const run = openRuns.get(runId) ?? openRuns.set(runId, { bodies: new Set(), flushing: Promise.resolve() }).get(runId)!;
+    run.bodies.add(body);
+    const flushBytes = props.flushBytes ?? EGRESS_FLUSH_BYTES;
     const record = async (force = false): Promise<void> => {
       if (body.ended && !force) return;
       body.ended = true;
-      const all = openBodies.get(runId);
       // The last open body of the run writes for them all; the others wait for it, or for the door.
-      if (force || !all || [...all].every((b) => b.ended)) await flushPassEgress(runId);
+      if (force || [...run.bodies].every((b) => b.ended)) await flushPassEgress(runId);
     };
     // A body nobody ends or cancels is still on the record by the time the chain's limit passes.
     signal.addEventListener('abort', () => void record(true), { once: true });
@@ -649,6 +694,8 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         }
         bytes = total;
         body.bytes = total;
+        // What a host has carried is never more than `flushBytes` ahead of its record when a chunk is handed over.
+        if (unwritten(run, body.host) >= flushBytes) await flushPassEgress(runId);
         controller.enqueue(next.value);
       },
       cancel: async (reason) => {

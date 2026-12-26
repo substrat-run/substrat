@@ -72,10 +72,10 @@ const {
  * redirects itself, D-86, 18 262 once it counted each hop against its (tenant, app)'s budget through
  * the egress worker, owner decision 2026-12-09, 19 633 once a failed read named its host alone and a
  * HEAD was no longer capped by the length it announces, #4880, 21 097 once a read's bytes were written once
- * per body instead of per chunk, and flushed before the pass closes or at the time limit); this refuses one
+ * per body instead of per chunk, flushed before the pass closes, at the time limit and every 8 MiB, 21 917); this refuses one
  * that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 22_000;
+const PASS_BOX_CEILING_BYTES = 23_000;
 /**
  * 25d A (scope-facets.md §9): the platform's routes module, put in front of the app's entry for a
  * release carrying a routes facet, and the names it takes from contracts.
