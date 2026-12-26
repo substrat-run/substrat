@@ -2568,6 +2568,17 @@ class SealedCopyRefused extends ControlPlaneError {
 }
 
 /**
+ * A move's or a carry's own refusal of a source copy marked as carried away (#1722): 412, nothing
+ * was restored or routed. A class of its own so the promote's adoption can tell it from any other
+ * 412 and name the install it skipped (`adoptAndRebindOwnedScopes`).
+ */
+class CarriedAwaySource extends ControlPlaneError {
+  constructor(message: string, readonly mark: string | null) {
+    super(412, message);
+  }
+}
+
+/**
  * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
  * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
  */
@@ -8212,7 +8223,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the promoted one, which the promote gate judged only from the channel's previous version:
     // an install lagging behind that is judged again, and passes on the promote's ack or not at all.
     acknowledge?: BindAcknowledgement,
-  ): Promise<{ refused: ExportBreak[]; refusal?: string }> => {
+  ): Promise<{ refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] }> => {
     const actor = c.get('actor');
     const none = { refused: [] };
     const serving = await c.var.admin.verticalServing(actor, slug);
@@ -8228,6 +8239,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // this, from happening. The caller answers with what was refused.
     const refused: ExportBreak[] = [];
     let refusal: string | undefined;
+    // An install whose script answers from a copy marked as carried away holds none of its data
+    // there, so it cannot be moved. It is named, with why, and the rest still move: the version is
+    // already served, and a promote that answered 502 now would hide that and stop the others.
+    const notMoved: { scopeId: string; reason: string }[] = [];
     for (const s of owned) {
       try {
         if (!s.servingRef) {
@@ -8252,12 +8267,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
       } catch (e) {
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
-        else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
+        else if (e instanceof CarriedAwaySource) {
+          // Only the move's own refusal (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
+          notMoved.push({ scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` });
+          recordFailure({
+            actor: c.get('actor'),
+            operation: 'promote.serve',
+            stage: 'adopt-skipped',
+            tenantId: s.tenantId,
+            scopeId: s.id,
+            vertical: slug,
+            version: versionId,
+            status: e.status,
+            message: e.message,
+          }, e);
+        } else if (isBindExportBreakRefusal(e) || (e instanceof ControlPlaneError && e.message.startsWith(BIND_EXPORT_BREAK_REFUSAL))) {
           refusal ??= e.message; // the host's own refusal (the answer moved under us): counts only
         } else throw e;
       }
     }
-    return { refused, ...(refusal ? { refusal } : {}) };
+    return { refused, ...(refusal ? { refusal } : {}), ...(notMoved.length > 0 ? { notMoved } : {}) };
   };
 
   /**
@@ -8475,10 +8504,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
       if (mark !== null) {
         if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scopeId, into: scopeId, stageId: dump.stageId });
-        throw new ControlPlaneError(
-          412,
+        throw new CarriedAwaySource(
           `the copy of scope ${scopeId} in '${sourceRef}' was already ${carriedAwayPhrase(mark)} and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
+          mark,
         );
       }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, tenantId, scopeId, dump, {
@@ -9003,11 +9032,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             `moved or bound (#1722). Reload the scope and retry.`,
         );
       }
-      if (dumpMetaValue(meta, CARRIED_AWAY_KEY) !== null) {
-        throw new ControlPlaneError(
-          412,
+      const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
+      if (mark !== null) {
+        // The stage this copy made at the destination goes with the refusal: left, it refuses the
+        // next carry into that script as "a different staged load" until it ages out.
+        if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scope.id, into: scope.id, stageId: dump.stageId });
+        throw new CarriedAwaySource(
           `the copy of scope ${scope.id} in '${from}' was already carried to another script and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
+          mark,
         );
       }
       const restored = await restoreCarryingSwitches(c.var.admin, actor, dest, scope.tenantId, scope.id, dump, {
@@ -17992,7 +18025,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       });
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
-    let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
+    let adopted: { refused: ExportBreak[]; refusal?: string; notMoved?: { scopeId: string; reason: string }[] } = { refused: [] };
     let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     let machineClients: MachineClientsAfterPromote = { settled: [], failed: [] };
     if (channel === 'prod') {
@@ -18109,6 +18142,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `${sentence}. Promote again with the export-break acknowledgement to move it`,
         {
           ...(adopted.refused.length > 0 ? { exportBreaks: { affected: adopted.refused } } : {}),
+          // The installs left behind for the marked copy beside it, so that refusal does not hide them.
+          ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
@@ -18138,6 +18173,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(safetyCopies.length > 0 ? { safetyCopies } : {}),
       // The installs it took no copy of, because their script answers from a copy marked as carried away.
       ...(safetyCopiesSkipped.length > 0 ? { safetyCopiesSkipped } : {}),
+      // The installs it did not move onto the new version, for the same reason, each with why.
+      ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
       // #2446: scopes whose deployment predates the role-state read were moved unjudged, in counts.
       ...(roles.unread > 0 ? { roleStateUnread: { scopes: roles.unread, note: ROLE_STATE_UNREAD_NOTE } } : {}),
       ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
