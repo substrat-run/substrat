@@ -1438,8 +1438,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             };
             if (frozenWhy === null && !replaced) {
               // 4. The window, under the held calls: a write since the source was found caught up (a copy paused
-              // there and continued) costs one more round, and so does one before it.
-              if (caughtUp && (await from.loadMarker()).revision !== chainRevision) caughtUp = false;
+              // there and continued) costs one more round, and so does one before it. So does a copy continued
+              // caught up by a run that has not counted yet (`counted` is never stored): the round counts first.
+              if (caughtUp && (!counted || (await from.loadMarker()).revision !== chainRevision)) caughtUp = false;
               while (!caughtUp) await round();
               final = true;
               revision = chainRevision;
@@ -1517,9 +1518,10 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           continue;
         }
 
-        // 2. Check. Following rounds, the facts alone (S4): the counts were compared before the hold, and a count here
-        // would read every table under it. The frozen load counts here, as it always did.
-        const factsOnly = frozenWhy === null ? { counts: false } : {};
+        // 2. Check. Following rounds, the facts alone (S4) where this run compared the counts before the hold, since a
+        // count here would read every table under it. Anywhere else it counts, so no move seals without its counts
+        // compared: the frozen load, as it always did, and a run continued past its window (`counted` is never stored).
+        const factsOnly = frozenWhy === null && counted ? { counts: false } : {};
         const a = unwrapReply(await from.moveCheck(factsOnly));
         const b = unwrapReply(await to.moveCheck(factsOnly));
         if (!checksAgree(a, b)) {
