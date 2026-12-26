@@ -594,6 +594,13 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     const older = fakeHost({ pruneDrainedEventsLocal: undefined });
     expect((await post(older, { scopeId: SCOPE, drainedBefore: '2026-09-16T00:00:00.000Z', limit: 500 })).status).toBe(501);
     expect(older.calls).toHaveLength(0);
+    // #3540: a pass that compares gets the scope's alarm prune beside its own; a host without the
+    // comparing verb prunes plainly, which reads on the platform's side as an older bundle.
+    const compare = { scopeId: SCOPE, drainedBefore: '2026-09-16T00:00:00.000Z', limit: 500, alarmCompare: true };
+    const comparing = fakeHost({ pruneDrainedEventsComparedLocal: async () => ({ pruned: 3, alarm: { state: 'armed' } }) });
+    expect(await (await post(comparing, compare)).json()).toEqual({ pruned: 3, alarm: { state: 'armed' } });
+    expect(comparing.calls).toEqual([]);
+    expect(await (await post(host, compare)).json()).toEqual({ pruned: 3 });
   });
 
   // #1722: the fenced wipe of a carried copy. Its own route, so a deployment built before it
