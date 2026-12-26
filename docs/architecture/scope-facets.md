@@ -1411,6 +1411,21 @@ carrying none of the app's error text, while the door (`/api/auth/*`, `/api/me`)
 the routes module let the facet's throw out of the script, and the runtime answered with its own exception page.
 Live reads are not held there: Tock declares no live targets.
 
+**What the routes cannot call.** A routes facet's env holds the door handle and the live handle, and its network is
+none (the egress gate is off in every environment): there is no `CONTROL_PLANE_URL` in it, and a `fetch` is
+refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
+to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
+`listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
+mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
+a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
+missing. `substrat push` (and `substrat serve`) refuse such a routes facet at build, naming the helper and what to
+use (`routes-facet-calls.ts` in the CLI, read from the route paths the bundle writes, which a minifier keeps); the
+helpers say so themselves where they find no platform address. A call leaves that list when it has a way in the
+facet.
+
 The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
 needed:
 

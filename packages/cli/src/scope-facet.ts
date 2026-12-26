@@ -38,6 +38,7 @@ import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { CannotRun } from './changeset.js';
 import { pinnedModelEmit } from './entry.js';
+import { routesFacetCallsRefusal } from './routes-facet-calls.js';
 
 /**
  * Render and bundle the scope facet of the vertical at `dir`: its `substrat.permissions` provision
@@ -168,9 +169,13 @@ export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFac
   } catch (e) {
     throw new CannotRun(`renderRoutesFacet refused substrat.entry: ${e instanceof Error ? e.message : String(e)}`);
   }
-  return bundleFacet(dir, source, 'substrat-routes-facet.ts', (first) =>
+  const bundle = await bundleFacet(dir, source, 'substrat-routes-facet.ts', (first) =>
     `the routes facet does not bundle from ${dir}: ${first}\n` +
     '  Remedy: depend on @substrat-run/adapter-cloudflare and @substrat-run/vertical-host at releases that serve the routes facet, ' +
     'and keep the routes and door modules bundleable for a worker.',
   );
+  // A call to the platform's relay fails at the first request in a facet, which has no network: refused here.
+  const refusal = routesFacetCallsRefusal(bundle);
+  if (refusal !== null) throw new CannotRun(refusal);
+  return bundle;
 }

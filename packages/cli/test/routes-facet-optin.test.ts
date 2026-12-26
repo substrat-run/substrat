@@ -13,6 +13,7 @@ import { CannotRun } from '../src/changeset.js';
 import { assertScopesDeployable, entryVerdict, routesFacetDeclarationRefusal, servesRoutesFacet } from '../src/entry.js';
 import { assertPlaneShipsPlatformHost, assertPlaneShipsRoutesFacet, declaresPlatformHost, declaresRoutesFacet } from '../src/push.js';
 import { bundleRoutesFacet } from '../src/scope-facet.js';
+import { routesFacetCallsRefusal } from '../src/routes-facet-calls.js';
 import { localConfigFor } from '../src/serve.js';
 
 const write = (root: string, rel: string, body: string) => {
@@ -82,6 +83,45 @@ describe('bundleRoutesFacet', () => {
     const refused = bundleRoutesFacet(root);
     await expect(refused).rejects.toBeInstanceOf(CannotRun);
     await expect(refused).rejects.toThrow(message);
+  });
+});
+
+describe('a routes facet that calls the platform', () => {
+  // The helpers write their route as a literal, which a minified bundle keeps; the pinned stand-in writes one.
+  const callsFrom = (helper: string, path: string) => {
+    pin(root, '@substrat-run/vertical-host', '8.8.8-pinned', `export const routesFacetApp = (mount) => ({ mount });\nexport const ${helper} = (r) => fetch(r.url + '${path}', { method: 'POST' });\n`, './routes-facet');
+    write(root, 'src/routes.ts', `import { routesFacetApp as _unused, ${helper} } from '@substrat-run/vertical-host';
+export function mountRoutes(app: { get(path: string, h: () => unknown): void }) { app.get('/api/x', () => ${helper}({ url: '' })); }\n`);
+  };
+
+  it.each([
+    ['listBindings', '/internal/connections/bindings', /listBindings or listOwnConnections/],
+    ['mailInAddress', '/internal/mail-in/address', /requestMailInAddressChange/],
+    ['presignSourceItem', '/internal/connections/presign', /presignSourceItem or mountSourceItemOpen/],
+    ['uploadSourceItem', '/internal/connections/upload/status', /uploadSourceItem or mountSourceUpload/],
+    ['bindConnectionOnEntity', '/internal/connections/bind-entity', /requestConnectionBind/],
+  ])('refuses the build naming %s and what to use', async (helper, path, message) => {
+    callsFrom(helper, path);
+    const refused = bundleRoutesFacet(root);
+    await expect(refused).rejects.toBeInstanceOf(CannotRun);
+    await expect(refused).rejects.toThrow(message);
+    await expect(refused).rejects.toThrow(/no network and no CONTROL_PLANE_URL/);
+  });
+
+  it('takes a route that reaches no such helper, and a route that only names one it never calls', async () => {
+    expect(await bundleRoutesFacet(root)).toContain('route-from-the-vertical');
+    // Shaken out of the bundle: the import is there, the call is not, so its path is not in the facet.
+    pin(root, '@substrat-run/vertical-host', '8.8.8-pinned', `export const routesFacetApp = (mount) => ({ mount });\nexport const listBindings = (r) => fetch(r.url + '/internal/connections/bindings');\n`, './routes-facet');
+    write(root, 'src/routes.ts', `import { listBindings } from '@substrat-run/vertical-host';
+void listBindings;
+export function mountRoutes(app: { get(path: string, h: () => string): void }) { app.get('/api/tag', () => 'fine'); }\n`);
+    expect(await bundleRoutesFacet(root)).toContain('fine');
+  });
+
+  it('does not take a path that only begins like one', () => {
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings-of-mine")')).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bind")')).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")')).toMatch(/listBindings/);
   });
 });
 
