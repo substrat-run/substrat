@@ -114,6 +114,7 @@ import {
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { buildPackagesList } from './build-packages-list.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -177,6 +178,7 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  type ServingPointer,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -9342,6 +9344,27 @@ export default {
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // Which platform packages each running app version was built with (`build-packages-list.ts`): the
+    // active production scopes grouped by the version they run, oldest first. Staff only, never the
+    // service token: the answer names apps. Read-only; the tail line carries counts only.
+    app.get('/api/build-packages', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const scopes = await host.admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as the other readers of the running version do.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await host.admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const rows = await buildPackagesList(scopes, serving, (app, id) => host.admin.getVersion(actor, id, app));
+      console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
+      return c.json({ versions: rows });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

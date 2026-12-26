@@ -406,6 +406,35 @@ export const admittedBundleAudit = (
  * comparison here, where today it is a person remembering to look — and per §4 of the
  * plan, a checkpoint that can be skipped is not a checkpoint.
  */
+/** The platform packages a version's build records (see `versionOrigin.packages`). */
+export const BUILD_PACKAGE_NAMES = [
+  '@substrat-run/kernel',
+  '@substrat-run/adapter-cloudflare',
+  '@substrat-run/vertical-host',
+  '@substrat-run/contracts',
+] as const;
+export type BuildPackageName = (typeof BUILD_PACKAGE_NAMES)[number];
+
+const BUILD_PACKAGE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
+
+/**
+ * Lenient on purpose, like the rest of `origin`: a `packages` value that does not hold is read as
+ * absent, whole, so a bad claim costs only itself and never fails the origin it rides in. Names come
+ * from the fixed list and a version has a version's shape. Nothing here is a trust boundary; it keeps
+ * the stored column to data a screen can show.
+ */
+export const buildPackages = z
+  .array(z.object({ name: z.enum(BUILD_PACKAGE_NAMES), version: z.string().regex(BUILD_PACKAGE_VERSION) }).strict())
+  .min(1)
+  .max(BUILD_PACKAGE_NAMES.length)
+  .refine((list) => new Set(list.map((p) => p.name)).size === list.length, 'a package is named once');
+export type BuildPackages = z.infer<typeof buildPackages>;
+
+/** What a screen shows for a version's build packages: `kernel 0.3.1 · vertical-host 0.3.1`, or `unknown` when none were recorded. */
+export function buildPackagesLabel(packages: BuildPackages | null | undefined): string {
+  return packages && packages.length > 0 ? packages.map((p) => `${p.name.replace('@substrat-run/', '')} ${p.version}`).join(' · ') : 'unknown';
+}
+
 /**
  * Where ONE pushed version's code came from — self-reported by the CLI at push time.
  * `git` is a push from CI (the generated deploy workflow runs `substrat push` inside
@@ -450,6 +479,20 @@ export const versionOrigin = z.object({
     z.object({ status: z.literal('none') }),
     z.object({ status: z.literal('skipped'), reason: z.string().min(1).max(500) }),
   ]).optional(),
+  /**
+   * The platform packages this version was built with, as the build RESOLVED them (names and
+   * installed versions, never the range a package.json asks for). A deployed app keeps the code it was
+   * built with until it is pushed again, so this is the record staff read to find the apps that may
+   * still run code from before a fix.
+   *
+   * A HINT, not proof. It is self-reported: the pushing CLI reads the project's installed
+   * `node_modules`, and the platform build reads the one in the sandbox that ran the project's own
+   * install, so neither is a reading of what the bundle holds, and a package a project reaches only
+   * through another may be missing. ABSENT means unknown, which covers a CLI from before this, a
+   * package the build could not find and a read that failed: it is never read as "not affected" and
+   * never guessed. A bad value is dropped, whole, rather than failing the origin.
+   */
+  packages: buildPackages.optional().catch(undefined),
 });
 export type VersionOrigin = z.infer<typeof versionOrigin>;
 

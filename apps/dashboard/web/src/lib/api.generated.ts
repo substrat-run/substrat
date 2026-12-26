@@ -245,7 +245,7 @@ export interface DeploymentVersion {
   admissionNote: string | null;
   deploymentRef: string | null;
   schemaChange: boolean;
-  origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string } } | null;
+  origin: { source: "git" | "cli"; gitRepo?: string; gitCommit?: string; gitRef?: string; gate?: "passed" | "skipped" | "none"; checks?: { status: "passed"; ran: string[] } | { status: "none" } | { status: "skipped"; reason: string }; packages?: ({ name: "@substrat-run/kernel" | "@substrat-run/adapter-cloudflare" | "@substrat-run/vertical-host" | "@substrat-run/contracts"; version: string })[] | undefined } | null;
   retiresAt: string | null;
   createdAt: string;
 }
