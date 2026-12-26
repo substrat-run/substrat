@@ -168,29 +168,51 @@ it('verify: copies as before, and reports what a by-reference copy would have he
 });
 
 /**
- * The append-only claim, held in source: a by-reference read cannot see a row rewritten under its
- * horizon, so no writer may UPDATE, REPLACE or upsert one. A removed row is caught at run time
- * (above). A statement whose table name is built at run time is out of this scan's sight.
+ * The claims, held in source: a by-reference read cannot see a row rewritten under its horizon, so no writer may
+ * UPDATE, REPLACE or upsert an append-only table; and a `log` table loses or changes a row only in the ways its entry
+ * says, so no literal UPDATE, REPLACE, upsert or DELETE of one stands outside the files its `rewrittenBy` names (the
+ * admin log has none: its rows leave only through the prune, which names its table at run time). A removed row of an
+ * append-only table is caught at run time (above). A statement whose table name is built at run time is out of this
+ * scan's sight.
  */
-it('no source rewrites a row of an append-only by-reference table', () => {
+export function rewriteOffences(sources: Record<string, string>, registry: typeof DIRECTORY_COPY_BY_REFERENCE): string[] {
+  const offences: string[] = [];
+  for (const [file, text] of Object.entries(sources)) {
+    if (file.includes('.test.')) continue;
+    for (const [table, entry] of Object.entries(registry)) {
+      const rewrites = `UPDATE\\s+(OR\\s+\\w+\\s+)?"?${table}\\b|REPLACE\\s+INTO\\s+"?${table}\\b|INTO\\s+"?${table}\\b[^;\`]*?DO\\s+UPDATE`;
+      const pattern = entry.kind === 'log' ? `${rewrites}|DELETE\\s+FROM\\s+"?${table}\\b` : rewrites;
+      if (entry.kind === 'log' && (entry.rewrittenBy ?? []).some((f) => file.endsWith(`/${f}`))) continue;
+      if (new RegExp(pattern, 'i').test(text)) offences.push(`${file}: ${table}`);
+    }
+  }
+  return offences;
+}
+
+it('no source rewrites a row of an append-only by-reference table, or of a log table outside the files it names', () => {
   const sources = {
     ...import.meta.glob('../src/**/*.ts', { query: '?raw', import: 'default', eager: true }),
     ...import.meta.glob('../../kernel/src/**/*.ts', { query: '?raw', import: 'default', eager: true }),
   };
   expect(Object.keys(sources).length).toBeGreaterThan(50);
-  const appendOnly = Object.entries(DIRECTORY_COPY_BY_REFERENCE).filter(([, t]) => t.kind === 'append-only').map(([n]) => n);
-  const offences: string[] = [];
-  for (const [file, text] of Object.entries(sources)) {
-    if (file.includes('.test.')) continue;
-    for (const table of appendOnly) {
-      const rewrite = new RegExp(
-        `(UPDATE\\s+(OR\\s+\\w+\\s+)?"?${table}\\b|REPLACE\\s+INTO\\s+"?${table}\\b|INTO\\s+"?${table}\\b[^;\`]*?DO\\s+UPDATE)`,
-        'i',
-      );
-      if (rewrite.test(text)) offences.push(`${file}: ${table}`);
-    }
-  }
-  expect(offences).toEqual([]);
+  expect(rewriteOffences(sources, DIRECTORY_COPY_BY_REFERENCE)).toEqual([]);
+});
+
+it('the scan sees an update or a delete of the admin log, and a write of an append-only table, in a source it is handed', () => {
+  const planted = {
+    '../src/a.ts': "this.sql.exec('UPDATE _substrat_admin_log SET after = ? WHERE id = ?')",
+    '../src/b.ts': "sql.exec(`DELETE FROM _substrat_admin_log WHERE at < ?`)",
+    '../src/c.ts': "sql.exec('INSERT OR REPLACE INTO vertical_version_migrations (version_id) VALUES (?)')",
+    '../src/d.ts': "sql.exec('UPDATE _substrat_access_log SET drained_at = ?')",
+    '../src/control-plane-do.ts': "sql.exec('UPDATE _substrat_access_log SET drained_at = ?')",
+    '../src/e.ts': "sql.exec('SELECT * FROM _substrat_admin_log')",
+  };
+  expect(rewriteOffences(planted, DIRECTORY_COPY_BY_REFERENCE).sort()).toEqual([
+    '../src/a.ts: _substrat_admin_log',
+    '../src/b.ts: _substrat_admin_log',
+    '../src/c.ts: vertical_version_migrations',
+    '../src/d.ts: _substrat_access_log',
+  ]);
 });
 
 /**
@@ -234,18 +256,33 @@ it('the first page of a by-reference copy writes the snapshot of the other table
 
 /**
  * A table a prune can name is a `log`, never `append-only`: a prune deletes rows under a copy's horizon, and an
- * append-only table that loses one refuses the copy, every night the prune walks. Every table the directory lake
- * ships is one a prune can name (`DIRECTORY_LAKE_DATASETS`, windowed by `DIRECTORY_LAKE_PRUNE`), as are the two
- * retention windows of the ledgers and the access log's drain. The admin log was declared append-only after its
- * prune existed, and nothing said so.
+ * append-only table that loses one refuses the copy, every night the prune walks. The set of tables a prune can name
+ * is DERIVED, not listed: every table the directory lake ships (`DIRECTORY_LAKE_DATASETS`, the tables its window prune
+ * takes), plus every table a literal `DELETE FROM` in the kernel's or this adapter's source names. A new prune
+ * nobody classified is red here: its table is in that set, and it must be declared `log` (or, for the one deliberate
+ * exception below, be named in it with its reason).
  */
-it('no table a prune can name is declared append-only', () => {
-  const prunable = new Set<string>([
-    ...Object.values(DIRECTORY_LAKE_DATASETS).map((d) => d.table),
-    '_substrat_access_log', '_substrat_ops_failures', '_substrat_sweep_runs',
-  ]);
-  const wrong = Object.entries(DIRECTORY_COPY_BY_REFERENCE).filter(([n, t]) => t.kind === 'append-only' && prunable.has(n)).map(([n]) => n);
-  expect(wrong, 'declared append-only, but a prune can name them: declare them `log`').toEqual([]);
-  // And the guard sees the table that started it.
-  expect(prunable.has('_substrat_admin_log')).toBe(true);
+const DELETED_WITH_ITS_OWNER: Record<string, string> = {
+  vertical_version_migrations: "removed only with its app or when a version is split again; a copy that overlaps it is refused by the row count, never stored short",
+};
+
+it('no table a prune can name is declared append-only, unless it is named as deleted with its owner', () => {
+  const sources = {
+    ...import.meta.glob('../src/**/*.ts', { query: '?raw', import: 'default', eager: true }),
+    ...import.meta.glob('../../kernel/src/**/*.ts', { query: '?raw', import: 'default', eager: true }),
+  };
+  const deleted = new Set<string>(Object.values(DIRECTORY_LAKE_DATASETS).map((d) => d.table));
+  for (const [file, text] of Object.entries(sources)) {
+    if (file.includes('.test.')) continue;
+    for (const m of text.matchAll(/DELETE\s+FROM\s+"?([A-Za-z_][A-Za-z0-9_]*)\b/gi)) deleted.add(m[1]!);
+  }
+  // The scan reads the source it is given: the dataset tables are in it by construction, and so is the table that started this.
+  expect(deleted.has('_substrat_admin_log')).toBe(true);
+  expect(deleted.has('vertical_version_migrations')).toBe(true);
+  const wrong = Object.entries(DIRECTORY_COPY_BY_REFERENCE)
+    .filter(([n, t]) => t.kind === 'append-only' && deleted.has(n) && !(n in DELETED_WITH_ITS_OWNER))
+    .map(([n]) => n);
+  expect(wrong, 'declared append-only, but a prune or a delete can name them: declare them `log`').toEqual([]);
+  // Nothing excepted that no longer needs it.
+  for (const n of Object.keys(DELETED_WITH_ITS_OWNER)) expect(DIRECTORY_COPY_BY_REFERENCE[n]?.kind, n).toBe('append-only');
 });

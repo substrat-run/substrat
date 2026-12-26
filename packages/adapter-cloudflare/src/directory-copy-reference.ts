@@ -25,9 +25,14 @@
  * later sits above the horizon and is not read. A deploy that alters or rebuilds one of these
  * tables between two pages changes its DDL, and the copy is refused rather than read across it.
  *
- * Today none of these tables is in the lake: only the scopes' outbox stream is. Drained access-log
- * rows are in R2 (`access-log/` beside the copies). So nothing is left out of a copy here; it is
- * only no longer written twice. The tenant-scale RFC's step 2 ships these logs to the lake; a table
+ * What a restore from a copy brings back: every row these tables held when the copy was read, and not
+ * what had already left the directory. That is the drained access-log rows (in R2, `access-log/`), ledger rows
+ * past their retention (gone by policy) and, once the K-70 window prune of the admin log is on, the admin-log
+ * rows older than its window: those are in the lake only (`docs/architecture/directory-lake-archive.md`), and
+ * a person restoring reads them there. The prune is off everywhere today, so today nothing is left out; the
+ * copy is only no longer written twice. Where a tenant's archive key is gone after its deletion, its pruned
+ * rows cannot be opened once the copies holding them have aged out: an open decision for the owner, which
+ * stands before any prune is switched on (`docs/architecture/control-plane.md`, the directory copy). The tenant-scale RFC's step 2 ships these logs to the lake; a table
  * it starts pruning stays `log`, and the admin log, which a window now prunes, is a `log` for
  * that reason: left append-only, every copy a prune overlaps is refused by the count.
  */
@@ -38,6 +43,13 @@ export interface DirectoryReferenceTable {
   kind: DirectoryReferenceKind;
   /** What may change under the horizon while a copy is read, and why the copy is still right. */
   why: string;
+  /**
+   * `log` only: the source files allowed to write a literal `UPDATE`, `REPLACE INTO`, upsert or `DELETE FROM` of this
+   * table. Empty or absent means none: the only code that may delete from such a table is the prune, which names its
+   * table at run time (`directory-lake.ts`), and subject erasure, which does the same. `directory-copy-by-reference.test.ts`
+   * scans every source for a literal statement outside this list, so a new writer is red until it is named here.
+   */
+  rewrittenBy?: readonly string[];
 }
 
 export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryReferenceTable>> = {
@@ -59,6 +71,7 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
   },
   _substrat_access_log: {
     kind: 'log',
+    rewrittenBy: ['control-plane-do.ts'],
     why:
       'Staff reads (K-24). A row is stamped drained only after its batch is in R2 (`access-log/`), and ' +
       'only a drained row is deleted, so a row the copy misses is in R2, and a stamp it carries is true.',
