@@ -285,6 +285,8 @@ export {
   PRE_GUARD_REFUSALS_DDL,
   TEST_LIFECYCLE,
 } from './modules.js';
+// The purge horizon whose purges enqueue platform requests (#2440), for a host's own suite of its schedules.
+export { PURGE_REQUEST_DAYS, PURGE_REQUEST_MODULE_ID, purgeRequestMod, QUIET_PURGE_ROW } from './schedule-purge-request-module.js';
 export {
   connectorCalls,
   connectorTestFetch,
