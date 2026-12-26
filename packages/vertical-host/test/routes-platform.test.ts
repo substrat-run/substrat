@@ -121,9 +121,23 @@ describe('the platform reads through the door handle (25d A)', () => {
     const huge = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(70_000)}` });
     expect(huge).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('too large') });
     // Under the bound, the schema's own limit refuses it.
-    const long = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(6_000)}` });
+    const url = (n: number) => `https://shop.example/${'a'.repeat(n - 'https://shop.example/'.length)}`;
+    const long = await ask('requestCheckout', { ...checkout, successUrl: url(5001) });
     expect(long).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('not what it takes') });
     expect(sent).toEqual([]);
+    // A request at every maximum the schema allows is still under the size bound, so it is sent, not refused as too large.
+    answer = { status: 200, body: { connectionId: ulid(), checkoutId: 'c', url: 'https://pay.example/c', expiresAt: '2026-12-24T12:00:00.000Z', live: false } };
+    const atMaxima = {
+      ...checkout,
+      reference: 'r'.repeat(200),
+      lines: Array.from({ length: 100 }, () => ({ name: 'n'.repeat(250), quantity: 10_000, unitAmount: '1'.repeat(32) })),
+      successUrl: url(5000),
+      cancelUrl: url(5000),
+      customerEmail: `${'a'.repeat(64)}@${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(59)}.example`,
+    };
+    expect(JSON.stringify(atMaxima).length).toBeLessThan(64 * 1024);
+    expect((await ask('requestCheckout', atMaxima)).refused).toBeUndefined();
+    expect(sent).toHaveLength(1);
     const none = await ask('mailInAddress', undefined, handle({}));
     expect(none).toMatchObject({ code: 'unavailable', refused: expect.stringContaining('no address for the platform') });
   });
