@@ -73,6 +73,20 @@ tracking: ["#3325", "#3326", "#1343"]
 > it is read from the lake, not kept in the directory. This is in step with the cross-tenant reads of the
 > decision of 2026-12-10, which have no database of their own. Not built; what is built is in
 > [target-architecture.md](../target-architecture.md), and only there.
+>
+> **Amended 2026-12-26 (proposed; the owner decides at the merge): the access and admin logs are no longer
+> copied before the cut-over.** The dual-write of step 3b copied `_substrat_access_log` and
+> `_substrat_admin_log` row by row into the tenant objects and the registry. Nothing reads those copies, no
+> flip moves them (they are in no cut-over family), and each copied row cost more rows written than the log
+> row itself. Each log is now written once, in the directory, which keeps shipping it to the lake as before.
+> **The directory's rows are the only complete ones: what an object holds of either log stopped at the deploy
+> that made this change and is never compared, so step 3f must move each log's window into the object that
+> owns it, inside the flip's fence, before the directory stops writing it or drops a row of it.** The admin
+> window is a tenant's whole admin history: the admin log is never swept by age (#36), and no environment
+> sets `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, so nothing narrows it today. The access window is the rows not
+> yet shipped and those shipped but not yet pruned. The sweep runs and the findings stay copied. The route
+> stays in code (`RETIRED_MIRROR_ROUTES`, `packages/adapter-cloudflare/src/directory-mirror.ts`), and turning
+> the copy back on refills those two tables alone.
 
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
