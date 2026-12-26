@@ -147,6 +147,30 @@ describe('a run, from submit to the registry', () => {
   });
 });
 
+describe('undo and the registry (D)', () => {
+  it('refuses while the registry holds the region the run registered, though the revoke step keeps failing; goes on once the registry does not', async () => {
+    const w = world();
+    const regionId = 'run-registered';
+    await inObject(regionId, async (storage) => {
+      w.cloud.failAlways.add('revoke');
+      const planned = await submitted(storage, w, regionId);
+      expect(w.kept(await confirm(storage, w.deps, planned.runId, actor))).toMatchObject({ ok: true });
+      const running = await drive(storage, w, planned.runId, (r) => (r.steps.find((s) => s.key === 'revoke')?.attempts ?? 0) >= 2);
+      expect(running).toMatchObject({ status: 'running', steps: expect.arrayContaining([expect.objectContaining({ key: 'register', status: 'done' })]) });
+      const refused = w.kept(await undoRun(storage, w.deps, planned.runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true }));
+      expect(refused).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/registry holds region run-registered as run .* registered it/) });
+      expect(w.cloud.count('server', planned.runId)).toBe(2);
+      // The region taken out of the registry (as removing a region does first): the undo now goes on.
+      await env.AUTH_DB.batch(['fleet_region_credentials', 'fleet_region_nodes'].map((t) => env.AUTH_DB.prepare(`DELETE FROM ${t} WHERE region_id = ?`).bind(regionId))
+        .concat(env.AUTH_DB.prepare('DELETE FROM fleet_regions WHERE id = ?').bind(regionId)));
+      w.cloud.failAlways.delete('revoke');
+      const undone = w.kept(await undoRun(storage, w.deps, planned.runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true }));
+      expect(undone).toMatchObject({ ok: true, outcome: { failed: [], remaining: 0, token: 'revoked' }, run: { status: 'undone' } });
+      expect(w.cloud.count('server', planned.runId)).toBe(0);
+    });
+  });
+});
+
 describe('Confirm', () => {
   it('twice at once gives one run', async () => {
     const w = world();
@@ -345,7 +369,7 @@ describe('the stored run, under the run\'s guarantees', () => {
       const { runId } = await submitted(storage, w, regionId);
       await confirm(storage, w.deps, runId, actor);
       await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
-      w.cloud.listLag = 6;
+      w.cloud.listLag = 14;
       w.cloud.loseAnswer.add(resourceName(runId, 'server-1'));
       await alarm(storage, w.deps); // server-1 made, its answer lost: uncertain
       const early = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });

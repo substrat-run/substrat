@@ -427,6 +427,9 @@ export async function undoRun(storage: DurableObjectStorage, deps: RegionRunsDep
       {
         provider, log: deps.log, now: deps.now, ...(deps.settle ? { settle: deps.settle } : {}),
         serves: async (regionId) => !!(await db.prepare('SELECT 1 FROM fleet_tenant_regions WHERE region_id = ?').bind(regionId).first()),
+        // The registry's own answer, by the run's bucket: a row another run or a person registered is not this run's. A read that throws refuses the undo.
+        registered: async (regionId, runId) =>
+          (await db.prepare('SELECT bucket FROM fleet_regions WHERE id = ?').bind(regionId).first<{ bucket: string }>())?.bucket === resourceName(runId, 'bucket'),
       },
       {
         tokenExpiresAt: input.tokenExpiresAt, deleteBucket: input.deleteBucket ?? false,
