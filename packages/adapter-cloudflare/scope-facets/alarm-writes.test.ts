@@ -6,7 +6,7 @@
  * arms only when the runtime retries it, which no run of resets in a row ever leaves without a wake.
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
@@ -22,6 +22,8 @@ const owner = principalId.parse(ulid());
 interface SupervisedStub {
   probe(): Promise<{ alarms: number }>;
   holdAlarms(on: boolean): Promise<void>;
+  holdUntilReleased(): Promise<void>;
+  release(): Promise<void>;
   storageDigest(): Promise<string>;
   rowsTallied(): Promise<Record<string, number>>;
   lifecycle(): Promise<unknown>;
@@ -153,6 +155,25 @@ describe('the supervisor\'s alarm writes', () => {
     expect(await alarmOf(stub)).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect((await stub.probe()).alarms).toBe(alarms + 2);
+  });
+
+  it('keeps a wake for a call in flight when the alarm covering it runs meanwhile, through a reset before the call settles', async () => {
+    const { s } = await freshScope(held);
+    const stub = stubIn(e.HELD_SCOPE, s);
+    while ((await alarmOf(stub)) !== null) await runDurableObjectAlarm(stub);
+    const alarms = (await stub.probe()).alarms;
+    // A call that may commit, in flight: its pre-arm is the only alarm.
+    const inFlight = stub.holdUntilReleased().catch(() => undefined);
+    await vi.waitFor(async () => expect(await alarmOf(stub)).not.toBeNull(), { timeout: 5_000, interval: 10 });
+    // That alarm runs before the call settles. Its first run arms nothing; nothing else is wanted.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf(stub)).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+    // The object resets before the call's own settle: what it committed is still woken, with no visit.
+    await runInDurableObject(stub, (_i, state) => state.abort('alarm-writes test: reset with a call in flight')).catch(() => undefined);
+    await inFlight;
+    const after = stubIn(e.HELD_SCOPE, s);
+    expect(await runDurableObjectAlarm(after)).toBe(true);
+    expect((await after.probe()).alarms).toBe(alarms + 2);
   });
 
   it('writes in the facet, per table, for a committing visit and the wake behind it, no more than the object form writes for the visit', async () => {

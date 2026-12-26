@@ -137,6 +137,18 @@ over, so a scope that resets inside its alarm again and again is never left to t
 six retries. The suite resets the object inside its alarm eight times in a row and checks that it
 still wakes by itself.
 
+A call in flight is covered by the alarm that stood when it began. Should that alarm run before the
+call settles, its settle finds no alarm with a call in flight and arms one `prearmMs` out, so a reset
+before the call's own settle still wakes what the call committed. The suite runs the alarm mid-call,
+resets the object and checks that the facet is woken with no sweeper's visit. An idle pass never
+meets the case, and writes no alarm for it.
+
+A pre-arm that stays would otherwise read as the scope's alarm to a pass judging a lost one (K-69):
+the supervisor keeps, in memory, the pre-arm it last wrote and the alarm it found then, folds in
+the wakes that pre-arm covers, and hands that to the facet as `alarmAt` while the alarm is still
+that pre-arm. A reset forgets it, which can hide a lost alarm until the next visit and never
+reports one that is not lost.
+
 A sweeper's visit of 11 to 14 calls writes the alarm at most twice: its first call that may commit
 arms it, and the wake that follows settles it. A visit of reads alone writes it never. The price is
 that wake, up to `prearmMs` after the first call that may commit, which may find nothing due.

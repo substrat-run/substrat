@@ -1072,6 +1072,17 @@ export function defineScopeSupervisorDO(
       }
       const current = await this.ctx.storage.getAlarm();
       if (!full || this.#inflight > 0) {
+        // A call in flight is covered only by the alarm that stood when it began. Should that one have run
+        // meanwhile (its first run arms nothing), no alarm stands for the call until its own settle, and a
+        // reset before that would leave what it committed unwoken: armed `prearmMs` out, as a pre-arm.
+        if (current === null && this.#inflight > 0) {
+          const at = Date.now() + prearmMs;
+          if (target === null || at < target) {
+            await this.ctx.storage.setAlarm(at);
+            this.#prearmed = { at, found: target };
+            return;
+          }
+        }
         if (target !== null && (current === null || target < current)) await this.ctx.storage.setAlarm(target);
         else if (target !== null && this.#prearmed !== null && current === this.#prearmed.at) {
           // A wake the pre-arm already covers is one the alarm stands for, as it would without the pre-arm.
