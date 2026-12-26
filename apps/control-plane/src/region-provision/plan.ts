@@ -202,9 +202,10 @@ export interface EarlierRun {
  * What earlier runs still cost a month, from what the provider still holds that carries each run's label
  * AND a name the run gave: a server by its plan (or the run's), each disk by its size (attached or not),
  * a network, an object storage service. The kinds without a label cost nothing of their own. A step of the
- * run still open may have made something no list shows yet: its planned cost is counted instead of what
- * is listed under its names, so a hidden machine is never priced as nothing. An item the list does not
- * price makes the answer unknown, never zero.
+ * run still open may have made something no list shows yet, and may also have made up to `UNCERTAIN_CAP`
+ * copies under its name that a list does show: it counts the larger of its planned cost and everything
+ * listed under its names together, so a hidden machine is never priced as nothing and two listed copies
+ * never as one. An item the list does not price makes the answer unknown, never zero.
  */
 export async function stillCosting(
   provider: CloudProvider,
@@ -213,29 +214,34 @@ export async function stillCosting(
 ): Promise<{ monthly: string } | { unpriced: readonly string[] }> {
   const lines: PriceLine[] = [];
   const unpriced: string[] = [];
-  const add = (step: string, billing: readonly BillingLine[]) => {
-    const priced = priceLines(step, billing, prices);
-    lines.push(...priced.lines);
-    unpriced.push(...priced.unpriced);
+  const priced = (step: string, billing: readonly BillingLine[]) => {
+    const p = priceLines(step, billing, prices);
+    unpriced.push(...p.unpriced);
+    return p.lines;
   };
+  type Listed = { name: string; billing: BillingLine[] };
   for (const run of runs) {
-    const open = new Set(run.open ?? []);
-    const reserved = stepsOf(run.form).filter((s) => open.has(s.key) && s.billing.length > 0);
-    const reservedNames = new Set<string>();
-    for (const step of reserved) {
-      const name = resourceName(run.runId, step.key);
-      add(name, step.billing);
-      reservedNames.add(name);
-      if (step.kind === 'server') reservedNames.add(diskName(name));
-    }
     const mine = async (kind: 'server' | 'disk' | 'network' | 'storage') =>
-      (await provider.labelled(kind, run.runId)).filter((r) => r.labels[RUN_LABEL] === run.runId && namedByRun(run.runId, r.name) && !reservedNames.has(r.name));
-    for (const server of await mine('server')) {
-      add(server.name, [{ item: `server:${server.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'ipv4', quantity: 1 }]);
+      (await provider.labelled(kind, run.runId)).filter((r) => r.labels[RUN_LABEL] === run.runId && namedByRun(run.runId, r.name));
+    const listed: Listed[] = [
+      ...(await mine('server')).map((r) => ({ name: r.name, billing: [{ item: `server:${r.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'ipv4', quantity: 1 }] })),
+      ...(await mine('disk')).map((r) => ({ name: r.name, billing: [{ item: 'disk-gb', quantity: r.sizeGb ?? run.form.diskGb }] })),
+      ...(await mine('network')).map((r) => ({ name: r.name, billing: [{ item: 'private-network', quantity: 1 }] })),
+      ...(await mine('storage')).map((r) => ({ name: r.name, billing: [{ item: 'object-storage', quantity: 1 }] })),
+    ];
+    const open = new Set(run.open ?? []);
+    const claimed = new Set<Listed>();
+    for (const step of stepsOf(run.form).filter((s) => open.has(s.key) && s.billing.length > 0)) {
+      const name = resourceName(run.runId, step.key);
+      const names = new Set([name, ...(step.kind === 'server' ? [diskName(name)] : [])]);
+      const copies = listed.filter((l) => names.has(l.name));
+      copies.forEach((c) => claimed.add(c));
+      const planned = priced(name, step.billing);
+      const found = copies.flatMap((c) => priced(c.name, c.billing));
+      // Never lower than what may be running: the plan for what no list shows yet, every listed copy when more.
+      lines.push(...(compareDecimal(sum(found.map((l) => l.monthly)), sum(planned.map((l) => l.monthly))) > 0 ? found : planned));
     }
-    for (const disk of await mine('disk')) add(disk.name, [{ item: 'disk-gb', quantity: disk.sizeGb ?? run.form.diskGb }]);
-    for (const network of await mine('network')) add(network.name, [{ item: 'private-network', quantity: 1 }]);
-    for (const storage of await mine('storage')) add(storage.name, [{ item: 'object-storage', quantity: 1 }]);
+    for (const item of listed) if (!claimed.has(item)) lines.push(...priced(item.name, item.billing));
   }
   return unpriced.length > 0 ? { unpriced: [...new Set(unpriced)] } : { monthly: sum(lines.map((l) => l.monthly)) };
 }

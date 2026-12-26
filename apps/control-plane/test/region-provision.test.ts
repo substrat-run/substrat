@@ -128,6 +128,22 @@ describe('the plan', () => {
     expect(await stillCosting(w.provider, PRICES, earlier)).toEqual({ monthly: '26.208' });
   });
 
+  // A capped step is open and may have made up to UNCERTAIN_CAP copies under its name: each listed copy is
+  // counted, and the plan when no list shows one yet, so the ceiling never reads lower than what may be running.
+  it.each([
+    { copies: 0, open: true, monthly: '26.208' }, { copies: 1, open: true, monthly: '26.208' },
+    { copies: 2, open: true, monthly: '52.416' }, { copies: 3, open: true, monthly: '78.624' },
+    { copies: 0, open: false, monthly: '0' }, { copies: 2, open: false, monthly: '52.416' }, { copies: 3, open: false, monthly: '78.624' },
+  ])('counts $copies listed copies of a step (open: $open) as $monthly a month', async ({ copies, open, monthly }) => {
+    const w = world();
+    const name = resourceName(OTHER, 'server-1');
+    for (let i = 0; i < copies; i++) {
+      w.cloud.plant({ kind: 'server', id: `copy-${i}`, name, labels: { [RUN_LABEL]: OTHER }, plan: '2xCPU-4GB' });
+      w.cloud.plant({ kind: 'disk', id: `copy-disk-${i}`, name: diskName(name), labels: { [RUN_LABEL]: OTHER }, parent: `copy-${i}`, sizeGb: 50 });
+    }
+    expect(await stillCosting(w.provider, PRICES, [{ runId: OTHER, form, ...(open ? { open: ['server-1'] } : {}) }])).toEqual({ monthly });
+  });
+
   it('defaults to two nodes of the one named size', () => {
     expect(stepsOf(form).filter((s) => s.kind === 'server').map((s) => s.config.plan)).toEqual(Array(REGION_NODES_DEFAULT).fill(REGION_SERVER_PLAN_DEFAULT));
   });
