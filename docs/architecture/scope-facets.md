@@ -533,10 +533,13 @@ the load the seal names), or waits once for the run holding the claim to move it
 as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
 the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
 of this, so a call to a moved scope that is not mid-rollback pays nothing for it
-(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
-rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
-or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
-three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). The scope's alarm is not a call, but it writes
+nothing under a hold either (decision (a), `CallDoor.unlessHeld`), on both sides. An alarm that fires while a hold
+stands runs nothing and re-arms for the hold's end at the latest. One already running when a hold begins is waited
+for, as a call inside is, and a hold it outlasts answers that it did not hold. Under a rollback's hold the supervisor
+does not forward the facet's alarm, and keeps the facet's due wake for the hold's end. A schedule's sweep reaches the
+scope through the host, so it waits at the door like any call. The fence still refuses a write that lands past them
+(`move-rounds.test.ts`). An erasure or a deletion sent to a
 moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
 workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
 attempt and does not without the hold; the bound; the run that holds evicted after every step of its last

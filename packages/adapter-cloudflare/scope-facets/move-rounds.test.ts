@@ -565,6 +565,61 @@ it('stops the move after two copies whose last steps outlast the hold, with both
   expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows).toBe(2 + attempts);
 });
 
+it('carries its overrun count across a pause, so the second overrun in the try stops the move in the run that continues it', async () => {
+  const { t, s } = await existingScope();
+  const holdMs = 50;
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const to = bound(side(e.SCOPE, s));
+  const hold = from.holdCalls!.bind(from);
+  const writes: Promise<unknown>[] = [];
+  from.holdCalls = async (id, ms) => {
+    const held = await hold(id, ms);
+    writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
+    return held;
+  };
+  const take = to.takeScopeWorkState.bind(to);
+  let takes = 0;
+  to.takeScopeWorkState = async (...args) => {
+    takes++;
+    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    return take(...args);
+  };
+  // The first attempt overruns; the copy again pauses at its first boundary, before any hold.
+  let attempts = 0;
+  const paused = await copyAndSeal({
+    scopeId: s, tenantId: t, from, to, toClass: 'supervised', holdCallsMs: holdMs,
+    beforeAttempt: async () => void attempts++, keepCopying: () => attempts < 2,
+  }).then(() => expect.unreachable('sealed'), (err: unknown) => err);
+  expect(paused).toBeInstanceOf(FacetMovePaused);
+  expect([takes, (paused as FacetMovePaused).progress.overruns]).toEqual([1, 1]);
+  // Continued, its next overrun is the try's second: the move stops there, never a third window.
+  const stopped = await copyAndSeal({
+    scopeId: s, tenantId: t, from, to, toClass: 'supervised', holdCallsMs: holdMs, resume: (paused as FacetMovePaused).progress,
+  }).then(() => expect.unreachable('sealed'), (err: unknown) => err);
+  await Promise.all(writes);
+  expect(stopped).toBeInstanceOf(FacetMoveWindowOverrun);
+  expect(takes).toBe(2);
+  expect(await routed.scopeClassLocal(s)).toBe('object');
+});
+
+it('counts the rows only at the drained round\'s revision: a row written just before the count costs one more round, never a fault', async () => {
+  const { t, s } = await existingScope();
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const changes = from.exportDumpChanges.bind(from);
+  let written = false;
+  from.exportDumpChanges = async (copyId, seq, opts) => {
+    // The first ask for the counts: a new row lands after the drained round and before the count reads it.
+    if (opts?.counts === true && !written) {
+      written = true;
+      await invoke(routed, t, s, 'facets/touch', { noteId: 'between' });
+    }
+    return changes(copyId, seq, opts);
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' });
+  expect([written, sealed.attempt]).toEqual([true, 1]);
+  expect(unwrapReply(await side(e.SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows).toBe(3);
+});
+
 it('copies again as before when a write the hold did not hold lands before its bound, however often', async () => {
   const { t, s } = await existingScope();
   const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
