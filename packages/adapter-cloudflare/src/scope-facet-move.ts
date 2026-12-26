@@ -819,7 +819,7 @@ export interface FacetMoveSide {
       pieceRows?: number;
       keepRowids?: boolean;
     },
-  ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true }>;
+  ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true; roundsRefused?: string }>;
   applyLoadedChanges(
     stageId: string,
     round: { seq: number; fromRevision: string | null; toRevision: string | null },

@@ -830,6 +830,7 @@ import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSett
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
 import { uniqueIndexParts } from './unique-index-sql.js';
 import { cutRowsInsert } from './capture-cut-sql.js';
+import { GENERATED_COLUMNS_SQL, quotedColumnList, withoutGeneratedColumns } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -2019,9 +2020,13 @@ type StagedLoadState = {
   keepRowids?: boolean;
   /** The last round of the capture's changes applied to the loaded rows (`applyLoadedChanges`). */
   round?: LoadedRound;
+  /** Why this load takes no rounds of changes, decided when it opened (`roundsRefusalOf`). */
+  roundsRefused?: string;
 };
 /** One round of a capture's changes, as `applyLoadedChanges` takes it: its batch number and the revisions it spans. */
 type LoadedRound = { seq: number; fromRevision: string | null; toRevision: string | null };
+/** `{ roundsRefused }` where there is a reason, nothing otherwise. */
+const optionalRefusal = (reason: string | null): { roundsRefused?: string } => (reason === null ? {} : { roundsRefused: reason });
 /** Whether a dumped table's rows have a rowid a capture names them by: not WITHOUT ROWID, and no column takes the name. */
 const hasRowid = (table: { ddl: string; columns: readonly string[] }): boolean =>
   !/\bWITHOUT\s+ROWID\b/i.test(table.ddl) && !table.columns.some((c) => ROWID_NAMES.has(c.toLowerCase()));
@@ -13316,8 +13321,8 @@ function scopeClass(
         // Raw positional rows, cells as-is (blobs kept as bytes, not nulled like a UI
         // read) so the dump reloads faithfully. The name is from the live schema.
         const { where, bindings } = dumpRowFilter(name);
-        const cursor = this.sql.exec(`SELECT * FROM "${name}" WHERE ${where}`, ...bindings);
-        const columns = cursor.columnNames;
+        const { columns } = this.tableShape(name, sql);
+        const cursor = this.sql.exec(`SELECT ${quotedColumnList(columns)} FROM "${name}" WHERE ${where}`, ...bindings);
         const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
         return { name, ddl: sql, columns, rows, ...objects(name) };
       });
@@ -13398,16 +13403,17 @@ function scopeClass(
         const after = at && name === at.table ? at.after : null;
         const { where, bindings } = sampledRowFilter(name, sampling?.filters);
         const { columns, byRowid } = this.tableShape(name, sql);
+        const select = quotedColumnList(columns);
         // In batches, each read to its end: a cursor left part-read keeps its table locked, and
         // the next statement that drops or alters it fails with SQLITE_LOCKED.
         const batch = (from: number | null): unknown[][] =>
           Array.from(
             !byRowid
-              ? this.sql.exec(`SELECT * FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
+              ? this.sql.exec(`SELECT ${select} FROM "${name}" WHERE ${where} LIMIT ? OFFSET ?`, ...bindings, DUMP_READ_BATCH, from ?? 0).raw()
               : from === null
-                ? this.sql.exec(`SELECT rowid, * FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
+                ? this.sql.exec(`SELECT rowid, ${select} FROM "${name}" WHERE ${where} ORDER BY rowid LIMIT ?`, ...bindings, DUMP_READ_BATCH).raw()
                 : this.sql
-                    .exec(`SELECT rowid, * FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
+                    .exec(`SELECT rowid, ${select} FROM "${name}" WHERE (${where}) AND rowid > ? ORDER BY rowid LIMIT ?`, ...bindings, from, DUMP_READ_BATCH)
                     .raw(),
             (raw) => raw as unknown[],
           );
@@ -13477,13 +13483,16 @@ function scopeClass(
     }
 
     /** A dumped table's columns, and whether its rows are read, and named, by rowid. */
-    private tableShape(name: string, sql: string): { columns: string[]; byRowid: boolean } {
+    private tableShape(name: string, sql: string): { columns: string[]; allColumns: string[]; byRowid: boolean } {
       // Read to its end (it holds no row), as every cursor here is: see `dumpPage`'s batches.
       const probe = this.sql.exec(`SELECT * FROM ${quoteIdent(name)} WHERE 0`);
       probe.toArray();
-      const columns = probe.columnNames;
+      const allColumns = probe.columnNames;
+      // A dump carries what the table stores: a generated column is computed again by the table's own DDL.
+      const generated = (this.sql.exec(GENERATED_COLUMNS_SQL, name).toArray() as { name: string }[]).map((r) => r.name);
+      const columns = generated.length === 0 ? allColumns : withoutGeneratedColumns(allColumns, generated).columns;
       // A table without a rowid, or with a column that takes the name, is read by offset.
-      return { columns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !columns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
+      return { columns, allColumns, byRowid: !/\bWITHOUT\s+ROWID\b/i.test(sql) && !allColumns.some((c) => ROWID_NAMES.has(c.toLowerCase())) };
     }
 
     /**
@@ -13512,8 +13521,8 @@ function scopeClass(
       // Every trigger is worked out before anything is written, so a table a capture cannot follow
       // refuses it with nothing left behind.
       const triggers = defs.flatMap(({ name, sql }) => {
-        const { columns, byRowid } = this.tableShape(name, sql);
-        return captureTriggers(name, byRowid, columns, byRowid ? this.uniqueKeysOf(name, columns) : []);
+        const { allColumns, byRowid } = this.tableShape(name, sql);
+        return captureTriggers(name, byRowid, allColumns, byRowid ? this.uniqueKeysOf(name, allColumns) : []);
       });
       const schema = this.captureSchema(defs);
       this.revision.untracked(() => {
@@ -13744,9 +13753,11 @@ function scopeClass(
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
           const { from, where, bindings } = readFrom(name);
+          // A cut's rows were set aside as the stored columns alone (`cutCapture`), under the names c0, c1, …
+          const selected = cut ? '*' : quotedColumnList(columns);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT * FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = Array.from(this.sql.exec(`SELECT ${selected} FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -13757,7 +13768,7 @@ function scopeClass(
               const found = new Map<number, unknown[]>();
               for (const cells of this.sql
                 .exec(
-                  `SELECT rowid, * FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
+                  `SELECT rowid, ${selected} FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
                   ...bindings, ...chunk,
                 )
                 .raw()) {
@@ -13872,7 +13883,7 @@ function scopeClass(
         const kept = quoteIdent(cutRowsTable(copyId, n));
         // Untyped columns, as a stage's: no affinity, so a cell is kept exactly as it is.
         this.sql.exec(`CREATE TABLE IF NOT EXISTS ${kept} (${cells})`);
-        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
+        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, select: quotedColumnList(columns), where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
       }
       this.sql.exec(`UPDATE _substrat_capture_changes SET copy_id = ?, batch = NULL WHERE copy_id = ?`, cutLogOf(copyId), copyId);
       this.sql.exec(`INSERT INTO _substrat_capture_cut (copy_id, revision) VALUES (?, ?)`, copyId, this.metaValue(WRITE_REVISION_KEY));
@@ -14433,6 +14444,59 @@ function scopeClass(
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
+    /**
+     * What a load inserts of a dumped table, once the table is built: the columns it stores, and how to cut
+     * a row to them. A column the table's own DDL generates is computed again, so a dump naming one (taken
+     * before dumps left them out) loads without it.
+     */
+    /**
+     * Why a load that keeps rowids can take no rounds of changes (Track B, scope-facets.md §6), or null. A round's
+     * rows carry the columns a table stores, and its key matches read only those, so a key that reads a generated
+     * column would compare the row the target holds with itself, and delete one that never conflicted. So a table
+     * with a generated column takes no rounds where any of its unique indexes is partial, has an expression term
+     * or has a generated column as a term. All of it is read from the table's and its indexes' pragmas, never from
+     * SQL text: a missing name in a WHERE does not fail where SQLite takes a double-quoted name for a string. A
+     * table without a rowid is replaced whole each round, generated columns computed again, so it is not judged.
+     */
+    private roundsRefusalOf(): string | null {
+      for (const { table: t } of this.stagedTableDefs()) {
+        if (isRuntimeTable(t.name) || isSearchIndexTable(t.name.toLowerCase()) || isWireNonceTable(t.name) || !hasRowid(t)) continue;
+        const generated = new Set(
+          (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name.toLowerCase()),
+        );
+        if (generated.size === 0) continue;
+        const indexes = this.sql
+          .exec(`SELECT name, partial FROM pragma_index_list(?) WHERE "unique" = 1`, t.name)
+          .toArray() as { name: string; partial: number }[];
+        for (const index of indexes) {
+          const terms = this.sql
+            .exec(`SELECT cid, name FROM pragma_index_xinfo(?) WHERE key = 1`, index.name)
+            .toArray() as { cid: number; name: string | null }[];
+          const reads =
+            Number(index.partial) === 1
+              ? 'is partial'
+              : terms.some((c) => Number(c.cid) < 0 || c.name === null)
+                ? 'has an expression term'
+                : terms.some((c) => generated.has(String(c.name).toLowerCase()))
+                  ? 'is keyed on a generated column'
+                  : null;
+          if (reads) return `table ${t.name} has a generated column, and its unique index ${index.name} ${reads}`;
+        }
+      }
+      return null;
+    }
+
+    private insertShape(t: { name: string; columns: readonly string[] }): {
+      table: { name: string; columns: string[] };
+      pick: ((row: readonly unknown[]) => unknown[]) | null;
+    } {
+      const { columns, pick } = withoutGeneratedColumns(
+        t.columns,
+        (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name),
+      );
+      return { table: { name: t.name, columns }, pick };
+    }
+
     private loadRows(replayable: LoadTable[]): void {
       const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
       for (const t of replayable) {
@@ -14443,8 +14507,11 @@ function scopeClass(
           const at = t.columns.indexOf('id');
           refuseCondemnedInDump(doSpineSql(this.sql), [{ name: t.name, columns: ['id'], rows: at < 0 ? [] : Array.from(t.rows(), (row) => [row[at]]) }]);
         }
-        const insert = dumpRowsInsert(t, columnsOf);
-        for (const row of t.rows()) this.sql.exec(insert, ...row);
+        // A column the table's own DDL generates is computed again, so a dump naming one (one taken before
+        // dumps left them out) loads without it: the table is built by now, and says which they are.
+        const { table, pick } = this.insertShape(t);
+        const insert = dumpRowsInsert(table, columnsOf);
+        for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
       }
     }
 
@@ -14958,6 +15025,7 @@ function scopeClass(
       if (state?.stageId !== stageId || head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
       if (state.keepRowids !== true) throw substratError('precondition_failed', 'this load does not keep its rows\' rowids; it takes no round of changes');
       if (state.phase === 'rows') throw substratError('precondition_failed', 'this load\'s rows are not all in yet; it takes no round of changes before they are');
+      if (state.roundsRefused !== undefined) throw substratError('precondition_failed', `this load takes no rounds of changes: ${state.roundsRefused}`);
       const last = state.round?.seq ?? head.nextSeq - 1;
       if (round.seq <= last) return { applied: false };
       if (round.seq > last + 1) throw substratError('precondition_failed', `round ${round.seq} arrived before round ${last + 1}; nothing was applied`);
@@ -14989,6 +15057,9 @@ function scopeClass(
         // The async transaction commits before the finally turns foreign keys back on: SQLite ignores the pragma
         // inside a transaction, and a call that has written holds one until its turn ends, so after a
         // `transactionSync` the ON would be lost, and every later write here would run with foreign keys off.
+        // No other call, alarm or schedule runs here between the OFF and the ON: the only await between them is
+        // this storage transaction, and the input gate holds every other event while it is pending, the finally
+        // running as its continuation. That holds only while nothing in between awaits a timer, a fetch or an RPC.
         return await this.revision.transaction(async () => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
@@ -15008,10 +15079,14 @@ function scopeClass(
             }
             refuseCondemnedInDump(doSpineSql(this.sql), [t]);
             const table = quoteIdent(t.name);
+            // A column the table's own DDL generates is computed again, so each row goes in without it, as the load
+            // puts it in; the key matches below read the stored columns only (`roundsRefusalOf` says why that holds).
+            const { table: shape, pick } = this.insertShape(t);
+            const cellsOf = (row: unknown[]): unknown[] => (pick ? pick(row) : row);
             if (!t.rowids || !hasRowid(held)) {
               this.sql.exec(`DELETE FROM ${table}`);
-              const insert = dumpRowsInsert(held, columnsOf);
-              for (const row of t.rows) this.sql.exec(insert, ...row);
+              const insert = dumpRowsInsert(shape, columnsOf);
+              for (const row of t.rows) this.sql.exec(insert, ...cellsOf(row));
               continue;
             }
             for (let i = 0; i < t.deleted.length; i += CAPTURE_IN_CHUNK) {
@@ -15020,17 +15095,18 @@ function scopeClass(
             }
             // Each key's match binds the incoming row's cells by number (the nth column as ?n), so one statement
             // serves every row; it takes the cells up to the highest number it names, as SQLite counts them.
-            const at = new Map(t.columns.map((c, n) => [c, n + 1]));
-            const keys = this.uniqueKeysOf(t.name, t.columns, { exact: true }).map((key) => {
-              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, t.columns, key, (c) => `?${at.get(c)}`, { incomingInIndex: true })})`;
+            const at = new Map(shape.columns.map((c, n) => [c, n + 1]));
+            const keys = this.uniqueKeysOf(t.name, shape.columns, { exact: true }).map((key) => {
+              const sql = `DELETE FROM ${table} WHERE rowid IN (${heldRowsOn(table, shape.columns, key, (c) => `?${at.get(c)}`, { incomingInIndex: true })})`;
               return { sql, cells: Math.max(0, ...Array.from(sql.matchAll(/\?(\d+)/g), (m) => Number(m[1]))) };
             });
-            const insert = dumpRowsInsert(held, columnsOf, { rowid: true });
+            const insert = dumpRowsInsert(shape, columnsOf, { rowid: true });
             for (const [n, row] of t.rows.entries()) {
               const rowid = t.rowids[n]!;
+              const cells = cellsOf(row);
               this.sql.exec(`DELETE FROM ${table} WHERE rowid = ?`, rowid);
-              for (const key of keys) this.sql.exec(key.sql, ...row.slice(0, key.cells));
-              this.sql.exec(insert, rowid, ...row);
+              for (const key of keys) this.sql.exec(key.sql, ...cells.slice(0, key.cells));
+              this.sql.exec(insert, rowid, ...cells);
             }
           }
           // A round changes rows already checked: the foreign keys are checked again from the first table.
@@ -15100,7 +15176,7 @@ function scopeClass(
       stageId: string,
       destScopeId: ScopeId,
       opts: StagedLoadOptions,
-    ): Promise<CheckedLoad & { done?: true; rowsIn?: true }> {
+    ): Promise<CheckedLoad & { done?: true; rowsIn?: true; roundsRefused?: string }> {
       let done = false;
       const out = await this.checkedLoad(async (onObjects) => {
         done = await this.stagedStep(stageId, destScopeId, opts, onObjects);
@@ -15108,9 +15184,15 @@ function scopeClass(
       });
       if (out.refused !== false) return out;
       if (done) return { ...out, done: true };
-      // Past its rows (the foreign keys being checked, or the last step next): it takes rounds of changes now.
+      // Past its rows (the foreign keys being checked, or the last step next): it takes rounds of changes now, unless
+      // it was found unable to when it opened, which every step says, before its first round.
       const state = this.ctx.storage.kv.get<StagedLoadState>(STAGED_LOAD_KEY);
-      return state?.stageId === stageId && state.phase !== 'rows' ? { ...out, rowsIn: true } : out;
+      if (state?.stageId !== stageId) return out;
+      return {
+        ...out,
+        ...(state.phase !== 'rows' ? { rowsIn: true as const } : {}),
+        ...(state.roundsRefused !== undefined ? { roundsRefused: state.roundsRefused } : {}),
+      };
     }
 
     private async stagedStep(
@@ -15158,6 +15240,7 @@ function scopeClass(
               ...(markCopy !== undefined ? { markCopy } : {}),
               ...(provisionedFor !== undefined ? { provisionedFor } : {}),
               ...(keepRowids === true ? { keepRowids: true } : {}),
+              ...(keepRowids === true ? optionalRefusal(this.roundsRefusalOf()) : {}),
             } satisfies StagedLoadState);
           } finally {
             this.revisionSuspended = false;
@@ -15189,10 +15272,15 @@ function scopeClass(
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
               // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
               refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
-              // A row keeps its source rowid, the stage's, where the load keeps them and the table has one.
+              // A row keeps its source rowid, the stage's, where the load keeps them and the table has one; a column
+              // the table's own DDL generates is computed again, so the row goes in without it.
               const keep = state.keepRowids === true && hasRowid(d.table);
-              const insert = dumpRowsInsert(d.table, columnsOf, { rowid: keep });
-              for (const row of rows) this.sql.exec(insert, ...(keep ? row : row.slice(1)));
+              const { table: shape, pick } = this.insertShape(d.table);
+              const insert = dumpRowsInsert(shape, columnsOf, { rowid: keep });
+              for (const row of rows) {
+                const cells = pick ? pick(row.slice(1)) : row.slice(1);
+                this.sql.exec(insert, ...(keep ? [row[0], ...cells] : cells));
+              }
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
               // Fewer than asked for: the table is in.
