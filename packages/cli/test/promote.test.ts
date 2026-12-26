@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
-import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
+import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
+import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, PromotionWaiting, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
  * `substrat promote` refusing with the two diffs (#1677), not only the digests. The plane is
@@ -128,6 +128,35 @@ describe('substrat promote — a refusal prints both diffs (#1677)', () => {
     const seen = plane({ refusal: null, migrations: diff() });
     await expect(run()).resolves.toMatchObject({ versionId: 'v2' });
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('substrat promote — a version without the supervisor class, refused while installs live in facets (Track B)', () => {
+  const said = facetScopesWithoutClassRefusal({ inFacets: 2, unread: 0 })!;
+  const refusing = () => {
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      seen.push(`${init?.method ?? 'GET'} ${new URL(input).pathname}`);
+      return Response.json(
+        { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, reason: FACET_SCOPES_NEED_CLASS_REASON },
+        { status: 409, headers: { 'content-type': 'application/problem+json' } },
+      );
+    }) as typeof fetch;
+    return seen;
+  };
+
+  it('prints the plane\'s sentence as it is, reads no diff, and is a failure, not a wait for a person, under --json too', async () => {
+    const seen = refusing();
+    const text = await refusalOf();
+    expect(text).toBe(`promote failed (409 conflict): ${said}`);
+    expect(text).toContain('A version without the class cannot serve scopes that live in facets');
+    expect(text).toContain('Roll them back out of their facets first, or use a version that has the class');
+    expect(seen).toEqual(['POST /api/verticals/desk/channels/prod/promote']);
+    refusing();
+    const structured = await promote({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', structuredReview: true })
+      .then(() => null, (e: Error) => e);
+    expect(structured).not.toBeInstanceOf(PromotionWaiting);
+    expect(structured?.message).toContain(said);
   });
 });
 
