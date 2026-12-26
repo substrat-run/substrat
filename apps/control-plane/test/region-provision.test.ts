@@ -25,7 +25,9 @@ function world(options: { echoToken?: boolean } = {}) {
   const vault = new FakeVault();
   const clock = { t: Date.parse('2026-12-26T10:00:00Z') };
   const logs: Record<string, unknown>[] = [];
-  const registered: unknown[] = [];
+  const registered: { regionId: string; runId: string }[] = [];
+  /** The fleet registry as undo asks it: what register wrote, and whether it can be read at all. */
+  const registry = { regions: new Set<string>(), down: false };
   /**
    * What the storer holds, per run, written as the storer's half of the contract says: only when the stored
    * record is the one before and not stopped, else `RecordChanged`.
@@ -44,10 +46,17 @@ function world(options: { echoToken?: boolean } = {}) {
     now: () => new Date(clock.t),
     log: (line) => void logs.push(line),
     settle: SETTLE,
-    register: async (input) => void registered.push(input),
+    register: async (input) => {
+      registered.push(input);
+      registry.regions.add(`${input.regionId}/${input.runId}`);
+    },
   };
   const undoDeps = (token = TOKEN, serves = false): UndoDeps => ({
     provider: guardedProvider(cloud.as(token), token), serves: async () => serves, log: (line) => void logs.push(line), now: deps.now, settle: SETTLE,
+    registered: async (regionId, runId) => {
+      if (registry.down) throw new Error('registry unreachable');
+      return registry.regions.has(`${regionId}/${runId}`);
+    },
   });
   /** The storer's own writes: a run is stored when started, and a stop is stored over whatever is there. */
   const begin = (runId = RUN): RunRecord => (store.set(runId, startRun(runId, form)), store.get(runId)!);
@@ -58,7 +67,7 @@ function world(options: { echoToken?: boolean } = {}) {
     store.set(RUN, out.record);
     return out;
   };
-  return { cloud, provider, vault, clock, logs, registered, store, live, deps, undoDeps, begin, stop, undoing };
+  return { cloud, provider, vault, clock, logs, registered, registry, store, live, deps, undoDeps, begin, stop, undoing };
 }
 type World = ReturnType<typeof world>;
 
@@ -223,6 +232,7 @@ describe('undo', () => {
     w.begin();
     await drive(w);
     w.stop();
+    w.registry.regions.clear(); // the region taken out of the registry first, as removing a region does
     return w;
   };
   it('is refused on a run that is not stopped and on a token expiry gone or over a day away; a stopped run makes nothing more (finding 2)', async () => {
@@ -244,7 +254,7 @@ describe('undo', () => {
   it('waits out a step that may have made something, then looks again on every undo and revokes once it is accounted for (finding 3, B)', async () => {
     const w = world();
     w.begin();
-    await advance(await drive(w, stepDone('network')), (w.cloud.listLag = 6, w.cloud.loseAnswer.add(resourceName(RUN, 'server-1')), w.deps));
+    await advance(await drive(w, stepDone('network')), (w.cloud.listLag = 14, w.cloud.loseAnswer.add(resourceName(RUN, 'server-1')), w.deps));
     w.stop();
     await expect(w.undoing(w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/may still show what it made until/);
     w.clock.t += SETTLE.ms;
@@ -252,8 +262,8 @@ describe('undo', () => {
     const first = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
     expect(first).toMatchObject({ unaccounted: ['server-1'], token: 'not-revoked', tokenExpiresAt: new Date(w.clock.t + 3600_000).toISOString() });
     expect(w.cloud.revoked.size).toBe(0);
-    // The list catches up: the next undo finds the server, removes it with its disk and its network, and revokes.
-    const second = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
+    // The list catches up: the next undo looks first, so it needs no acceptance; it finds the server, removes it with its disk and its network, and revokes.
+    const second = await w.undoing(w.undoDeps(), { deleteBucket: true });
     expect(second).toMatchObject({ accounted: ['server-1'], unaccounted: [], failed: [], remaining: [], token: 'revoked' });
     expect(second.removed.map((r) => r.kind)).toEqual(['server', 'disk', 'network']);
     expect(w.store.get(RUN)!.steps.find((s) => s.key === 'server-1')).toMatchObject({ accounted: true });
@@ -282,6 +292,56 @@ describe('undo', () => {
     await expect(w.undoing({ ...w.undoDeps(), serves: async (id) => (asked.push(id), true) })).rejects.toBeInstanceOf(UndoRefused);
     expect(asked).toEqual(['eu-test']);
     expect(w.cloud.resources).toHaveLength(total);
+  });
+
+  it('refuses while the registry holds the region the run registered, though the run never finished: the revoke step keeps failing (D)', async () => {
+    const w = world();
+    w.begin();
+    w.cloud.failAlways.add('revoke');
+    const record = await drive(w, (r) => stepDone('register')(r) && (r.steps.find((s) => s.key === 'revoke')?.attempts ?? 0) >= 2);
+    expect(runState(record)).toBe('running');
+    w.stop();
+    await expect(w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true })).rejects.toThrow(/registry holds region eu-test as run .* registered it: .* remove the region instead/);
+    w.registry.down = true;
+    await expect(w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true })).rejects.toThrow(/registry could not be read/);
+    expect(w.cloud.count('server', RUN)).toBe(2);
+  });
+
+  it('writes registering down before the registry: a stop stored first registers nothing; a stop after it is settled by what the registry says (D)', async () => {
+    // The stop lands first: the registering write is refused, so register is never called.
+    const first = world();
+    first.begin();
+    await drive(first, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
+    const read = first.store.get(RUN)!;
+    first.stop();
+    await expect(advance(read, first.deps)).rejects.toBeInstanceOf(RecordChanged);
+    expect(first.registered).toEqual([]);
+
+    // The stop lands while the registry is written: the record says registering, and undo asks the registry.
+    const w = world();
+    w.begin();
+    await drive(w, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
+    const writing = { ...w.deps, register: async (input: Parameters<RunDeps['register']>[0]) => (w.stop(), w.deps.register(input)) };
+    await expect(advance(w.store.get(RUN)!, writing)).rejects.toBeInstanceOf(RecordChanged);
+    expect(w.registered).toHaveLength(1);
+    expect(w.store.get(RUN)!.steps.find((s) => s.key === 'register')).toMatchObject({ status: 'registering' });
+    await expect(w.undoing(w.undoDeps())).rejects.toThrow(/may still be writing the fleet registry until/);
+    w.clock.t += SETTLE.ms;
+    await expect(w.undoing(w.undoDeps())).rejects.toThrow(/remove the region instead/);
+
+    // A registry write that failed (or a process that ended before it): the registry does not hold it, so undo settles the step and goes on.
+    const crashed = world();
+    crashed.begin();
+    await drive(crashed, (r) => r.steps.find((s) => s.status !== 'done')?.key === 'register');
+    const failing = { ...crashed.deps, register: async () => { throw new Error('connection reset'); } };
+    const after = await advance(crashed.store.get(RUN)!, failing);
+    expect(after.steps.find((s) => s.key === 'register')).toMatchObject({ status: 'registering' });
+    crashed.stop();
+    crashed.clock.t += SETTLE.ms;
+    const out = await crashed.undoing(crashed.undoDeps(), { deleteBucket: true });
+    expect(out).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    expect(crashed.store.get(RUN)!.steps.find((s) => s.key === 'register')).toMatchObject({ status: 'waiting', error: expect.stringMatching(/does not hold the region/) });
+    expect(counts(crashed.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
   });
 
   it('removes only what carries the run\'s exact label AND a name it gave, and reports a labelled stranger; keeps the bucket unless asked', async () => {
