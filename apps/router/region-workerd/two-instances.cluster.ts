@@ -101,6 +101,7 @@ const start = async (n: Node) => {
 };
 const stop = async (n: Node, signal: 'SIGTERM' | 'SIGKILL') => {
   const c = n.child!;
+  if (c.exitCode !== null || c.signalCode !== null) { n.child = undefined; return; }
   const gone = new Promise((r) => c.once('exit', r));
   c.kill(signal);
   await gone;
@@ -252,6 +253,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       await sleep(100);
     }
     console.log(`key change: both stopped after ${stopped} ms, both started after ${started} ms, first answer after ${answered} ms`);
-    expect(await hits(b)).toBe(before + 2); // the data is the bucket's and survives the key; the two reads above and this one
+    // The data is the bucket's and survives the key. At least the two counted calls (a timed-out one may also have written).
+    expect(await hits(b)).toBeGreaterThanOrEqual(before + 2);
   });
 });
