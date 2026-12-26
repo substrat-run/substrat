@@ -14,7 +14,7 @@ let w: World;
 beforeAll(async () => {
   // Small numbers, so each limit is reached in milliseconds; the ratios are the production ones'.
   // The rate is limits.test's: a refill this fast keeps the burst of 3 (perAddress) from binding here.
-  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 1000 });
+  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 300 });
 });
 afterAll(() => w?.stop());
 
@@ -111,24 +111,33 @@ describe('a connection', () => {
   it('ends with the client half-closing after LOGOUT, outliving the upgrade limit and pings', async () => {
     const c = await raw();
     await until(() => c.text().includes('* OK'));
-    await new Promise((r) => setTimeout(r, 1100)); // past the upgrade limit (1 s: a busy runner's upgrade can take a few hundred ms), through several pings
+    await new Promise((r) => setTimeout(r, 450)); // past the upgrade limit, through two pings
     c.s.end('a LOGOUT\r\n');
     await c.ended;
     expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
   });
 
   // About 1.4 s: the idle limit (800 ms) plus the check interval (600 ms), which is the thing under test.
-  // It is judged on this connection's own close, once the app has greeted it: a count of every idle close
-  // in the file also holds any other connection's, and a connection that never reached the app (the
-  // upgrade has its own limit, 300 ms here) ends at once for another reason, which this says.
+  // It is judged on this connection's own close, not on a count of every idle close in the file. The
+  // upgrade has its own limit (300 ms here, kept short for the test before this one), and a busy runner can
+  // cut a healthy connection's upgrade with it: the bridge then closes at once as 'error', which says
+  // nothing about idleness. That one named transient is absorbed here, by opening again (three tries in
+  // all); a connection that was greeted and then closed for any reason but idleness still fails, and says which.
   it('is closed when both directions stay silent past the idle limit', async () => {
-    const opened = new Set(w.logs().filter((l) => l.event === 'open').map((l) => l.connection));
-    const c = await raw();
-    await until(() => c.text().includes('* OK'));
-    const id = await until(() => w.logs().find((l) => l.event === 'open' && !opened.has(l.connection))?.connection);
-    await c.ended;
-    const closed = await until(() => w.logs().find((l) => l.event === 'close' && l.connection === id));
-    expect(closed.reason).toBe('idle');
+    for (let attempt = 1; ; attempt += 1) {
+      const known = new Set(w.logs().map((l) => l.connection));
+      const c = await raw();
+      let over = false;
+      void c.ended.then(() => (over = true));
+      await until(() => over || c.text().includes('* OK'));
+      if (over && attempt < 3) continue; // ended before the app greeted it: the upgrade was cut, not idleness
+      expect(c.text(), 'the app greeted the connection').toContain('* OK');
+      await c.ended;
+      const closed = await until(() => w.logs().find((l) => l.event === 'close' && !known.has(l.connection)));
+      const why = w.logs().filter((l) => l.connection === closed.connection && l.event === 'error').map((l) => l.error);
+      expect(closed.reason, `closed after the greeting: ${why.join('; ')}`).toBe('idle');
+      return;
+    }
   });
 
   // About 1.2 s: 16 MiB has to be appended first, and asked for four times over: loopback buffers can take a lot.
