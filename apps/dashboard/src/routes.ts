@@ -164,6 +164,30 @@ const integrationProviderForm = z.object({
   // #3221: the provider takes payments, so each app pays through one connection the team chooses.
   takesPayments: z.boolean(),
 });
+/**
+ * #4315: the connections an app makes from inside itself, one per scope, as its Integrations tab lists
+ * them: read only, with no action on any of them. `details` says whether the caller may manage
+ * integrations; only then does a row carry its account and folder.
+ */
+const integrationPerSpace = z.object({
+  /** The connector declares `connect: 'app-scope'`, so the list stands in for the card's Connect; else it comes under the card. */
+  declared: z.boolean(),
+  details: z.boolean(),
+  rows: z.array(z.object({
+    scopeId: z.string(),
+    scopeName: z.string(),
+    // The plane's folder mode, so it stays a string; null where none was read.
+    // These and the rest only with `details`: a caller who may not manage integrations gets the name alone.
+    mode: z.string().nullable().optional(),
+    state: z.enum(['usable', 'reconnect-to-upload', 'not-usable']).optional(),
+    account: z.string().nullable().optional(),
+    folder: z.string().nullable().optional(),
+  })),
+  /** Rows past the ones listed, which the tab counts and does not name. */
+  more: z.number().int().min(0),
+  /** Scopes holding one that are no longer active: counted, never named. */
+  archived: z.number().int().min(0).optional(),
+});
 // The plane owns a sweep's outcome, so it stays a string.
 const integrationSweepRun = z.object({
   id: z.string(), outcome: z.string(), at: z.string(), error: z.string().nullable(), elapsedMs: z.number().nullable(),
@@ -1981,6 +2005,8 @@ export const dashboardRoutes = defineRoutes({
       // #3221: for a payment provider, the connection this app's checkouts go through; null when none
       // is, or several are and a choice is owed. Absent when the plane could not say.
       paysThrough: z.object({ chosen: z.string().nullable(), bound: z.array(z.string()) }).optional(),
+      // #4315: present for a provider the app connects from inside, per scope.
+      perSpace: integrationPerSpace.optional(),
     })), syncCheckFailed: z.boolean().optional() }),
     http: { method: 'GET', path: '/apps/{scopeId}/integrations' },
   },
