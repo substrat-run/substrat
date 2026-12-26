@@ -202,3 +202,6 @@ export const PRICES: PriceList = {
     ipv4: { per: 'hour', amount: '0.004' },
   },
 };
+
+/** A deployment's public key in the shape the registry takes (an Ed25519 JWK's `x`); no private half exists. */
+export const DEPLOY_PUBLIC_KEY = 'A'.repeat(42) + 'E';

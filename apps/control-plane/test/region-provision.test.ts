@@ -7,14 +7,14 @@ import {
   advance, attempt, RecordChanged, REVOKE_ATTEMPTS, runState, stepOpen, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, UNCERTAIN_SETTLE,
   type RunDeps, type RunRecord, type StepRecord, type UndoDeps, type UndoOptions,
 } from '../src/region-provision/run.js';
-import { FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
+import { DEPLOY_PUBLIC_KEY, FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
 
 const TOKEN = 'cloud-token-1d4b7f0e9a';
 const NEW_TOKEN = 'cloud-token-5e8c2a71f0';
 const RUN = '01JZRUN000000000000000000A';
 const OTHER = '01JZRUN000000000000000000B';
 const NEIGHBOUR = '01JZRUN000000000000000000AB'; // the same prefix: only the exact label may match
-const form = provisionForm.parse({ regionId: 'eu-test', zone: 'zone-1', baseDomain: 'eu-test.example.test', ceilingMonthly: '60' });
+const form = provisionForm.parse({ regionId: 'eu-test', zone: 'zone-1', baseDomain: 'eu-test.example.test', ceilingMonthly: '60', deployPublicKey: DEPLOY_PUBLIC_KEY });
 const SETTLE = { ms: 60_000, lists: 3 };
 const KINDS: ResourceKind[] = ['storage', 'bucket', 'user', 'access-key', 'network', 'server', 'disk'];
 const EXPECTED = { storage: 1, bucket: 1, user: 2, 'access-key': 2, network: 1, server: 2, disk: 2 };

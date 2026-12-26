@@ -105,3 +105,23 @@ export async function regionCredential(db: D1Database, bindings: object, id: str
     throw new Error('Regional credentials unavailable');
   }
 }
+
+// #4646: a provisioning run's cloud token and access-key secrets, sealed under the same master ring
+// while the run needs them. Bound to the run and the purpose, so a sealed value copied to another run
+// or another purpose does not open. Never rewrapped: a run lives an hour at most.
+const runContext = (runId: string, purpose: string, version: number) =>
+  encoder.encode(JSON.stringify(['region-run-v1', runId, purpose, version]));
+
+export async function sealRunSecret(bindings: object, runId: string, purpose: string, plaintext: string): Promise<string> {
+  const master = masters(bindings);
+  return `${master.version}.${await seal(base64url.decode(master.key), encoder.encode(plaintext), runContext(runId, purpose, master.version))}`;
+}
+
+export async function openRunSecret(bindings: object, runId: string, purpose: string, sealed: string): Promise<string> {
+  const at = sealed.indexOf('.');
+  const version = Number(sealed.slice(0, at));
+  const current = masters(bindings);
+  const master = version === current.version ? current : current.previous;
+  if (!master || master.version !== version) throw new Error('Run secret sealed under a retired key');
+  return new TextDecoder().decode(await open(base64url.decode(master.key), sealed.slice(at + 1), runContext(runId, purpose, version)));
+}

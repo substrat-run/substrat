@@ -4,7 +4,7 @@ import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
   fleetAppPlacement, fleetRegionSubmission,
-  type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
+  type FleetRegionSubmission, type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
 
@@ -34,6 +34,34 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
     })),
     placements: placements.results,
   };
+}
+
+/**
+ * Register a region, its nodes and its sealed credentials in one batch. The staff route and a
+ * provisioning run's register step (#4646) both write through here, so the two cannot part.
+ */
+export async function insertRegion(
+  db: D1Database, bindings: object, input: FleetRegionSubmission, actor: PlatformActorId,
+): Promise<'inserted' | 'conflict' | 'unsealable'> {
+  const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input;
+  const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
+  const inserts = await credentialInsert(db, bindings, input).catch(() => null);
+  if (!inserts) return 'unsealable';
+  try {
+    await db.batch([
+      db.prepare(`INSERT INTO fleet_regions
+        (id, provider, zone, bucket, bucket_region, endpoint, base_domain, bucket_key_ref, platform_secret_ref, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+        id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, prefix + '_BUCKET_KEY', prefix + '_PLATFORM_SECRET', actor,
+      ),
+      ...inserts,
+      ...nodes.map(node => db.prepare('INSERT INTO fleet_region_nodes (region_id, node_id) VALUES (?, ?)').bind(id, node)),
+    ]);
+  } catch (error) {
+    if (String(error).includes('UNIQUE constraint failed')) return 'conflict';
+    throw error;
+  }
+  return 'inserted';
 }
 
 interface StaffRegistry {
@@ -67,25 +95,10 @@ export function fleetRegionRoutes({ db, staff, scope, bindings }: StaffRegistry)
     const input = fleetRegionSubmission.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return refuse('validation_failed', 'Invalid region fields. Check ' +
       input.error.issues.map(i => i.path.join('.') || 'registration').join(', ') + '.');
-    const { id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, nodes } = input.data;
-    const prefix = 'REGION_' + id.toUpperCase().replaceAll('-', '_');
-    const { db, actor } = c.var;
-    const inserts = await credentialInsert(db, bindings, input.data).catch(() => null);
-    if (!inserts) return refuseStatus(503, 'Regional credential encryption unavailable.');
-    try {
-      await db.batch([
-        db.prepare(`INSERT INTO fleet_regions
-          (id, provider, zone, bucket, bucket_region, endpoint, base_domain, bucket_key_ref, platform_secret_ref, added_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
-          id, provider, zone, bucket, bucketRegion, endpoint, baseDomain, prefix + '_BUCKET_KEY', prefix + '_PLATFORM_SECRET', actor,
-        ),
-        ...inserts,
-        ...nodes.map(node => db.prepare('INSERT INTO fleet_region_nodes (region_id, node_id) VALUES (?, ?)').bind(id, node)),
-      ]);
-    } catch (error) {
-      if (String(error).includes('UNIQUE constraint failed')) return refuse('conflict', 'Region, domain or bucket already registered.');
-      throw error;
-    }
+    const inserted = await insertRegion(c.var.db, bindings, input.data, c.var.actor);
+    if (inserted === 'unsealable') return refuseStatus(503, 'Regional credential encryption unavailable.');
+    if (inserted === 'conflict') return refuse('conflict', 'Region, domain or bucket already registered.');
+    const { db } = c.var;
     return c.json(await registry(db, bindings), 201);
   });
 

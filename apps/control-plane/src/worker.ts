@@ -519,6 +519,8 @@ import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type Sta
 import { regionalConfig } from './region-configure.js';
 import { publishRegionDirectories } from './region-directory.js';
 import { fleetRegionRoutes } from './fleet-regions.js';
+import { RegionRunsDO, INDEX as REGION_RUNS_INDEX } from './region-provision/runs.js';
+import { regionRunRoutes } from './region-provision/routes.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
 import { mountModelAccessRoutes } from './model-access.js';
@@ -1278,6 +1280,8 @@ export { ObservabilityCacheDO };
 export { PersonaIssuerDO };
 export { MailQuotaDO };
 export { ReviewJobDO };
+// #4646: one per region id, stepping its provisioning run by alarm, and one index of the regions.
+export { RegionRunsDO };
 export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
@@ -2376,6 +2380,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
+  /** #4646: a region's provisioning runs, one object per region id (`RegionRunsDO`). */
+  REGION_RUNS?: DurableObjectNamespace<RegionRunsDO>;
+  /**
+   * #4646: `on` serves `/api/region-runs`, where staff provision a region. Unset, or anything else, the
+   * routes answer 404. Set in no environment: no provider client is built yet, so a submit would answer 501.
+   */
+  REGION_PROVISIONING?: string;
   /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
   SUBSTRAT_PLATFORM_DOMAINS?: string;
   CONNECTION_TYPED_HOSTS?: string;
@@ -8177,6 +8188,14 @@ export default {
       },
       ...(env.REVIEW_JOBS ? { startReview: (id: string) => env.REVIEW_JOBS!.get(env.REVIEW_JOBS!.idFromName(id)).start(id) } : {}),
       spend: (tenantId, at) => reviewSpend(spendDeps(spendReadsFor(env), reviewConfig(env)), tenantId, at),
+    }));
+
+    const regionRuns = env.REGION_RUNS;
+    app.route('/api/region-runs', regionRunRoutes({
+      enabled: env.REGION_PROVISIONING === 'on',
+      staff: humanStaffActorFor(env),
+      runs: regionRuns ? (regionId) => regionRuns.get(regionRuns.idFromName(regionId)) : undefined,
+      regions: regionRuns ? () => regionRuns.get(regionRuns.idFromName(REGION_RUNS_INDEX)).regions() : undefined,
     }));
 
     app.route('/api/regions', fleetRegionRoutes({
