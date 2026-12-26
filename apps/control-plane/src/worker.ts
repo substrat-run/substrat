@@ -8332,7 +8332,7 @@ export default {
             await recordDirectoryCopyFailure(message, null);
           }
           // #3325: a `verify` copy found an append-only table changing under a copy. The switch must
-          // stay off until that is explained, so it is said where a failing backup is said.
+          // not be turned on until that is explained, so it is said where a failing backup is said.
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);

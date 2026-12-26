@@ -108,6 +108,11 @@ export const SOURCE_UPLOAD_REASON = {
   itemExists: 'source_item_exists',
   /** At completion the parts do not match the plan, or the total the declared size. The session stays open. */
   uploadIncomplete: 'source_upload_incomplete',
+  /**
+   * At completion the folder the app names is not the one the upload was started for, or the folder the
+   * binding names now no longer holds its key. Refused before the provider is asked; the session stays open.
+   */
+  folderChanged: 'source_upload_folder_changed',
 } as const;
 export type SourceUploadReason = (typeof SOURCE_UPLOAD_REASON)[keyof typeof SOURCE_UPLOAD_REASON];
 const UPLOAD_REASONS = Object.values(SOURCE_UPLOAD_REASON) as SourceUploadReason[];
@@ -576,6 +581,18 @@ export const sourceUploadTarget = z
 export type SourceUploadTarget = z.infer<typeof sourceUploadTarget>;
 
 /**
+ * The folder a completion is for, as the app derives it when it completes: the directory and the name it
+ * started the upload with. The platform completes only into the folder the upload was started for.
+ */
+export const sourceUploadFolder = z
+  .object({
+    directory: z.string().max(SOURCE_ITEM_ID_MAX_BYTES),
+    name: z.string().min(1).max(1024),
+  })
+  .strict();
+export type SourceUploadFolder = z.infer<typeof sourceUploadFolder>;
+
+/**
  * What `ctx.sourceItems.mintUpload` and `continueUpload` return. `proof` is the secret; the scope keeps
  * only its SHA-256. The session id is no secret: it survives a reload, and only its minter continues it.
  * A start carries its `target`, which host code hands the platform beside the proof.
@@ -588,6 +605,11 @@ export interface SourceUploadProof {
   readonly connectionId: string;
   readonly entity: z.infer<typeof entityRef>;
   readonly target?: SourceUploadTarget;
+  /**
+   * On a `complete` proof, the folder the app derives now (from the folder's id, not from a name it looks
+   * up). The platform completes only if the upload was started for it. Absent, the check is not made.
+   */
+  readonly folder?: SourceUploadFolder;
   readonly expiresAt: string;
 }
 
@@ -769,7 +791,9 @@ export const sourceUploadRelayRequest = {
     .strict(),
   status: z.object(relayCommon).strict(),
   /** `etags` are what the browser read, if the server exposes them; compared with ListParts, never trusted instead of it (§5.7). */
-  complete: z.object({ ...relayCommon, etags: z.array(z.object({ number: partNumber, etag }).strict()).max(10_000).optional() }).strict(),
+  complete: z
+    .object({ ...relayCommon, etags: z.array(z.object({ number: partNumber, etag }).strict()).max(10_000).optional(), folder: sourceUploadFolder.optional() })
+    .strict(),
   abort: z.object(relayCommon).strict(),
 } as const;
 export type SourceUploadRelayRequest<S extends SourceUploadStep> = z.infer<(typeof sourceUploadRelayRequest)[S]>;
