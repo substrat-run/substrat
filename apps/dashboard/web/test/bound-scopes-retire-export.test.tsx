@@ -72,6 +72,6 @@ describe('Bound scopes — retiring plugins without an export', () => {
     await act(async () => buttons(row('files-plugin')!).find((b) => b.textContent === 'Export')!.click());
     const text = dlg().textContent ?? '';
     expect(text).toContain('files-plugin could not be exported: it has no app page in this dashboard.');
-    expect(text).toContain('Nothing has been retired or removed.');
+    expect(text).toContain('This export attempt did not retire or remove anything.');
   });
 });

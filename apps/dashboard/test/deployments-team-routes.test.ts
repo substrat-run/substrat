@@ -707,7 +707,12 @@ describe('the installs a vertical still backs', () => {
     await (await host.getScope(owner, a.tenant, a.dashScope)).invoke('dashboard/adopt-app', { appScopeId: withPage, verticalSlug: a.vertical, name: 'Hr', hostname: null });
     planeAnswers = (method, path) => (method === 'GET' && path === `/tenants/${a.tenant}/plugin-hosts` ? Response.json({ plugins: [], installs: [withPage, without] }) : undefined);
     const refused = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body: { scopeIds: [withPage, without], confirm: '2' } });
-    const { needsExport } = (await refused.json()) as { needsExport: Array<{ scopeId: string; canExport: boolean }> };
+    const { needsExport, failure } = (await refused.json()) as { needsExport: Array<{ scopeId: string; name: string; canExport: boolean }>; failure: { message: string } };
+    // Mixed: it neither promises every export nor says none can be made.
+    const noPage = needsExport.find((p) => p.scopeId === without) as { name: string } | undefined;
+    expect(failure.message).toContain(`${noPage?.name} has no app page in this dashboard and cannot be exported from here; export the others from their app pages first`);
+    expect(failure.message).toContain('Nothing was retired');
+    expect(failure.message).not.toMatch(/Export them from the app page first/);
     expect(Object.fromEntries(needsExport.map((p) => [p.scopeId, p.canExport]))).toEqual({ [withPage]: true, [without]: false });
     expect((await host.admin.getScopeRecord(staff, a.tenant, withPage))?.status).toBe('active');
   });

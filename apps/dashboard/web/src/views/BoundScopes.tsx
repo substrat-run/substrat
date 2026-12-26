@@ -208,7 +208,7 @@ export function BoundScopes({
       const noPage = e instanceof Error && /app not found/i.test(e.message);
       setExportErr(
         `${name} could not be exported${noPage ? `: it has no app page in this dashboard` : e instanceof Error ? `: ${e.message}` : ''}. ` +
-          'Nothing has been retired or removed. Retire without an export only if you do not need its data.',
+          'This export attempt did not retire or remove anything. Retire without an export only if you do not need its data.',
       );
     }
   };

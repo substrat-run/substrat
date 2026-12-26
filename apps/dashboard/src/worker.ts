@@ -7139,9 +7139,11 @@ async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: 
           scopeId: needsExport[0]!.scopeId,
           message:
             `${names} ${many ? 'are plugins' : 'is a plugin'}: ${many ? 'their' : 'its'} data is deleted with ${many ? 'them' : 'it'}. ` +
-            (needsExport.some((p) => p.canExport)
+            (needsExport.every((p) => p.canExport)
               ? `Export ${many ? 'them' : 'it'} from the app page first, or confirm retiring without an export. `
-              : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
+              : needsExport.some((p) => p.canExport)
+                ? `${needsExport.filter((p) => !p.canExport).map((p) => p.name).join(', ')} ${needsExport.filter((p) => !p.canExport).length > 1 ? 'have' : 'has'} no app page in this dashboard and cannot be exported from here; export the others from their app pages first, and confirm retiring without an export only if you do not need the data. `
+                : `${many ? 'They have' : 'It has'} no app page in this dashboard, so ${many ? 'they' : 'it'} cannot be exported from here; confirm retiring without an export only if you do not need ${many ? 'their' : 'its'} data. `) +
             'Nothing was retired.',
         },
         needsExport,
