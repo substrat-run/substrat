@@ -20,6 +20,7 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  FacetMoveWindowOverrun,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
@@ -135,7 +136,7 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
     expect(await notes(routed, t, s)).toEqual([2 + writes.length, 2 + writes.length]);
   });
 
-  it.each(MODES)('ends the hold at its bound, so a held write waits no longer, and a seal it outlasts gives up with the source whole (%s)', async (mode) => {
+  it.each(MODES)('ends the hold at its bound, so a held write waits no longer, and a seal it outlasts twice stops the move with the source whole (%s)', async (mode) => {
     const { t, s } = await existingScope(mode);
     const from = side(e.OBJECT_SCOPE, s);
     const holdMs = 100;
@@ -180,10 +181,11 @@ describe('a busy scope moved into a facet (scope-facets.md §6)', () => {
       copyAndSeal({
         scopeId: s, tenantId: t, from: slow, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: holdMs, attempts: FACET_MOVE_MAX_RESTARTS + 1,
       }),
-    ).rejects.toThrow(/copied again from the start 3 times and did not seal/);
+    ).rejects.toThrow(FacetMoveWindowOverrun);
     // Every attempt held the calls (frozen: every one after the first), and the bound let each held write in:
-    // refused by the check or by the fenced seal, whichever it reached first, never sealed past.
-    const holds = mode === 'rounds' ? FACET_MOVE_MAX_RESTARTS + 1 : FACET_MOVE_MAX_RESTARTS;
+    // refused by the check or by the fenced seal, whichever it reached first, never sealed past. The second
+    // refusal past the bound stops the move (scope-facets.md §6), so two holds were outlasted.
+    const holds = 2;
     expect(held).toHaveLength(holds);
     expect(waited).toHaveLength(holds);
     // Never earlier than the bound: timed from before the move asked, so a slow answer only adds to it.

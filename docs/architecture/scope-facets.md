@@ -495,8 +495,9 @@ write landed after the final batch …); the source still serves it, whole". The
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
 is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
 
-So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
-last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+So each attempt **holds the scope's calls at the source's door** through its window: a move following rounds
+(below) from its first attempt, from the round that caught up to the seal, and the frozen load from a try's first
+copy again, from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
 `FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
 every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
 never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
@@ -507,8 +508,14 @@ answers "moved" at the door before anything runs. While the hold lasts the copy 
 boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
 way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
 that reaches the source past the door (a caller addressing the object form directly) or after the bound
-still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
-again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes. The first time,
+the attempt copies again; the second time in a move, the move stops at once (`FacetMoveWindowOverrun`, its
+reason `tries`), with both numbers in its detail: how long the last steps took and the bound they outlasted. A
+window that long once will be that long again, so copying again would only hold the calls again for nothing.
+The count is kept in the copy's progress (`overruns`), and a wake that continues a try whose last error was
+an overrun starts from it. A write the hold did not cover before its bound (one past the door) copies again
+as before and counts no overrun. The source stays whole and serving as before. Shown in local workerd
+(`move-rounds.test.ts`, `move-try-bound.test.ts`, `busy-move.test.ts`). A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
 move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
 (`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
@@ -587,7 +594,7 @@ with the facet refusing, evictions after the first step, after a piece and after
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
 
-**Rounds of changes into a load in pieces (built, not used by the move yet).** A load whose first step asks for
+**Rounds of changes into a load in pieces.** A load whose first step asks for
 it (`keepRowids`) inserts each row of a table with a rowid under the rowid it was staged with, which a capture's
 pages and changes name it by in the source. Once its rows are all in and before its last step, such a load takes
 rounds of the capture's later changes (`applyLoadedChanges`), so the copy can follow a source that keeps taking
@@ -606,8 +613,24 @@ all in, is refused. Shown in local workerd
 included; a unique key swapped between two rows that arrive in different rounds; a row outside a partial unique index
 beside an equal row inside it; a rowid another row takes; a table without a rowid replaced whole; a parent changed
 with its cascading children kept; a child naming no parent caught after a round; seeded random writes over every kind
-of unique key; and the chain's refusals. Which move runs rounds, and when it holds the calls, is the
-next step.
+of unique key; and the chain's refusals.
+
+**The move follows rounds.** A move loads its pages into a load that keeps rowids, then follows the source's
+capture round by round (`follow`, so a round that leaves the capture's log empty keeps it open) and applies each
+round to the load as it comes. The rows are counted once, on both sides, when a round first drains the log, in
+the source's turn that serves that round: a difference at the same revision is a fault of the copy and fails the
+try; a write since is one more round. Only then does the window begin. On a drained round the calls are held,
+and a source still at the revision that round ended at has caught up: the load's last steps, the attachment
+text, the check (facts only, since the counts were compared) and the fenced seal follow, under the hold. A source
+written since is one more round under the same hold. The copy's progress carries what a continuing run needs
+(`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
+there, and a copy that starts over counts again. The frozen load stays, once per try, for a source that cannot
+be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
+bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
+rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a
+deployed object): the window was about half a second, the attachment text most of it. That says nothing yet
+about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
+`busy-rollback.test.ts`).
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
 the scope class's, whichever runtime): the object form records each step in its own key-value storage,
