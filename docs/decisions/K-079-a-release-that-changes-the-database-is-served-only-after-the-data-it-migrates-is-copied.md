@@ -18,6 +18,11 @@ tracking: ["#286", "#3314"]
 >
 > **Amended by K-84 (2026-12-22, awaiting the owner).** The backups of a deleted app, the copy its reap leaves
 > among them, end 30 days after the delete at the latest.
+>
+> **Amended 2026-12-26, by owner decision: a copy that is skipped refuses the release too.** An install whose
+> script serves a copy marked as carried away has none of its data there, so no copy of it can be taken. Such a
+> release went on and named the install afterwards. Now it is refused, with nothing changed, until a person
+> acknowledges each such install by name. No acknowledgement is given automatically or by an agent.
 
 **The copy comes before the new code.** K-33 and D-37 serve a promoted version first and then move the
 installs onto it. The copy of each install was part of that second half, so it was read through code that was
@@ -27,6 +32,18 @@ copies, the channel, the serve, the installs.
 **A copy that fails refuses the release.** Nothing is changed: prod names the version it named, the old code
 runs, and no acknowledgement is recorded. If one install of several cannot be copied, the release stops
 there. The copies already taken keep their ordinary end.
+
+**A copy that would be skipped refuses the release too, until a person names the installs.** An install
+whose script serves a copy marked as carried away (its data went into its facet or another script, and what is
+left is wiped) holds none of its data there, so there is nothing to copy. The release is how such an install is
+served from its data again, so it must stay possible. But it is refused first, after every other gate and
+before anything moves, and the refusal names every such install with why, in one answer (`pre_promote_copy_skipped`).
+The person goes on by naming those installs, `acknowledge.copySkipped`, `--copy-skipped <id,…>` in the CLI, and a
+box in the dashboard's promote dialog that lists them. An install the release finds that the acknowledgement
+does not name refuses it again, so the acknowledgement covers what was shown and no more. It needs a current
+review, as `withoutCopy` does. It is recorded on the promote's audit row with the installs named.
+`withoutCopy` does not stand in for it: a person often gives that for the one install whose copy failed, before
+any skipped install was shown. An automatic release never carries either.
 
 **A person may release without a copy.** `acknowledge.withoutCopy`, `--without-copy` in the CLI. It is open to
 whoever may acknowledge the database change, and to nobody else. It acknowledges nothing but the missing copy:

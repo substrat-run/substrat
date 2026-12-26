@@ -5480,6 +5480,18 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).retryExecutorDeliveryPlatform(eventId, `executor:${executorId}`);
   }
 
+  /**
+   * Re-drive one dead-lettered executor delivery of the app's OWN scope, from the app's own code
+   * (the dashboard's membership-copy re-drive). `retryExecutorDeliveryLocal` is the platform's route and
+   * sends the held twin; this one sends the plain `retryExecutorDelivery`, which the supervisor leaves
+   * open for the app's own acts, so it keeps working with the signed platform switch on.
+   */
+  async retryOwnExecutorDeliveryLocal(tenantId: TenantId, scopeId: ScopeId, eventId: string, executorId: string): Promise<boolean> {
+    await this.validateScopeAccess(tenantId, scopeId, 'retryExecutorDelivery');
+    await this.migrateAndRecord(tenantId, scopeId);
+    return this.scopeStub(scopeId).retryExecutorDelivery(eventId, `executor:${executorId}`);
+  }
+
   async listPlatformRequestHistory(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -5696,6 +5708,17 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<CapabilityRecord | null> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal', 'revoked');
     return this.scopeStub(scopeId).revokeCapabilityPlatform(capabilityId, actor);
+  }
+
+  /**
+   * A revoke of one capability by the app's OWN code on its own host, with no platform call behind it
+   * (the owner-claim link retiring the link it replaced). `revokeCapabilityLocal` is the platform's
+   * route: it sends the held twin, which a supervised scope admits only for the control plane's signed
+   * call. This one sends the plain `revokeCapabilityAsPlatform`, which the supervisor leaves open for
+   * the app's own revokes, so it keeps working with the signed platform switch on.
+   */
+  async revokeOwnCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<CapabilityRecord | null> {
+    return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
   }
 
   /**

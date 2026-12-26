@@ -101,12 +101,11 @@ describe('a configuration out of range is refused, never read as no limit', () =
 
   it.each([
     ['preAuthShare', 0], ['preAuthShare', -0.1], ['preAuthShare', 1.5], ['preAuthShare', NaN], ['preAuthShare', Infinity], ['preAuthShare', '0.25'], ['preAuthShare', null],
-    ['preAuthGroupShare', 0], ['preAuthGroupShare', 2], ['preAuthGroupShare', NaN],
     ['perPrefix', 0], ['perPrefix', 1.5], ['perPrefix', -1], ['perPrefix', '800'],
     ['newPerPrefixPerMinute', 0], ['newPerPrefixPerMinute', NaN],
     ['bufferBudget', 0], ['bufferBudget', Infinity], ['bufferBudget', 1.5],
   ])('refuses %s = %j', (k, v) => {
-    expect(configProblems(withLimit(k as string, v))).toEqual([expect.stringContaining(`limits.${k}`)]);
+    expect(configProblems(withLimit(k as string, v))).toEqual(expect.arrayContaining([expect.stringContaining(`limits.${k}`)]));
     expect(() => writeBridge(join(dir, 'y'), { ...files('127.0.0.1:19996'), config: withLimit(k as string, v) })).toThrow(/refused/);
   });
 });

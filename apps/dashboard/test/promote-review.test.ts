@@ -12,6 +12,7 @@ import {
   promotedToast,
   promoteFailureToast,
   promoteWithCheckpoint,
+  outstanding,
   readyToPromote,
   type Acks,
   type Checkpoint,
@@ -645,15 +646,15 @@ describe('a review that needs all three acknowledgements', () => {
   const EVERY = { permissionChange: true, migrationChange: true, exportBreak: true } as const;
 
   it('readyToPromote: true only with every outstanding kind ticked — each of the seven partial ticks is not', () => {
-    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false };
+    const left = { permission: true, migration: true, exportBreak: true, copyFailed: false, copySkipped: false };
     const kinds = ['permission', 'migration', 'exportBreak'] as const;
     for (let mask = 0; mask < 8; mask++) {
-      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false };
+      const ticked = { permission: !!(mask & 1), migration: !!(mask & 2), exportBreak: !!(mask & 4), copyFailed: false, copySkipped: false };
       expect(readyToPromote(left, ticked), JSON.stringify(ticked)).toBe(mask === 7);
     }
     // And a kind that is not outstanding needs no tick.
     for (const k of kinds) {
-      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false })).toBe(true);
+      expect(readyToPromote({ ...left, [k]: false }, { permission: k !== 'permission', migration: k !== 'migration', exportBreak: k !== 'exportBreak', copyFailed: false, copySkipped: false })).toBe(true);
     }
   });
 
@@ -734,6 +735,35 @@ describe('a safety copy that failed (K-79)', () => {
     const d = dialog({ migrationChange: true }, { withoutCopy: true });
     await expect(promoteWithCheckpoint({ review: async () => review({ review: null }), promote: g.promote, ask: d.ask })).rejects.toThrow(REFUSED);
     expect(g.sent.some((ack) => ack?.withoutCopy)).toBe(false);
+  });
+});
+
+describe('a safety copy that would be skipped (K-79, amended)', () => {
+  const binding = { base: 'v1', digest: 'a'.repeat(64) };
+  const SKIPPED = 'nothing was changed: no safety copy can be taken of these installs';
+  const skip = (scopeId: string) => ({ scopeId, reason: 'its script serves a copy that holds none of its data' });
+
+  it('sends exactly the installs it showed, and asks again when the list grows', async () => {
+    // The gate's skipped installs: s1 at first, then s1 and s2 once the first answer is in.
+    const lists = [[skip('s1')], [skip('s1'), skip('s2')]];
+    const sent: Array<Acks | undefined> = [];
+    const d = dialog({ copySkipped: ['s1', 'tampered'] }, { copySkipped: [] });
+    const outcome = await promoteWithCheckpoint({
+      review: async () => review({ serving: null, review: { ...binding, base: null } }),
+      promote: async (ack) => {
+        sent.push(ack);
+        const list = lists[Math.min(sent.length - 1, 1)]!;
+        if (!list.every((x) => ack?.copySkipped?.includes(x.scopeId))) {
+          throw Object.assign(new Error(SKIPPED), { body: { reason: 'pre_promote_copy_skipped', copySkipped: list } });
+        }
+      },
+      ask: d.ask,
+    });
+    expect(outcome).toBe('promoted');
+    expect(d.shown.map((c) => c.copySkipped?.installs.map((x) => x.scopeId))).toEqual([['s1'], ['s1', 's2']]);
+    // The box is asked for on each, the second time too, though s1 was acknowledged before.
+    expect(d.shown.map((c) => outstanding(c).copySkipped)).toEqual([true, true]);
+    expect(sent.map((a) => a?.copySkipped)).toEqual([undefined, ['s1'], ['s1', 's2']]);
   });
 });
 

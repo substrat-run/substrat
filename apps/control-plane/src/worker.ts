@@ -5050,7 +5050,7 @@ function retainedReapDepsFor(
     ...(provisioner ? { provisioner } : {}),
     ...(resolveRef ? { resolveRef } : {}),
     ...(resolveVersion ? { resolveVersion } : {}),
-    sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+    sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env),
     ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
@@ -5064,7 +5064,7 @@ function retainedReapDepsFor(
  * workspace kept for good.
  */
 function withTenantStudioEnd(env: Env): { tenantStudioEnd?: TenantStudioEnd } {
-  if (!sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace) return {};
+  if (!sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env).tenantWorkspace) return {};
   return {
     tenantStudioEnd: {
       async arm(tenant) {
@@ -5537,7 +5537,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       return endTenantStudio({
         admin,
         actor: SWEEP_ACTOR,
-        studio: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN).tenantWorkspace,
+        studio: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env).tenantWorkspace,
         ...(days === undefined ? {} : { retentionDays: days }),
       }, t, nowMs);
     }
@@ -9609,7 +9609,7 @@ export default {
         deployVertical: deployVerticalFor(env),
         startReconcileWarmup: reconcileWarmupStarterFor(env),
         traceSampling: traceSamplingDefaultsFor(env),
-        sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+        sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN, env),
         ...withTenantStudioEnd(env),
         serviceActor: SERVICE_ACTOR,
         askStudioBuilder: askStudioBuilder(env),
