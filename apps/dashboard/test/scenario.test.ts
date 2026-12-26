@@ -1434,13 +1434,49 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // The app's forks are its own recovery copies: they go only after the wipe, never while it is copied.
     expect(calls).toEqual(['reap-job', 'unbind', 'reap-job', 'delete-fork']);
     expect(await listed()).toBe(0);
+  });
 
-    // A fork that will not go after the wipe is said as it is: the data is deleted, one copy remains.
-    forks = true;
-    forkFails = true;
-    status = 'archived';
-    named = false;
-    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(/data are deleted.*snapshot copy.*Press Delete again/s);
+  it('a snapshot copy that will not go after the wipe is said as it is, the record stays, and the next Delete finishes it', async () => {
+    const acme = await bootstrap('acme-fork-fails');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Forked',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    let status = 'archived';
+    let named = true;
+    let forks = true;
+    let forkFails = true;
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      unbindScopeHostnames: async () => { named = false; },
+      listSnapshots: async () => (forks ? [{ id: ulid() }] : []),
+      deleteSnapshot: async () => {
+        if (forkFails) throw new ControlPlaneError(503, 'down');
+        forks = false;
+      },
+      reapScopeAsJob: async () => {
+        if (named) throw new ControlPlaneError(409, 'names bound', undefined, { body: JSON.stringify({ reason: 'names_bound' }) });
+        status = 'reaped';
+        return { copying: false };
+      },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+    const listed = async () => (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).length;
+    const said = /data are deleted.*snapshot copy.*Press Delete again/s;
+
+    // The names_bound path: the wipe landed, a copy did not go, and the app is still listed.
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(said);
+    expect([status, await listed(), forks]).toEqual(['reaped', 1, true]);
+    // The repeat of a wiped app fails the same way and keeps the record.
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(said);
+    expect([await listed(), forks]).toEqual([1, true]);
+    // Once it goes, so does the record.
+    forkFails = false;
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
+    expect([await listed(), forks]).toEqual([0, false]);
   });
 
   it.each([

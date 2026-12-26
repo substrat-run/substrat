@@ -627,6 +627,11 @@ export async function deprovisionApp(
      * sign-in as they were.
      */
     backupFirst?: boolean;
+    /**
+     * Leave the team's record of the app for the caller to remove (`removeAppRecord`) once its data and its
+     * snapshot copies are gone: a record that outlives a failed step is what lets the next Delete finish it.
+     */
+    keepRecord?: boolean;
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
@@ -664,7 +669,7 @@ export async function deprovisionApp(
       );
     }
   }
-  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+  if (!input.keepRecord) await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
 
   // 1.5. Un-register the app's MCP endpoint at its issuer, BEFORE its hostnames are
   //      released: from the next authorize on, the issuer refuses to mint for it, and a
@@ -820,6 +825,14 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
     // it, and the record goes only after the wipe. A repeated Delete finds the copy made and goes on.
     const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
     if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
+    if (cur?.status === 'reaped') {
+      // Wiped by an earlier press whose last steps did not finish: the snapshot copies go, then the record.
+      await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+      const left = await wipeApp(input, cp, async () => undefined, { copying: () => false });
+      if (left !== null) return left;
+      await removeAppRecord(host, input);
+      return null;
+    }
     try {
       await deprovisionApp(host, { ...input, backupFirst: true });
     } catch (e) {
@@ -841,6 +854,12 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+/** The team's record of the app goes: the last step of a delete that kept it (`keepRecord`). */
+async function removeAppRecord(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/delete-app', { appScopeId: input.appScopeId });
+}
+
 /** What a delete says when the app's data is wiped but a snapshot copy of it could not be deleted. */
 const FORK_KEPT_TEXT =
   'The app and its data are deleted. One snapshot copy of it could not be deleted yet and remains. Press Delete again to remove it.';
@@ -860,7 +879,10 @@ async function wipeApp(
 ): Promise<string | null> {
   const deleteForks = async () => {
     for (const fork of await cp.listSnapshots(input.appScopeId)) {
-      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id));
+      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
+        console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
+        throw e;
+      });
     }
   };
   try {
@@ -916,14 +938,15 @@ async function deleteArchivedApp(
   if (namesBound && asked === null) {
     // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
     // the wipe's), then wipe on that copy.
-    await deprovisionApp(host, { ...input, backupFirst: true });
+    await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
     deprovisioned = true;
     asked = await wipeApp(input, cp, ask, { copying: () => copying });
   }
   if (copying) return COPYING_TEXT;
   if (asked !== null) return asked;
-  // Wiped with no name left bound: the record and the rest of the delete go now, once.
-  if (!deprovisioned) await deprovisionApp(host, { ...input, backupFirst: true });
+  // Wiped and its snapshot copies gone: the record and the rest of the delete go last, once.
+  if (deprovisioned) await removeAppRecord(host, input);
+  else await deprovisionApp(host, { ...input, backupFirst: true });
   return null;
 }
 
