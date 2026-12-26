@@ -289,15 +289,16 @@ So the node has one more rule:
 source groups hold connections not yet signed in (`pressureMinGroups`), until it falls under 35 %
 (`pressureBelow`, a band so it does not flap) or the groups under five, a source's burst of new
 connections is cut from `perAddress` to `pressureBurst` (10); its steady rate (`newPerAddressPerMinute`,
-2 a second) is not. The share is turned over at most by about `N × (burst + rate × t)` connections in
-`t` seconds from `N` sources, so a person who signs in within `t` seconds survives while that is
-under the share: with the first values (a share of 250, a burst of 10, 2 a second, `t` = 2) about
-`250 ÷ (10 + 2 × 2)` sources, a few tens; beyond that the rule does not help, and the answer is
-protection in front of the node (or more nodes), not a tighter rule here. The condition on five
+2 a second) is not. From `N` sources the share is turned over by at most about `N × (burst + rate × t)` connections in
+`t` seconds, and by about `N × rate × t` once the bursts are spent, so a person who signs in within
+`t` seconds survives while that stays under the share: with the first values (a share of 250, a
+burst of 10, 2 a second, `t` = 2) that is between `250 ÷ (10 + 2 × 2)` and `250 ÷ (2 × 2)` sources,
+a few tens; the simulation (below) carries 50 and fails at 100. Beyond that the rule does not help,
+and the answer is protection in front of the node (or more nodes), not a tighter rule here. The condition on five
 groups is what leaves **one office reconnecting after a restart** its full burst: it is one group.
 An office that reconnects **during** an attack is slow, since it shares the turnover with the
-strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, a tenth to a
-third of 200 connections back in 3 seconds, against all of them on a calm node). `/health` shows
+strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, about a sixth of 200
+connections back in 3 seconds, against all of them on a calm node). `/health` shows
 `underPressure` and `pressureEntered` (how many times), and the bridge logs one `pre-auth-pressure` line on
 entering and on leaving, so an attack is seen. A grace period (a fresh connection is never the one
 closed) was simulated and rejected: strangers retake each place the instant it ages out, so the
