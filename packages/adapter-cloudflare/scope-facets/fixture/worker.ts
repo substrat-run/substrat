@@ -84,7 +84,7 @@ const fixtureScope = {
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest', 'rowsTallied'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest', 'rowsTallied', 'failDestroy'],
 } satisfies Parameters<typeof defineScopeSupervisorDO>[0];
 
 export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
