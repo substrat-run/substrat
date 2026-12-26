@@ -106,7 +106,8 @@ supervisor's, so they cannot commit together. The supervisor arms first:
 1. Count the call in flight.
 2. Arm the alarm for no later than `now + prearmMs` (30 s by default), and `sync()` it to disk. An
    alarm already due by then is left as it is: the calls behind the first in that window write no
-   alarm.
+   alarm. They still wait for `sync()`, which writes nothing: the alarm they found may be one this
+   object set and has not made durable yet.
 3. Call the facet.
 4. Move the alarm earlier if the facet's reply asked for an earlier wake. Only the alarm's own run
    moves it later or deletes it, once it has run the work due, and only when no call is in flight.
@@ -118,11 +119,16 @@ that the alarm is still armed and reaches the facet when it runs.
 
 A call that commits nothing skips steps 1, 2 and 4 (`SUPERVISED_READS`: the admission, the lifecycle,
 the door states and the other reads a sweeper's visit makes). Such a call is sent unarmed only to a
-warm facet, one that has answered a call since it started. A start writes before any method runs
-(the spine's tables and columns), so a facet that has just started answers an unarmed call `cold`
-and runs nothing, and the supervisor arms and sends it again. Older facet code, which never says it
+warm facet, one that has answered a call since it started. A facet that has just started answers an
+unarmed call `cold` and runs nothing, and the supervisor arms and sends it again, so a new release's
+migrations run under a pre-arm. What the start itself writes before it can answer is unprotected and
+needs no wake: the spine's tables and columns, made if missing, and a capture no move holds, dropped.
+That is schema, never due work: a load's settle, a schedule made due and a cleared copy mark are all
+written inside a call. Older facet code, which never says it
 is warm, is armed for every call. `scope-facets/alarm-writes.test.ts` holds each listed read to
-leaving the facet's storage unchanged.
+leaving the facet's storage unchanged, and a committing visit plus the wake its pre-arm sets to
+writing, per table, no more rows in the facet than the same visit writes in the object form (the wake
+behind it writes none).
 
 The alarm handler's first run arms nothing: if the object resets inside it, the runtime runs it
 again. A retry (`isRetry`) arms before it forwards, as every run did before. The alarm set inside a

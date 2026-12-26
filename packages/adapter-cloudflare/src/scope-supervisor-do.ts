@@ -289,9 +289,13 @@ export const DEFAULT_PREARM_MS = 30_000;
 /**
  * The scope's calls that commit nothing: each body only reads, with no table made on first use and
  * no key written. A call to one of them on a warm facet skips the pre-arm, since there is no commit
- * for it to protect. A facet is cold from its load until it has answered one call, because a load
- * writes before any method runs (the spine's tables and columns), so the first call after one is
- * armed whatever it names. Any method not listed counts as committing.
+ * for it to protect. A facet is cold from its load until it has answered one call: one sent unarmed
+ * answers `cold` before anything runs, and is armed and sent again, so the first call after a load
+ * is armed whatever it names (a new release's migrations run in that call). What a facet's start
+ * writes before it can answer is left unprotected, and needs no wake: the spine's tables and columns
+ * made if missing (`KERNEL_DDL`, the spine's column additions) and a capture no move holds dropped.
+ * Schema only, never a row of due work; a load's settle, a schedule made due and a cleared copy mark
+ * are all written inside a call. Any method not listed counts as committing.
  * `scope-facets/alarm-writes.test.ts` holds every name here to leaving the facet's storage unchanged.
  */
 export const SUPERVISED_READS: ReadonlySet<string> = new Set([
@@ -1006,16 +1010,17 @@ export function defineScopeSupervisorDO(
     // -- the alarm --------------------------------------------------------------------------
 
     /**
-     * Arm no later than `prearmMs` from now, and wait until that is durable. An alarm already due by
-     * then covers the call as well, and is left as it is: no write.
+     * Arm no later than `prearmMs` from now, and wait until the alarm is durable. An alarm already due
+     * by then covers the call as well, and is left as it is: no write, but the wait all the same.
      */
     async #preArm(): Promise<void> {
       const at = Date.now() + prearmMs;
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) {
-        await this.ctx.storage.setAlarm(at);
-        await this.ctx.storage.sync();
-      }
+      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      // Always: the alarm found may be one this object set and has not made durable yet (a settle's, or
+      // another call's pre-arm still in flight), and a reset before it lands would leave the facet's
+      // commit without a wake. Waiting writes nothing.
+      await this.ctx.storage.sync();
     }
 
     /**

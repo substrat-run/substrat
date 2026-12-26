@@ -8,6 +8,7 @@ import { env as ambient } from 'cloudflare:workers';
 import { defineScopeFacet } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
 import { MODULES, permissions } from './module.js';
+import { tallyRows, type RowTally } from './row-tally.js';
 
 /** Evaluated once per isolate, so it names the isolate, not the object. */
 let isolate: string | undefined;
@@ -33,6 +34,16 @@ export class ScopeFacet extends Base {
   /** While on, every alarm the supervisor forwards waits inside the facet (`alarm`). */
   async holdAlarms(on: boolean): Promise<void> {
     await this.ctx.storage.put('fixture:hold-alarms', on);
+  }
+
+  #tally: RowTally | null = null;
+
+  /** The rows this facet wrote by table since the last ask (`row-tally.ts`), counting again from zero. */
+  async rowsTallied(): Promise<Record<string, number>> {
+    const rows = this.#tally?.read() ?? {};
+    this.#tally?.stop();
+    this.#tally = tallyRows(this.ctx.storage);
+    return rows;
   }
 
   /** Every row of every table and every key this facet's storage holds, as text: what a call changed. */
