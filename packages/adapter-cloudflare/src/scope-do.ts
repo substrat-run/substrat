@@ -500,6 +500,12 @@ import {
   facetMoveBackoffMs,
   FacetMoveClaimLost,
   FacetMovePaused,
+  FACET_MOVE_MAX_COPIED_TRIES,
+  FACET_MOVE_OBJECT_LIMIT_BYTES,
+  facetMoveSizeRefusal,
+  facetMoveTriesDetail,
+  type FacetMoveStopped,
+  type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveWakeLeaseMs,
   FACET_MOVE_CALL_HOLD_MS,
@@ -15331,6 +15337,57 @@ function scopeClass(
       return this.endDumpCapture(copyId);
     }
 
+    /** `revokeTuple` as the platform's revoke of one entity grant asks for it (`/internal/entity-grants/revoke`). */
+    revokeEntityGrantPlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `revokeCapabilityAsPlatform` as the platform's revoke of one capability asks for it (`/internal/capabilities/revoke`). */
+    revokeCapabilityPlatform(id: string, actor: PlatformActorId): Promise<CapabilityRecord | null> {
+      return this.revokeCapabilityAsPlatform(id, actor);
+    }
+
+    /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
+    revokeScopeRolesBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
+    ): Promise<{ coverage: Coverage; revoked: string[] }> {
+      return this.revokeScopeRolesBoundedFor(tenantId, scopeId, caller, principal, writer);
+    }
+
+    /** `changeScopeRoleBoundedFor` as the platform's member role move asks for it (`/internal/members/role`). */
+    changeScopeRoleBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,
+    ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
+      return this.changeScopeRoleBoundedFor(tenantId, scopeId, caller, principal, from, to, writer);
+    }
+
+    /** `revokeTuple` as the platform's take-back of one role seat asks for it (`/internal/role-seats/take-back`). */
+    revokeScopeRolePlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `switchSystemSchedules` as the platform's schedule switch asks for it (`/internal/system-switch`). */
+    switchSystemSchedulesPlatform(
+      moduleId: string,
+      scopeId: string,
+      to: 'on' | 'off',
+      at: string,
+      tenantHeld = false,
+      fence?: string,
+    ): Promise<SwitchOutcome & { instance: string }> {
+      return this.switchSystemSchedules(moduleId, scopeId, to, at, tenantHeld, fence);
+    }
+
+    /** `systemGrantsStatus` as the platform's status read asks for it (`/internal/system-grants`). */
+    systemGrantsStatusPlatform(): Promise<SystemGrantsEntry[]> {
+      return this.systemGrantsStatus();
+    }
+
+    /** `peerGrantsStatus` as the platform's status read asks for it (`/internal/peer-grants`). */
+    peerGrantsStatusPlatform(): Promise<PeerGrantsRow[]> {
+      return this.peerGrantsStatus();
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {
@@ -15696,6 +15753,17 @@ function scopeClass(
       });
     }
 
+    /** The storage a move's target may hold, bytes (`FacetMoveWakeOptions.objectLimitBytes`). */
+    private facetMoveObjectLimit(): number {
+      return facetMoveWake.objectLimitBytes ?? FACET_MOVE_OBJECT_LIMIT_BYTES;
+    }
+
+    /** Why a move stops by itself, with the rows a move of this scope copies and its size now. */
+    private async facetMoveStopped(reason: FacetMoveStopped['reason'], detail: string): Promise<FacetMoveStopped> {
+      const rows = unwrapReply(await this.moveCheck()).tables.reduce((n, t) => n + t.rows, 0);
+      return { at: new Date().toISOString(), reason, detail, rows, bytes: this.databaseSize() };
+    }
+
     /** Whether the wake that claimed `claim` for the registration `from` still holds both. */
     private wakeHolds(claim: string, from: FacetMoveRegistration): boolean {
       const { kv } = this.ctx.storage;
@@ -15708,16 +15776,20 @@ function scopeClass(
      * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
      * supervisor class bound; idempotent.
      */
-    async requestFacetMove(
-      scopeId: string,
-    ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+    async requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer> {
       this.assertObjectForm('requestFacetMove');
       if (!this.facetMoveTarget()) return { refused: 'switched-off' };
       if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { refused: 'moved' };
       if (!this.provisionedFor()) return { refused: 'not-provisioned' };
+      // Judged before anything is written: a target that would not fit is refused at the object limit
+      // after it has written up to it, and tried again after every backoff.
+      const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
+      if (tooLarge) return { refused: 'too-large', detail: tooLarge };
       const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      const registration = held ?? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 };
-      if (!held) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
+      // A move that stopped by itself is asked afresh: its tries are counted again from none.
+      const fresh = !held || held.stopped !== undefined;
+      const registration = fresh ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 } : held;
+      if (fresh) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
       await this.armAlarmBy(Date.now());
       return { registered: registration };
     }
@@ -15981,7 +16053,8 @@ function scopeClass(
         return true;
       }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (!registration) return false;
+      // A move that stopped by itself waits for a person: nothing is armed for it.
+      if (!registration || registration.stopped) return false;
       const target = this.facetMoveTarget();
       const tenant = this.provisionedFor();
       if (!target || !tenant) return false;
@@ -15993,6 +16066,22 @@ function scopeClass(
         return false;
       }
       const scope = registration.scopeId as ScopeId;
+      // Registered before the check, or grown past the limit since: stopped before it copies a page.
+      const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
+      if (tooLarge) {
+        if (registration.copy) await this.endPausedCopy(scope, registration.copy);
+        const { copy: _ended, ...rest } = registration;
+        const stopped = await this.facetMoveStopped('too-large', tooLarge);
+        const { storage } = this.ctx;
+        // Only over the registration this wake read: a withdrawal while the copy was ended stands.
+        storage.transactionSync(() => {
+          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt === registration.requestedAt) {
+            storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
+          }
+        });
+        await this.wipeFacetCopy().catch(() => undefined);
+        return false;
+      }
       const claim = ulid();
       // Leased for this wake's own bound: a wake reset mid-copy never releases it, and its lease is what frees the scope.
       const leaseMs = facetMoveWakeLeaseMs(facetMoveWake);
@@ -16008,6 +16097,9 @@ function scopeClass(
       // A paused copy this wake continues counts one more run from its recorded point, written before the
       // copy starts: a wake killed or evicted at the same step each time reaches no catch to count it.
       const resume = registration.copy ? stalledOnce(registration.copy) : undefined;
+      // Whether this try copied anything: a continued copy did, in an earlier wake. Only such a try counts
+      // towards the stop (`copiedTries`); one that failed before its first page costs almost nothing.
+      let copied = resume !== undefined;
       try {
         if (resume) {
           if (stalledOut(resume)) {
@@ -16035,6 +16127,7 @@ function scopeClass(
           // capture and a stage nobody holds.
           // Only while this wake still holds the scope: one that lost it stops here (`FacetMoveClaimLost`).
           onProgress: async (copy) => {
+            if (copy.pages > 0) copied = true;
             if (!this.putWakeRegistration(claim, registration, { ...registration, copy })) throw new FacetMoveClaimLost();
           },
           ...(resume ? { resume } : {}),
@@ -16064,15 +16157,23 @@ function scopeClass(
         // it copied included (`copyAndSeal` releases the ones it was handed): the next try starts again.
         // A wake that lost the scope (withdrawn, or another transition holds it) records nothing and arms
         // no retry: what took the scope decides what follows. Its copy in the facet is still wiped below.
+        // After as many failed tries that copied as it may, the move stops by itself rather than copy
+        // (and write the scope's rows again) after every backoff, for ever.
         const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
+        const copiedTries = (registration.copiedTries ?? 0) + (copied ? 1 : 0);
+        const lastError = err instanceof Error ? err.message : String(err);
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
+        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError)) : undefined;
         const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,
-          lastError: err instanceof Error ? err.message : String(err),
+          lastError,
           lastTriedAt: new Date().toISOString(),
+          ...(copiedTries > 0 ? { copiedTries } : {}),
+          ...(stopped ? { stopped } : {}),
         });
-        if (recorded) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        if (recorded && !stop) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
         failed = true;
         return false;
       } finally {

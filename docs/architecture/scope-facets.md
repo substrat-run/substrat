@@ -324,8 +324,22 @@ interleave with. Before the seal the withdrawal wins, with the move under way or
 move's claim with the next token, so that run's load, tombstone and route are refused, and the run writes its
 registration only while it still holds the claim and the registration it started from, checked in the write's
 own transaction, so it neither writes a withdrawn move back nor arms a retry. From the seal on a withdrawal is
-refused `sealed`: the move finishes, and a rollback is the way back. Shown in local workerd
-(`move-wake-reset.test.ts`, `move-withdraw-seal.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+refused `sealed`: the move finishes, and a rollback is the way back. That holds while the sealed move is
+still registered; once it has finished, its registration is gone and a withdrawal answers
+`withdrawn: false` with the class `supervised`. Shown in local workerd
+(`move-wake-reset.test.ts`, `move-withdraw-seal.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
+its database size: the stage beside the loaded copy and its indexes) is refused when asked (`too-large`), and
+stopped by its wake if it grew past the limit since. A move that failed `FACET_MOVE_MAX_COPIED_TRIES` (3) tries
+that copied stops by itself. A try that failed before its first page (the facet did not answer, another
+transition held the scope) costs almost nothing, and is not counted. A stopped move (`stopped` on the
+registration: the reason, the scope's rows and size, and what a person can do) keeps the scope whole in its
+own object, with no copy left in the facet. No wake tries it again until a person asks again, which starts
+the count afresh, or withdraws it. A busy scope that never seals is the usual case: ask again in a quiet
+hour. The progress of a wave shows it as `stopped`. A script built on an older adapter that runs moves does not
+know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
+backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
+before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
@@ -344,7 +358,7 @@ environment). It is plain text, so it follows the setting at each upload and ser
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
 `requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one before its
 seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
-finishes and a rollback is the way back, and `in-flight` while a rollback holds the scope's transition claim,
+finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
@@ -367,7 +381,7 @@ transition lease), since its copy runs inside the call and is as large as the mo
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
-`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves), `rollback` rolls each moved scope back. A rollback wave
+`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves; one moved already answers `withdrawn: false`), `rollback` rolls each moved scope back. A rollback wave
 reads each scope's class first and asks only those a facet serves: one its object still serves answers
 `not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
 neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
@@ -426,8 +440,8 @@ registration's copy progress across its pauses, and then fails: the scope stays 
 the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-move`) shows it `retrying`
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
-failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
-is withdrawn: nothing stops it for good.
+failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
+is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
 
 So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
 last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
@@ -1410,6 +1424,22 @@ install is refused at another. A routes facet that fails to load gets the platfo
 carrying none of the app's error text, while the door (`/api/auth/*`, `/api/me`) still answers. Before that suite,
 the routes module let the facet's throw out of the script, and the runtime answered with its own exception page.
 Live reads are not held there: Tock declares no live targets.
+
+**What the routes cannot call.** A routes facet's env holds the door handle and the live handle, and its network is
+none (the egress gate is off in every environment): there is no `CONTROL_PLANE_URL` in it, and a `fetch` is
+refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
+to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
+`listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
+mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
+a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
+missing. `substrat push` (and `substrat serve`) refuse such a routes facet at build, naming the helper, the file and line and what to
+use, when the app's own code names a helper whose route the bundle writes (a bundle that only carries the route, as a
+dynamic import of the whole package does, passes) (`routes-facet-calls.ts` in the CLI, read from the route paths the bundle writes, which a minifier keeps); the
+helpers say so themselves where they find no platform address. A call leaves that list when it has a way in the
+facet.
 
 The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
 needed:

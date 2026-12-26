@@ -119,6 +119,10 @@ export const ALLOWED = {
     "a load's role repair (`importDumpJudged`), judged by the ScopeDO on the seats the dump brings, in the load's own transaction (#2531)",
   'packages/adapter-cloudflare/src/host.ts#restoreStagedScopeLocal':
     "a staged load's role repair (`commitStagedDumpJudged`), judged by the ScopeDO on the seats the staged rows bring, in the load's own transaction (#2531)",
+  'packages/adapter-cloudflare/src/host.ts#revokeScopeRolePlatform':
+    "a revoke: the platform's name for `revokeScopeRole`, which only takes a seat away",
+  'packages/adapter-cloudflare/src/supervisor-identity.ts#signedArguments':
+    "judges the arguments of a held call against its signed body; it writes nothing, and the revoke it names only takes a seat away",
   'packages/adapter-cloudflare/src/scope-do.ts#commitStagedDumpJudgedPlatform':
     "the platform's name for a staged load's role repair (`commitStagedDumpJudged`), which the ScopeDO judges on the seats the staged rows bring, in the load's own transaction (#2531)",
 };

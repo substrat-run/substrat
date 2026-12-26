@@ -1,7 +1,7 @@
 /**
  * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the dispatcher's core, the part that
  * hands a request to an app's routes facet and takes it back. Framework-free and importing nothing
- * but the wire headers, so the platform's own routes module (bundled into an upload, where every
+ * but the wire headers and the path forms, so the platform's own routes module (bundled into an upload, where every
  * byte counts) and vertical-host's Hono middleware run the same code.
  *
  * The routes facet gets the request without the platform's `x-substrat-*` headers (the router's
@@ -15,6 +15,7 @@
  * one it stands for ({@link ROUTES_CARRIED_REQUEST_RECORDS}). A copy kept here would hold every byte a matched route reads
  * until the route answered, so an upload would sit in the script's isolate twice (#4740 review).
  */
+import { pathForms } from './path-forms.js';
 import { EXPORTED_EVENTS_HEADER, LIVE_MODE_HEADER, PLATFORM_REQUEST_HEADER } from './wire-headers.js';
 
 /** The routed (tenant, scope) the dispatcher read from the router's verified assertion, as JSON. */
@@ -74,9 +75,18 @@ export function withoutPlatformResponseHeaders(response: Response): Response {
   return new Response(response.body, init as ResponseInit);
 }
 
-/** Whether a path is the control plane's, which no app's routes are ever handed. */
+const PLATFORM_PATH = /^\/internal(?:\/|$)/i;
+
+/**
+ * Whether a path is the control plane's, which no app's routes are ever handed. Judged in every form
+ * the router could read the path in ({@link pathForms}: escapes decoded, empty and dot segments
+ * collapsed, any letter case), so a spelling the router matches as `/internal/*` is never the app's.
+ * A path with an escape that cannot be decoded is the platform's too: which path it names is not
+ * certain, and the platform's routes are the ones that judge a request on their own.
+ */
 export function isPlatformPath(url: string): boolean {
-  return new URL(url).pathname.startsWith(ROUTES_PLATFORM_PATH_PREFIX);
+  const { forms, undecodable } = pathForms(new URL(url).pathname);
+  return undecodable || forms.some((form) => PLATFORM_PATH.test(form));
 }
 
 /**
@@ -101,10 +111,13 @@ export const ROUTES_DOOR_PATHS: readonly string[] = [
   '/api/attachment-downloads/:attachmentId/:secret',
 ];
 
-/** Whether `path` matches a Hono `pattern` of literal segments, `:param` segments and a trailing `*`. */
+/**
+ * Whether `path` matches a Hono `pattern` of literal segments, `:param` segments and a trailing `*`,
+ * in any letter case: the stricter reading, as {@link isPlatformPath} takes it.
+ */
 function matchesPattern(pattern: string, path: string): boolean {
-  const want = pattern.split('/');
-  const got = path.split('/');
+  const want = pattern.toLowerCase().split('/');
+  const got = path.toLowerCase().split('/');
   for (let i = 0; i < want.length; i++) {
     const segment = want[i]!;
     if (segment === '*' && i === want.length - 1) return got.length >= want.length - 1;
@@ -118,10 +131,13 @@ function matchesPattern(pattern: string, path: string): boolean {
   return got.length === want.length;
 }
 
-/** Whether a path is one the platform's door answers ({@link ROUTES_DOOR_PATHS}), which no app's routes are handed. */
+/**
+ * Whether a path is one the platform's door answers ({@link ROUTES_DOOR_PATHS}), which no app's routes
+ * are handed. Judged in every form the router could read the path in, as {@link isPlatformPath} is.
+ */
 export function isDoorPath(url: string): boolean {
-  const path = new URL(url).pathname;
-  return ROUTES_DOOR_PATHS.some((pattern) => matchesPattern(pattern, path));
+  const { forms } = pathForms(new URL(url).pathname);
+  return forms.some((path) => ROUTES_DOOR_PATHS.some((pattern) => matchesPattern(pattern, path)));
 }
 
 /** What the routes facet made of a request: its answer, or the request to hand on, body and all. */

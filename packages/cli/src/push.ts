@@ -2552,7 +2552,12 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
   // 25d A: and routes run in their facet only on a plane that says it loads them.
-  if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
+  if (declaresRoutesFacet(opts.dir)) {
+    await assertPlaneShipsRoutesFacet(opts);
+    // And without a call they cannot make (the relay has no way in a facet), refused here, before the upload.
+    const { assertRoutesFacetCalls } = await import('./scope-facet.js');
+    await assertRoutesFacetCalls(opts.dir);
+  }
   // RFC §6.4: and the platform's own host as the main module only on a plane that says it uploads one.
   if (declaresPlatformHost(opts.dir)) await assertPlaneShipsPlatformHost(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
