@@ -674,6 +674,7 @@ import {
   type UndrainedEvents,
   type UndrainedRead,
   type OutboxSubscriber,
+  type OutboxPruneAlarmAnswer,
   outboxSubscribersOf,
   pruneInputOf,
   type SwitchOutcome,
@@ -3029,6 +3030,13 @@ interface ScopeStubRpc {
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  /** #3540: the same prune, with the scope's alarm prune judged beside it and nothing more deleted. */
+  pruneDrainedEventsCompared(
+    drainedBefore: string,
+    limit: number,
+    executors: readonly OutboxSubscriber[],
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }>;
   /** #1705: the producer's release, decided by the DO's own registered exports. */
   /** #2029: `door`, the consumer peer's door — pinned to its gate's instance, or held off. */
   exportedEventsRead(
@@ -6590,9 +6598,30 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).pruneDrainedEvents(drainedBefore, limit, this.executorSubscribers(), due);
   }
 
+  /**
+   * #3540: `pruneDrainedEventsLocal` for a pass that compares (`LAKE_PASS_NET=compare`): the same prune,
+   * and what the scope's own alarm would prune beside it, judged with nothing more deleted.
+   */
+  async pruneDrainedEventsComparedLocal(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due);
+  }
+
   /** The executors an outbox row waits on before it may be pruned (#1334); the DO adds its consumers. */
   private executorSubscribers(): OutboxSubscriber[] {
     return outboxSubscribersOf([], this.executors);
+  }
+
+  /**
+   * #3540: the same executors, for a scope's own alarm to judge its prune with (`ScopeSweepHost`): the
+   * scope cannot name them itself, and a prune that missed one would take a row it has not delivered.
+   */
+  outboxExecutorSubscribers(): OutboxSubscriber[] {
+    return this.executorSubscribers();
   }
 
   /**

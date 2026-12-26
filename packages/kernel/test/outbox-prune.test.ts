@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ENTITY_STATE_MOVE_TYPES, MEMBERSHIP_ROLES_CHANGED } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
 import { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from '../src/entity-seq.js';
-import { OUTBOX_PRUNED_DDL, outboxPruneDue, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
+import { OUTBOX_PRUNED_DDL, outboxPruneDue, outboxPruneHour, outboxPruneHourStart, outboxSubscriberDigest, prunableOutbox, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
 import { COPY_ORIGIN_DDL } from '../src/scope-copy.js';
 import type { SwitchSql } from '../src/system-switch.js';
 import { streamPosition } from '../src/timeline.js';
@@ -51,6 +51,20 @@ const ids = (db: DatabaseSync): string[] =>
 
 const base: OutboxPruneInput = { drainedBefore: BEFORE, limit: 100, due: true, subscribers: [], exportTypes: [] };
 
+/**
+ * #3540: `prunableOutbox` is the prune's own judgement with nothing written: it names exactly the rows
+ * the prune then deletes, and leaves the outbox, the deliveries and the lap's position as they were.
+ */
+const judgedThenPruned = (s: ReturnType<typeof store>, input: OutboxPruneInput): number => {
+  const state = () => [ids(s.db), s.sql.all('SELECT * FROM _substrat_deliveries ORDER BY event_id'), s.sql.all('SELECT * FROM _substrat_outbox_pruned')];
+  const before = state();
+  const judged = prunableOutbox(s.sql, input);
+  expect(state()).toEqual(before);
+  const pruned = pruneDrainedOutbox(s.sql, input);
+  expect(before[0]!.filter((id) => !ids(s.db).includes(id as string))).toEqual([...judged].sort());
+  return pruned;
+};
+
 describe('pruneDrainedOutbox (#1334)', () => {
   // `T` with a newer row about the same entity and of the same type: the baseline prunes it.
   const world = (): ReturnType<typeof store> => {
@@ -62,7 +76,7 @@ describe('pruneDrainedOutbox (#1334)', () => {
 
   it('prunes a superseded drained row nothing subscribes to, and one its subscriber took', () => {
     const plain = world();
-    expect(pruneDrainedOutbox(plain.sql, base)).toBe(1);
+    expect(judgedThenPruned(plain, base)).toBe(1);
     expect(ids(plain.db)).toEqual(['E09']);
 
     const taken = world();
@@ -156,7 +170,7 @@ describe('pruneDrainedOutbox (#1334)', () => {
   ])('keeps the row when %s', (_case, change) => {
     const s = world();
     const input = { ...base, ...(change(s) ?? {}) };
-    expect(pruneDrainedOutbox(s.sql, input)).toBe(0);
+    expect(judgedThenPruned(s, input)).toBe(0);
     expect(ids(s.db)).toContain(T);
   });
 
@@ -197,7 +211,7 @@ describe('pruneDrainedOutbox (#1334)', () => {
     // Three rows that never qualify (each its entity's only row), then two that do.
     for (const [id, entity] of [['E01', 'p'], ['E02', 'q'], ['E03', 'r'], ['E04', 'a'], ['E05', 'a']] as const) put(s.db, { id, entity });
     put(s.db, { id: 'E09', drainedAt: null });
-    const pass = (due: boolean) => pruneDrainedOutbox(s.sql, { ...base, due, limit: 1, scanLimit: 3 });
+    const pass = (due: boolean) => judgedThenPruned(s, { ...base, due, limit: 1, scanLimit: 3 });
     expect(pass(true)).toBe(0); // the scan cap stops it at E03
     expect(pass(false)).toBe(1); // continues without its hour: E04, then the delete cap stops it
     expect(pass(false)).toBe(1); // E05, and the delete cap again
@@ -208,6 +222,28 @@ describe('pruneDrainedOutbox (#1334)', () => {
     expect(pass(true)).toBe(0); // its hour: the new lap steps over the front again
     expect(pass(false)).toBe(1); // and continues to E06
     expect(ids(s.db)).toEqual(['E01', 'E02', 'E03', 'E09']);
+  });
+});
+
+describe("a scope's prune hour (#3540)", () => {
+  it('starts the latest hour of the scope at or before now, which the prune counts as due', () => {
+    const scope = '01JSCOPEPRUNEHOUR000000000';
+    const hour = outboxPruneHour(scope);
+    for (const now of [Date.UTC(2026, 11, 26, 0, 5), Date.UTC(2026, 11, 26, hour, 59), Date.UTC(2026, 11, 26, 23, 59)]) {
+      const start = outboxPruneHourStart(scope, now);
+      expect(new Date(start).getUTCHours()).toBe(hour);
+      expect(start).toBeLessThanOrEqual(now);
+      expect(now - start).toBeLessThan(86_400_000);
+      expect(outboxPruneDue(scope, start + 1_800_000)).toBe(true);
+      expect(outboxPruneDue(scope, start + 3_600_000)).toBe(false);
+    }
+  });
+
+  it("digests a prune's subscribers by value, in no order", async () => {
+    const a = { deliveryId: 'mine', eventType: 'x.happened' };
+    const b = { deliveryId: 'executor:mail', eventType: 'x.happened' };
+    expect(await outboxSubscriberDigest([a, b, a])).toBe(await outboxSubscriberDigest([b, a]));
+    expect(await outboxSubscriberDigest([a])).not.toBe(await outboxSubscriberDigest([a, b]));
   });
 });
 

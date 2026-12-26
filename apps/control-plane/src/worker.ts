@@ -260,6 +260,10 @@ import {
   brokerDeliveryLakeApps,
   storeCallPersonApps,
   intentCapsBrokerApps,
+  lakePassNetOf,
+  lakePassNetSelects,
+  LakePassNetTally,
+  type LakePassNet,
   readSignalsApps,
   scopeFacetMoveApps,
   facetEgressApps,
@@ -1282,6 +1286,7 @@ export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   [PASS_ACCESS_SUMMARY]?: AccessSummarySlot;
+  [PASS_LAKE_NET]?: PassLakeNet;
   SOURCE_BUILDER?: Fetcher;
   STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
@@ -1639,6 +1644,15 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * Unset or `off` (the default): none, and the drain ships every event as before.
    */
   DELIVERY_BROKER_LAKE?: string;
+  /**
+   * K-69 (#3540): `compare:` followed by `all` or exact registry app IDs. For a scope of a selected app
+   * whose lake the broker owns (by the switch above and its version's census verdict), the pass's prune
+   * also asks the scope to judge its own alarm prune beside it, and one `lake-pass-net` line a pass
+   * counts what a pass leaving such scopes to their alarms would have skipped. Visits and deletes are
+   * unchanged: the scope's alarm judges and deletes nothing. `on:` is not built and reads as off, with a
+   * line saying so. Unset (the default): none.
+   */
+  LAKE_PASS_NET?: string;
   /**
    * A6 (#3472): the tenants or exact `<tenant id>:<registry app slug>` pairs whose named environments'
    * lakes are their brokers' too, where the app is also live and in `DELIVERY_BROKER_LAKE`. A second
@@ -4488,7 +4502,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
   // The pass reads a scope's events and then prunes it, on every pass: the prune uses the deployment
   // that read resolved. The stamp does not: it has to land where the rows are now, or they ship again.
   // A prune at a deployment the scope just left removes only rows the lake already has.
-  const readAt = env[PASS_ACCESS_SUMMARY] ? new Map<ScopeId, VerticalClient>() : undefined;
+  const readAt = env[PASS_ACCESS_SUMMARY] ? new Map<ScopeId, { client: VerticalClient; rec: Scope }>() : undefined;
   return {
     readUndrained: async (a) => {
       const { client, rec } = await resolved(a.tenantId, a.scopeId, a.vertical);
@@ -4500,7 +4514,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         routeAtRead: drainRouteKey(rec),
         routeOf: drainRouteKey,
       });
-      readAt?.set(a.scopeId, client);
+      readAt?.set(a.scopeId, { client, rec });
       return events;
     },
     markDrained: async (a) =>
@@ -4510,8 +4524,17 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
     redrain: async (a) =>
       (await clientFor(a.tenantId, a.scopeId, a.vertical)).redrainEvents(a.scopeId, a.drainedBefore, a.countOnly),
     prune: async (a) => {
-      const client = readAt?.get(a.scopeId) ?? (await clientFor(a.tenantId, a.scopeId, a.vertical));
+      const { client, rec } = readAt?.get(a.scopeId) ?? (await resolved(a.tenantId, a.scopeId, a.vertical));
       readAt?.delete(a.scopeId);
+      const net = env[PASS_LAKE_NET];
+      // K-69 (#3540): the same prune, with the scope's alarm prune judged beside it, for a scope whose
+      // lake the broker owns. Every other scope's plain prune forgets an alarm prune it held.
+      if (net && lakePassNetSelects(net.net, rec.vertical)) {
+        const owned = await passLakeOwned(env, net, rec);
+        const answer = owned ? await client.pruneDrainedEventsCompared(a.scopeId, a.drainedBefore, a.limit, a.due) : undefined;
+        net.tally.add({ scopeId: a.scopeId, owned, ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }) });
+        if (owned) return answer ? answer.pruned : null;
+      }
       return client.pruneDrainedEvents(a.scopeId, a.drainedBefore, a.limit, a.due);
     },
   };
@@ -4724,7 +4747,42 @@ function passEnvOf(env: Env): Env {
   const keeper = ns
     ? passSummaryKeeper(() => ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as PassSummaryStore)
     : undefined;
-  return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper) };
+  const lake = passLakeNetOf(env);
+  return { ...env, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot(keeper), ...(lake ? { [PASS_LAKE_NET]: lake } : {}) };
+}
+
+/** K-69 (#3540): one pass's `LAKE_PASS_NET` compare: its setting, its line, and each version's census verdict, read once. */
+interface PassLakeNet {
+  net: LakePassNet & { state: 'selected' };
+  tally: LakePassNetTally;
+  verdicts: Map<string, Promise<BrokerRetirementVerdict>>;
+}
+
+/** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
+const PASS_LAKE_NET = Symbol('pass lake net');
+
+function passLakeNetOf(env: Env): PassLakeNet | undefined {
+  const net = lakePassNetOf(env.LAKE_PASS_NET);
+  if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
+  return net.state === 'selected' ? { net, tally: new LakePassNetTally(), verdicts: new Map() } : undefined;
+}
+
+/**
+ * K-69 (#3540): whether the broker owns this scope's lake, decided without a read per scope: the switch by
+ * tenant and app (`deliveryOfScope`, which gives a named environment's scope, whose reach it is not handed,
+ * none), and the census verdict of the scope's running version, read once per version for the pass, so a
+ * rollback is seen by the next pass. Only a version the census clears (`leaves`) is owned; a failed read is not.
+ */
+async function passLakeOwned(env: Env, net: PassLakeNet, rec: Scope): Promise<boolean> {
+  if (!isPrimaryScope(rec) || deliveryOfScope(env, rec).lake !== true) return false;
+  const key = `${rec.vertical ?? ''}|${rec.servingRef ?? ''}|${rec.verticalVersionId ?? ''}`;
+  let verdict = net.verdicts.get(key);
+  if (!verdict) {
+    verdict = hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable');
+    net.verdicts.set(key, verdict);
+    net.tally.versionRead();
+  }
+  return (await verdict) === 'leaves';
 }
 
 const passSummaryOf = (env: Env) => (env[PASS_ACCESS_SUMMARY] ? { accessSummary: env[PASS_ACCESS_SUMMARY] } : {});
@@ -8027,6 +8085,8 @@ export default {
       } catch (err) {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
+      const lakeNet = env[PASS_LAKE_NET];
+      if (lakeNet) console.log(JSON.stringify(lakeNet.tally.line()));
       await pass.release();
     }
   },

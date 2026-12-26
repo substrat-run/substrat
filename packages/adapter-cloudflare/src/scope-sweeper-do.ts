@@ -13,6 +13,7 @@ import type {
   ScheduleTick,
   FreshnessRegistration,
   FreshnessReport,
+  OutboxSubscriber,
 } from '@substrat-run/kernel';
 
 /**
@@ -216,6 +217,12 @@ export type ScopeSweepOutcome = ScopeSweepReport | { error: string };
  * directory read on a CP-less host (#461); none of it needs a platform actor.
  */
 export interface ScopeSweepHost {
+  /**
+   * #3540: the executors this deployment registers, which a scope's own alarm judges its outbox prune
+   * with (the scope names only its consumers). A host older than it has none, and the alarm then judges
+   * nothing.
+   */
+  outboxExecutorSubscribers?(): readonly OutboxSubscriber[];
   /** K-69: `alarmRunsRetries`, the pass leaves the scope's executor retries to its alarm where it agrees. A host older than it ignores it. */
   drainDue(
     tenantId: TenantId,

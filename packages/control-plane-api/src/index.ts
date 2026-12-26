@@ -490,6 +490,19 @@ export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export type { AppSelection } from './app-selection.js';
 export {
+  LAKE_CUTOFF_SKEW_MS,
+  LAKE_PASS_NET_NAMED,
+  LAKE_PASS_NET_SETTING,
+  LakePassNetTally,
+  lakePassNetOf,
+  lakePassNetSelects,
+  lakePassWouldSkip,
+  lakePruneDifference,
+  type LakePassNet,
+  type LakePassNetVisit,
+  type LakePruneDifference,
+} from './lake-pass-net.js';
+export {
   SNAPSHOT_STORE_JOBS_SETTING,
   snapshotStoreJobAdmission,
   snapshotStoreJobAdmits,

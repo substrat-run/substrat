@@ -4,6 +4,10 @@ import { emittedHere } from './scope-copy.js';
 import type { SwitchSql } from './system-switch.js';
 import { EXPORT_HOPS_SQL } from './vertical-events.js';
 
+// Web Crypto and the encoder, as every runtime the kernel runs in has them (no DOM lib here).
+declare const crypto: { subtle: { digest(algorithm: 'SHA-256', data: Uint8Array): Promise<ArrayBuffer> } };
+declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+
 /**
  * Outbox retention (#1334): the outbox is a transport buffer, and the lake is where history
  * lives once it has left. A drained row is kept this long after its stamp and is then
@@ -81,9 +85,27 @@ export function outboxSubscribersOf(
  * scope that is caught up waits for its hour.
  */
 export function outboxPruneDue(scopeId: string, nowMs: number): boolean {
+  return outboxPruneHour(scopeId) === new Date(nowMs).getUTCHours();
+}
+
+/** The UTC hour of the day a scope's prune laps start in (`outboxPruneDue`), spread across the fleet by its id. */
+export function outboxPruneHour(scopeId: string): number {
   let h = 2166136261;
   for (let i = 0; i < scopeId.length; i++) h = Math.imul(h ^ scopeId.charCodeAt(i), 16777619);
-  return (h >>> 0) % 24 === new Date(nowMs).getUTCHours();
+  return (h >>> 0) % 24;
+}
+
+/** #3540: the start of the scope's latest prune hour at or before `nowMs`; the next is a day later. */
+export function outboxPruneHourStart(scopeId: string, nowMs: number): number {
+  const at = new Date(nowMs);
+  const start = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate(), outboxPruneHour(scopeId));
+  return start <= nowMs ? start : start - 86_400_000;
+}
+
+/** #3540: whether a prune lap is in progress here, which the next prune continues whatever `due` says. */
+export function outboxPruneLapOpen(sql: SwitchSql): boolean {
+  const state = sql.all('SELECT scan_at FROM _substrat_outbox_pruned WHERE id = 1')[0] as { scan_at: string | null } | undefined;
+  return (state?.scan_at ?? null) !== null;
 }
 
 /** `HostAdmin.pruneDrainedEvents`' input, as both adapters and the vertical-host route parse it. */
@@ -130,44 +152,72 @@ export interface OutboxPruneInput {
   handedOffThrough?: string | null;
 }
 
+/** #3540: what one caller's prune would take: how many rows, the first and last id, and whose deliveries it waited for. */
+export const outboxPruneSummary = z.object({
+  count: z.number().int().min(0),
+  oldestId: z.string().max(64).nullable(),
+  newestId: z.string().max(64).nullable(),
+  /** {@link outboxSubscriberDigest} of the subscribers it judged with. */
+  digest: z.string().max(128),
+});
+export type OutboxPruneSummary = z.infer<typeof outboxPruneSummary>;
+
 /**
- * One prune pass (#1334): examine up to `scanLimit` drained rows from where the last pass
- * stopped, delete up to `limit` of them that nothing here still needs, with their delivery
- * journal rows, and raise the floor. Returns how many events went. The caller runs it in one
- * transaction on the scope's own writer.
- *
- * A row goes only when ALL of these hold:
- * - it was emitted here and stamped drained before `drainedBefore`, so the lake holds it and
- *   a rebuild could still have reached it;
- * - no delivery journaled for it is still pending or dead-lettered inside `OUTBOX_RETRY_RETENTION_MS`,
- *   whichever subscribers the caller names: the retry material of a delivery that has not succeeded stays;
- * - every local subscriber to its type has a terminal SUCCESS delivery for it. A pending retry,
- *   a dead letter or an executor's refusal keeps the row, since a replay reads it;
- * - its type is not exported to another vertical;
- * - a newer row about the same entity exists that is not a kernel state move, so the row an
- *   entity's version (`entityVersionOf`, the If-Match ETag) reads is never removed;
- * - when its entity has numbered rows (K-75), a newer NUMBERED row about the same entity exists.
- *   The next number is counted on from the newest numbered row and the unnumbered ones after it
- *   (a build from before the column wrote those), so removing one would give a number out twice;
- * - a newer row of the same type exists, so "when did this type last happen" (freshness) is
- *   never answered by a prune;
- * - when it records a person's scope roles (K-82), a newer such record about the same person exists.
- *   The latest one is the person's position and says whether they were last removed, which the
- *   conditional seat and the rollback copy read; a request about them is newer and says neither;
- * - its own cause chain does not reach an imported event (#1705): an export's hop count walks
- *   `caused_by` back to the nearest import, and a missing link there would reset it;
- * - with a delivery broker bound (K-74), the broker has acknowledged it (`handedOffThrough`).
- *
- * A pass that hits either cap stores its position, and the next pass continues from there
- * whatever `due` says: a backlog drains at the sweep's cadence. A pass that reaches the end of
- * the window clears the position, and the next lap waits for `due`.
+ * #3540: what a scope answers about its own alarm's prune, beside a pass's prune it was asked to compare
+ * with. The alarm deletes nothing yet: it judges, with the same condition, what it would.
+ * - `state`: `never` (no compare visit armed it), `armed` (armed, not yet run), `ran` (its dry run ran,
+ *   and the next is not late), `overdue` (its hour and the day's grace after it passed with no run).
+ * - `unavailable`: why this scope cannot name the subscribers its alarm would judge with (no host in
+ *   its bundle, a facet, a failed read). It then judges nothing, and nothing would be pruned.
+ * - `digestChanged`: the subscribers differ from those its last alarm run judged with, as a promote
+ *   that adds an executor makes them.
+ * - `compare`: in the same transaction, over the same rows, what the pass's call took and what the
+ *   alarm's inputs would take; `cutoffMs` is the alarm's retention cutoff less the pass's.
  */
-export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): number {
+export const outboxPruneAlarmAnswer = z.object({
+  state: z.enum(['never', 'armed', 'ran', 'overdue']),
+  unavailable: z.string().max(300).optional(),
+  digestChanged: z.boolean().optional(),
+  /** The pass's subscribers and the alarm's differ now, asked on every compare visit, in the prune hour or not. */
+  subscribersDiffer: z.boolean().optional(),
+  compare: z
+    .object({
+      pass: outboxPruneSummary,
+      alarm: outboxPruneSummary,
+      onlyPass: z.number().int().min(0),
+      onlyAlarm: z.number().int().min(0),
+      /** The alarm's retention cutoff less the pass's: the two read their clocks apart. */
+      cutoffMs: z.number().int(),
+      /** One of the two was inside its lap's hour and the other not. */
+      dueDiffers: z.boolean().optional(),
+    })
+    .optional(),
+});
+export type OutboxPruneAlarmAnswer = z.infer<typeof outboxPruneAlarmAnswer>;
+
+/** #3540: a digest of a prune's subscribers, in no particular order, so two callers' lists compare by value. */
+export async function outboxSubscriberDigest(subscribers: readonly OutboxSubscriber[]): Promise<string> {
+  const keys = [...new Set(subscribers.map((s) => `${s.deliveryId}\u0000${s.eventType}`))].sort();
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(keys.join('\n')));
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** #3540: the summary of the ids one prune judged. */
+export function outboxPruneSummaryOf(ids: readonly string[], digest: string): OutboxPruneSummary {
+  const sorted = [...ids].sort();
+  return { count: ids.length, oldestId: sorted[0] ?? null, newestId: sorted.at(-1) ?? null, digest };
+}
+
+/** The judging half of {@link pruneDrainedOutbox}: which rows go and where the next pass starts. Writes nothing. */
+function outboxPruneJudgement(
+  sql: SwitchSql,
+  input: OutboxPruneInput,
+): { ids: string[]; stopAt: { id: string; drained_at: string } | null } | null {
   const state = sql.all('SELECT scan_at, scan_id FROM _substrat_outbox_pruned WHERE id = 1')[0] as
     | { scan_at: string | null; scan_id: string | null }
     | undefined;
   const at = state?.scan_at ?? null;
-  if (at === null && !input.due) return 0;
+  if (at === null && !input.due) return null;
   const scanLimit = input.scanLimit ?? OUTBOX_PRUNE_SCAN;
   const scanned = sql.all(
     `SELECT id, drained_at FROM _substrat_outbox
@@ -251,6 +301,54 @@ export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): num
       : scanned.length === scanLimit
         ? scanned[scanned.length - 1]!
         : null;
+  return { ids, stopAt };
+}
+
+/**
+ * #3540: the rows `pruneDrainedOutbox` would delete with this input, judged by the same condition, and
+ * nothing written: no row, no delivery and no position. Empty where no lap is in progress and none is
+ * due. A dry run, for setting one caller's inputs beside another's over the same rows.
+ */
+export function prunableOutbox(sql: SwitchSql, input: OutboxPruneInput): string[] {
+  return outboxPruneJudgement(sql, input)?.ids ?? [];
+}
+
+/**
+ * One prune pass (#1334): examine up to `scanLimit` drained rows from where the last pass
+ * stopped, delete up to `limit` of them that nothing here still needs, with their delivery
+ * journal rows, and raise the floor. Returns how many events went. The caller runs it in one
+ * transaction on the scope's own writer.
+ *
+ * A row goes only when ALL of these hold:
+ * - it was emitted here and stamped drained before `drainedBefore`, so the lake holds it and
+ *   a rebuild could still have reached it;
+ * - no delivery journaled for it is still pending or dead-lettered inside `OUTBOX_RETRY_RETENTION_MS`,
+ *   whichever subscribers the caller names: the retry material of a delivery that has not succeeded stays;
+ * - every local subscriber to its type has a terminal SUCCESS delivery for it. A pending retry,
+ *   a dead letter or an executor's refusal keeps the row, since a replay reads it;
+ * - its type is not exported to another vertical;
+ * - a newer row about the same entity exists that is not a kernel state move, so the row an
+ *   entity's version (`entityVersionOf`, the If-Match ETag) reads is never removed;
+ * - when its entity has numbered rows (K-75), a newer NUMBERED row about the same entity exists.
+ *   The next number is counted on from the newest numbered row and the unnumbered ones after it
+ *   (a build from before the column wrote those), so removing one would give a number out twice;
+ * - a newer row of the same type exists, so "when did this type last happen" (freshness) is
+ *   never answered by a prune;
+ * - when it records a person's scope roles (K-82), a newer such record about the same person exists.
+ *   The latest one is the person's position and says whether they were last removed, which the
+ *   conditional seat and the rollback copy read; a request about them is newer and says neither;
+ * - its own cause chain does not reach an imported event (#1705): an export's hop count walks
+ *   `caused_by` back to the nearest import, and a missing link there would reset it;
+ * - with a delivery broker bound (K-74), the broker has acknowledged it (`handedOffThrough`).
+ *
+ * A pass that hits either cap stores its position, and the next pass continues from there
+ * whatever `due` says: a backlog drains at the sweep's cadence. A pass that reaches the end of
+ * the window clears the position, and the next lap waits for `due`.
+ */
+export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): number {
+  const judged = outboxPruneJudgement(sql, input);
+  if (judged === null) return 0;
+  const { ids, stopAt } = judged;
   if (ids.length > 0) {
     const batch = JSON.stringify(ids);
     sql.run('DELETE FROM _substrat_deliveries WHERE event_id IN (SELECT value FROM json_each(?))', batch);
