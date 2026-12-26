@@ -65,6 +65,8 @@ import {
   type PermissionsInput,
   type RuntimeNeeds,
   type VersionOrigin,
+  type BuildPackages,
+  BUILD_PACKAGE_NAMES,
   type DeployManifest,
   type ReleaseArtifacts,
   type SourceBuildRequest,
@@ -143,6 +145,33 @@ function pushOrigin(): VersionOrigin {
     ...(process.env.GITHUB_SHA ? { gitCommit: process.env.GITHUB_SHA } : {}),
     ...(process.env.GITHUB_REF_NAME ? { gitRef: process.env.GITHUB_REF_NAME } : {}),
   };
+}
+
+/**
+ * The platform packages this project resolves, as installed: each listed package's own
+ * package.json found the way Node finds an import from the project (its `node_modules`, then each
+ * parent's, and no global path). The RESOLVED version, never the range the project's package.json asks for. One that
+ * is not installed there is left out, so the platform records it as unknown instead of a guess.
+ */
+export function resolvedBuildPackages(dir: string): BuildPackages {
+  const root = resolve(dir);
+  const out: BuildPackages = [];
+  for (const name of BUILD_PACKAGE_NAMES) {
+    let file: string | undefined;
+    for (let at = root; !file; at = dirname(at)) {
+      const candidate = join(at, 'node_modules', name, 'package.json');
+      if (existsSync(candidate)) file = candidate;
+      if (dirname(at) === at) break;
+    }
+    if (!file) continue;
+    try {
+      const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
+      if (typeof version === 'string') out.push({ name, version });
+    } catch {
+      // unreadable: unknown
+    }
+  }
+  return out;
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {
@@ -2918,7 +2947,8 @@ export async function buildRelease(
   // gate receipt rides with it (#955): the platform never sees the source this push was
   // linted against, so recording what the gate found — or that it was skipped — is the
   // only way an ungated version is a stored fact rather than a lost stdout warning.
-  form.set('origin', JSON.stringify({ ...pushOrigin(), gate: linted.gate }));
+  const resolvedPackages = resolvedBuildPackages(opts.dir);
+  form.set('origin', JSON.stringify({ ...pushOrigin(), gate: linted.gate, ...(resolvedPackages.length > 0 ? { packages: resolvedPackages } : {}) }));
   for (const m of modules) {
     form.set(m.name, new Blob([m.content], { type: m.type ?? 'application/javascript+module' }), m.name);
   }

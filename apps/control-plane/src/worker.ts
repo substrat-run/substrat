@@ -112,6 +112,7 @@ import {
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { buildPackagesList } from './build-packages-list.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -9240,6 +9241,19 @@ export default {
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // Which platform packages each running app version was built with (`build-packages-list.ts`): the
+    // active production scopes grouped by the version they run, oldest first. Staff only, never the
+    // service token: the answer names apps. Read-only; the tail line carries counts only.
+    app.get('/api/build-packages', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const rows = await buildPackagesList(await host.admin.listScopes(actor, { status: 'active' }), (app, id) => host.admin.getVersion(actor, id, app));
+      console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
+      return c.json({ versions: rows });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body

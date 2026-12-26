@@ -949,12 +949,15 @@ export class BuilderAgent extends DurableObject<Env> {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
 				}).finally(collected);
-				const gate = JSON.parse(form.get('origin') as string)?.gate;
+				const built = JSON.parse(form.get('origin') as string);
+				const gate = built?.gate;
+				// What the build resolved in the workspace it bundled from: the platform's own record, over anything a client's origin carried.
+				const packages = built?.packages;
 				const origin = entry.repository.kind === 'github' && submittedDirectory === undefined
 					? { source: 'git', gitRepo: `${entry.repository.owner}/${entry.repository.repo}`, gitCommit: revision, gitRef: entry.repository.branch }
 					: request.origin ?? { source: 'cli' };
 				// `checks` is always the builder's own: set, or left out, over anything a client's origin carried.
-				form.set('origin', JSON.stringify({ ...origin, gate, checks }));
+				form.set('origin', JSON.stringify({ ...origin, gate, checks, packages }));
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));

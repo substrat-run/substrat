@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { buildPackagesLabel, clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -555,6 +555,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     // the slack is shared by what each column holds.
     { header: 'Version', render: (v) => v.version, mono: true, width: 'auto' },
     { header: 'Pushed', render: (v) => v.createdAt.slice(0, 16).replace('T', ' '), mono: true, muted: true, width: 140 },
+    // What the version was built with, as resolved at push: a deployed app keeps these until it is pushed again. `unknown` is not a guess.
+    { header: 'Built with', render: (v) => buildPackagesLabel(v.origin?.packages), mono: true, muted: true, width: 'auto' },
     {
       header: 'Admission',
       // `effectiveAdmission`, not `v.admission`: an auto-admitted version is admitted AND
