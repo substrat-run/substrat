@@ -30,17 +30,20 @@ export interface RoutesFacetCall {
   readonly use: string;
 }
 
+/** The routes' own way to a call: the door hands it to the platform, as the routes' door calls do. */
+const viaDoor = (call: string) => `In routes that run in their facet, ask it through the routes' door instead: ${call}.`;
+
 const NOT_YET = 'There is no way yet for routes that run in their facet. Remove the call, or run the app without substrat.entry.routesFacet.';
 
 export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
-  { path: '/internal/connections/bindings', helpers: ['listBindings', 'listOwnConnections'], use: NOT_YET },
-  { path: '/internal/connections/sync', helpers: ['syncConnections'], use: NOT_YET },
-  { path: '/internal/connections/checkout', helpers: ['requestCheckout'], use: NOT_YET },
-  { path: '/internal/connections/connect-links/list', helpers: ['listConnectLinks'], use: NOT_YET },
+  { path: '/internal/connections/bindings', helpers: ['listBindings', 'listOwnConnections'], use: viaDoor('door.platform.listBindings(c) or door.platform.listOwnConnections(c)') },
+  { path: '/internal/connections/sync', helpers: ['syncConnections'], use: viaDoor('door.platform.syncConnections(c, { provider })') },
+  { path: '/internal/connections/checkout', helpers: ['requestCheckout'], use: viaDoor('door.platform.requestCheckout(c, order)') },
+  { path: '/internal/connections/connect-links/list', helpers: ['listConnectLinks'], use: viaDoor('door.platform.listConnectLinks(c, { linkIds })') },
   {
     path: '/internal/mail-in/address',
     helpers: ['mailInAddress'],
-    use: 'Request a new address, rotate it or give it up in an operation with requestMailInAddressChange; its outcome never names the address. The address cannot be read yet from routes that run in their facet.',
+    use: 'Request a new address, rotate it or give it up in an operation with requestMailInAddressChange; its outcome never names the address. Read the address back through the routes\' door with door.platform.mailInAddress(c).',
   },
   { path: SOURCE_ITEM_PRESIGN_PATH, helpers: ['presignSourceItem', 'mountSourceItemOpen'], use: NOT_YET },
   { path: SOURCE_ITEM_PROCESS_PATH, helpers: ['processSourceItem'], use: NOT_YET },

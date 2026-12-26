@@ -10,7 +10,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from '../src/config.js';
+import { DEFAULT_LIMITS, configProblems, type BridgeConfig, type Limits } from '../src/config.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '..', 'dist');
@@ -132,6 +132,8 @@ table inet tcp_bridge {
 
 export function writeBridge(dir: string, f: BridgeFiles): string {
   assertLoopback(f.admin);
+  const bad = configProblems(f.config);
+  if (bad.length) throw new Error(`bridge configuration refused: ${bad.join('; ')}`);
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o750);
   // Readable by root and the bridge's group only, whatever mode a source file had.

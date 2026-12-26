@@ -70,6 +70,10 @@
       "types": "./dist/path-forms.d.ts",
       "default": "./dist/path-forms.js"
     },
+    "./path-normal-form": {
+      "types": "./dist/path-normal-form.d.ts",
+      "default": "./dist/path-normal-form.js"
+    },
     "./wire-auth": {
       "types": "./dist/wire-auth.d.ts",
       "default": "./dist/wire-auth.js"
