@@ -470,7 +470,8 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
 
         async put(seq, tables) {
           // The page is serialized once, a table at a time, so each table's bytes come with it. The body is the
-          // same text `JSON.stringify({ tables })` writes.
+          // same text `JSON.stringify({ tables })` writes. The parts and the joined body are held together until the
+          // put, about twice one page's text at the peak: bounded by the host's page size, never by the copy's.
           const parts = tables.map((t) => JSON.stringify(t));
           const body = `{"tables":[${parts.join(',')}]}`;
           await r2.put(directoryPageKey(capturedAt, stageId, seq), body, {
