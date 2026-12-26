@@ -12,7 +12,8 @@
 #    cache embedded in the image tagged `cache` and embedding its own (inline cache). An unchanged
 #    lockfile and manifests reuse the install layer, which the registry already holds. With no
 #    such image yet, or if the build reading it fails, the build runs without a cache.
-#    A failed image check (3.) stops the deploy; nothing falls back from it.
+#    A failed image check (3.) stops the deploy; nothing falls back from it. A second try pushes
+#    the image the first built and checked, without building again.
 # 3. Checks the image (tools/builder-image-check.sh) before anything is pushed.
 # 4. Pushes it with `wrangler containers push`, under the commit and under `cache`.
 # 5. Reads the digest the registry gave it and deploys with BUILDER_IMAGE set to that digest
@@ -57,13 +58,23 @@ build() {
   docker build --file builder.Dockerfile --platform linux/amd64 --provenance=false "$@" \
     --cache-to type=inline --tag "$repo:$commit" --tag "$repo:cache" --load .
 }
-if ! build --cache-from "type=registry,ref=$cache_ref"; then
-  echo "::warning::builder-deploy: the build reading the registry cache failed, so it runs once more without it; the cache was not used"
-  build
-fi
+# A second try (tools/deploy-try-twice.sh) pushes the image the first one built and checked, rather
+# than building again: the same layers, so the registry already holds those the first push sent.
+# The marker records the checked image's id, and only that exact image is taken.
+checked="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/builder-image-checked-$commit"
+image_id() { docker image inspect --format '{{.Id}}' "$repo:$commit" 2>/dev/null || true; }
+if [ -s "$checked" ] && [ "$(image_id)" = "$(cat "$checked")" ]; then
+  echo "builder-deploy: pushing the image an earlier try built and checked, $(cat "$checked")"
+else
+  if ! build --cache-from "type=registry,ref=$cache_ref"; then
+    echo "::warning::builder-deploy: the build reading the registry cache failed, so it runs once more without it; the cache was not used"
+    build
+  fi
 
-# 3. Check.
-bash tools/builder-image-check.sh "$repo:$commit"
+  # 3. Check.
+  bash tools/builder-image-check.sh "$repo:$commit"
+  image_id > "$checked"
+fi
 
 # 4. Push: the commit's tag first, the one the deploy reads its digest from; `cache` then finds
 #    every layer already there.
