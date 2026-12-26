@@ -169,7 +169,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
 - **An app's machine client** — `POST /tenants/:t/scopes/:s/machine-client` converges the app's
   machine client at its team auth-server on what the running version declares in
   `substrat.issuerScopes` (registered, re-scoped, or removed when it declares none), and `DELETE`
-  removes it (#3134). The body names no scopes and no issuer: those come from the registry and the
+  removes it at the auth-server its body names (`{ issuerScopeId }`, for an Identity change or a
+  delete) (#3134). The converge names no scopes and no issuer: those come from the registry and the
   platform's record of the install. The answer never carries the client's secret, which goes to the
   app's own `/internal/configure` alone. Suspending an app pauses its machine client, and
   unsuspending resumes the same one.
@@ -180,7 +181,10 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   naming the staff member, one before the app is asked and one with the outcome.
 - **Named environments** — an app's own builder may set a named environment's settings, peer pairs
   and recordings (`PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`, `…/peer-pairs/…`,
-  `…/peer-recordings/…`, `…/connector-recordings/:id`), as staff may (#4482).
+  `…/peer-recordings/…`, `…/connector-recordings/:provider`), as staff may (#4482). Making a peer
+  pairing is refused unless the control plane's `ENVIRONMENT_PAIRED_PEER_CALLS` switch is on, which
+  no environment sets, and choosing recorded connections needs `ENVIRONMENT_RECORDED_CONNECTIONS`,
+  on in the test environment only; taking either away is never refused.
 - **Copies and erasure** — `/directory/backups` and `/directory/restore` for the directory
   itself, `/scopes/:s/backups` and `/snapshots` for a scope. A scope backup is stored as
   entries: its pages, and the writes caught while it was taken. `POST
