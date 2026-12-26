@@ -1800,6 +1800,7 @@ export {
   NO_BINDING,
   CONNECTOR_SWEEP_SCOPES_INACTIVE,
 } from './platform-sweep.js';
+export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
   OWNED_REAP_HORIZON_MS,

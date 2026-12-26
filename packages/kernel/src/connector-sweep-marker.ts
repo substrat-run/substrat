@@ -39,9 +39,20 @@ export interface SweepMarker extends SweepAttempt {
   crashedAt?: string;
   /** Earlier attempts still open when this one started: another owner's sweep, running or dead. */
   pending?: SweepAttempt[];
-  /** The last sweep that landed something, and how much, where the sweeper said (no new endpoint reads it). */
+  /** When the last sweep that read its provider started (an `ok`, `failed` or `unsupported` outcome): the poll interval's clock. */
+  lastPolledAt?: string;
+  /** When the last `ok` sweep ended: a binding's "last ok", while its row may be held back. */
+  lastOkAt?: string;
+  /** The last sweep that landed something, and how much, where the sweeper said. */
   lastLandedAt?: string;
   lastLanded?: number;
+}
+
+/** What a finished sweep's close notes beside it. */
+export interface SweepCloseNote {
+  outcome: 'ok' | 'failed' | 'skipped' | 'unsupported';
+  /** What the sweeper said it landed; null or absent when it says nothing. */
+  landed?: number | null;
 }
 
 /** What a sweep read: the marker as it was stored (for the swap) and parsed, or neither. */
@@ -153,16 +164,17 @@ export async function openSweepMarker(host: ScopeHost, c: Conn, read: SweepMarke
  * there; anything else is left. Never throws: a close that cannot be written is answered on a later
  * sweep (`settleCrashes`).
  */
-export async function closeSweepMarker(
-  host: ScopeHost,
-  c: Conn,
-  mine: SweepMarker,
-  endedAt: string,
-  landed?: { at: string; count: number },
-): Promise<void> {
+export async function closeSweepMarker(host: ScopeHost, c: Conn, mine: SweepMarker, endedAt: string, note: SweepCloseNote): Promise<void> {
   const closeOf = (m: SweepMarker): SweepMarker => {
     const { streak: _s, crashedAt: _c, ...rest } = m;
-    return { ...rest, open: false, endedAt, ...(landed ? { lastLandedAt: landed.at, lastLanded: landed.count } : {}) };
+    return {
+      ...rest,
+      open: false,
+      endedAt,
+      ...(note.outcome !== 'skipped' ? { lastPolledAt: mine.startedAt } : {}),
+      ...(note.outcome === 'ok' ? { lastOkAt: endedAt } : {}),
+      ...(note.landed ? { lastLandedAt: endedAt, lastLanded: note.landed } : {}),
+    };
   };
   try {
     if (await swap(host, c, mine, closeOf(mine))) return;

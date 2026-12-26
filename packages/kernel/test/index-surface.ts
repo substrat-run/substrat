@@ -1524,6 +1524,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readStudioAdmission',
   'readStudioAdmittedScopes',
   'readSubjectPage',
+  // PR B: the connection's sweep-attempt marker, read where an OK sweep's row may be held back (a binding's last OK).
+  'readSweepMarker',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
   'readTenantRequestMeterRows',

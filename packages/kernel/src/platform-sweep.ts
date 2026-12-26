@@ -30,7 +30,7 @@ import type {
 import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
-import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
+import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepCloseNote, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 import {
   OWNED_REAP_HORIZON_MS,
   isRetentionReapDue,
@@ -159,6 +159,15 @@ export function connectorSweepAnswerOf(result: unknown): ConnectorSweepAnswer | 
         ...(typeof f.said === 'string' && f.said !== '' ? { said: f.said.slice(0, SAID_LIMIT) } : {}),
       })),
   };
+}
+
+/**
+ * How much a sweep landed, where its sweeper says: a whole `landed` number on its answer (an app's
+ * connector, a keyed connector). Null for a sweeper that says nothing, whose row is then always written.
+ */
+export function sweepLandedOf(result: unknown): number | null {
+  const landed = typeof result === 'object' && result !== null ? (result as { landed?: unknown }).landed : undefined;
+  return typeof landed === 'number' && Number.isInteger(landed) && landed >= 0 ? landed : null;
 }
 
 /** The most of one binding's `said` a sweep row carries: a line, never a payload. */
@@ -297,7 +306,7 @@ export interface PlatformSweepOptions {
    * never sink the pass, so callers hand in a closure that swallows its own
    * errors (the ops-failure recorder's shape, worker.ts).
    */
-  recordSweepRun?: (entry: SweepRunInput) => void | Promise<unknown>;
+  recordSweepRun?: (entry: SweepRunInput) => unknown;
   /**
    * #3324: the `connector-attempt` row written BEFORE each connection's sweeper runs, and awaited,
    * so a pass that dies inside a sweep (an isolate reset leaves no log and no outcome) leaves it
@@ -5076,7 +5085,19 @@ async function sweepConnections(
       report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read which of the connection's scopes are active: ${message(err)}` });
     }
     const everyMinutes = options.sweepEveryMinutes?.[c.provider];
-    if (everyMinutes) {
+    // The last sweep that polled, from the marker's close where it says (an OK row may be held back for
+    // an hour, so the newest row is no clock for a fifteen-minute interval); from the rows before it.
+    const polledAt = marker.marker?.lastPolledAt;
+    if (everyMinutes && polledAt) {
+      const now = Date.now();
+      const lastAttempt = Math.min(Date.parse(polledAt), now);
+      if (now - lastAttempt < everyMinutes * 60_000) {
+        options.onNextAttempt?.(c.id, lastAttempt + everyMinutes * 60_000);
+        if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
+        report.connectionsSkipped += 1;
+        return;
+      }
+    } else if (everyMinutes) {
       try {
         const [ok, failed, unsupported] = await Promise.all([
           host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, outcome: 'ok', limit: 1 }),
@@ -5118,8 +5139,8 @@ async function sweepConnections(
     // A failed sweep records its outcome and then closes, so a pass that ends between the two leaves an
     // outcome newer than the attempt (no crash, and the failure kept). Any other closes first: its row
     // may be held back, and an open attempt with no row after it reads as a crash.
-    const closeAttempt = async () => {
-      if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString());
+    const closeAttempt = async (note: SweepCloseNote) => {
+      if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString(), note);
     };
     let result: unknown;
     try {
@@ -5137,10 +5158,11 @@ async function sweepConnections(
         [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
         [...landingFailures, { error: message(err) }],
       );
-      await closeAttempt();
+      await closeAttempt({ outcome: 'failed' });
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
+    const landedCount = sweepLandedOf(result);
     // Skipped only when the row below is `unsupported`: a failed landing makes it `failed`, and swept.
     if (answer && answer.found > 0 && answer.unsupported?.length === answer.found && answer.failed.length === 0 && landingFailed.length === 0) {
       report.connectionsSkipped += 1;
@@ -5160,16 +5182,23 @@ async function sweepConnections(
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );
-      await closeAttempt();
+      await closeAttempt({ outcome: 'failed', landed: landedCount });
       return;
     }
-    await closeAttempt();
     if (answer && answer.found === 0) {
+      await closeAttempt({ outcome: 'skipped' });
       record('skipped', { error: NO_BINDING, elapsedMs: Date.now() - started });
     } else if (unsupported.length > 0 && answer?.found === unsupported.length) {
+      await closeAttempt({ outcome: 'unsupported' });
       record('unsupported', { error: unsupportedDetail, elapsedMs: Date.now() - started });
     } else {
-      record('ok', { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started });
+      await closeAttempt({ outcome: 'ok', landed: landedCount });
+      // An OK that changes nothing a reader needs may stand on the newest identical row for a while
+      // (`mayRepeat`): nothing landed by the sweeper's own count (one that says none always writes),
+      // nothing granted or bound, and not the first sweep after one that died, whose row is what ends
+      // that run of crashes for the readers of attempt rows. The adapter judges the rest.
+      const mayRepeat = !openAttempt && landedCount === 0 && (landed === null || landed.granted.length + landed.bound.length === 0);
+      record('ok', { ...(unsupportedDetail ? { error: unsupportedDetail } : {}), elapsedMs: Date.now() - started, ...(mayRepeat ? { mayRepeat } : {}) });
     }
   });
 

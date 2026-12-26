@@ -1362,6 +1362,8 @@ export interface SweepRunRow {
   /** #1840: a `platform-request` row's drain totals, as JSON text. NULL on every other kind. */
   platform_requests: string | null;
   at: string;
+  /** The sender's `mayRepeat` (kernel `SweepRunInput`): never stored, read by `recordSweepRunIn`'s repeat rule. */
+  may_repeat?: boolean;
 }
 
 /** The sweep-run filter, flattened for the RPC hop (#1232). */
