@@ -157,7 +157,8 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
  * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). While the scope's newest such row
  * is younger than this, a pulse writes nothing, so an adapter that pulses on every pass of a window (two,
- * two minutes apart) writes one row a window. Not longer: with one pass in a window and that pass missed, a
+ * two minutes apart) writes once a window, and that write is the row's own time moved on, not a new row (`recordSweepRunIn`) while
+ * the app, version and operation are the same. Not longer: with one pass in a window and that pass missed, a
  * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
  *
  * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
@@ -176,10 +177,21 @@ const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.ou
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
   if (isPulse(row)) {
     const newest = store.sql
-      .exec(`SELECT at FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`, row.unit)
-      .toArray()[0] as { at: string } | undefined;
+      .exec(
+        `SELECT id, at, tenant_id, vertical, version, operation FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`,
+        row.unit,
+      )
+      .toArray()[0] as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined;
     const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
     if (age >= 0 && age < PULSE_ROW_REFRESH_MS) return;
+    // The scope's pulse again, for the same app and version: the row it already has says so with a newer time.
+    // One more row's worth of index entries (`at`'s), not a new row and its five indexes, and what reads the
+    // pulse (the time of the scope's newest row) reads it from the same row, so an older reader is unaffected.
+    if (newest && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
+      store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
+      store.touched?.(SWEEP_RUNS, [newest.id]);
+      return;
+    }
   }
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs

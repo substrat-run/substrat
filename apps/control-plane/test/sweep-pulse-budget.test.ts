@@ -25,7 +25,7 @@ beforeAll(async () => {
   await warmControlPlane(env.CONTROL_PLANE);
 });
 
-it('an hour of idle pulses from 256 scopes, as an older adapter sends them, writes one row a window per scope, not one per pulse', async () => {
+it('an hour of idle pulses from 256 scopes, as an older adapter sends them, writes one row and then its time moved on once a window, not one row per pulse', async () => {
   const out = await inCp(async (cp, state) => {
     const counter = countRowsWritten(() => state.storage);
     let sent = 0;
@@ -38,12 +38,13 @@ it('an hour of idle pulses from 256 scopes, as an older adapter sends them, writ
     return { sent, written };
   });
   expect(out.sent).toBe(SCOPES * 12);
-  // Before: a row for every pulse, 12 a scope, 6 rows each (the table and its five indexes): 18,432.
+  // Before: a row for every pulse, 12 a scope, 6 rows each (the table and its five indexes): 18,432. Then one row a window:
+  // 36 a scope. Now the first is written and the other five windows move its time on, 2 rows each (the row and its time's index): 16.
   const sweepRows = Object.entries(out.written).filter(([t]) => t.includes('_substrat_sweep_runs')).reduce((n, [, v]) => n + v, 0);
-  expect(sweepRows, `rows written per table: ${JSON.stringify(out.written)}`).toBeLessThanOrEqual(SCOPES * 6 * 6);
+  expect(sweepRows, `rows written per table: ${JSON.stringify(out.written)}`).toBeLessThanOrEqual(SCOPES * 16);
 }, 120_000);
 
-it('a pulse is written again once the scope’s newest is a window old, and a pulse with a reason or a failure is never held back', async () => {
+it('a pulse a window on moves its row’s time on; a pulse with a reason, a failure, or another version is a row of its own', async () => {
   const out = await inCp(async (cp, state) => {
     const scope = '01SCOPEREASON0000000000001';
     const t = HOUR_START + 4 * 3_600_000;
@@ -51,13 +52,27 @@ it('a pulse is written again once the scope’s newest is a window old, and a pu
     await cp.recordSweepRun(pulse(scope, t + 2 * 60_000)); // held back
     await cp.recordSweepRun({ ...pulse(scope, t + 3 * 60_000), error: 'switched off or held on this scope' });
     await cp.recordSweepRun({ ...pulse(scope, t + 4 * 60_000), outcome: 'failed', error: 'x' });
-    await cp.recordSweepRun(pulse(scope, t + 10 * 60_000)); // a window on
-    return state.storage.sql.exec(`SELECT outcome, error IS NULL AS plain FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray();
+    await cp.recordSweepRun(pulse(scope, t + 10 * 60_000)); // a window on: the first row's time moves
+    await cp.recordSweepRun({ ...pulse(scope, t + 20 * 60_000), version: 'v2' }); // another version: its own row
+    return state.storage.sql.exec(`SELECT outcome, error IS NULL AS plain, version, at FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray();
   });
+  const at = (ms: number) => new Date(HOUR_START + 4 * 3_600_000 + ms).toISOString();
   expect(out).toEqual([
-    { outcome: 'skipped', plain: 1 },
-    { outcome: 'skipped', plain: 0 },
-    { outcome: 'failed', plain: 0 },
-    { outcome: 'skipped', plain: 1 },
+    { outcome: 'skipped', plain: 1, version: 'v1', at: at(10 * 60_000) },
+    { outcome: 'skipped', plain: 0, version: 'v1', at: at(3 * 60_000) },
+    { outcome: 'failed', plain: 0, version: 'v1', at: at(4 * 60_000) },
+    { outcome: 'skipped', plain: 1, version: 'v2', at: at(20 * 60_000) },
   ]);
+});
+
+it('a replay of an older pulse after the row moved on writes nothing new', async () => {
+  const out = await inCp(async (cp, state) => {
+    const scope = '01SCOPEREPLAY0000000000001';
+    const t = HOUR_START + 5 * 3_600_000;
+    await cp.recordSweepRun(pulse(scope, t));
+    await cp.recordSweepRun(pulse(scope, t + 10 * 60_000));
+    await cp.recordSweepRun(pulse(scope, t)); // the first again: its request is on the row already
+    return state.storage.sql.exec(`SELECT at FROM _substrat_sweep_runs WHERE scope_id = ?`, scope).toArray();
+  });
+  expect(out).toHaveLength(1);
 });
