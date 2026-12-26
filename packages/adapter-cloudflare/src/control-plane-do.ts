@@ -1,4 +1,5 @@
 import { toRouteTarget } from './route-resolver.js';
+import { tableExists } from './table-exists.js';
 import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -4303,6 +4304,8 @@ export class ControlPlaneDO extends DurableObject {
     }
     // A full page that ended on the last row of the last table still says `next`; the page after
     // it is empty, and is the one that drops the snapshot.
+    // Read before the last page drops the snapshot: a copy of one page is both its first and its last.
+    const referenceTables = taken && mode === 'on' ? this.referenceTables() : undefined;
     let referenceCheck: DirectoryCopyReferenceCheck[] | undefined;
     if (next === null) {
       if (mode === 'verify') referenceCheck = this.checkReferences();
@@ -4313,8 +4316,17 @@ export class ControlPlaneDO extends DurableObject {
       tables,
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
+      ...(referenceTables ? { referenceTables } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
+  }
+
+  /** #3389: each table this copy reads by reference, with the rows it held at the copy's instant. */
+  private referenceTables(): { table: string; kind: 'append-only' | 'log'; rows: number }[] {
+    const defs = this.sql
+      .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE reference IS NOT NULL ORDER BY ord`)
+      .toArray() as unknown as CopiedTableDef[];
+    return defs.map((d) => ({ table: d.name, kind: d.reference!, rows: Number(d.row_count) }));
   }
 
   /** The storage's PITR bookmark now, or null where there is no PITR (local dev, tests) or it failed. */
@@ -4384,7 +4396,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private hasCopyTable(): boolean {
-    return this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, COPY_TABLE).toArray().length > 0;
+    return tableExists(this.sql, COPY_TABLE);
   }
 
   /**
@@ -4736,8 +4748,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The restore this directory has staged (#3494), or null. */
   private restoreHead(): { stageId: string; nextSeq: number; touchedAt: string } | null {
-    const present = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, RESTORE_TABLE).toArray();
-    if (present.length === 0) return null;
+    if (!tableExists(this.sql, RESTORE_TABLE)) return null;
     const row = this.sql.exec(`SELECT stage_id, next_seq, touched_at FROM ${RESTORE_TABLE}`).toArray()[0] as
       | { stage_id: string; next_seq: number; touched_at: string }
       | undefined;

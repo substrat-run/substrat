@@ -232,7 +232,11 @@ holds only where the environment can push one, and only where it is chosen: in T
 may build a supervised release for a pilot app with the default left off (owner decision 2026-12-21). A project from `npm create substrat` declares
 nothing, since it may be pushed to a plane without the switch.
 
-**Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
+**Moving an existing scope (RFC §6.6, K-69), switched off.** A scope of an app whose script registers
+executors (connector events) is not moved into a facet yet. A facet hands its executor retries and first
+attempts to no alarm: the supervisor forwards neither `SUBSTRAT_EXECUTOR_FIRST_DUE` nor a drain from its
+alarm, so the pass keeps making them, and the sweeper's net can never leave such a scope (scheduler.md §3.3).
+That holds until a facet's alarm takes them as the object form's does. In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
 (`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback

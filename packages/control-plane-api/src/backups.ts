@@ -34,6 +34,7 @@ import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type {
   DirectoryBackup,
   DirectoryCopyByReference,
+  DirectoryCopyReferenceSummary,
   DirectoryDump,
   ScopeBackup,
   ScopeDump,
@@ -251,6 +252,8 @@ export interface DirectoryCopyPause extends DirectoryCopyStage {
   next: string;
   /** The tables the pages written so far hold. */
   tables: string[];
+  /** #3389: each table read by reference with its rows at the copy's instant, and the rows the pages so far hold of it. */
+  reference?: { table: string; kind: 'append-only' | 'log'; expected: number; read: number }[];
 }
 
 /** The pages of one copy written so far (#3422): its stage and each page's size, in order. */
@@ -266,7 +269,7 @@ export interface DirectoryBackupWriter {
   /** Drop every page written; the copy was not finished. */
   discard(): Promise<void>;
   /** Finish the copy of `entries` pages and `tables` tables, and return its metadata. */
-  commit(input: { entries: number; tables: number }): Promise<DirectoryBackup>;
+  commit(input: { entries: number; tables: number; reference?: DirectoryCopyReferenceSummary }): Promise<DirectoryBackup>;
   /** The pages written so far, what `begin` takes back to resume this copy in a later pass (#3422). */
   stage(): DirectoryCopyStage;
 }

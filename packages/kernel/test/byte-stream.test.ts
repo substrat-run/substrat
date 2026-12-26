@@ -19,7 +19,7 @@ import {
   type IncrementalSha256,
   type TenantBlobStore,
 } from '../src/index.js';
-import { witnessedStream } from '../src/byte-stream.js';
+import { RELAY_READ_AT_LEAST_BYTES, RELAY_READ_BUFFER_BYTES, witnessedStream } from '../src/byte-stream.js';
 
 /**
  * The kernel's half of streamed bodies (#2498): a sized stream is held to its declared length,
@@ -173,6 +173,141 @@ describe('witnessedStream (#2498)', () => {
     const { stream } = producer(1);
     expect(() => witnessedStream({ stream, length: -1 }, nodeSha256())).toThrow(/non-negative integer/);
     expect(() => witnessedStream({ stream, length: 1.5 }, nodeSha256())).toThrow(/non-negative integer/);
+  });
+});
+
+/**
+ * A source with workerd's BYOB reader and its `readAtLeast`, over small pieces as a network cuts them:
+ * `readAtLeast(min, view)` fills `view` from the pieces until it holds `min` bytes or the source ends.
+ */
+function byobSource(pieces: number, pieceBytes: number) {
+  const seen = { reads: 0, taken: 0, cancelled: false, defaultReader: false };
+  let i = 0;
+  const stream = {
+    getReader(options?: { mode?: string }) {
+      if (options?.mode !== 'byob') {
+        seen.defaultReader = true;
+        return { read: async () => ({ done: true }), cancel: async () => {}, releaseLock() {} };
+      }
+      return {
+        async readAtLeast(min: number, view: Uint8Array) {
+          seen.reads++;
+          let filled = 0;
+          while (filled < min && i < pieces && filled + pieceBytes <= view.byteLength) {
+            view.set(new Uint8Array(pieceBytes).fill(i % 251), filled);
+            filled += pieceBytes;
+            i++;
+            seen.taken += pieceBytes;
+          }
+          return filled === 0 ? { done: true, value: view.subarray(0, 0) } : { done: false, value: view.subarray(0, filled) };
+        },
+        async cancel() { seen.cancelled = true; },
+        releaseLock() {},
+      };
+    },
+  } as unknown as ByteStream;
+  return { seen, stream };
+}
+const byobWhole = (pieces: number, pieceBytes: number) => {
+  const hash = createHash('sha256');
+  for (let i = 0; i < pieces; i++) hash.update(new Uint8Array(pieceBytes).fill(i % 251));
+  return { sha256: hash.digest('hex'), size: pieces * pieceBytes };
+};
+
+describe('a source with a BYOB reader that can read at least n bytes', () => {
+  const PIECE = 16 * 1024;
+  const PIECES = 200; // 3.2 MiB, in pieces far under the read size
+
+  it('is read in far fewer, larger chunks, with the same witness as the same bytes in small ones', async () => {
+    const { seen, stream } = byobSource(PIECES, PIECE);
+    const sizes: number[] = [];
+    const digest = nodeSha256();
+    const counting: IncrementalSha256 = { update: (c) => (sizes.push(c.byteLength), digest.update(c)), hex: () => digest.hex() };
+    const witnessed = witnessedStream({ stream, length: PIECES * PIECE }, counting);
+    await drain(witnessed.body.stream);
+    expect(witnessed.witness()).toEqual(byobWhole(PIECES, PIECE));
+    expect(sizes.every((n, k) => n >= RELAY_READ_AT_LEAST_BYTES || k === sizes.length - 1)).toBe(true);
+    expect(sizes.length).toBeLessThan(PIECES / 8);
+    expect(seen.defaultReader).toBe(false);
+  });
+
+  it('still refuses a body that ends short of what it declared, and one that carries more', async () => {
+    const short = witnessedStream({ stream: byobSource(PIECES, PIECE).stream, length: PIECES * PIECE + 1 }, nodeSha256());
+    await expect(drain(short.body.stream)).rejects.toThrow(/ended after 3276800 bytes; it declared 3276801/);
+    const long = witnessedStream({ stream: byobSource(PIECES, PIECE).stream, length: PIECES * PIECE - 1 }, nodeSha256());
+    await expect(drain(long.body.stream)).rejects.toThrow(/more than the 3276799 bytes it declared/);
+  });
+
+  it('stops the source within one read of a cancel', async () => {
+    const { seen, stream } = byobSource(PIECES, PIECE);
+    const witnessed = witnessedStream({ stream, length: PIECES * PIECE }, nodeSha256());
+    const reader = witnessed.body.stream.getReader();
+    await reader.read();
+    await reader.cancel('enough');
+    expect(seen.cancelled).toBe(true);
+    expect(seen.taken).toBeLessThanOrEqual(RELAY_READ_BUFFER_BYTES);
+  });
+
+  it('hands on chunks that hold no more buffer than they carry: a full read, a tail and a small body', async () => {
+    const held = async (pieces: number, pieceBytes: number) => {
+      const witnessed = witnessedStream({ stream: byobSource(pieces, pieceBytes).stream, length: pieces * pieceBytes }, nodeSha256());
+      const reader = witnessed.body.stream.getReader();
+      const out: { bytes: number; held: number }[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return out;
+        out.push({ bytes: value?.byteLength ?? 0, held: value?.buffer.byteLength ?? 0 });
+      }
+    };
+    // one full read and a 4-byte tail
+    const tail = await held(RELAY_READ_BUFFER_BYTES / 4 + 1, 4);
+    expect(tail).toEqual([
+      { bytes: RELAY_READ_BUFFER_BYTES, held: RELAY_READ_BUFFER_BYTES },
+      { bytes: 4, held: 4 },
+    ]);
+    // a body smaller than one read
+    expect(await held(5, 4)).toEqual([{ bytes: 20, held: 20 }]);
+  });
+
+  it('waits for a slow digest and a slow reader: the source is never more than one read ahead', async () => {
+    const { seen, stream } = byobSource(PIECES, PIECE);
+    let consumed = 0;
+    let maxAhead = 0;
+    const digest = nodeSha256();
+    const slow: IncrementalSha256 = {
+      update: async (c) => {
+        // a digest whose write takes a while: a relay that did not await it would read on meanwhile
+        await new Promise((r) => setTimeout(r, 2));
+        maxAhead = Math.max(maxAhead, seen.taken - consumed);
+        await digest.update(c);
+      },
+      hex: () => digest.hex(),
+    };
+    const witnessed = witnessedStream({ stream, length: PIECES * PIECE }, slow);
+    const reader = witnessed.body.stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await new Promise((r) => setTimeout(r, 2));
+      consumed += value?.byteLength ?? 0;
+    }
+    expect(consumed).toBe(PIECES * PIECE);
+    // what has been read from the source but not yet taken by the reader: at most the chunk in the
+    // digest, and one more being handed over, each no larger than one read buffer
+    expect(maxAhead).toBeLessThanOrEqual(2 * RELAY_READ_BUFFER_BYTES);
+    expect(witnessed.witness()).toEqual(byobWhole(PIECES, PIECE));
+  });
+
+  it('is not used where the runtime has no readAtLeast: a Node byte stream is read as it always was', async () => {
+    const bytes = new Uint8Array(300_000).fill(7);
+    const ByteSourceStream = ReadableStream as unknown as new (source: {
+      type: 'bytes';
+      pull(controller: { enqueue(chunk: Uint8Array): void; close(): void }): void;
+    }) => ByteStream;
+    const stream = new ByteSourceStream({ type: 'bytes', pull(controller) { controller.enqueue(bytes.slice()); controller.close(); } });
+    const witnessed = witnessedStream({ stream, length: bytes.byteLength }, nodeSha256());
+    await drain(witnessed.body.stream);
+    expect(witnessed.witness()).toEqual({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength });
   });
 });
 
