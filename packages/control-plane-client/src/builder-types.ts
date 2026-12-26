@@ -145,6 +145,8 @@ export interface PromoteAcknowledge {
   entitlementChange?: boolean;
   /** K-79: release a version that changes the database without the safety copy taken before it. */
   withoutCopy?: boolean;
+  /** K-79: the installs a refused promote named as getting no safety copy; taken from a person's sign-in only. */
+  copySkipped?: string[];
   /**
    * #2333: the review these acknowledgements answer, as the migrations read returned it beside the
    * diff that was shown (`getVersionMigrations` → `review`). The control plane refuses one that no
