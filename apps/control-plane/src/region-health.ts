@@ -33,7 +33,7 @@ export async function pollRegionStatus(
     const decoder = new TextDecoder();
     let reply = '';
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-      if (reply.length + chunk.value.byteLength > 4096) {
+      if (reply.length + chunk.value.byteLength > 8192) {
         await reader.cancel();
         return { state: 'unreachable', build: null };
       }

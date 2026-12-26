@@ -312,7 +312,7 @@ it('judges a release by what the region says its build runs: a region that says 
       if (says === 'down') return new Response(null, { status: 503 });
       const key = await fleetHealthKey('west', westKey);
       const { payload } = await jwtDecrypt(String(init?.body), key, { audience: 'west', subject: 'probe' });
-      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, nodes: 2, registered: ['a', 'b'], held: [] } };
+      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, runsBy: Object.fromEntries(says.runs.map(n => [n, ['a', 'b']])), nodes: 2, registered: ['a', 'b'], held: [] } };
       return new Response(await new EncryptJWT(claims).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('health').setJti(String(payload.jti)).setIssuedAt().setExpirationTime('30s').encrypt(key));
     }
     const { payload } = await jwtDecrypt(String(init?.body), await fleetDirectoryKey('west', westKey), { audience: 'west' });
@@ -352,26 +352,29 @@ it('judges a release by what the region says its build runs: a region that says 
   await db.prepare('DELETE FROM fleet_region_status').run();
 });
 
-it('credits a region with what its nodes run only when the nodes that said it are the nodes expected', async () => {
+it('credits a region with a name only when every node expected for it says it runs it', async () => {
   const { db } = fixture;
   await db.prepare('DELETE FROM fleet_region_status').run();
   await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
   await db.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
-  const say = (registered: string[]) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
+  const say = (runsBy: Record<string, string[]>) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
     ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
-    .bind(JSON.stringify({ version: '2.0', runs: ['schedules'], nodes: registered.length, registered, held: [] }), new Date().toISOString()).run();
-  // Two expected and one registered: the other could be an old build or have had no request yet.
-  await say(['a']);
+    .bind(JSON.stringify({ version: '2.0', runs: [], runsBy, nodes: 1, registered: [...new Set(Object.values(runsBy).flat())], held: [] }), new Date().toISOString()).run();
+  // Two expected and one says it runs the name: the other could be an old build or have had no request yet.
+  await say({ schedules: ['a'] });
   expect(await regionRunsOf(db, 'west')).toEqual([]);
-  await say(['a', 'b']);
+  await say({ schedules: ['a', 'b'] });
   expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
-  // One replaced by a new id: the one expected is missing and the new one was not expected.
-  await say(['a', 'c']);
+  // One replaced by a new id: the one expected is missing.
+  await say({ schedules: ['a', 'c'] });
   expect(await regionRunsOf(db, 'west')).toEqual([]);
   expect(regionNodeDifference(['a', 'b'], ['a', 'c'])).toEqual({ missing: ['b'], unexpected: ['c'] });
+  // A node recorded but not expected (a removed one's stale record) neither helps nor holds back.
+  await say({ schedules: ['a', 'b', 'gone'], events: ['a', 'gone'] });
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
   // A region that expects no nodes cannot be checked.
   await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
-  await say([]);
+  await say({ schedules: ['a', 'b'] });
   expect(await regionRunsOf(db, 'west')).toEqual([]);
   await db.prepare('DELETE FROM fleet_region_status').run();
 });

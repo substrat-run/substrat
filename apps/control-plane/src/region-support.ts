@@ -27,17 +27,17 @@ export function regionNodeDifference(expected: readonly string[], registered: re
 }
 
 /**
- * What the region runs, for judging a NEW release: what it said within the last quarter hour, and only when the nodes that said it are
- * exactly the nodes expected (`fleet_region_nodes`), else nothing. A node that has not registered (an older build, or one with no request yet)
- * could run less than the others, so the region is not credited with what the rest run. A region with no expected nodes cannot be checked.
- * What a scope already serves is never judged by this.
+ * What the region runs, for judging a NEW release: what it said within the last quarter hour, and a name only when EVERY node expected for the
+ * region (`fleet_region_nodes`) is among the nodes that said they run it. A node that has said nothing (an older build, or one with no request
+ * yet) is in no list, so it takes every name away; a node recorded but not expected is ignored, so a removed node's stale record neither helps
+ * nor holds back. A region with no expected nodes cannot be checked. What a scope already serves is never judged by this.
  */
 export async function regionRunsOf(db: D1Database, regionId: string, now: number = Date.now()): Promise<string[]> {
   const { build, answeredAt } = await regionStatusOf(db, regionId);
   if (!build || !answeredAt || now - Date.parse(answeredAt) > REGION_BUILD_FRESH_MS) return [];
   const expected = (await db.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ?').bind(regionId).all<{ node_id: string }>()).results.map((r) => r.node_id);
-  const { missing, unexpected } = regionNodeDifference(expected, build.registered);
-  return expected.length > 0 && missing.length === 0 && unexpected.length === 0 ? build.runs : [];
+  if (expected.length === 0) return [];
+  return Object.entries(build.runsBy).filter(([, nodes]) => expected.every((node) => nodes.includes(node))).map(([name]) => name).sort();
 }
 
 /** The platform's own read of a version's stored manifest, the way `versionImports` is: unaudited, since it is code metadata read every pass. */

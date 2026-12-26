@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { EncryptJWT, jwtDecrypt } from 'jose';
 import { fleetHealthKey, fleetRegionBuild } from '@substrat-run/contracts';
 import region from '../src/region.js';
-import { REGION_BUILD_KEEP_MS, RegionBuilds, regionBuild, resetRegionBuild } from '../src/region-build.js';
+import { REGION_BUILD_KEEP_MS, RegionBuilds, clipped, regionBuild, resetRegionBuild } from '../src/region-build.js';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class { constructor(readonly ctx: ExecutionContext, readonly env: unknown) {} },
@@ -22,12 +22,12 @@ beforeEach(() => resetRegionBuild());
 it('the region runs what every node runs: a node that runs less holds it back, and is named', () => {
   const builds = records();
   builds.register('a', '2.0', ['schedules']);
-  expect(builds.summary()).toEqual({ nodes: 1, runs: ['schedules'], registered: ['a'], held: [] });
+  expect(builds.summary()).toEqual({ nodes: 1, runs: ['schedules'], runsBy: { schedules: ['a'] }, registered: ['a'], held: [] });
   builds.register('b', '1.0', []);
-  expect(builds.summary()).toEqual({ nodes: 2, runs: [], registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
+  expect(builds.summary()).toEqual({ nodes: 2, runs: [], runsBy: { schedules: ['a'] }, registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
   // The old node comes back on the new build: its record is overwritten, not added, and nothing holds the region back.
   builds.register('b', '2.0', ['schedules']);
-  expect(builds.summary()).toEqual({ nodes: 2, runs: ['schedules'], registered: ['a', 'b'], held: [] });
+  expect(builds.summary()).toEqual({ nodes: 2, runs: ['schedules'], runsBy: { schedules: ['a', 'b'] }, registered: ['a', 'b'], held: [] });
   // A node removed from the region no longer counts.
   builds.register('c', '1.0', []);
   builds.forget('c');
@@ -38,7 +38,7 @@ it('a node that cannot say who it is, or reach the record, says it runs nothing;
   expect(await regionBuild({})).toMatchObject({ runs: [], nodes: 0 });
   expect(await regionBuild({ REGION_NODE_ID: 'a' })).toMatchObject({ runs: [], nodes: 0 });
   const register = vi.fn();
-  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: ['schedules'], registered: ['a', 'b'], held: [] });
+  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: ['schedules'], runsBy: { schedules: ['a', 'b'] }, registered: ['a', 'b'], held: [] });
   const env = { REGION_NODE_ID: 'a', BUILDS: { getByName: () => ({ register, summary }) } } as never;
   expect(await regionBuild(env)).toMatchObject({ nodes: 2 });
   expect(await regionBuild(env)).toMatchObject({ nodes: 2 });
@@ -57,7 +57,7 @@ it('a node that cannot say who it is, or reach the record, says it runs nothing;
 it('the health answer carries the build claim, which the control plane parses', async () => {
   const secret = crypto.randomUUID();
   const key = await fleetHealthKey('west', secret);
-  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: [], registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
+  const summary = vi.fn().mockResolvedValue({ nodes: 2, runs: [], runsBy: {}, registered: ['a', 'b'], held: [{ node: 'b', version: '1.0', runs: [] }] });
   const env = {
     REGION_ID: 'west', REGION_PLATFORM_SECRET: secret, REGION_NODE_ID: 'a',
     ROUTES: { get: async () => ({ regionId: 'west', startedAt: Date.now(), entries: [] }) },
@@ -69,4 +69,18 @@ it('the health answer carries the build claim, which the control plane parses', 
   const { payload } = await jwtDecrypt(await response.text(), key, { subject: 'health', audience: 'west' });
   expect(fleetRegionBuild.parse(payload.build)).toMatchObject({ nodes: 2, held: [{ node: 'b' }] });
   expect(payload.state).toBe('ready');
+});
+
+it('a node that lacks one name but has another of equal count still holds the region back, and a claim too big for the control plane is clipped, never sent whole', () => {
+  const builds = records();
+  builds.register('a', '2.0', ['schedules']);
+  builds.register('b', '2.0', ['events']);
+  expect(builds.summary()).toMatchObject({ runs: [], runsBy: { events: ['b'], schedules: ['a'] }, held: [{ node: 'a' }, { node: 'b' }] });
+  const claim = { version: 'v'.repeat(64), runs: [], runsBy: {}, nodes: 64, registered: Array.from({ length: 64 }, (_, i) => `node-${'x'.repeat(50)}${i}`), held: [] };
+  const out = clipped(claim);
+  expect(JSON.stringify(out).length).toBeLessThanOrEqual(2500);
+  expect(out.runsBy).toEqual({});
+  // A claim that fits is passed on as it is.
+  const small = { version: '1', runs: ['schedules'], runsBy: { schedules: ['a'] }, nodes: 1, registered: ['a'], held: [] };
+  expect(clipped(small)).toEqual(small);
 });

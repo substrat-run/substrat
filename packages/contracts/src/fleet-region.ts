@@ -41,7 +41,7 @@ export interface FleetRegistry {
     deployment?: { fleetPrefix: string | null; publicKey: string } | null;
     /**
      * What the region last said about its build (`build`: what it runs, and which nodes hold it back; null when it never said, which is
-     * an old region), when (`answeredAt`), and when it last accepted a directory. `nodeDifference` is how the nodes that registered differ from the nodes the control plane expects: a region with a node missing or unexpected is credited with running nothing. Null before the control plane first heard from it.
+     * an old region), when (`answeredAt`), and when it last accepted a directory. `nodeDifference` is how the nodes that registered differ from the nodes the control plane expects: an expected node that is missing takes every name away, and one that is not expected is ignored. Null before the control plane first heard from it.
      */
     report?: { build: z.infer<typeof fleetRegionBuild> | null; answeredAt: string | null; acceptedPassAt: string | null; nodeDifference?: { missing: string[]; unexpected: string[] } } | null;
   })[];

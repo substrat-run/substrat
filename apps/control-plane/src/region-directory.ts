@@ -168,8 +168,10 @@ export async function publishRegionDirectories(
       });
       if (response.status !== 204) throw new Error('Region refused the directory');
       await record();
+      // The region has the directory by now: a failure to note it is its own line and does not read as a failed publication.
       await db.prepare(`INSERT INTO fleet_region_status (region_id, accepted_pass_at) VALUES (?, ?)
-        ON CONFLICT (region_id) DO UPDATE SET accepted_pass_at = excluded.accepted_pass_at`).bind(id, new Date().toISOString()).run();
+        ON CONFLICT (region_id) DO UPDATE SET accepted_pass_at = excluded.accepted_pass_at`).bind(id, new Date().toISOString()).run()
+        .catch(() => console.error('Region directory accepted, but the time of it could not be recorded', id));
     } catch {
       // One unavailable region must not suppress the next. Never log the payload or key.
       console.error('Region directory publication failed', id);
