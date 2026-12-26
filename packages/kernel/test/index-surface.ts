@@ -1764,6 +1764,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
   'scopeOwesSwitch',
+  'scopeRetentionDays',
   'scopeRoleHolders',
   'scopeRoleTupleOf',
   'scopeScriptCopyOf',

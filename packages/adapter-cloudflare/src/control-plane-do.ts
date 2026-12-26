@@ -373,7 +373,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
-import { SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
+import { SCRIPT_HOLDS_INDEX_DDL, scopeRetentionDays, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -2673,6 +2673,13 @@ const closedForDelete = (err: unknown): boolean => err instanceof Error && err.m
 /** The part of a delete's lease it keeps in hand: a sixth, so 10 s of the production minute. */
 const installCloseMarginMs = (leaseMs: number): number => Math.ceil(leaseMs / 6);
 
+/** `TENANT_RETENTION_DAYS`: a whole number of days, `0` included (its reap is the tenant's own, Art. 17). */
+const tenantDays = (raw: string | undefined): number | undefined => {
+  if (!raw?.trim()) return undefined;
+  const days = Number(raw);
+  return Number.isInteger(days) && days >= 0 ? days : undefined;
+};
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
@@ -2807,10 +2814,11 @@ export class ControlPlaneDO extends DurableObject {
 
   private autoReapAt(setting: 'SCOPE_RETENTION_DAYS' | 'TENANT_RETENTION_DAYS', at: number): number | undefined {
     const raw = Reflect.get(this.env as object, setting) as string | undefined;
-    if (!raw?.trim()) return undefined;
-    const days = Number(raw);
+    // The scope window is the kernel's one reading of it: a day at least, since its sweep takes no copy.
+    const days = setting === 'SCOPE_RETENTION_DAYS' ? scopeRetentionDays(raw) : tenantDays(raw);
+    if (days === undefined) return undefined;
     const dueAt = at + days * 86_400_000;
-    return Number.isInteger(days) && days >= 0 && dueAt <= 8.64e15 ? dueAt : undefined;
+    return dueAt <= 8.64e15 ? dueAt : undefined;
   }
 
   private armSnapshotReap(scopeId: string, expiresAt: string | null): void {
