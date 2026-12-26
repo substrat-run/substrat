@@ -1,5 +1,22 @@
 # @substrat-run/adapter-sqlite
 
+## 0.302.0
+
+### Patch Changes
+
+- 9e172b3: The directory's access log no longer keeps an index by actor, which no read outside the tests used: each logged read writes one row fewer.
+- 231b594: A connection's health line is written on change: an OK the line already says is stamped at most once every five minutes (`CONNECTION_USE_WINDOW`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
+- a468dc3: An executor drain reads the last day's events for first attempts and walks every kept event once a day, and finds due retries through a new partial index on the delivery journal, so an idle scope's drain no longer reads more as its history grows.
+- f1d77c4: A sweep-run entry that repeats its unit's newest row writes nothing while that row is younger than its window, on both hosts, by one rule (`SWEEP_REPEAT` in the kernel): a schedule a scope cannot run (held, switched off or deferred, twenty minutes; failing the same way, ten), a scope's liveness pulse (eight), and a connector sweep's OK its sender marked `mayRepeat` (an hour). Any change, or a run that fired, is written at once.
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
 ## 0.301.0
 
 ### Patch Changes
