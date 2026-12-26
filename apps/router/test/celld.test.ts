@@ -320,3 +320,18 @@ it('only stages the regional seat for its own installation and local issuer', as
   expect((await deliver()).status).toBe(204);
   expect(await fetch.mock.calls[0]![0].json()).toMatchObject({ adoption: { owner: staged.owner, ownerEmail: staged.ownerEmail } });
 });
+
+it('waits, with Retry-After, when the directory owner does not answer: a request and the health probe both', async () => {
+  const secret = crypto.randomUUID();
+  const env = {
+    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    DIRECTORY: { getByName: () => ({ read: async () => { throw new Error('owner unreachable'); } }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const asked = await region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
+  expect([asked.status, asked.headers.get('retry-after')]).toEqual([503, '1']);
+
+  const probe = await new EncryptJWT({}).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('probe')
+    .setJti('n1').setIssuedAt().setExpirationTime('30s').encrypt(await fleetHealthKey('west', secret));
+  const health = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body: probe, headers: { 'content-length': String(probe.length) } }), env, {} as ExecutionContext);
+  expect([health.status, health.headers.get('retry-after')]).toEqual([503, '1']);
+});
