@@ -9,7 +9,8 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
 const refused = (net: Fetcher, url: string, redirect: RequestRedirect = 'manual') =>
-  net.fetch(url, { redirect }).then(
+  // A short limit: a rule that was widened leaves a private address to hang, which must fail an assert, not wait for the test's timeout.
+  net.fetch(url, { redirect, signal: AbortSignal.timeout(3000) }).then(
     (r) => `answered ${r.status}`,
     (e: unknown) => String(e),
   );
