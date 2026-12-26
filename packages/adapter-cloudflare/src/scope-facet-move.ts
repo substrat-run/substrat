@@ -117,6 +117,12 @@ export const OBJECT_COPY_KEY = 'substrat:object-copy';
  * Cleared with the route moved back, and with the copy wiped.
  */
 export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
+/**
+ * The object form's record of the last route its scope's own wake moved (`FacetRouteByWake`): written by
+ * `setScopeClassHere` when a wake moves the route, cleared when the platform's call moves it, read by the
+ * staff state read. Nothing routes by it.
+ */
+export const FACET_ROUTE_BY_WAKE_KEY = 'substrat:facet-route-by-wake';
 
 /**
  * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one step there, where

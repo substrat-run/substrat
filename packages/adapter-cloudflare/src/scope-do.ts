@@ -1,4 +1,4 @@
-import type { EntityGrantShape, FacetMoveRunProgress, RoleDefinition } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -489,8 +489,10 @@ import {
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
+  FACET_ROUTE_BY_WAKE_KEY,
   type FacetRollbackFence,
   type RouteBackRefusal,
+  ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -15651,6 +15653,29 @@ function scopeClass(
       return this.#door.release(holdId);
     }
 
+    /** Who moved the route last: a wake's move is kept for the state read, the platform's call clears it. */
+    private noteRouteMoved(to: ScopeClass, by: 'wake' | undefined): void {
+      const kv = this.ctx.storage.kv;
+      if (by === 'wake') kv.put(FACET_ROUTE_BY_WAKE_KEY, { to, at: new Date().toISOString(), by } satisfies FacetRouteByWake);
+      else kv.delete(FACET_ROUTE_BY_WAKE_KEY);
+    }
+
+    /**
+     * Why the route may not move back to this store, or null: only to a whole store, never to a tombstone or
+     * an empty object, never to a copy still loading, and never to another load than the facet's seal handed
+     * the scope to. Such a copy is not the scope, and the facet keeps refusing calls until a rollback lands
+     * the right one. Reads only, for the route and for the state read alike.
+     */
+    private routeBackRefusal(sealedLoad?: LoadMarker): 'no-rows' | 'loading' | 'other-load' | null {
+      if (this.loadInPieces) return 'loading';
+      if (this.metaValue(CARRIED_AWAY_KEY) !== null || this.provisionedFor() === null) return 'no-rows';
+      if (sealedLoad) {
+        const here = this.loadMarker();
+        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return 'other-load';
+      }
+      return null;
+    }
+
     /**
      * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
      * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
@@ -15664,6 +15689,9 @@ function scopeClass(
        *  that load; to any other it is refused `other-load`. A tombstone that names none (one a release before
        *  it wrote) leaves the whole store here as the only check. */
       sealedLoad?: LoadMarker,
+      /** `wake`: the scope's own wake moves the route, and it is recorded for the state read. Else the
+       *  platform's call moves it, which the admin log records, and an older record is cleared. */
+      by?: 'wake',
     ): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }> {
       this.assertObjectForm('setScopeClassHere');
       if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
@@ -15676,17 +15704,11 @@ function scopeClass(
           if (away === null || (JSON.parse(away) as CarriedAway).to !== classMoveTarget('supervised')) return { refused: 'not-sealed' };
         }
         await this.recordSupervised();
+        this.noteRouteMoved('supervised', by);
         return { class: 'supervised' };
       }
-      // Only to a whole store: never to a tombstone or an empty object, never to a copy still loading, and
-      // never to another load than the facet's seal handed the scope to. Such a copy is not the scope, and
-      // the facet keeps refusing calls until a rollback lands the right one.
-      if (this.loadInPieces) return { refused: 'loading' };
-      if (away !== null || this.provisionedFor() === null) return { refused: 'no-rows' };
-      if (sealedLoad) {
-        const here = this.loadMarker();
-        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'other-load' };
-      }
+      const refused = this.routeBackRefusal(sealedLoad);
+      if (refused) return { refused };
       // A stage another run left beside the whole store holds rows nothing will load.
       const stage = this.stageHead();
       if (stage) this.discardStagedDump(stage.stageId);
@@ -15694,6 +15716,7 @@ function scopeClass(
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
       this.ctx.storage.kv.delete(FACET_ROLLBACK_KEY);
+      this.noteRouteMoved('object', by);
       // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
       await this.armAlarmBy(Date.now());
       return { class: 'object' };
@@ -15805,7 +15828,7 @@ function scopeClass(
         return;
       }
       try {
-        await this.setScopeClassHere('supervised', claimed.fence);
+        await this.setScopeClassHere('supervised', claimed.fence, undefined, 'wake');
       } finally {
         await this.releaseScopeTransition(claim);
       }
@@ -15846,7 +15869,7 @@ function scopeClass(
       }
       try {
         // Only to the load the facet's seal names; to any other copy it is refused, and the scope waits for a person.
-        await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded);
+        await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded, 'wake');
       } finally {
         await this.releaseScopeTransition(claim);
       }
@@ -16220,11 +16243,33 @@ function scopeClass(
      * one under way has come (`facetMoveProgressOf`). Reads only: the registration, the seal, the capture's
      * last touch and the newest outbox id, each kept by the move or the scope anyway.
      */
-    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
+    async facetMoveState(
+      /** `wakeRoute`: also the route's last move by the scope's own wake (`lastWakeRoute`), for the staff read. */
+      opts: { wakeRoute?: boolean } = {},
+    ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
       this.assertObjectForm('facetMoveState');
       const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
       const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
-      return { class: await this.scopeClassHere(), registration, ...(progress ? { progress } : {}) };
+      const cls = await this.scopeClassHere();
+      const routeBack = cls === 'supervised' ? await this.routeBackHeld() : null;
+      const lastWakeRoute = opts.wakeRoute ? this.ctx.storage.kv.get<FacetRouteByWake>(FACET_ROUTE_BY_WAKE_KEY) : undefined;
+      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}), ...(lastWakeRoute ? { lastWakeRoute } : {}) };
+    }
+
+    /**
+     * A rollback's route the object form refuses after the facet's seal, read live: only where a rollback's
+     * copy is marked here and the facet answers that it is sealed toward this object. Nothing else pays the
+     * facet's read.
+     */
+    private async routeBackHeld(): Promise<FacetRouteBackHeld | null> {
+      const scopeId = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return null;
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      const sealed = unwrapReply(await facet.moveCheck());
+      if (sealed.carriedAwayTo !== classMoveTarget('object')) return null;
+      const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
+      return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
     }
 
     /** What the state read knows of a move under way besides its registration, read and never written. */
@@ -16357,7 +16402,7 @@ function scopeClass(
         });
         // The route moves, the owed move is settled and the live reads held here are closed, as on
         // the platform's own move: one step for both.
-        const routed = await this.setScopeClassHere('supervised', claimed.fence);
+        const routed = await this.setScopeClassHere('supervised', claimed.fence, undefined, 'wake');
         if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {

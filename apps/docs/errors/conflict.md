@@ -22,6 +22,7 @@ The input is fine. The thing it addresses is in a state where this cannot happen
 - A uniqueness rule: a name, slug or hostname already taken.
 - A tenant or scope that is not active, on the control plane (`reason: scope_not_active`).
 - A published module's invariant, such as a record that is immutable once exported.
+- A rollback out of a scope's facet whose route back the scope's own object refuses after the facet was sealed (`reason: facet_route_refused`): the scope's move state says why (`routeBack`).
 
 ## What it carries
 
