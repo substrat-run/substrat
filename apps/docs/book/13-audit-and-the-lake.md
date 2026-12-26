@@ -253,7 +253,12 @@ Here is what **is not built**, stated where you would otherwise assume it was:
   that drains to a lake has to account for that. So does an event classified as carrying no
   personal data, which ships as it is. Only the payload is sealed; `subject_id` and the other ids stay readable.
 - **No lake retention policy** is configured. Snapshot expiry and compaction are the catalog's
-  defaults.
+  defaults. That is a statement about what the platform sets, not something the platform can check:
+  a lifecycle rule added by hand on the bucket would not be seen. So the window prunes of the
+  directory's audit and ledger logs, which leave a row only in the lake, start only when the lake's retention is declared
+  (`DIRECTORY_LAKE_RETENTION_DAYS`: `none`, or a number of days at least the prune's window plus 30; unset
+  or anything else refuses it), and a person confirms the bucket's rules before declaring it. The storage-sample prunes
+  are outside this: they delete samples of use, not an audit record, past their retention as before.
 
 ## What an app holds about one person
 

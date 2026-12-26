@@ -22,6 +22,7 @@ import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
+import { tableExists } from './table-exists.js';
 
 /**
  * The table a supervisor keeps in its object's own storage, and the marker the rollback fence reads.
@@ -53,7 +54,7 @@ interface FenceStorage {
 }
 
 function hasTable(storage: FenceStorage, name: string): boolean {
-  return storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+  return tableExists(storage.sql, name);
 }
 
 /** Does this object's own storage hold a scope's rows (the forward fence's question)? */
@@ -379,7 +380,7 @@ export const SCOPE_RPC_METHODS = [
   'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
   'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
   'stageDumpChanges', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
-  'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
+  'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject', 'readSubjectPlatform',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
   'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'markCopyPlatform', 'clearCopyMarkPlatform', 'markEventsDrainedPlatform', 'redrainEventsPlatform', 'retryPlatformRequestPlatform', 'retryExecutorDeliveryPlatform', 'settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform', 'writeConnectionKeyPlatform', 'revokeConnectionKeyPlatform', 'importCursorMovePlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove', 'introspectTablesIfHeldPlatform', 'introspectTableIfHeldPlatform', 'introspectQueryIfHeldPlatform', 'entityHistoryIfHeldPlatform', 'appliedMigrationsIfHeldPlatform', 'databaseSizeIfHeldPlatform', 'migrationBookmarksIfHeldPlatform', 'eventEffectsIfHeldPlatform', 'deadLettersIfHeldPlatform', 'undrainedEventsReadIfHeldPlatform', 'invocationEventsIfHeldPlatform', 'eventCauseIfHeldPlatform', 'facetEventsIfHeldPlatform', 'lifecycleFlowIfHeldPlatform', 'operationSeriesIfHeldPlatform',
   'facetMoveState', 'withdrawFacetMove', 'fenceRollback', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',

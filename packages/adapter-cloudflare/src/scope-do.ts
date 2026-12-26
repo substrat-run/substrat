@@ -291,10 +291,12 @@ import {
   ATTACHMENT_SWEEP_LICENCE_TABLE,
   WIRE_NONCE_DDL,
   WIRE_NONCE_FULL,
+  carryWireNoncesIn,
   claimWireNonceIn,
   isWireNonceTable,
   isWireNonceWrite,
   type WireNonceClaim,
+  type WireNonceMemo,
   clearOrphanSweepLicence,
   condemnLicensedOrphanAttachments,
   consumeOrphanSweepLicence,
@@ -537,6 +539,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { reconcileOnWake } from './reconcile-on-wake.js';
 import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type ScopeWorkCount } from './scope-work.js';
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
+import { tableExists } from './table-exists.js';
 import {
   actorOf,
   admitImport,
@@ -3199,6 +3202,11 @@ function scopeClass(
      */
     private revisionSuspended = true;
     /**
+     * RFC wire-signing §4 (#5385): what this object remembers about its nonce store between claims, so a
+     * claim pays no count. This object is the store's only writer, which is what makes the memo safe.
+     */
+    private wireNonceMemo: WireNonceMemo = {};
+    /**
      * #1722 (Codex #2008 r7): whether this store is a copy a carry wiped (it holds the
      * `carried_away` tombstone). Such a store takes no write: a stale request still routed here
      * after the wipe would land a write that belongs to no live copy. A load, a rollback's
@@ -3348,6 +3356,9 @@ function scopeClass(
         this.sql.exec(stmt);
       }
       this.applySpineColumnAdditions();
+      // #5385: a store from before the nonce ledger has its live rows carried into it, in one
+      // transaction, before any claim can run. Every start: it writes nothing once there is nothing new.
+      this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;
       this.loadInPieces = ctx.storage.kv.get(STAGED_LOAD_KEY) !== undefined;
@@ -4178,7 +4189,7 @@ function scopeClass(
     }
 
     private hasTable(name: string): boolean {
-      return this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+      return tableExists(this.sql, name);
     }
 
     /** #1705 PR 2: the outbox's insertion mark (`OUTBOX_MARK_SQL`). */
@@ -12358,8 +12369,7 @@ function scopeClass(
      * RFC wire-signing §4: spend a signed call's nonce in this scope's own store, the claim the
      * platform's entry makes through the vertical's host (`claimWireNonceLocal`) after every other
      * check of the envelope has passed. `true` once per nonce; `false` for one already spent, or a
-     * claim after `until`. A store at its cap throws, after its purge committed, which the entry
-     * answers as the store's failure. In storage, so it survives an eviction. Bookkeeping, like the
+     * claim after `until`. A store at its cap throws, which the entry answers as the store's failure. In storage, so it survives an eviction. Bookkeeping, like the
      * copy marker: a nonce describes a call this store accepted, not its data, so it advances no
      * write revision a carry fences on, and no dump carries it.
      */
@@ -12367,7 +12377,7 @@ function scopeClass(
       let answer!: WireNonceClaim;
       this.revision.transactionSync(() => {
         answer = this.revision.bookkeeping(() =>
-          claimWireNonceIn(this.switchSql(), nonce, until, Math.floor(Date.now() / 1000)),
+          claimWireNonceIn(this.switchSql(), nonce, until, Math.floor(Date.now() / 1000), undefined, this.wireNonceMemo),
         );
       });
       if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
@@ -13868,7 +13878,8 @@ function scopeClass(
      * `guard` and `reason`) on a scope DO whose table predates it.
      */
     private ensureRefusalsAdmitGuards(): void {
-      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD);
+      // The rebuild is what adds `guard`, so a table with the column is current.
+      this.rebuildIfStale('_substrat_refusals', refusalsAdmitGuards, REFUSALS_REBUILD, (cols) => cols.has('guard'));
     }
 
     /**
@@ -13877,19 +13888,34 @@ function scopeClass(
      * joins the PRIMARY KEY and no ALTER can widen a key — the statements are the
      * kernel's, so the pure adapter rebuilds byte-identically.
      *
-     * Detected from `sqlite_master.sql`: DO SQLite restricts `PRAGMA`, and reading
-     * the stored DDL is the one probe both adapters can make.
+     * Judged by the stored DDL (`scheduleStateHasKind`), which both adapters can read,
+     * once the column probe below has not already shown `kind` first in the key.
      */
     private ensureScheduleStateKind(): void {
-      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD);
+      this.rebuildIfStale('_substrat_schedule_state', scheduleStateHasKind, SCHEDULE_STATE_REBUILD, (cols) => cols.get('kind') === 1);
     }
 
     /**
      * Run a kernel create-copy-drop-rename `script` over `table` when the stored DDL fails
      * `isCurrent` — the one shape `ensureScheduleStateKind` and `ensureRefusalsAdmitGuards`
      * share, so the pure adapter's twin rebuilds byte-identically.
+     *
+     * Every wake asks, so `columnsCurrent` answers first from the table's columns (name → its
+     * place in the primary key, 0 when none): a lookup by name, reading a row a column. The
+     * stored DDL is read only when that does not show the table current, because `sqlite_master`
+     * has no index and reading it reads every object in the schema (`table-exists.ts`).
      */
-    private rebuildIfStale(table: string, isCurrent: (tableSql: string) => boolean, script: string): void {
+    private rebuildIfStale(
+      table: string,
+      isCurrent: (tableSql: string) => boolean,
+      script: string,
+      columnsCurrent: (columns: ReadonlyMap<string, number>) => boolean,
+    ): void {
+      const columns = new Map(
+        (this.sql.exec(`SELECT name, pk FROM pragma_table_info(?, 'main')`, table).toArray() as { name: string; pk: number }[])
+          .map((c) => [c.name.toLowerCase(), Number(c.pk)]),
+      );
+      if (columns.size > 0 && columnsCurrent(columns)) return;
       const row = this.sql
         .exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table)
         .toArray()[0] as { sql: string } | undefined;
@@ -15431,6 +15457,10 @@ function scopeClass(
     }
 
     /** The platform's reads of one scope (`PLATFORM_READ_TWINS`): each does what its plain twin does. */
+    readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
+      return this.readSubject(subjectId, page);
+    }
+
     introspectTablesIfHeldPlatform(): Promise<ScopeTable[] | null> {
       return this.introspectTablesIfHeld();
     }
@@ -16470,6 +16500,7 @@ function scopeClass(
       this.revisionSuspended = true;
       try {
         this.sql.exec(WIRE_NONCE_DDL);
+        this.wireNonceMemo = { carried: true };
       } finally {
         this.revisionSuspended = suspended;
       }

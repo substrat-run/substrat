@@ -3103,7 +3103,7 @@ export function mountPlatformSurface<Env extends object>(
       })
       .strict()
       .parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.readSubjectLocal) return refuseStatus(c, 501, 'subject access is unavailable in this deployment');
     return c.json(
       await host.readSubjectLocal(body.scopeId, body.subjectId, {

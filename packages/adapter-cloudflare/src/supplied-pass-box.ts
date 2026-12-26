@@ -323,6 +323,7 @@ export class SubstratPassBox extends DurableObject {
 
   /** Fail the pass on its record. A pass that lost its lease since answers 409, which changes nothing. */
   private async fail(launch: Launch, error: string): Promise<void> {
+    await flushBeforeClose(launch.ticket.runId);
     await hostOf(this.env)
       .serveContainerPass(launch.tenantId, launch.scopeId, launch.ticket, doorRequest('/fail', { error }))
       .catch((err: unknown) => console.error(JSON.stringify({ substrat: 'container-pass', runId: launch.ticket.runId, fail: String(err) })));
@@ -359,7 +360,9 @@ export class SubstratPassBox extends DurableObject {
 
 export class SubstratPassDoor extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
-    const { tenantId, scopeId, ticket } = this.ctx.props as { tenantId: string; scopeId: string; ticket: Ticket };
+    const { tenantId, scopeId, ticket, flushWaitMs } = this.ctx.props as { tenantId: string; scopeId: string; ticket: Ticket; flushWaitMs?: number };
+    // The record takes nothing once the pass is closed: what its bodies have carried goes on first.
+    if (request.method === 'POST' && /\/(commit|fail)$/.test(new URL(request.url).pathname)) await flushBeforeClose(ticket.runId, flushWaitMs);
     return hostOf(this.env).serveContainerPass(tenantId, scopeId, ticket, request, {
       bundle: async () => {
         const job = passJobs()[ticket.job];
@@ -388,6 +391,95 @@ interface EgressProps {
   readonly ticket: Ticket;
   /** The job's declared public read maximum, or null when it declares none. */
   readonly maxBytes: number | null;
+  /** The chain's time limit; `PUBLIC_READ_TIMEOUT_MS` unless a test injects a small one. */
+  readonly timeoutMs?: number;
+  /** Unwritten bytes of a host that force a write; `EGRESS_FLUSH_BYTES` unless a test injects a small one. */
+  readonly flushBytes?: number;
+  /** The longest a write to the record is waited for; `EGRESS_FLUSH_WAIT_MS` unless a test injects a small one. */
+  readonly flushWaitMs?: number;
+}
+
+/**
+ * The bodies of a pass's public reads that have bytes not yet on its record, by run. What a body has
+ * carried is counted in memory and written, one write per host, at the first of: the last open body
+ * of the run ending, the pass committing or failing (`flushPassEgress`, called by the door before the
+ * pass's own close, since the record takes nothing once it is closed), a body's time limit, or
+ * `EGRESS_FLUSH_BYTES` unwritten bytes of a host (so a box that dies loses less than that per host,
+ * and the writes of a download grow with its size over that, not with its chunks). Per isolate, as the
+ * door and the egress hop are two entrypoints of the one script. Where a commit or fail is handled
+ * without sight of the open bodies (the box's own `fail()` or a door in another isolate), or the isolate
+ * is evicted, the unflushed bytes are LOST, not landed later: the ledger takes nothing once the pass is
+ * closed. That under-counts the pass record only (bounded by the 8 MiB flush, per host); the daily
+ * budget still counts them, since each hop is settled at what it carried.
+ *
+ * The run's flushes are one chain (`flushing`): each waits for the one before it, so the flush ahead
+ * of a commit never finds nothing owed while an earlier write is still in flight. A write that throws
+ * is not retried, whether it threw or the ledger refused it (the pass is closed): the ledger ADDS, so a
+ * write whose reply was lost but which landed would be counted twice, and the record stays a lower
+ * bound. (Making it idempotent would mean the ledger writing a total instead of an amount to add, which
+ * changes `JOB_PASS_EGRESS_SQL` and every caller of `recordPassEgress`, and two isolates' partial totals
+ * would overwrite each other.) Every wait on the record is bounded (`EGRESS_FLUSH_WAIT_MS`): the commit
+ * or fail goes on when it runs out, with one logged line, since an audit figure never stops a pass.
+ */
+interface EgressBody {
+  host: string;
+  bytes: number;
+  flushed: number;
+  ended: boolean;
+  /** Write `bytes` for the body's host; never rejects. */
+  send: (bytes: number) => Promise<void>;
+}
+interface EgressRun {
+  bodies: Set<EgressBody>;
+  flushing: Promise<void>;
+}
+const openRuns = new Map<string, EgressRun>();
+/** The most a host's bytes wait in memory before they are written: 8 MiB. */
+const EGRESS_FLUSH_BYTES = 8 * 1024 * 1024;
+/** The longest a write to the record, or a commit or fail waiting for one, is waited for: 5 s. */
+const EGRESS_FLUSH_WAIT_MS = 5_000;
+
+/** Flush ahead of a pass's close, for at most `waitMs`: past that the close goes on and the loss is one logged line. */
+async function flushBeforeClose(runId: string, waitMs = EGRESS_FLUSH_WAIT_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([
+    flushPassEgress(runId).then(() => false, () => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), waitMs);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (late) console.error(JSON.stringify({ substrat: 'egress', run: runId, uncounted: 'the pass record did not answer in time, so what its open bodies carried is not on it' }));
+}
+
+const unwritten = (run: EgressRun, host: string): number => {
+  let n = 0;
+  for (const b of run.bodies) if (b.host === host) n += b.bytes - b.flushed;
+  return n;
+};
+
+/** Write what the run's bodies have carried since the last flush, once per host, after any flush already under way. */
+function flushPassEgress(runId: string): Promise<void> {
+  const run = openRuns.get(runId);
+  if (!run) return Promise.resolve();
+  const mine = run.flushing.then(async () => {
+    const owed = new Map<string, { bytes: number; send: EgressBody['send'] }>();
+    for (const b of run.bodies) {
+      const more = b.bytes - b.flushed;
+      b.flushed = b.bytes;
+      if (more > 0) {
+        const o = owed.get(b.host) ?? { bytes: 0, send: b.send };
+        o.bytes += more;
+        owed.set(b.host, o);
+      }
+    }
+    for (const o of owed.values()) await o.send(o.bytes);
+    for (const b of run.bodies) if (b.ended) run.bodies.delete(b);
+    if (run.bodies.size === 0 && openRuns.get(runId) === run) openRuns.delete(runId);
+  });
+  // A link that rejected must not stop the flushes after it.
+  run.flushing = mine.catch(() => undefined);
+  return mine;
 }
 
 /**
@@ -410,6 +502,14 @@ interface EgressProps {
  * with a 429 that says when it opens (a `budget` line), and a budget that answers no verdict refuses
  * it with a 503 (`unbudgeted`). A script uploaded without the binding reads as it did before it.
  *
+ * What a read carried is on the pass record when it is written, not chunk by chunk (a write per chunk
+ * grew with the size of a download). The bound: a host's unwritten bytes never pass `EGRESS_FLUSH_BYTES`
+ * (8 MiB) when a chunk is handed to the container, so a box or isolate that dies mid-pass leaves the
+ * record short by less than that per host, and the bytes in `job.pass-ended` are a lower bound in that
+ * case alone (the budget still counts them). A body that ends, is cancelled or fails, a commit or a fail at the door and a body's time
+ * limit write what is owed first. Writes per body: the request, one per 8 MiB, one at its end: 2 for a
+ * 5 000-chunk 5 MiB body, 129 for a 1 GiB one in 1 MiB chunks (1 025 before).
+ *
  * A read that fails, before its answer or in its body, is a `failed` line and an error naming its host
  * alone, as the egress worker's are: the runtime's error is dropped, since it can repeat the address,
  * and an address can be signed (#4880).
@@ -423,12 +523,21 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     let sent = false;
     // Awaited where the answer allows, so a read is on the record before the container can commit.
     // `requests` 1 counts the request itself; 0 adds bytes its body delivered.
-    const count = async (bytes: number, requests = 1) => {
+    // Bounded: a write that never answers is a loss (logged), not a wait the pass or the next write sits in.
+    const count = async (bytes: number, requests = 1): Promise<void> => {
       if (!sent || env[PASS_RECORDS_VAR] !== 'on') return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests });
+        await Promise.race([
+          hostOf(env).recordContainerPassEgress?.(props.tenantId, props.scopeId, props.ticket, { host: url.hostname, bytes, requests }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('the pass record did not answer in time')), props.flushWaitMs ?? EGRESS_FLUSH_WAIT_MS);
+          }),
+        ]);
       } catch (err) {
         console.error(JSON.stringify({ substrat: 'egress', run: props.ticket.runId, uncounted: messageOf(err) }));
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
     };
     const line = (verdict: string, extra: Record<string, unknown> = {}) =>
@@ -495,7 +604,7 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     const headers = new Headers(request.headers);
     for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
     // One time limit for the whole chain, from its first request to its body's end.
-    const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(props.timeoutMs ?? PUBLIC_READ_TIMEOUT_MS);
     let upstream: Response;
     for (let redirects = 0; ; redirects++) {
       const over = await admit(props.maxBytes);
@@ -553,8 +662,30 @@ export class SubstratPassEgress extends WorkerEntrypoint {
     let bytes = 0;
     const reader = upstream.body.getReader();
     // The request is on the record before the container has the answer, so a pass that reads only the
-    // status and commits still carries it; each chunk's bytes are, before the chunk reaches the
-    // container (`requests` 0), so whatever a pass has read is counted by the time it can commit.
+    // status and commits still carries it. The bytes are counted in memory as the body streams and
+    // written ONCE (`requests` 0), when the body ends: whichever of its end, its failure, the cap, the
+    // container cancelling it or the chain's time limit comes first. A write per chunk was a call to the
+    // scope and an upsert each, so a download's writes grew with its size. The cap does not read the
+    // record: it is `total > max`, in memory, before a chunk is handed over, as it always was.
+    const body: EgressBody = {
+      host: url.hostname,
+      bytes: 0,
+      flushed: 0,
+      ended: false,
+      send: (n) => count(n, 0),
+    };
+    const runId = props.ticket.runId;
+    const run = openRuns.get(runId) ?? openRuns.set(runId, { bodies: new Set(), flushing: Promise.resolve() }).get(runId)!;
+    run.bodies.add(body);
+    const flushBytes = props.flushBytes ?? EGRESS_FLUSH_BYTES;
+    const record = async (force = false): Promise<void> => {
+      if (body.ended && !force) return;
+      body.ended = true;
+      // The last open body of the run writes for them all; the others wait for it, or for the door.
+      if (force || [...run.bodies].every((b) => b.ended)) await flushPassEgress(runId);
+    };
+    // A body nobody ends or cancels is still on the record by the time the chain's limit passes.
+    signal.addEventListener('abort', () => void record(true), { once: true });
     const capped = new ReadableStream<Uint8Array>({
       async pull(controller) {
         let next: ReadableStreamReadResult<Uint8Array>;
@@ -566,12 +697,14 @@ export class SubstratPassEgress extends WorkerEntrypoint {
           const detail = signal.aborted
             ? `'${url.hostname}' did not finish this public read within its time limit`
             : `'${url.hostname}' stopped answering this public read before its body ended`;
+          await record();
           await settle(bytes);
           line('failed', { status: upstream.status, bytes, detail });
           controller.error(new Error(detail));
           return;
         }
         if (next.done) {
+          await record();
           await settle(bytes);
           line('public-read', { status: upstream.status, bytes });
           controller.close();
@@ -582,15 +715,19 @@ export class SubstratPassEgress extends WorkerEntrypoint {
         if (total > max) {
           line('capped', { status: upstream.status, bytes: total });
           await reader.cancel().catch(() => {});
+          await record();
           await settle(total);
           controller.error(new Error(`the public read passed its ${max}-byte maximum`));
           return;
         }
         bytes = total;
-        await count(next.value.byteLength, 0);
+        body.bytes = total;
+        // What a host has carried is never more than `flushBytes` ahead of its record when a chunk is handed over.
+        if (unwritten(run, body.host) >= flushBytes) await flushPassEgress(runId);
         controller.enqueue(next.value);
       },
       cancel: async (reason) => {
+        await record();
         await settle(bytes);
         await reader.cancel(reason);
       },
