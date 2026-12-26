@@ -215,7 +215,11 @@ export function carryWireNoncesIn(sql: SwitchSql, nowSeconds: number, memo?: Wir
   if (memo?.carried) return null;
   if (!Number.isSafeInteger(nowSeconds) || nowSeconds < 0) throw new TypeError('nowSeconds is a non-negative whole number of seconds');
   const [legacy] = WIRE_NONCE_LEGACY_TABLE_NAMES;
-  const present = sql.all(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, legacy).length > 0;
+  // By name, as the adapters' `tableExists` asks: `sqlite_master` has no index, so a search of it reads
+  // every object in the schema, and this runs at every start. The name is a fixed lowercase one, so the
+  // pragma (which ignores letter case) and `name = ?` agree. `pragma_table_info` answers on a Durable
+  // Object's storage and on better-sqlite3 alike.
+  const present = sql.all(`SELECT 1 FROM pragma_table_info(?, 'main') LIMIT 1`, legacy).length > 0;
   const carried = present
     ? sql.all(
         `INSERT INTO _substrat_wire_nonce_ledger (until_s, nonce) SELECT until_s, nonce FROM _substrat_wire_nonces WHERE until_s >= ? ON CONFLICT DO NOTHING RETURNING nonce`,
