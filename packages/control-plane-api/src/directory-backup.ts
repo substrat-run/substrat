@@ -20,14 +20,17 @@
 
 import {
   errorCodeOf,
+  substratError,
   type DirectoryBackup,
   type DirectoryCopyByReference,
   type DirectoryCopyReferenceCheck,
+  type DirectoryCopyReferenceSummary,
+  type DirectoryCopyReferenceTable,
   type DirectoryDumpPage,
   type PlatformActorId,
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
-import type { DirectoryBackupStore, DirectoryBackupWriter } from './backups.js';
+import type { DirectoryBackupStore, DirectoryBackupWriter, DirectoryCopyPause } from './backups.js';
 
 /** One copy a day; the sweep runs far more often and skips in between. */
 const DEFAULT_INTERVAL_HOURS = 24;
@@ -117,6 +120,8 @@ interface CopyInProgress {
   byReference: DirectoryCopyByReference;
   entries: number;
   tables: Set<string>;
+  /** #3389: the tables read by reference, with the rows each held at the copy's instant and the rows the pages so far carry. */
+  reference?: NonNullable<DirectoryCopyPause['reference']>;
 }
 
 /**
@@ -171,7 +176,8 @@ export async function backupDirectoryIfDue(
     try {
       const page = await admin.exportDirectoryPage(actor, pause.next);
       started = { copy, page, capturedAt: pause.capturedAt, ...(pause.bookmark ? { bookmark: pause.bookmark } : {}),
-        byReference: pause.byReference, entries: pause.sizes.length, tables: new Set(pause.tables) };
+        byReference: pause.byReference, entries: pause.sizes.length, tables: new Set(pause.tables),
+        ...(pause.reference ? { reference: pause.reference } : {}) };
       resumed = true;
     } catch (e) {
       // A conflict says the copy is gone (a later copy or a restore replaced it), or that it cannot
@@ -201,10 +207,11 @@ export async function backupDirectoryIfDue(
     // The PITR bookmark at the copy's instant (#3325), stored with it so a rewind can name the same point.
     const copy = store.begin({ capturedAt: page.capturedAt, ...(page.bookmark ? { bookmark: page.bookmark } : {}) });
     started = { copy, page, capturedAt: page.capturedAt, ...(page.bookmark ? { bookmark: page.bookmark } : {}),
-      byReference, entries: 0, tables: new Set() };
+      byReference, entries: 0, tables: new Set(),
+      ...(page.referenceTables ? { reference: page.referenceTables.map((t) => ({ table: t.table, kind: t.kind, expected: t.rows, read: 0 })) } : {}) };
   }
 
-  const { copy, capturedAt, bookmark, byReference, tables } = started;
+  const { copy, capturedAt, bookmark, byReference, tables, reference } = started;
   let { page, entries } = started;
   const deadline = options.budgetMs === undefined ? Infinity : now.getTime() + options.budgetMs;
   let taken: DirectoryBackup;
@@ -212,7 +219,11 @@ export async function backupDirectoryIfDue(
   try {
     for (;;) {
       await copy.put(entries++, page.tables);
-      for (const t of page.tables) tables.add(t.name);
+      for (const t of page.tables) {
+        tables.add(t.name);
+        const held = reference?.find((r) => r.table === t.name);
+        if (held) held.read += t.rows.length;
+      }
       if (page.next === null) {
         referenceCheck = page.referenceCheck;
         break;
@@ -221,7 +232,8 @@ export async function backupDirectoryIfDue(
         // #3422: out of budget. The pages and the host's snapshot stay; the next pass resumes here.
         await store.markAttempt({
           attemptedAt: clock().toISOString(),
-          paused: { capturedAt, ...(bookmark ? { bookmark } : {}), byReference, ...copy.stage(), next: page.next, tables: [...tables] },
+          paused: { capturedAt, ...(bookmark ? { bookmark } : {}), byReference, ...copy.stage(), next: page.next, tables: [...tables],
+            ...(reference ? { reference } : {}) },
         });
         return { taken: null, skippedFor: null, waitingOutAttempt: null, pruned: 0,
           paused: { capturedAt, entries }, ...(resumed ? { resumed: true as const } : {}),
@@ -229,7 +241,11 @@ export async function backupDirectoryIfDue(
       }
       page = await admin.exportDirectoryPage!(actor, page.next);
     }
-    taken = await copy.commit({ entries, tables: tables.size });
+    const summary = reference ? referenceSummaryOf(reference) : undefined;
+    // A referred part that is not in the copy is a copy that must not be stored as whole (#3389): the host's own
+    // count refuses it first, and this is the same refusal from what the pages actually carried.
+    if (summary && !summary.whole) throw substratError('conflict', `directory table ${summary.problems[0]}; start again`);
+    taken = await copy.commit({ entries, tables: tables.size, ...(summary ? { reference: summary } : {}) });
   } catch (e) {
     await copy.discard().catch(() => undefined);
     return markFailed(e);
@@ -269,6 +285,20 @@ export async function backupDirectoryIfDue(
       ...(done.unfinishedAttempt ? { unfinishedAttempt: done.unfinishedAttempt } : {}),
     };
   }
+}
+
+/**
+ * What a by-reference copy holds of its tables (#3389). An append-only table holds exactly the rows it had at the
+ * copy's instant (the host refuses the copy otherwise, so a difference here means the host's check did not run). A
+ * log table may hold fewer, because rows leave it by drain and retention, and never more.
+ */
+export function referenceSummaryOf(reference: readonly DirectoryCopyReferenceTable[]): DirectoryCopyReferenceSummary {
+  const problems: string[] = [];
+  for (const t of reference) {
+    if (t.kind === 'append-only' && t.read !== t.expected) problems.push(`${t.table} lost ${t.expected - t.read} row(s): the copy holds ${t.read} of the ${t.expected} it held at the copy's instant`);
+    if (t.kind === 'log' && t.read > t.expected) problems.push(`${t.table}: the copy holds ${t.read} rows, more than the ${t.expected} it held at the copy's instant`);
+  }
+  return { tables: reference.map((t) => ({ ...t })), whole: problems.length === 0, problems };
 }
 
 /** A host with no paged export: the whole dump, stored as one page. */

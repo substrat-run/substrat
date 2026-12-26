@@ -39,9 +39,14 @@ permissions:
 on:
   push:
     branches: [main]
-    # Only changes that can affect demos/auth-server deploy it. If this package depends on other
-    # directories of the repo (workspace packages, shared config), add their paths here —
-    # or remove the filter to build on every merge.
+    # What starts a deploy of demos/auth-server, as the paths below say: a change to demos/auth-server/**, to
+    # .github/workflows/** (any workflow, so one such merge starts every demo's deploy), to the root
+    # package.json, or to a lockfile (pnpm-lock.yaml, yarn.lock, package-lock.json at the root). A merge to
+    # the kernel, contracts, an engine or the CLI starts none (CLAUDE.md: a release does not redeploy the demos): each
+    # deploy holds the one `substrat-platform-build` group that production deploys wait in, and the full
+    # closure would have started six times as many over the last 60 merges. A PR's preview covers the
+    # closure (`tools/preview-scope.mjs`, below). To deploy, change something under demos/auth-server/: raising
+    # its `version` in package.json is the usual way.
     paths:
       - 'demos/auth-server/**'
       - '.github/workflows/**'

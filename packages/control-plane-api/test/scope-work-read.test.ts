@@ -50,6 +50,8 @@ describe('cf observability scopeWorkDays (K-69)', () => {
     expect(sql).toContain(`timestamp >= toDateTime(${Date.parse('2026-12-01T00:00:00Z') / 1000})`);
     expect(sql).toContain(`timestamp < toDateTime(${Date.parse('2026-12-03T00:00:00Z') / 1000})`);
     expect(sql).toContain("index1 = 'T1'");
+    // The control plane's own objects write here too, and are not a tenant's work.
+    expect(sql).toContain("blob5 != 'platform'");
     expect(sql).toMatch(/blob6 AS origin, blob8 AS trigger/);
     expect(sql).toContain('sum(_sample_interval * double1) AS rows_written');
     expect(sql).toContain('LIMIT 11');

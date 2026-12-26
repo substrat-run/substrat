@@ -10768,6 +10768,34 @@
                                         "additionalProperties": false
                                       }
                                     ]
+                                  },
+                                  "packages": {
+                                    "minItems": 1,
+                                    "maxItems": 4,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "enum": [
+                                            "@substrat-run/kernel",
+                                            "@substrat-run/adapter-cloudflare",
+                                            "@substrat-run/vertical-host",
+                                            "@substrat-run/contracts"
+                                          ]
+                                        },
+                                        "version": {
+                                          "type": "string",
+                                          "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "version"
+                                      ],
+                                      "additionalProperties": false
+                                    }
                                   }
                                 },
                                 "required": [
@@ -25439,6 +25467,34 @@
                                           "additionalProperties": false
                                         }
                                       ]
+                                    },
+                                    "packages": {
+                                      "minItems": 1,
+                                      "maxItems": 4,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "name": {
+                                            "type": "string",
+                                            "enum": [
+                                              "@substrat-run/kernel",
+                                              "@substrat-run/adapter-cloudflare",
+                                              "@substrat-run/vertical-host",
+                                              "@substrat-run/contracts"
+                                            ]
+                                          },
+                                          "version": {
+                                            "type": "string",
+                                            "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                          }
+                                        },
+                                        "required": [
+                                          "name",
+                                          "version"
+                                        ],
+                                        "additionalProperties": false
+                                      }
                                     }
                                   },
                                   "required": [
@@ -28751,6 +28807,46 @@
                           "minLength": 1,
                           "maxLength": 64
                         }
+                      },
+                      "noCopy": {
+                        "type": "object",
+                        "properties": {
+                          "installs": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "teams": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "counted": {
+                            "type": "object",
+                            "properties": {
+                              "installs": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "teams": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "installs",
+                              "teams"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "installs",
+                          "teams"
+                        ],
+                        "additionalProperties": false
                       },
                       "review": {
                         "type": "object",
@@ -38612,6 +38708,34 @@
                                                 "additionalProperties": false
                                               }
                                             ]
+                                          },
+                                          "packages": {
+                                            "minItems": 1,
+                                            "maxItems": 4,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "name": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "@substrat-run/kernel",
+                                                    "@substrat-run/adapter-cloudflare",
+                                                    "@substrat-run/vertical-host",
+                                                    "@substrat-run/contracts"
+                                                  ]
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                                }
+                                              },
+                                              "required": [
+                                                "name",
+                                                "version"
+                                              ],
+                                              "additionalProperties": false
+                                            }
                                           }
                                         },
                                         "required": [

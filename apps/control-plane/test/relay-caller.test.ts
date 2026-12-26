@@ -59,6 +59,12 @@ describe('the relay holds a proven caller to its own scope', () => {
       ...env,
       PLATFORM_SECRET: SECRET,
       EMAIL: { send: async (m: unknown) => (sent.push(m), { delivered: [], queued: [], permanent_bounces: [] }) },
+      // This suite judges who may call a relay route, not what a drain does. With the binding, a stored
+      // connection and a drain prompt hand their scope to its drain object, which runs the drain from
+      // its alarm after the call has answered: a run still going when the file ends, whose read of the
+      // directory the pool then closes ("Closing rpc while resolve was pending"). Without it the
+      // drain runs inline, which is the path a deployment with no drain object takes, and the call waits for it.
+      PLATFORM_DRAIN_KICK: undefined,
       ...over,
     }) as never;
   const request = (path: string, body: object, headers: Record<string, string> = {}) =>
@@ -71,11 +77,20 @@ describe('the relay holds a proven caller to its own scope', () => {
     'x-substrat-relay-caller': JSON.stringify({ vertical, tenantId: t, scopeId: s }),
   });
   /** Through the gateway, as the egress worker sends it: the caller is the dispatched one. */
-  const viaGateway = (path: string, body: object, caller: Record<string, string>, over = {}) =>
-    new RelayGateway(createExecutionContext(), testEnv(over)).fetch(request(path, body, caller));
+  const viaGateway = async (path: string, body: object, caller: Record<string, string>, over = {}) => {
+    const ctx = createExecutionContext();
+    const res = await new RelayGateway(ctx, testEnv(over)).fetch(request(path, body, caller));
+    // What the route handed to `waitUntil` (a stored connection's follow-on work) is done before the test ends.
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
   /** Off the public origin, as anything else would send it. */
-  const direct = (path: string, body: object, headers: Record<string, string> = {}, over = {}) =>
-    worker.fetch(request(path, body, headers), testEnv(over));
+  const direct = async (path: string, body: object, headers: Record<string, string> = {}, over = {}) => {
+    const ctx = createExecutionContext();
+    const res = await worker.fetch(request(path, body, headers), testEnv(over), ctx);
+    await waitOnExecutionContext(ctx);
+    return res;
+  };
 
   const hostFor = () =>
     new CloudflareScopeHost({

@@ -52,6 +52,7 @@ import type { DirectoryObjectKind } from './directory-placement.js';
 import { armDirectoryObjectAlarm, DIRECTORY_SUMMARY_STATE_TABLE } from './directory-object-summary.js';
 import { INSTALL_PROJECTION_TABLES } from './app-install-index.js';
 import { CONNECTIONS_LAKE_TABLES } from './directory-connections-lake.js';
+import { tableExists } from './table-exists.js';
 
 /** The key prefix every export is written under, in both destinations. */
 export const DIRECTORY_OBJECT_EXPORT_PREFIX = 'directory-objects/';
@@ -266,14 +267,14 @@ function readRow(sql: SqlStorage): StateRow {
  * the state row says nothing is due. Does nothing where the export was never on here.
  */
 export function clearDirectoryObjectExportDue(sql: SqlStorage): void {
-  if (sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, STATE_TABLE).toArray().length === 0) return;
+  if (!tableExists(sql, STATE_TABLE)) return;
   sql.exec(`UPDATE ${STATE_TABLE} SET due_at = NULL WHERE id = 1 AND due_at IS NOT NULL`);
   if (hasExpireAt(sql)) sql.exec(`UPDATE ${STATE_TABLE} SET expire_at = NULL WHERE id = 1 AND expire_at IS NOT NULL`);
 }
 
 /** The object's export state, or null when the export was never switched on here. */
 export function readDirectoryObjectExportState(sql: SqlStorage): DirectoryObjectExportState | null {
-  const exists = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, STATE_TABLE).toArray().length > 0;
+  const exists = tableExists(sql, STATE_TABLE);
   if (!exists) return null;
   const r = readRow(sql);
   return {
