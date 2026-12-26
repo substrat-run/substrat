@@ -104,11 +104,15 @@ describe('the tenant door to a bound folder’s mode', () => {
     });
   });
 
-  it('reads and sets the mode of a connection in error, whose last use failed', async () => {
+  // A person who saw uploads fail must be able to stop them: the switch to read, and its abort, go through.
+  it('reads the mode of a connection in error, and switches it to read-write and back to read, ending its uploads', async () => {
     const w = world({ conn: connection({ status: 'error' }) });
     expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read' });
     await setSourceBindingMode(w.host, actor, { ...target, mode: 'read-write', changedBy: 'HOLDER' }, w.options);
-    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read-write' });
+    w.order.length = 0;
+    await setSourceBindingMode(w.host, actor, { ...target, mode: 'read', changedBy: 'HOLDER' }, w.options);
+    expect(w.order).toEqual(['write', 'abort']);
+    expect(await readSourceBindingMode(w.host, actor, target, w.options)).toMatchObject({ mode: 'read' });
   });
 
   it('sets read-write for this very binding, audited with the mode and the person, intent then outcome', async () => {

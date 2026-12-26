@@ -380,11 +380,13 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
   });
 
   // `error` says the connection's last use failed, and closes nothing: the next good use sets it active.
-  it('a connection in error still starts an upload, and its open uploads are still ended', async () => {
+  it("a connection in error still starts an upload, takes the upload's own abort, and has its open uploads ended", async () => {
     const w = world({ conn: connection({ status: 'error' }) });
     expect((await w.start({ size: 40 * MiB })).plan).toMatchObject({ kind: 'multipart' });
     w.plant('S2');
-    expect(await w.end()).toEqual({ aborted: 2, left: 0, kept: 0 });
+    await w.step('abort');
+    expect(w.s3.count('abort')).toBe(1);
+    expect(await w.end()).toEqual({ aborted: 1, left: 0, kept: 0 });
     expect(w.s3.count('abort')).toBe(2);
   });
 

@@ -11,7 +11,10 @@ import type { Connection } from '@substrat-run/contracts';
  * sweep or a person put it right. A refused credential is answered further in, by the storage
  * (`source_credential_refused`, RFC §4.13 row 9).
  *
- * A connection withdrawn (`revoked`) or whose grant lapsed (`expired`) is refused, as before.
+ * A withdrawn connection (`revoked`) leaves the listing these routes read and is refused, as before;
+ * `expired` is refused too, though nothing writes it today. A lapsed OAuth grant is written `error`
+ * instead, and it is still safe here: a source route injects no OAuth token, and a lapse deletes the
+ * refresh token, so no call is made with it.
  */
 export const sourceConnectionLive = (connection: Pick<Connection, 'status'>): boolean =>
   connection.status === 'active' || connection.status === 'error';

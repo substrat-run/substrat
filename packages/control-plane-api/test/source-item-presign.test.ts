@@ -330,7 +330,7 @@ describe('a connection in error after a failed upload start (#4315)', () => {
     credentials: { accessKeyId: 'AKIDPLATFORM', secretAccessKey: 'not-a-key' },
   } as const;
 
-  it('still signs a read link, and an upload start that works sets the connection active again', async () => {
+  it('still signs a read link, an upload start that works sets the connection active again, and a revoke is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'source-error-'));
     const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox: webCryptoSecretBox('k', new Uint8Array(32).fill(7)) });
     try {
@@ -361,6 +361,16 @@ describe('a connection in error after a failed upload start (#4315)', () => {
       const ok = '<InitiateMultipartUploadResult><Bucket>archive</Bucket><Key>team/a.mp4</Key><UploadId>up-1</UploadId></InitiateMultipartUploadResult>';
       expect(await startWith(async () => new Response(ok, { status: 200 }))).toEqual({ ok: true, answer: { ok: true, uploadId: 'up-1' } });
       expect(await row()).toMatchObject({ status: 'active', lastError: null });
+
+      // Withdrawn, the connection leaves the listing every source route reads it through, so it is
+      // answered as an unknown one, and nothing is signed.
+      await host.admin.revokeConnection(actor, id);
+      expect((await host.admin.listConnections(actor, { tenantId: t })).some((c) => c.id === id)).toBe(false);
+      const gone = world({ conn: (await host.admin.listConnections(actor, { tenantId: t })).find((c) => c.id === id) ?? null });
+      const e = await refusedWith(gone.run());
+      expect(errorCodeOf(e)).toBe('forbidden');
+      expect(e.extensions?.reason).toBe('source_read_refused');
+      expect(gone.signs).toEqual([]);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
