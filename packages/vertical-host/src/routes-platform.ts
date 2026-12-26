@@ -42,7 +42,7 @@ import {
 import { ConnectionRequestError, listBindings, listOwnConnections, presignSourceItem, processSourceItem, requestCheckout, syncConnections, uploadSourceItem } from './connections.js';
 import { ConnectLinkRequestError, listConnectLinks } from './connect-link.js';
 import { MailInAddressError, mailInAddress } from './mail-in.js';
-import { ROUTES_PLATFORM_CALLS, ROUTES_PLATFORM_MAX_ARGS_BYTES, ROUTES_PLATFORM_UPLOAD_ARGS_MAX_BYTES, type RoutesPlatformCall } from './routes-wire.js';
+import { ROUTES_PLATFORM_CALLS, ROUTES_PLATFORM_MAX_ARGS_CHARS, ROUTES_PLATFORM_UPLOAD_ARGS_MAX_CHARS, type RoutesPlatformCall } from './routes-wire.js';
 
 /** What the handle's script holds: where the platform is, as the vertical's own worker has it. */
 export interface RoutesPlatformEnv {
@@ -104,7 +104,7 @@ export async function platformCall(env: RoutesPlatformEnv, tenant: TenantId, sco
   if (typeof name !== 'string' || !(ROUTES_PLATFORM_CALLS as readonly string[]).includes(name)) {
     throw substratError('validation_failed', 'routes door: that is not a platform call a route can make');
   }
-  if (JSON.stringify(input ?? null).length > (name === 'uploadSourceItem' ? ROUTES_PLATFORM_UPLOAD_ARGS_MAX_BYTES : ROUTES_PLATFORM_MAX_ARGS_BYTES)) {
+  if (JSON.stringify(input ?? null).length > (name === 'uploadSourceItem' ? ROUTES_PLATFORM_UPLOAD_ARGS_MAX_CHARS : ROUTES_PLATFORM_MAX_ARGS_CHARS)) {
     throw substratError('validation_failed', 'routes door: the arguments of a platform call are too large');
   }
   const controlPlaneUrl = env.CONTROL_PLANE_URL;
