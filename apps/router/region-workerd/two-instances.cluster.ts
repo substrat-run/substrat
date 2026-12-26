@@ -76,7 +76,7 @@ const call = (n: Node, path: string, init: { method?: string; host?: string; bod
 let storePid = 0;
 killOnExit(() => {
   for (const n of nodes) if (n.child && n.child.exitCode === null) n.child.kill('SIGKILL');
-  if (storePid) process.kill(storePid, 'SIGKILL');
+  if (storePid) try { process.kill(storePid, 'SIGKILL'); } catch { /* already gone */ }
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -164,6 +164,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
   afterAll(async () => {
     for (const n of nodes) if (n.child) await stop(n, 'SIGKILL');
     await stopStore();
+    storePid = 0; // gone: a later exit must not signal a pid the system has reused
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
