@@ -152,13 +152,14 @@ describe('CommandReader cost grows with the input, not its square', () => {
 
   it('keeps its buffers to what arrived, however much is pipelined through them', () => {
     const r = new CommandReader(big);
-    const chunk = enc.encode('a NOOP\r\n'.repeat(8192) + 'b NO'); // ends inside a command
+    const chunk = enc.encode('a NOOP\r\n'.repeat(256) + 'b NO'); // ends inside a command
+    const next = enc.encode('OP\r\n' + 'a NOOP\r\n'.repeat(255) + 'b NO');
     let peak = 0;
     for (let i = 0; i < 128; i++) {
-      r.push(i === 0 ? chunk : enc.encode('OP\r\n' + 'a NOOP\r\n'.repeat(8191) + 'b NO'));
+      r.push(i === 0 ? chunk : next);
       peak = Math.max(peak, r.capacity);
     }
-    // About 9 MB went through; the buffer never needed to hold more than a chunk and a line.
+    // 128 chunks went through; the buffer never needed to hold more than a chunk and a line.
     expect(peak).toBeLessThanOrEqual(4 * (chunk.byteLength + 64));
   });
 

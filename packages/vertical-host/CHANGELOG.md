@@ -1,5 +1,19 @@
 # @substrat-run/vertical-host
 
+## 0.298.0
+
+### Patch Changes
+
+- 6b7847f: The routes that wipe what a carry left behind, read and let go of a kept copy, discard a stage and end a capture (`wipe-carried`, `kept-copy`, `kept-copy/release`, `kept-copy/discard`, `stage/discard`, `capture/end`): the platform's calls to these routes are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for.
+- 0021fa5: The platform's calls to the transfer routes that carry a scope in pages (`export-page`, `export-changes`, `stage`, `stage-changes`, `restore-staged`, `load-marker`) are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for. The move between a scope and its facet is unchanged by this release.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
 ## 0.297.0
 
 ### Minor Changes

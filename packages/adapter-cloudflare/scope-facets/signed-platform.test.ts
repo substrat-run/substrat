@@ -18,7 +18,7 @@
  */
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -26,6 +26,7 @@ import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
+import { ROWS } from './signed-rows.js';
 import { e, exportCall, deleteCall, FINALLY, FOR_NOW, freshScope, host, owner, post, signed } from './signed-support.js';
 
 /** A store runner that records each reserved call, as the store suite's does. */
@@ -97,6 +98,26 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t })).rejects.toThrow(FINALLY);
     expect((await host.withPlatformProof(carrying).restoreScopeLocal(s, tables, { tenantId: t, carriesAttachmentText: true })).tables).toBe(tables.length);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+  });
+
+  it("logs the clock as the reason when the only fault is a time the host stamped, out of the margin of the supervisor's clock", async () => {
+    const { t, s } = await freshScope();
+    const row = ROWS.find((r) => r.method === 'importDumpChecked')!;
+    const proof = await signed(t, s, row.call(t, s));
+    const args = row.args(t, s);
+    const options = args[2] as { switchOff: { at: string } };
+    options.switchOff = { ...options.switchOff, at: new Date(Date.now() - 10 * 60 * 1000).toISOString() };
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(() => supervisor.serveSigned('importDumpChecked', args, null, proof)).rejects.toThrow(FINALLY);
+      const lines = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('signed-platform-refused'));
+      expect(lines.map((line) => JSON.parse(line))).toEqual([expect.objectContaining({ method: 'importDumpChecked', reason: 'clock' })]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("holds the attachment text a carry reads and takes to the control plane's signed call (#5260)", async () => {
@@ -241,6 +262,75 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const wipe = await signed(b.t, b.s, post('/internal/wipe-carried', { scopeId: b.s, expectLoadStamp: stamp, ...away }));
     expect(await host.withPlatformProof(wipe).wipeCarriedLocal(b.s, stamp, { to: away.carriedTo, at: away.at }, {})).toBe(true);
     await vi.waitFor(() => expect(closes).toEqual([1012]), { timeout: 10_000 });
+  });
+
+  it("holds a lifecycle, one entity grant's revoke and one capability's revoke to the control plane's signed call", async () => {
+    const { t, s } = await freshScope();
+    const staff = platformActorId.parse(ulid());
+    const lifecycle = { scope: 'active', tenant: 'active', at: '2026-10-01T00:00:00.000Z', revision: { epoch: 0, scope: 1, tenant: 0 } } as const;
+    const later = { ...lifecycle, revision: { epoch: 0, scope: 2, tenant: 0 } };
+    const delivery = await signed(t, s, post('/internal/lifecycle', { scopeId: s, lifecycle, tenantId: t }));
+    await expect(host.withPlatformProof(null).setLifecycleLocal(s, lifecycle as never, t)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(delivery).setLifecycleLocal(s, later as never, t)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(delivery).setLifecycleLocal(s, lifecycle as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(delivery).setLifecycleLocal(s, lifecycle as never, t)).toBeDefined();
+
+    const grant = { tenantId: t, scopeId: s, principalId: owner, permission: 'fixture:read', entity: { entityType: 'note', entityId: 'n1' }, actor: staff };
+    const revoke = await signed(t, s, post('/internal/entity-grants/revoke', grant));
+    const other = { ...grant, entity: { entityType: 'note', entityId: 'n2' } };
+    await expect(host.withPlatformProof(null).revokeEntityGrantLocal(grant as never)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal(other as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal({ ...grant, permission: 'fixture:write' } as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal({ ...grant, actor: platformActorId.parse(ulid()) } as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(revoke).revokeEntityGrantLocal(grant as never)).toEqual({ changed: false });
+
+    const capability = ulid() as never;
+    const gone = await signed(t, s, post('/internal/capabilities/revoke', { scopeId: s, capabilityId: capability, actor: staff }));
+    await expect(host.withPlatformProof(null).revokeCapabilityLocal(s, capability, staff, t)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, ulid() as never, staff, t)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
+
+    // A member's role move and the take-back of one seat: every argument is the signed one.
+    const holder = ulid() as never;
+    const caller = ulid() as never;
+    const move = { tenantId: t, scopeId: s, caller, principal: holder, from: 'admin', to: 'member' };
+    const moved = await signed(t, s, post('/internal/members/role', move));
+    await expect(host.withPlatformProof(null).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'member')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'other')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, ulid() as never, holder, 'admin', 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, ulid() as never, 'admin', 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(moved).changeScopeRoleBoundedPlatform(t, s, caller, holder, 'admin', 'member')).rejects.toThrow(/does not hold|not hold/);
+    const takeBack = { tenantId: t, scopeId: s, principal: holder, roleKey: 'admin' };
+    const taken = await signed(t, s, post('/internal/role-seats/take-back', takeBack));
+    await expect(host.withPlatformProof(null).revokeScopeRolePlatform(s, holder, 'admin')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(taken).revokeScopeRolePlatform(s, holder, 'member')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(taken).revokeScopeRolePlatform(s, ulid() as never, 'admin')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(taken).revokeScopeRolePlatform(s, holder, 'admin')).toBe(false);
+
+    const removal = await signed(t, s, post('/internal/members/remove', { tenantId: t, scopeId: s, caller, principal: holder }));
+    await expect(host.withPlatformProof(null).revokeScopeRolesBoundedPlatform(t, s, caller, holder)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, caller, ulid() as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, ulid() as never, holder)).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, caller, holder)).revoked).toEqual([]);
+
+    // The schedule switch: module, direction, tenant-held flag and fence are the signed ones; its status reads are held too.
+    const mod = MODULES[0]!.manifest.id as never;
+    const fence = 'f-1';
+    const flip = await signed(t, s, post('/internal/system-switch', { scopeId: s, moduleId: mod, to: 'off', tenantHeld: false, fence, tenantId: t }));
+    await expect(host.withPlatformProof(null).systemSwitchLocal(s, mod, 'off', { tenantHeld: false, fence, tenantId: t })).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(flip).systemSwitchLocal(s, mod, 'on', { tenantHeld: false, fence, tenantId: t })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(flip).systemSwitchLocal(s, mod, 'off', { tenantHeld: true, fence, tenantId: t })).rejects.toThrow(FINALLY);
+    const ok = await signed(t, s, post('/internal/system-switch', { scopeId: s, moduleId: mod, to: 'off', tenantHeld: false, fence, tenantId: t }));
+    expect((await host.withPlatformProof(ok).systemSwitchLocal(s, mod, 'off', { tenantHeld: false, fence, tenantId: t })).held).toBeDefined();
+    const status = (path: string) => ({ method: 'GET' as const, target: `${path}?scopeId=${s}` });
+    await expect(host.withPlatformProof(null).systemGrantsStatusLocal(s)).rejects.toThrow(FOR_NOW);
+    const read = await signed(t, s, status('/internal/system-grants'));
+    expect(Array.isArray(await host.withPlatformProof(read).systemGrantsStatusLocal(s))).toBe(true);
+    await expect(host.withPlatformProof(read).peerGrantsStatusLocal(s)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).peerGrantsStatusLocal(s)).rejects.toThrow(FOR_NOW);
+    const peers = await signed(t, s, status('/internal/peer-grants'));
+    expect(Array.isArray(await host.withPlatformProof(peers).peerGrantsStatusLocal(s))).toBe(true);
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {
