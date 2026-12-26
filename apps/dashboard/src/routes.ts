@@ -1687,7 +1687,8 @@ export const dashboardRoutes = defineRoutes({
     // ordinary app's ignores it.
     input: z.object({ id: z.string().min(1), exportOffered: z.enum(['true', 'false']).optional() }),
     // A declared route owes an output; the cookie route's empty 204 becomes this 200.
-    // `dataKept`: the app is gone from the team, but its data is not wiped — why, and what to do.
+    // `dataKept`: the data is not wiped — why, and what to do. The app may still be listed: while a large app's
+    // copy is being made, or after a refused wipe, its record goes only after the wipe.
     output: z.object({ removed: z.literal(true), dataKept: z.string().optional() }),
     http: { method: 'DELETE', path: '/apps/{id}' },
   },

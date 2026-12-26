@@ -925,5 +925,16 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       expect((await reapScope(sid, false)).status).toBe(200);
       expect(storesOf(from).has(sid)).toBe(false);
     });
+
+    it('a reap asking for the copy job refuses a kept copy even when a copy taken since the archive stands', async () => {
+      const { sid, from } = await keptElsewhere();
+      const api = backed();
+      expect((await api.request(`/tenants/${t}/scopes/${sid}/backups`, { method: 'POST', headers: asStaff })).status).toBe(201);
+      const refused = await api.request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers: asStaff, body: JSON.stringify({ copyAs: 'job' }) });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ reason: 'kept_copy' });
+      expect(storeOf(from, sid).tables).toEqual(notes('kept', 'late write'));
+      expect(await statusOf(sid)).toBe('archived');
+    });
   });
 });
