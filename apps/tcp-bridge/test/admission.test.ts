@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
-import { drains, hostile, office, people, person } from '../load/share-sim.js';
+import { office, person, wide } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
@@ -13,12 +13,6 @@ const limits: Limits = {
   perPrefix: 100,
   newPerPrefixPerMinute: 1000,
   preAuthShare: 1,
-  preAuthGroupShare: 0.1,
-  pressureGiveBackMs: 30_000,
-  pressureBurst: 1_000_000, // the pressure rule is off in these tests, and on in its own
-  pressureAbove: 0.5,
-  pressureBelow: 0.35,
-  pressureMinGroups: 5,
   bufferBudget: 1000,
   total: 3,
   sources: 50_000,
@@ -136,12 +130,12 @@ describe('admission', () => {
   });
 
   describe('when the share or the total is full, a newcomer makes room', () => {
-    // Share of 20 (total 80). A crowd is more than 10 connections from one /24 or /48.
+    // Share of 20 (total 80).
     const mk = (over: Partial<Limits> = {}) =>
       new Admission({ ...limits, total: 80, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.25, sources: 100_000, ...over });
     const ev = (t: unknown) => (t as Ticket).evicted;
 
-    it('closes the oldest of a crowd from one source, and refuses a newcomer from that source', () => {
+    it('closes the oldest of the source holding most, and a newcomer from that source closes one of its own', () => {
       const a = mk();
       const flood = Array.from({ length: 20 }, (_, i) => a.admit(`203.0.113.${i + 1}`, i, 'imaps')); // one /24: the whole share
       const user = a.admit('192.0.2.7', 20, 'imaps');
@@ -149,33 +143,41 @@ describe('admission', () => {
       expect(a.preAuthMadeRoom).toBe(1);
       expect(ev(flood[0])).toBe(true);
       expect(ev(flood[1])).toBe(false);
-      expect(a.admit('203.0.113.99', 21, 'imaps')).toBe('pre-auth'); // the crowd's own /24 holds most: refused, no one else is closed
-      expect(a.preAuthRefused).toBe(1);
-      expect(ev(user)).toBe(false);
+      expect(a.admit('203.0.113.99', 21, 'imaps')).not.toBeTypeOf('string'); // the flood's own /24 holds most: it closes its own oldest
+      expect(ev(flood[1])).toBe(true);
+      expect(ev(user)).toBe(false); // never the person's
+      expect(a.preAuthRefused).toBe(0);
     });
 
-    it('does not turn against a few people behind one address when strangers come one from each network', () => {
-      // After the share is full of strangers each from its own /24, arrivals go on; count how many
-      // arrivals after the first person each person survives. Three behind one address live as long as one alone.
-      const survival = (people: number): number[] => {
-        const a = mk();
-        for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
-        const mine = Array.from({ length: people }, (_, i) => a.admit(`192.0.2.${i + 1}`, 100 + i, 'imaps') as Ticket);
-        const out: number[] = mine.map(() => -1);
-        for (let n = 1; n <= 60; n++) {
-          a.admit(`10.2.${n}.1`, 200 + n, 'imaps');
-          mine.forEach((t, k) => {
-            if (out[k] === -1 && t.evicted) out[k] = n;
-          });
-        }
-        return out;
-      };
-      const [alone] = survival(1);
-      const three = survival(3);
-      expect(alone).toBeGreaterThan(0);
-      // First in, first out, whoever they are: the three are closed one after another, the last after
-      // as many arrivals as one alone, never ahead of their turn because they share an address.
-      expect(three).toEqual([alone! - 2, alone! - 1, alone!]);
+    it('chooses top down, the biggest /24, then the address in it holding most, then the oldest; IPv6 from the /32', () => {
+      const a = mk();
+      const t = (ip: string, at: number) => a.admit(ip, at, 'imaps') as Ticket;
+      const quiet = t('192.0.2.9', 0); // oldest of all, alone in its /24
+      const x1 = t('203.0.113.1', 1); // the /24 holding most: 3 and 4 below
+      const y1 = t('203.0.113.2', 2);
+      const y2 = t('203.0.113.2', 3);
+      const y3 = t('203.0.113.2', 4);
+      for (let i = 0; i < 15; i++) t(`198.51.${i}.1`, 5 + i);
+      expect(a.admit('10.9.9.9', 30, 'imaps')).not.toBeTypeOf('string');
+      expect([ev(quiet), ev(x1), ev(y1), ev(y2), ev(y3)]).toEqual([false, false, true, false, false]); // the address holding most, its oldest
+      // IPv6: the /32 holding most is where the room is made, whatever the /48s in it.
+      const b = mk();
+      const u = (ip: string, at: number) => b.admit(ip, at, 'imaps') as Ticket;
+      const lone = u('2001:db9:1::1', 0);
+      const wideSet = Array.from({ length: 10 }, (_, i) => u(`2001:db8:${i + 1}::1`, 1 + i)); // ten /48s, one /32
+      for (let i = 0; i < 9; i++) u(`2001:${(0xa00 + i).toString(16)}::1`, 20 + i);
+      expect(b.admit('2001:dbc::1', 40, 'imaps')).not.toBeTypeOf('string');
+      expect(ev(lone)).toBe(false);
+      expect(ev(wideSet[0]!)).toBe(true);
+    });
+
+    it('among sources holding one each the oldest goes, so a person arriving last is closed last', () => {
+      const a = mk();
+      for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
+      const me = a.admit('192.0.2.1', 100, 'imaps') as Ticket;
+      let n = 0;
+      while (!me.evicted && n < 100) a.admit(`10.2.${++n}.1`, 200 + n, 'imaps');
+      expect(n).toBe(20); // the twenty before them, one a closure each; then it is their turn
     });
 
     it('closes an unsigned connection for a newcomer when the total is full, and never a signed-in one', () => {
@@ -267,77 +269,39 @@ describe('admission', () => {
     });
   });
 
-  describe('under pressure a source\'s burst is cut', () => {
-    // The first values: total 1,000, a share of 250. Simulated at 10 ms steps (load/share-sim.ts).
-    it('lets a person from a never-seen address sign in against 10, 20 and 50 sources, each in its own /24, at full burst', () => {
-      for (const n of [10, 20, 50]) expect(person(n, {}), `${n} sources`).toBe('signed in');
+  describe('without any memory of who did what (simulated in load/share-sim.ts, against the production limits)', () => {
+    const ok = (o: Parameters<typeof person>[0]) => person({ at: 1000, ...o }).signed;
+
+    it('lets a person with one connection sign in against churning and rotating sources, and on a busy node', () => {
+      expect(ok({ n: 100, cycleMs: 200, fresh: true })).toBe(1); // 100 sources, each moving to new /24s every 0.2 s
+      expect(ok({ n: 20, signedIn: 950 })).toBe(1); // the total is nearly full of signed-in connections
     });
 
-    it('lets a person who opens 5 or 10 connections at once get them in: all among 20 sources, a fair share among 50', () => {
-      for (const k of [5, 10]) expect(people(20, {}, k), `${k} among 20`).toBe(k);
-      expect(people(50, {}, 5)).toBe(5);
-      expect(people(50, {}, 10)).toBe(5); // 250 / 50: each source holds an equal part
+    it('gives a person opening ten connections their equal part: all among 20 sources, a fraction among 100', () => {
+      expect(ok({ n: 20, k: 10 })).toBe(10);
+      const among100 = ok({ n: 100, k: 10 });
+      expect(among100).toBeGreaterThan(0);
+      expect(among100).toBeLessThan(10);
     });
 
-    it('keeps a person in on a busy node, and against sources that cycle or rotate to new groups', () => {
-      for (const o of [{ signedIn: 900 }, { cycleMs: 500, at: 8000 }, { cycleMs: 200, at: 8000, fresh: true }, { cycleMs: 500, at: 8000, fresh: true }])
-        for (const n of [4, 10, 20]) expect(hostile(n, {}, o), `${n} sources, ${JSON.stringify(o)}`).toBe('signed in');
+    it('a retry fares no worse than the first try: a person who retries every 5 s is in as soon as they could be', () => {
+      const r = person({ at: 1000, n: 200, retryMs: 5000, cycleMs: 200, fresh: true });
+      expect(r.firstMs).toBe(2000);
     });
 
-    it('lifts the pressure by itself after a flood, and the next office drain is not throttled by the past one', () => {
-      const d = drains(20, {});
-      expect(d.liftedAfterStopMs).toBeLessThanOrEqual(15_100); // the sign-in deadline, no restart
-      expect(d.second).toBe(200);
+    it('a person in the same /24 as a stranger, on another address, is not closed for it', () => {
+      expect(ok({ n: 20, cycleMs: 500, personAddr: '10.0.0.77', coAddrs: ['10.0.0.1', '10.0.0.2', '10.0.0.3'] })).toBe(1);
     });
 
-    it('leaves an office of 50 x 4 connections right after a restart unchanged: all back within 3 s', () => {
-      expect(office(0, {})).toMatch(/^200\/200 by 3 s/);
+    it('leaves a calm node alone: an office of 200 is back within 3 s', () => {
+      expect(office({ n: 0 })).toBe(200);
     });
 
-    it('is entered with half the share held from at least 5 groups, not by one office, and left under the band, and counts', () => {
-      const mk = () => new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10 }); // a share of 100
-      const one = mk();
-      for (let i = 0; i < 80; i++) one.admit('192.0.2.50', i, 'imaps'); // one office: 80 % of the share, one group
-      expect(one.underPressure()).toBe(false);
-      const a = mk();
-      const tickets: Ticket[] = [];
-      for (let i = 0; i < 60; i++) tickets.push(a.admit(`10.0.${i % 6}.${i}`, i, 'imaps') as Ticket); // 60 % from 6 groups
-      expect(a.underPressure()).toBe(true);
-      expect(a.pressureEntered).toBe(1);
-      expect(a.takePressureChange()).toBe('entered');
-      expect(a.takePressureChange()).toBeUndefined();
-      // Down to 40 % it is still on (the band), under 35 % it ends.
-      for (const t of tickets.slice(0, 20)) a.signIn(t);
-      expect(a.underPressure()).toBe(true);
-      for (const t of tickets.slice(20, 26)) a.signIn(t);
-      expect(a.underPressure()).toBe(false);
-      expect(a.takePressureChange()).toBe('left');
-      expect(a.pressureEntered).toBe(1);
-    });
-
-    it('cuts the burst, not the steady rate: a source under pressure gets its burst, then 2 a second', () => {
-      const a = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, preAuthGroupShare: 1 });
-      for (let i = 0; i < 60; i++) a.admit(`10.0.${i % 6}.${i}`, 0, 'imaps'); // pressure
-      const got = Array.from({ length: 30 }, () => a.admit('198.51.100.9', 1, 'imaps')).filter((t) => typeof t !== 'string').length;
-      expect(got).toBe(10);
-      const later = Array.from({ length: 5 }, () => a.admit('198.51.100.9', 2001, 'imaps')).filter((t) => typeof t !== 'string').length;
-      expect(later).toBe(4); // two seconds at two a second
-    });
-
-    it('returns a parked burst only after the pressure has been over for a while, and keeps no record of a swept source', () => {
-      const a = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, preAuthGroupShare: 1, pressureGiveBackMs: 1000 });
-      const flood: Ticket[] = [];
-      for (let i = 0; i < 60; i++) flood.push(a.admit(`10.0.${i % 6}.${i}`, 0, 'imaps') as Ticket);
-      for (let i = 0; i < 10; i++) a.admit('198.51.100.9', 1, 'imaps'); // burst of 10 used, 190 parked
-      for (const t of flood) a.signIn(t); // pressure ends
-      const early = Array.from({ length: 30 }, () => a.admit('198.51.100.9', 500, 'imaps')).filter((t) => typeof t !== 'string').length;
-      expect(early).toBeLessThan(5); // not yet: the flood was a moment ago
-      const late = Array.from({ length: 30 }, () => a.admit('198.51.100.8', 5000, 'imaps')).filter((t) => typeof t !== 'string').length;
-      expect(late).toBe(30); // a source first seen after it has its whole burst
-      const b = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, pressureGiveBackMs: 1000 });
-      for (let i = 0; i < 60; i++) b.release(b.admit(`10.0.${i % 6}.${i}`, 0, 'imaps') as Ticket);
-      b.sweep(10 * 60_000);
-      expect((b as unknown as { buckets: Map<string, unknown> }).buckets.size).toBe(0);
+    it('holds against one /32 supplying every /48, and states its bound for a new network each time', () => {
+      const v6 = (i: number) => `2001:db8:${i.toString(16)}::1`;
+      expect(wide(1000, v6)).toBe(true);
+      // One connection each from a new /24 (or a new /32): the share's places, 250, over a sign-in time of 2 s.
+      expect(wide(500, (i) => `10.${(i >> 8) & 255}.${i & 255}.1`)).toBe(false);
     });
   });
 });

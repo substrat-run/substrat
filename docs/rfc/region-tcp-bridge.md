@@ -175,7 +175,6 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
 | new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
 | connections not yet signed in | 25 % of the total (`preAuthShare`, above 0 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
-| a source's burst of new connections under pressure | 10, with the rate unchanged at 2 a second | while the share is more than half full from at least five source groups (below), so sources that never sign in cannot turn the share over faster than a person signs in; a calm node, and one office alone, keep `perAddress` |
 | buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
@@ -262,63 +261,50 @@ saying so, with the way out. No listener is in production, so the strict default
 **When the share, or the node's total, is full, a newcomer makes room**, so strangers cannot hold
 the door shut for someone about to sign in. Only a connection not yet signed in is ever closed for
 a newcomer; a signed-in one never is, so a total full of signed-in connections refuses as before.
-The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48:
+It is **the oldest connection of the source holding most right now** that is closed, chosen top
+down: an IPv6 /32 (the allocation a site or a hosting customer is given), then the /48 in it, then
+the /64; an IPv4 /24, then the address in it. Among sources holding the same, the oldest goes. A newcomer
+from the source holding most closes one of its own. The rule keeps no memory: what a source holds
+now is all that counts, so there is no table to grow, a person who retries is a newcomer holding one,
+a source that closes its connections and opens them again gains nothing by it, and neither does one
+that moves to a new network each time, as long as it holds more than a person does. A calm node (the
+share not full) closes no one.
 
-- if the biggest group holds **more than a few** connections (more than five), it is that group's
-  oldest that is closed: the biggest source pays first, so a person with one or a few connections is not
-  closed by sources that hold dozens each, however many of them there are, and sources that close their own
-  connections and return, or move to new networks, do not change that. The share ends up divided about
-  equally between the sources trying, and a person gets their equal part. If that group holds more than a
-  crowd (`preAuthGroupShare`, 10 % of the share, and at least 10 connections), a newcomer from the group
-  that holds most is refused (`pre-auth`, or `total`): a flood from one place loses its own connections;
-- otherwise (no group above five) the **oldest of the whole share** is closed. A few people behind one
-  address (an office, a campus, a carrier address) are then no more likely to be closed than one person alone:
-  first in, first out.
+What a person gets is **an equal part**: the share ends up divided about equally between the sources
+that are trying. A person with one connection is not closed by any source holding more. A person
+opening ten connections among twenty sources gets all ten; among a hundred, two, and
+those sign in and are not closed. An office reconnecting **during** an attack gets its equal part
+too, so it is slow (about a twelfth of 200 in 3 seconds against twenty sources, simulated in
+`load/share-sim.ts`), and on a calm node it is all of them.
 
-The bound is the number of sources: with a share of 250 and groups of five, from about fifty sources a
-person is among equals and the rule is first in, first out again; beyond that the answer is protection in
-front of the node.
+**The bound, stated.** A rule with no memory cannot tell a person from a stranger who holds one
+connection in each of many networks. Once strangers hold one connection each in about as many
+separate groups as the share has places (250), every group ties at one with the person, the oldest
+goes, and the person (the newest) is closed after the others, which is about as long as it takes
+250 newer arrivals: groups reconnecting at half a connection a second each do that in about two
+seconds, inside the rate limit and with no burst. So the bound is **the number of separate groups
+that reconnect within one sign-in time**: simulated, a person signs in against up to 50 new IPv4
+/24s a second and not from about 125. Choosing from the /32 makes one IPv6 allocation not count as
+250 groups (simulated: 2,000 new /48s a second from one /32 do not close the person); strangers
+spread over 125 or more separate /32s or /24s a second are a botnet, and the answer there is
+protection in front of the node. Nothing above the /24 is used for IPv4: it would charge cloud and
+carrier ranges with their neighbours.
 
-Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own
-timer, within a second, and counts as gone at once, so the node can briefly hold a few more than
-its total (the firewall's tenth above it is the fence). Simulations in `test/admission.test.ts` (a
-share of 20, a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers
-from **one** source at 40 connections a second, every person gets in and signs in; with strangers
-from 5,000 sources at 40 a second, a person is closed before signing in (the share turns over in
-half a second and no source is a crowd). **Where it stops helping, stated as a bound:** a source group holds at most one more than a crowd
-before the rule turns on it, so it takes about the share divided by that many sources, each
-connecting at once, to keep the share full without any of them being the one closed; and a source
-may open as many connections at once as its burst (`perAddress`), so each of them turns the share
-over several times in a moment. Past that number of sources the person is closed before they can
-sign in, whatever the sign-in time. That bound is far lower than the number of places in the share.
-So the node has one more rule:
+A person behind the **same address** as a stranger shares that address's rate and count (§7), which
+the stranger can spend; that is the per-address limit, not this rule. A person on the same /24 but
+another address is closed after the stranger's address is, since inside the biggest /24 the address
+holding most pays first.
 
-**Pressure.** While the share, or the node's total, is more than half full (`pressureAbove`) **and** at least five
-source groups hold connections not yet signed in (`pressureMinGroups`), until it falls under 35 %
-(`pressureBelow`, a band so it does not flap) or the groups under five, a source's burst of new
-connections is cut from `perAddress` to `pressureBurst` (30, room for a client that opens ten connections for each of three accounts); its steady rate (`newPerAddressPerMinute`,
-2 a second) is not. From `N` sources the share is turned over by at most about `N × (burst + rate × t)` connections in
-`t` seconds, and by about `N × rate × t` once the bursts are spent, so a person who signs in within
-`t` seconds survives while that stays under the share: with the first values (a share of 250, a
-burst of 30, 2 a second, `t` = 2) that is between `250 ÷ (30 + 2 × 2)` and `250 ÷ (2 × 2)` sources,
-a few tens; the simulation carries 50 (bursts are rarely all spent at once) and fails at 100. A person opening 5 or 10 connections at once gets all of them in among 20 sources, and their equal part (5) among 50; with 30 at once, fewer than they asked for. A burst of 100 or more already fails at 50 sources, which is why it is 30. Beyond that the rule does not help,
-and the answer is protection in front of the node (or more nodes), not a tighter rule here. The condition on five
-groups is what leaves **one office reconnecting after a restart** its full burst: it is one group.
-An office that reconnects **during** an attack is slow, since it shares the turnover with the
-strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, about a sixth of 200
-connections back in 3 seconds, against all of them on a calm node). Pressure lifts by itself once the flood has stopped and its connections have timed out (the sign-in deadline, 15 s), and a burst the cap cut is returned to its source once the pressure has been over for `pressureGiveBackMs` (30 s), not at the first calm moment, so a past flood does not throttle the next drain while a source that cycles its connections is not given its burst back each time the flood dips. `/health` shows
-`underPressure` and `pressureEntered` (how many times), and the bridge logs one `pre-auth-pressure` line on
-entering and on leaving, so an attack is seen. A grace period (a fresh connection is never the one
-closed) was simulated and rejected: strangers retake each place the instant it ages out, so the
-person is refused instead of closed. **Not built, the next lever for returning users:** prefer
-sources that have signed in before (remembered on the node, bounded, expiring, admitted only on a
-real sign-in): it protects someone who comes back, not someone from a new place, and a restart
-empties it.
+Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused` (no connection in the share to close).
+The victim is closed from its own timer, within a second, and counts as gone at once, so the node
+can briefly hold a few more than its total (the firewall's tenth above it is the fence). Not built,
+and the next lever for people who come back: prefer sources that have signed in before (remembered
+on the node, bounded, expiring, admitted only on a real sign-in).
 
 **The share and `perAddress`.** One source may hold `perAddress` (200) connections, and the share is
 a quarter of the total (250 at 1,000): so a single address at its limit can hold four fifths of the
-share, which is an office reconnecting after a restart and is meant. It is also why the share is
-not safe against ten such sources at once without the rule above. Neither number is changed here;
+share, which is an office reconnecting after a restart and is meant. Against several such sources at once
+the rule above divides the share equally, so an office is not turned away but gets its part. Neither number is changed here;
 if offices grow, the share rises with the total or `perAddress` falls, together.
 
 **Listeners without the signal.** A connection on a `none` listener is in no share. It neither closes a
@@ -332,7 +318,7 @@ once the share is full. So **an app must call `signedIn()` before its listener o
 listener whose app cannot is set to `none`.
 
 **The configuration fails closed.** `signInSignal` is exactly `"required"` or `"none"`;
-`preAuthShare` and `preAuthGroupShare` are numbers above 0 and at most 1; `perPrefix`,
+`preAuthShare` is a number above 0 and at most 1; `perPrefix`,
 `newPerPrefixPerMinute` and `bufferBudget` are whole numbers of at least 1. Anything else stops
 `writeBridge` with a line naming the value, and a bridge that is nevertheless handed one refuses every connection and
 says why once: a mistyped limit is never no limit (`configProblems`, tested for each).
@@ -553,7 +539,7 @@ clients and the stub app beside the bridge. **Not measured on a node.**
 | The same with the budget at 8 MB | peak 320 MB, no lower than at 32 MB: **the peak is not the buffered bytes**, so the budget bounds one part of the node's memory, not all of it | `readers --budget 8` |
 | 1,000 clients that each fetch 256 KiB (nothing stuck) | 1,020 open, peak 202 MB | `readers --msg 256` |
 | A source holding connections from many /64s of one /48 | a connection over the /48's count is refused `per-prefix` whichever /64 it comes from, another /48 is unaffected, and the /48's rate bucket empties across /64s (small numbers) | unit test |
-| Connections not yet signed in | the share full from one source: the next from it is refused `pre-auth`, the signed-in connection's NOOP is answered; from another source, the oldest of the biggest is closed to make room (and the simulation above) | real sockets (one source), unit |
+| Connections not yet signed in | the share full from one source: the next from it is refused `pre-auth`, the signed-in connection's NOOP is answered; from another source, the oldest of the source holding most is closed to make room (and the simulation above) | real sockets (one source), unit |
 
 So the budget does what it was made for: the live buffered bytes stay under it, the slowest are
 closed and the others are not harmed. It does **not** keep the process under the old 256 MB unit

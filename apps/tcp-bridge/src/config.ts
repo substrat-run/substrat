@@ -30,31 +30,10 @@ export interface Limits {
   /**
    * The share of `total` connections not yet signed in may hold (0.05 to 1), so they can never fill
    * the node for signed-in users, on listeners whose `signInSignal` is `required`. When it is full a
-   * newcomer makes room: the oldest not-signed-in connection of the source holding most is closed,
-   * unless the newcomer's own source holds most, which is refused.
+   * newcomer makes room: the oldest not-signed-in connection of the source holding most is closed (a
+   * newcomer from that source closes one of its own).
    */
   preAuthShare: number;
-  /**
-   * A source group (an IPv4 /24 or an IPv6 /48) is the one a full share turns against only when it
-   * holds more than this part of the share (0 to 1), and at least `MIN_GROUP` connections: an office,
-   * a campus or a carrier address is one group, and a crowd behind it must not be what is closed
-   * first. Otherwise the oldest connection of the whole share is closed.
-   */
-  preAuthGroupShare: number;
-  /**
-   * Pressure: the share is more than `pressureAbove` full (a part of its places), with at least
-   * `pressureMinGroups` source groups holding connections not yet signed in, until it falls under
-   * `pressureBelow` or the groups under the minimum. While it lasts a source's burst of new
-   * connections is cut to `pressureBurst`, so sources that never sign in cannot turn the share over
-   * faster than a person signs in; its steady rate (`newPerAddressPerMinute`) is unchanged. A calm
-   * node, and one office reconnecting alone (one group), keep the full burst.
-   */
-  pressureBurst: number;
-  /** Milliseconds after pressure was last seen before a burst parked during it is returned. */
-  pressureGiveBackMs: number;
-  pressureAbove: number;
-  pressureBelow: number;
-  pressureMinGroups: number;
   /**
    * Bytes the node may hold buffered for all connections together, both directions: output the
    * client has not read, and input the app has not credited. Over it, the slowest connection is
@@ -101,12 +80,6 @@ export const DEFAULT_LIMITS: Limits = {
   perPrefix: 800,
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
-  preAuthGroupShare: 0.1,
-  pressureGiveBackMs: 30_000, // a parked burst comes back this long after pressure was last seen
-  pressureBurst: 30, // a client opens up to ~10 connections for an account: three accounts at once
-  pressureAbove: 0.5,
-  pressureBelow: 0.35,
-  pressureMinGroups: 5,
   bufferBudget: 32 * 1024 * 1024,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
@@ -117,9 +90,6 @@ export const DEFAULT_LIMITS: Limits = {
   pingMs: 5 * 60_000,
   drainMs: 10_000,
 };
-
-/** The fewest connections a source group must hold before a full share turns against it. */
-export const MIN_GROUP = 10;
 
 /**
  * What is wrong with a configuration, one line each, or nothing. A value outside its range stops the
@@ -145,18 +115,8 @@ export function configProblems(cfg: BridgeConfig): string[] {
       out.push(`limits.${k} must be a whole number of at least 1, not ${JSON.stringify(v)}`);
   };
   fraction('preAuthShare');
-  fraction('preAuthGroupShare');
   positive('perPrefix');
   positive('newPerPrefixPerMinute');
   positive('bufferBudget');
-  positive('pressureBurst');
-  positive('pressureGiveBackMs');
-  positive('pressureMinGroups');
-  fraction('pressureAbove');
-  fraction('pressureBelow');
-  const above = lim.pressureAbove ?? DEFAULT_LIMITS.pressureAbove;
-  const below = lim.pressureBelow ?? DEFAULT_LIMITS.pressureBelow;
-  if (typeof above === 'number' && typeof below === 'number' && below >= above)
-    out.push(`limits.pressureBelow (${below}) must be under limits.pressureAbove (${above}): the band is what keeps pressure from flapping`);
   return out;
 }
