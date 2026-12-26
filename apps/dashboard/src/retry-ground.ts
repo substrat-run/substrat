@@ -1,3 +1,4 @@
+import { scopeId } from '@substrat-run/contracts';
 import type { TenantNarrowedControlPlane } from './authority.js';
 
 /**
@@ -9,19 +10,32 @@ import type { TenantNarrowedControlPlane } from './authority.js';
 export type RetryGround = { kind: 'replace' } | { kind: 'in-place' } | { kind: 'refuse'; message: string };
 
 export async function retryGroundOf(
-  cp: Pick<TenantNarrowedControlPlane, 'listLiveScopes'>,
+  cp: Pick<TenantNarrowedControlPlane, 'scopeRecord'>,
   appScopeId: string,
 ): Promise<RetryGround> {
-  let live: Awaited<ReturnType<TenantNarrowedControlPlane['listLiveScopes']>>;
+  let scope: Awaited<ReturnType<TenantNarrowedControlPlane['scopeRecord']>>;
   try {
-    live = await cp.listLiveScopes();
+    scope = await cp.scopeRecord(scopeId.parse(appScopeId));
   } catch {
     return { kind: 'refuse', message: "The app's current state could not be read, so nothing was changed. Try again in a moment." };
   }
-  const scope = live.find((s) => s.id === appScopeId);
-  if (!scope) return { kind: 'replace' };
+  // Only what never ran, or is gone, is replaced: no module code ran in it, or nothing is left of it.
+  if (!scope || scope.status === 'reaped') return { kind: 'replace' };
   if (scope.status === 'suspended') {
     return { kind: 'refuse', message: 'The app is suspended, not failed to start, so Retry does not replace it. Nothing was changed.' };
   }
+  if (scope.status === 'archived' || scope.status === 'archiving') {
+    return scope.verticalVersionId
+      ? { kind: 'refuse', message: 'The app is offline. Bring it back, or press Delete to remove it. Nothing was changed.' }
+      : { kind: 'replace' };
+  }
   return scope.status === 'active' || scope.verticalVersionId ? { kind: 'in-place' } : { kind: 'replace' };
+}
+
+/** Retry stopped before changing anything, for a reason the person can read. */
+export class RetryRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RetryRefused';
+  }
 }

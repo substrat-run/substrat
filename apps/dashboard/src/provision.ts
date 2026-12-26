@@ -55,6 +55,7 @@ import { removeMachineClientAt, settleMachineClient } from './machine-clients.js
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
 import { appByScopeId } from './walk-all.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
 
 /** This vertical's slug and the DO/entitlement key it registers under. */
 export const VERTICAL = 'dashboard';
@@ -912,6 +913,15 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  // Read again right before the teardown: a scope that began running since the caller looked, or whose
+  // state cannot be read now, is not replaced.
+  if (input.controlPlane) {
+    const ground = await retryGroundOf(input.controlPlane, input.failedScopeId);
+    if (ground.kind === 'refuse') throw new RetryRefused(ground.message);
+    if (ground.kind === 'in-place') {
+      throw new RetryRefused('The app started running while this was being decided, so it was not replaced. Press Retry again.');
+    }
+  }
   const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
@@ -1027,16 +1037,19 @@ export async function resumeApp(
 /**
  * The identity a person has now set from the app's Settings, delivered to the running app: the install's
  * `identity` step, which the install left undone, is done. Records nothing for an app with no such step
- * or one already done, so a save on a healthy app changes no install record.
+ * or one already done, so a save on a healthy app changes no install record. Answers whether that leaves
+ * every install step done.
  */
 export async function settleIdentityStep(
   scope: { invoke(op: string, input: unknown): Promise<unknown> },
   appScopeId: ScopeId,
-): Promise<void> {
+): Promise<boolean> {
   const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
   if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
     await installStepRecorder(scope, appScopeId)('identity', async () => undefined);
+    return steps.every((s) => s.step === 'identity' || s.status === 'done');
   }
+  return false;
 }
 
 /**

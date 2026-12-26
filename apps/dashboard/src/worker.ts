@@ -82,7 +82,10 @@ import {
   type Provenance,
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
-import { retryGroundOf } from './retry-ground.js';
+import { retryGroundOf, RetryRefused } from './retry-ground.js';
+
+/** The mark an app's deletion leaves on its row once begun (the deletion work's own constant, same text). */
+const DELETE_UNFINISHED_MARK = 'delete_unfinished';
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
@@ -5265,7 +5268,14 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
   if (delivered) await settleMachineClient(cp, appScope);
   // An install that failed at this step is finished by the choice: Retry then marks the app active.
-  if (delivered && appRow.status === 'failed') await settleIdentityStep(dash, appScope).catch(() => {});
+  // Only once the choice truly reached the app, and never for an app whose deletion has begun. When that
+  // leaves no install step open and the scope is running, the app is whole and is marked active here.
+  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED_MARK) {
+    const whole = await settleIdentityStep(dash, appScope).catch(() => false);
+    if (whole && (await retryGroundOf(cp, appScope)).kind === 'in-place') {
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: appScope }).catch(() => {});
+    }
+  }
   return { delivered, ...(note ? { note } : {}) };
 }
 
@@ -5505,7 +5515,8 @@ async function retryAppIn(
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
   if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
-  return retryApp(host, {
+  try {
+    return await retryApp(host, {
     issuer,
     installBox: secretBoxFor(c.env),
     node,
@@ -5524,7 +5535,11 @@ async function retryAppIn(
     ownerEmail: await installerAddress(c),
     ...(choice.peopleMaster ? { peopleMaster: scopeId.parse(choice.peopleMaster) } : {}),
     ...(choice.contracts ? { contracts: choice.contracts } : {}),
-  });
+    });
+  } catch (e) {
+    if (e instanceof RetryRefused) throw new HTTPException(409, { message: e.message });
+    throw e;
+  }
 }
 
 /**

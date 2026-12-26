@@ -1,3 +1,4 @@
+import { RetryRefused } from '../src/retry-ground.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -466,10 +467,11 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect([await listed(), await names(), await statusOf(T, shelf)]).toEqual([apps, hostnames, 'active']);
       expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
 
-      // A retry of it is refused the same way, rather than leaving the plugin on the old scope.
+      // A retry of it is refused too, rather than leaving the plugin on the old scope: the shelf is running, so
+      // Retry stops at its re-read of the scope, before any teardown.
       await expect(
         retryApp(host, { node, failedScopeId: shelf, newScopeId: scopeId.parse(ulid()), verticalSlug: 'bound/shelf', name: 'shelf', controlPlane: cp }),
-      ).rejects.toMatchObject({ message: refusal(label) });
+      ).rejects.toBeInstanceOf(RetryRefused);
       expect(await listed()).toEqual(apps);
 
       await deleteApp(host, { node, appScopeId: label, controlPlane: cp });

@@ -6,6 +6,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
+import { retryApp } from '../src/provision.js';
+import { RetryRefused } from '../src/retry-ground.js';
 import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
 import { dashboardMigrations } from '../src/module.js';
 import { dashboardRoutes } from '../src/routes.js';
@@ -101,7 +103,7 @@ describe('Retry judges the app by what its scope really is', () => {
     });
 
   /** An app that came up: its scope is active and bound to a version, and the dashboard's row says `failed` after the given steps. */
-  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>) => {
+  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>, { activate = true } = {}) => {
     const id = scopeId.parse(ulid());
     const version = ulid();
     await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
@@ -118,7 +120,7 @@ describe('Retry judges the app by what its scope really is', () => {
     }
     await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
-    await host.admin.activateScope(staff, tenant, id);
+    if (activate) await host.admin.activateScope(staff, tenant, id);
     await host.admin.bindScopeVersion(staff, tenant, id, version);
     return id;
   };
@@ -145,7 +147,7 @@ describe('Retry judges the app by what its scope really is', () => {
     expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'active']]);
   });
 
-  it('the sign-in chosen under Settings finishes what the install left: Retry then marks the same app active', async () => {
+  it('the sign-in chosen under Settings finishes what the install left: the same app is marked active, with no Retry needed', async () => {
     const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'identity', status: 'failed' }]);
     await host.admin.bindHostname(staff, { hostname: 'first-desk.global.substrat.run', tenantId: tenant, scopeId: id, surface: 'app', region: null, canonical: true });
     await host.admin.setHostnameStatus(staff, 'first-desk.global.substrat.run', 'active');
@@ -166,9 +168,7 @@ describe('Retry judges the app by what its scope really is', () => {
     }, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
     expect(saved.status, await saved.clone().text()).toBe(200);
     expect(await saved.json()).toMatchObject({ delivered: true });
-    const done = await retry();
-    expect(done.status, await done.clone().text()).toBe(201);
-    expect(await done.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'active']]);
     expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
   });
 
@@ -187,5 +187,43 @@ describe('Retry judges the app by what its scope really is', () => {
     const replaced = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
     expect(replaced.status).not.toBe(409);
     expect((await appsOf()).map((a) => a.app_scope_id)).not.toContain(id);
+  });
+
+  it('a suspended scope and an offline one that ran are refused; one that was reaped is replaced', async () => {
+    const suspended = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'identity', status: 'failed' }]);
+    await host.admin.suspendScope(staff, tenant, suspended);
+    const a = await request(`/api/teams/${tenant}/apps/${suspended}/retry`, 'POST');
+    expect(a.status).toBe(409);
+    expect(await a.text()).toMatch(/suspended/);
+    await host.admin.unsuspendScope(staff, tenant, suspended);
+    await host.admin.archiveScope(staff, tenant, suspended);
+    const b = await request(`/api/teams/${tenant}/apps/${suspended}/retry`, 'POST');
+    expect(b.status).toBe(409);
+    expect(await b.text()).toMatch(/offline/);
+    expect(await host.admin.getScopeRecord(staff, tenant, suspended)).toMatchObject({ status: 'archived' });
+    expect((await appsOf()).map((x) => [x.app_scope_id, x.status])).toEqual([[suspended, 'failed']]);
+    await host.admin.reapScope(staff, tenant, suspended);
+    const c = await request(`/api/teams/${tenant}/apps/${suspended}/retry`, 'POST');
+    expect(c.status).not.toBe(409);
+    expect((await appsOf()).map((x) => x.app_scope_id)).not.toContain(suspended);
+  });
+
+  it('a scope that is provisioning but holds a version is finished in place, not replaced', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'people', status: 'failed' }], { activate: false });
+    expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'provisioning' });
+    const res = await request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
+  });
+
+  it('the scope is read again right before the teardown: one that began running, or cannot be read, is not replaced', async () => {
+    const id = scopeId.parse(ulid());
+    const input = (scopeRecord: () => Promise<unknown>) => ({
+      node: {}, failedScopeId: id, newScopeId: scopeId.parse(ulid()), verticalSlug: slug, name: 'Desk',
+      controlPlane: { scopeRecord } as never,
+    }) as unknown as Parameters<typeof retryApp>[1];
+    await expect(retryApp({} as never, input(async () => ({ id, status: 'active', verticalVersionId: null })))).rejects.toBeInstanceOf(RetryRefused);
+    await expect(retryApp({} as never, input(async () => { throw new Error('down'); }))).rejects.toBeInstanceOf(RetryRefused);
   });
 });
