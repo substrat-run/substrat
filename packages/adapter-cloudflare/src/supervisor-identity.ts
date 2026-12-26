@@ -723,7 +723,7 @@ export function signedArguments(
       );
     }
     case 'revokeScopeRolePlatform': {
-      const writer = args[4] as { door?: unknown } | undefined;
+      const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
       return held(
         args.length === 5 &&
         args[0] === `principal:${String(body.principal)}` &&
@@ -733,7 +733,8 @@ export function signedArguments(
         stampedNear(args[3], nowMs, skew) &&
         exactKeys(writer, ['door', 'actor']) &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
-        writer.door === 'revokeScopeRole',
+        writer.door === 'revokeScopeRole' &&
+        writer.actor === 'unattributed',
       );
     }
     case 'discardStagedDumpPlatform':
