@@ -188,13 +188,13 @@ it('does not place an app whose release uses what regions do not support yet, an
     await admin.setHostnameStatus(actor, hostname, 'active');
     return { regionId: 'west', tenantId: team, scopeId: scope, vertical };
   };
-  const scheduled = await install('region-scheduled', JSON.stringify({ schedules: [{ id: 'nightly' }] }));
+  const scheduled = await install('region-scheduled', JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }));
   const refused = await request('/placements', scheduled);
   expect(refused.status).toBe(409);
   expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('Not supported in regions yet: it declares schedules') });
   expect(await env.AUTH_DB.prepare('SELECT 1 FROM fleet_app_placements WHERE tenant_id = ?').bind(team).first()).toBeNull();
   // No manifest is a refusal, never a pass.
   expect((await request('/placements', await install('region-bare', null))).status).toBe(409);
-  const plain = await install('region-plain', '{}');
+  const plain = await install('region-plain', '{"declaredEvents":[]}');
   expect((await request('/placements', plain)).status).toBe(201);
 });

@@ -66,7 +66,7 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   let active = true;
   let behind = false;
   const admin = {
-    manifestOf: async () => '{}',
+    manifestOf: async () => '{"declaredEvents":[]}',
     listHostnames: async (_actor: string, filter: { tenantId: string; verticalSlug: string }) =>
       (filter.tenantId === west ? ['west', 'rebound', 'unplaced', 'pinned'] : ['east']).map(hostname => ({ hostname, scopeId: scope })),
     readRegionRoute: async (hostname: string) => {
@@ -106,65 +106,109 @@ it('publishes only placed apps to their own region, rechecking rebound names and
   expect(await read('east')).toEqual([]);
 });
 
-it('holds back a release that uses what regions do not support yet: the one serving stays, staff are told why, and a read that fails sends nothing', async () => {
+it('holds back a release that uses what regions do not support yet, scope by scope: the release serving stays, staff are told why, and nothing is recorded until the region answers', async () => {
   const { db, actor, west, scope, secrets } = fixture;
-  const manifests: Record<string, string | null> = { r1: '{}', r2: JSON.stringify({ schedules: [{ id: 'nightly' }] }), r3: null, r4: '{ "schedules": [] }' };
-  let release = 'r1';
+  const other = scopeId.parse(ulid());
+  const ok = '{"declaredEvents":[]}';
+  const manifests: Record<string, string | null> = { r1: ok, r2: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }), r3: null, r4: ok, a1: ok };
+  // Each scope of the app routes to its own release.
+  const routes: Record<string, string> = { west: 'r1', second: 'a1' };
   let failing = false;
+  let gone = false;
   const admin = {
     manifestOf: async (_vertical: string, id: string) => { if (failing) throw new Error('registry unavailable'); return manifests[id] ?? null; },
-    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
-    readRegionRoute: async () => ({ release, target: {
-      tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving',
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId !== west ? [] : [{ hostname: 'west', scopeId: scope }, ...(gone ? [] : [{ hostname: 'second', scopeId: other }])],
+    readRegionRoute: async (hostname: string) => ({ release: routes[hostname]!, target: {
+      tenantId: west, scopeId: hostname === 'west' ? scope : other, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: [hostname], deploymentRef: 'serving',
     } }),
   } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const sent: string[] = [];
-  const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => { if (String(url).includes('west')) sent.push(String(init?.body)); return new Response(null, { status: 204 }); });
+  let status = 204;
+  const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
+    if (!String(url).includes('west')) return new Response(null, { status: 204 });
+    if (status === 204) sent.push(String(init?.body));
+    return new Response(null, { status });
+  });
   const served = async () => {
     const key = await fleetDirectoryKey('west', fixture.westKey);
-    return fleetDirectory.parse((await jwtDecrypt(sent.at(-1)!, key, { audience: 'west' })).payload.directory).entries.map(e => e.release);
+    return Object.fromEntries(fleetDirectory.parse((await jwtDecrypt(sent.at(-1)!, key, { audience: 'west' })).payload.directory).entries.map(e => [e.hostname, e.release]));
   };
-  const row = () => db.prepare("SELECT serving_release s, held_release h, held_reasons r, held_at t FROM fleet_app_placements WHERE tenant_id = ?").bind(west)
-    .first<{ s: string | null; h: string | null; r: string | null; t: string | null }>();
-  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL, held_release = NULL, held_reasons = NULL, held_at = NULL').run();
+  const rows = async () => Object.fromEntries((await db.prepare('SELECT scope_id, serving_release s, held_release h, held_reasons r, held_at t FROM fleet_region_releases WHERE tenant_id = ?').bind(west)
+    .all<{ scope_id: string; s: string | null; h: string | null; r: string | null; t: string | null }>()).results.map(r => [r.scope_id === scope ? 'west' : 'second', r]));
+  const reset = async () => {
+    await db.prepare('DELETE FROM fleet_region_releases').run();
+    await db.prepare('DELETE FROM fleet_region_adopt').run();
+  };
+  await reset();
 
   await publish();
-  expect(await served()).toEqual(['r1']);
-  expect(await row()).toMatchObject({ s: 'r1', h: null });
-  // A promote to a release declaring schedules: the region keeps r1, and the placement says what is held and why.
-  release = 'r2';
+  expect(await served()).toEqual({ west: 'r1', second: 'a1' });
+  expect(await rows()).toMatchObject({ west: { s: 'r1', h: null }, second: { s: 'a1', h: null } });
+  // One scope's promote to a release declaring schedules: ITS release stays, the other scope is untouched and keeps its own.
+  routes.west = 'r2';
   await publish();
-  expect(await served()).toEqual(['r1']);
-  const held = await row();
+  expect(await served()).toEqual({ west: 'r1', second: 'a1' });
+  const held = (await rows()).west!;
   expect(held).toMatchObject({ s: 'r1', h: 'r2' });
-  expect(JSON.parse(held!.r!)).toEqual([expect.stringContaining('schedules')]);
-  // Held again by the next pass: the same release keeps its first time.
+  expect(JSON.parse(held.r!)).toEqual([expect.stringContaining('schedules')]);
+  // The reverse: the other scope moves to an unsupported release while the first is supported again.
+  routes.west = 'r4';
+  routes.second = 'r2';
   await publish();
-  expect((await row())!.t).toBe(held!.t);
-  // No manifest at all is a refusal too, never a pass.
-  release = 'r3';
+  expect(await served()).toEqual({ west: 'r4', second: 'a1' });
+  expect(await rows()).toMatchObject({ west: { s: 'r4', h: null, t: null }, second: { s: 'a1', h: 'r2' } });
+  // Held again by the next pass: the same release keeps its first time. No manifest at all is a refusal too.
+  const first = (await rows()).second!.t;
   await publish();
-  expect(await served()).toEqual(['r1']);
-  expect(JSON.parse((await row())!.r!)).toEqual(['the release’s manifest cannot be read']);
-  // A read that fails is not a verdict: the pass sends nothing and records nothing.
+  expect((await rows()).second!.t).toBe(first);
+  routes.second = 'r3';
+  await publish();
+  expect(JSON.parse((await rows()).second!.r!)).toEqual(['the release’s manifest cannot be read']);
+  // A send the region did not answer 204 for records nothing: r4 -> r1 is supported, and not counted as served.
+  routes.west = 'r1';
+  status = 503;
+  await publish();
+  expect((await rows()).west).toMatchObject({ s: 'r4' });
+  status = 204;
+  await publish();
+  expect((await rows()).west).toMatchObject({ s: 'r1' });
+  // A read that fails is not a verdict: the pass sends nothing and records nothing, and names the release.
   failing = true;
+  routes.west = 'r2';
   const before = sent.length;
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   await publish();
   expect(sent.length).toBe(before);
-  expect(await row()).toMatchObject({ s: 'r1', h: 'r3' });
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('"release":"r2"'));
+  log.mockRestore();
   failing = false;
-  // A supported release goes out and clears the hold.
-  release = 'r4';
+  expect((await rows()).west).toMatchObject({ s: 'r1', h: null });
+  // A scope that routes nowhere any more keeps no row, and the other is not touched by it.
+  routes.west = 'r1';
+  gone = true;
   await publish();
-  expect(await served()).toEqual(['r4']);
-  expect(await row()).toMatchObject({ s: 'r4', h: null, r: null, t: null });
-  // With nothing serving yet there is nothing to keep: the name is left out.
-  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL WHERE tenant_id = ?').bind(west).run();
-  release = 'r2';
+  expect(Object.keys(await rows())).toEqual(['west']);
+  gone = false;
+
+  // A scope that never served is left out when its first release is unsupported...
+  await reset();
+  routes.west = 'r2';
+  routes.second = 'a1';
   await publish();
-  expect(await served()).toEqual([]);
-  expect(await row()).toMatchObject({ s: null, h: 'r2' });
-  await db.prepare('UPDATE fleet_app_placements SET serving_release = NULL, held_release = NULL, held_reasons = NULL, held_at = NULL').run();
+  expect(await served()).toEqual({ second: 'a1' });
+  expect(await rows()).toMatchObject({ west: { s: null, h: 'r2' } });
+  // ...but a placement that existed before the tables adopts what each scope routes to, once, and keeps serving it, held in the staff view.
+  await reset();
+  await db.prepare('INSERT INTO fleet_region_adopt (tenant_id, vertical_slug) VALUES (?, ?)').bind(west, 'todo').run();
+  await publish();
+  expect(await served()).toEqual({ west: 'r2', second: 'a1' });
+  expect(await rows()).toMatchObject({ west: { s: 'r2', h: 'r2' }, second: { s: 'a1', h: null } });
+  expect(await db.prepare('SELECT 1 FROM fleet_region_adopt').first()).toBeNull();
+  // Adopted once: the next release that is unsupported does not take the same road.
+  routes.west = 'r3';
+  await publish();
+  expect(await served()).toEqual({ west: 'r2', second: 'a1' });
+  await reset();
 });
 
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {

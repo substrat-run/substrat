@@ -3,11 +3,11 @@ import { pollRegion } from './region-health.js';
 import { deployRegion } from './region-deploy.js';
 import { Hono } from 'hono';
 import {
-  fleetAppPlacement, fleetRegionSubmission,
+  fleetAppPlacement, fleetRegionSubmission, regionUnsupportedSentence,
   type FleetRegistry, type PlatformActorId, type Scope, type ScopeId, type TenantId,
 } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from './problem.js';
-import { regionUnsupportedOfRelease, regionUnsupportedSentence, type RegionReads } from './region-support.js';
+import { regionUnsupportedOfRelease, type RegionReads } from './region-support.js';
 
 type Region = FleetRegistry['regions'][number];
 type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
@@ -15,16 +15,17 @@ type RegistryRow = Omit<Region, 'nodes' | 'deployment' | 'encrypted'> &
 type Placement = FleetRegistry['placements'][number];
 
 async function registry(db: D1Database, bindings: object): Promise<FleetRegistry> {
-  const [regions, nodes, placements] = await db.batch([
+  const [regions, nodes, placements, held] = await db.batch([
     db.prepare(`SELECT id, provider, zone, bucket, bucket_region AS bucketRegion, endpoint,
       base_domain AS baseDomain, status, bucket_key_ref AS bucketKeyRef, platform_secret_ref AS platformSecretRef,
       key_version, wrapped_key, ciphertext
       FROM fleet_regions LEFT JOIN fleet_region_credentials ON region_id = fleet_regions.id ORDER BY id`),
     db.prepare('SELECT region_id AS regionId, node_id AS nodeId FROM fleet_region_nodes ORDER BY node_id'),
-    db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId,
-      held_release, held_reasons, held_at
+    db.prepare(`SELECT tenant_id AS tenantId, vertical_slug AS vertical, region_id AS regionId
       FROM fleet_app_placements JOIN fleet_tenant_regions USING (tenant_id) ORDER BY tenant_id, vertical_slug`),
-  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement & { held_release: string | null; held_reasons: string | null; held_at: string | null }>];
+    db.prepare(`SELECT tenant_id, vertical_slug, scope_id, serving_release, held_release, held_reasons, held_at FROM fleet_region_releases
+      WHERE held_release IS NOT NULL ORDER BY held_at, scope_id`),
+  ]) as [D1Result<RegistryRow>, D1Result<{ regionId: string; nodeId: string }>, D1Result<Placement>, D1Result<{ tenant_id: string; vertical_slug: string; scope_id: string; serving_release: string | null; held_release: string; held_reasons: string; held_at: string }>];
   return {
     regions: await Promise.all(regions.results.map(async ({ key_version, wrapped_key, ciphertext, ...r }) => {
       const envelope = key_version === null ? null : { key_version, wrapped_key, ciphertext };
@@ -34,8 +35,12 @@ async function registry(db: D1Database, bindings: object): Promise<FleetRegistry
         nodes: nodes.results.filter(n => n.regionId === r.id).map(n => n.nodeId),
       };
     })),
-    placements: placements.results.map(({ held_release, held_reasons, held_at, ...p }) => held_release && held_reasons && held_at
-      ? { ...p, held: { release: held_release, reasons: JSON.parse(held_reasons) as string[], since: held_at } } : p),
+    placements: placements.results.map((p) => {
+      const rows = held.results.filter((h) => h.tenant_id === p.tenantId && h.vertical_slug === p.vertical);
+      return rows.length === 0 ? p : { ...p, held: rows.map((h) => ({
+        scopeId: h.scope_id, release: h.held_release, reasons: JSON.parse(h.held_reasons) as string[], since: h.held_at, serving: h.serving_release === h.held_release,
+      })) };
+    }),
   };
 }
 

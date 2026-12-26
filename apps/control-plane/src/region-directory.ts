@@ -17,7 +17,7 @@ type Directory = Pick<HostAdmin, 'listHostnames'> & RegionReads & {
   readRegionRoute(hostname: string, tenantId: TenantId): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
 };
 
-async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<FleetDirectory> {
+async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId, regionId: string): Promise<{ directory: FleetDirectory; record: () => Promise<void> }> {
   // Order overlapping builds by their first read. The JWT's iat starts the delivery
   // window separately, after the last read, so slow builds cannot jump the queue.
   const startedAt = Date.now();
@@ -30,18 +30,42 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
   };
   const byHost = new Map<string, FleetDirectory['entries'][number]>();
   const releases = new Map<string, string>();
+  // What the region serves for each scope, as the last answered publication recorded it, and the placements whose first pass adopts what they route to.
+  const known = new Map<string, { serving: string | null; heldRelease: string | null; heldAt: string | null }>();
+  for (const r of (await db.prepare(`SELECT r.tenant_id, r.vertical_slug, r.scope_id, r.serving_release, r.held_release, r.held_at
+    FROM fleet_region_releases r JOIN fleet_tenant_regions t USING (tenant_id) WHERE t.region_id = ?`).bind(regionId)
+    .all<{ tenant_id: string; vertical_slug: string; scope_id: string; serving_release: string | null; held_release: string | null; held_at: string | null }>()).results) {
+    known.set([r.tenant_id, r.vertical_slug, r.scope_id].join('\0'), { serving: r.serving_release, heldRelease: r.held_release, heldAt: r.held_at });
+  }
+  const adopting = new Set((await db.prepare(`SELECT a.tenant_id, a.vertical_slug FROM fleet_region_adopt a
+    JOIN fleet_tenant_regions t USING (tenant_id) WHERE t.region_id = ?`).bind(regionId).all<{ tenant_id: string; vertical_slug: string }>())
+    .results.map(r => r.tenant_id + '\0' + r.vertical_slug));
+  // One verdict per release per pass. A read that fails stops the pass (the last complete snapshot stays), and says which release it was.
+  const verdicts = new Map<string, string[]>();
+  const verdict = async (vertical: string, release: string) => {
+    const key = vertical + '\0' + release;
+    let reasons = verdicts.get(key);
+    if (!reasons) {
+      try { reasons = await regionUnsupportedOfRelease(admin, vertical, release); } catch (error) {
+        console.error(JSON.stringify({ event: 'region_directory_manifest_unread', region: regionId, app: vertical, release }));
+        throw error;
+      }
+      verdicts.set(key, reasons);
+    }
+    return reasons;
+  };
   // A tenant pin alone never enrolls its other apps.
-  const placements = await db.prepare(`SELECT tenant_id, vertical_slug, serving_release, held_release, held_at FROM fleet_app_placements
+  const placements = await db.prepare(`SELECT tenant_id, vertical_slug FROM fleet_app_placements
     JOIN fleet_tenant_regions USING (tenant_id) WHERE region_id = ?`).bind(regionId)
-    .all<{ tenant_id: TenantId; vertical_slug: string; serving_release: string | null; held_release: string | null; held_at: string | null }>();
+    .all<{ tenant_id: TenantId; vertical_slug: string }>();
   const writes: D1PreparedStatement[] = [];
-  for (const { tenant_id: tenantId, vertical_slug: verticalSlug, serving_release: serving, held_release: heldBefore, held_at: heldAtBefore } of placements.results) {
+  for (const { tenant_id: tenantId, vertical_slug: verticalSlug } of placements.results) {
     if (unavailable.has(tenantId)) continue;
+    const placement = tenantId + '\0' + verticalSlug;
     const hosts = await admin.listHostnames(actor, { tenantId, verticalSlug, status: 'active' })
       .catch(() => { withdraw(tenantId); return []; });
-    // What this placement publishes after the loop: the release it serves, or the newer one held back and why.
-    let published: string | null = null;
-    let held: { release: string; reasons: string[] } | null = null;
+    // Per scope: the release the region is sent, and the release held back from it with its reasons.
+    const seen = new Map<string, { published: string | null; held: { release: string; reasons: string[] } | null }>();
     for (const { hostname, scopeId } of hosts) {
       // Recheck identity after listing: the hostname could have been rebound to another tenant.
       const route = await admin.readRegionRoute(hostname, tenantId)
@@ -50,12 +74,14 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
       if (!route) continue;
       const { target } = route;
       let release = route.release;
-      // A release the region does not support yet is not sent. The release already serving there stays; with none, the name is left out.
-      // A read that fails stops the pass, so the last complete snapshot stays in place.
-      const reasons: string[] = held?.release === release ? held.reasons : await regionUnsupportedOfRelease(admin, verticalSlug, release);
+      // A release the region does not support yet is not sent. THIS scope's release already serving there stays: another scope's is a
+      // different database. A scope that never served and is not adopted is left out; one adopted keeps what it was already serving.
+      const reasons = await verdict(verticalSlug, release);
+      let held: { release: string; reasons: string[] } | null = null;
       if (reasons.length > 0) {
         held = { release, reasons };
-        if (!serving) continue;
+        const serving = known.get(placement + '\0' + scopeId)?.serving ?? (adopting.has(placement) ? release : null);
+        if (!serving) { seen.set(scopeId, { published: null, held }); continue; }
         release = serving;
       }
       if (target.region !== null || !target.deploymentRef || !target.primary || target.tenantId !== tenantId ||
@@ -65,19 +91,28 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
       const prior = releases.get(scopeId);
       if (byHost.has(hostname) || (prior && prior !== release)) throw new Error('Inconsistent region directory');
       releases.set(scopeId, release);
-      published = release;
+      seen.set(scopeId, { published: release, held });
       const entry = { hostname, target, release };
       byHost.set(hostname, entry);
     }
-    if (held) {
-      writes.push(db.prepare(`UPDATE fleet_app_placements SET held_release = ?, held_reasons = ?, held_at = ?,
-        serving_release = COALESCE(?, serving_release) WHERE tenant_id = ? AND vertical_slug = ?`)
-        .bind(held.release, JSON.stringify(held.reasons), heldBefore === held.release && heldAtBefore ? heldAtBefore : new Date().toISOString(),
-          published, tenantId, verticalSlug));
-    } else if (published) {
-      writes.push(db.prepare(`UPDATE fleet_app_placements SET serving_release = ?, held_release = NULL, held_reasons = NULL, held_at = NULL
-        WHERE tenant_id = ? AND vertical_slug = ?`).bind(published, tenantId, verticalSlug));
+    // A tenant whose names could not all be read changes nothing it has recorded.
+    if (unavailable.has(tenantId)) continue;
+    const now = new Date().toISOString();
+    for (const [scopeId, { published, held }] of seen) {
+      writes.push(db.prepare(`INSERT INTO fleet_region_releases (tenant_id, vertical_slug, scope_id, serving_release, held_release, held_reasons, held_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, vertical_slug, scope_id) DO UPDATE SET
+        serving_release = COALESCE(excluded.serving_release, serving_release), held_release = excluded.held_release, held_reasons = excluded.held_reasons,
+        held_at = CASE WHEN excluded.held_release IS NULL THEN NULL WHEN held_release = excluded.held_release THEN held_at ELSE excluded.held_at END`)
+        .bind(tenantId, verticalSlug, scopeId, published, held?.release ?? null, held ? JSON.stringify(held.reasons) : null, held ? now : null));
     }
+    // A scope that routes nowhere any more keeps no row.
+    for (const key of known.keys()) {
+      const [t, v, scopeId] = key.split('\0');
+      if (t === tenantId && v === verticalSlug && !seen.has(scopeId!)) {
+        writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ?').bind(tenantId, verticalSlug, scopeId));
+      }
+    }
+    if (adopting.has(placement)) writes.push(db.prepare('DELETE FROM fleet_region_adopt WHERE tenant_id = ? AND vertical_slug = ?').bind(tenantId, verticalSlug));
   }
   // The directory read includes sibling names. A sibling may have changed hands
   // since that read or may no longer be published, so intersect with this snapshot.
@@ -90,9 +125,9 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
         sibling.verticalSlug === target.verticalSlug;
     }) };
   }
-  // What each placement serves and holds is recorded once the whole snapshot has been built, so a pass that stops records nothing.
-  if (writes.length) await db.batch(writes);
-  return { regionId, startedAt, entries };
+  // What each scope serves and holds is recorded only once the region has answered 204 for this snapshot: a send that failed never counts as served,
+  // and a pass that dies between the answer and the write finds the same verdicts again on the next one.
+  return { directory: { regionId, startedAt, entries }, record: async () => { if (writes.length) await db.batch(writes); } };
 }
 
 // A complete snapshot includes withdrawals, even when the last hostname disappeared.
@@ -106,7 +141,7 @@ export async function publishRegionDirectories(
     try {
       const secret = await regionCredential(db, bindings, id, 'platform', platformSecretRef);
       if (!secret) continue; // Registration can precede provisioning.
-      const directory = await snapshot(db, admin, actor, id);
+      const { directory, record } = await snapshot(db, admin, actor, id);
       const body = await new EncryptJWT({ directory })
         .setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
         .setAudience(id).setIssuedAt().setExpirationTime('90s')
@@ -116,6 +151,7 @@ export async function publishRegionDirectories(
         method: 'PUT', redirect: 'error', body, signal: AbortSignal.timeout(10_000),
       });
       if (response.status !== 204) throw new Error('Region refused the directory');
+      await record();
     } catch {
       // One unavailable region must not suppress the next. Never log the payload or key.
       console.error('Region directory publication failed', id);
