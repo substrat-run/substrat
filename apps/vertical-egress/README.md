@@ -62,6 +62,7 @@ Two decisions per subrequest, by **destination hostname**:
   `wrangler secret put PUBLIC_READ_APPS`, then `wrangler secret put PUBLIC_READ` with `apps`. To turn it
   off: `wrangler secret delete PUBLIC_READ`. Neither needs a release. Never set `on` in production
   without first reading which deployed versions declare `publicRead`: it admits all of them.
+- **What a full-size read costs** is measured by an opt-in probe, never part of the gate: `SUBSTRAT_PROBE_PUBLIC_READ_2GIB=1 pnpm --filter @substrat-run/vertical-egress exec vitest run test/public-read-2gib.probe.test.ts` streams a generated 2 GiB body through this worker on workerd and prints the time and the resident memory of the workerd it started, beside the checks that every byte arrives, the announced length survives and the day's budget settles at what was carried.
 - **A container pass's public reads** (D-86, owner decision 2026-12-09) are counted against the
   same budget through the `PassPublicReads` entrypoint (`src/pass-public-reads.ts`, exported from
   `src/index.ts`, the main module). The uploader binds it to a script that carries the pass box
