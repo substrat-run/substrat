@@ -799,6 +799,8 @@ export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
+  type DirectoryLakeRetention,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,
