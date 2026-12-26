@@ -16259,15 +16259,17 @@ function scopeClass(
     /**
      * A rollback's route the object form refuses after the facet's seal, read live: only where a rollback's
      * copy is marked here and the facet answers that it is sealed toward this object. Nothing else pays the
-     * facet's read.
+     * facet's read. For the staff read only: nothing routes, wipes or retries by it. A facet that does not
+     * answer (a failed call, or an error reply) leaves it unknown, and the read shows no reason rather than
+     * failing; so an absent `routeBack` says no refusal is known, never that the route is not held.
      */
     private async routeBackHeld(): Promise<FacetRouteBackHeld | null> {
       const scopeId = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return null;
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-      // A facet that cannot answer now says nothing about the route: the read shows no reason rather than failing.
-      const sealed = await facet.moveCheck().then(unwrapReply, () => null);
+      // Unknown, not "nothing held": a facet that cannot answer now says nothing about the route.
+      const sealed = await facet.moveCheck().then(unwrapReply).catch(() => null);
       if (sealed?.carriedAwayTo !== classMoveTarget('object')) return null;
       const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
       return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;

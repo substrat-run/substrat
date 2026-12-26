@@ -108,7 +108,8 @@ export const facetMoveState = z.object({
   class: scopeClass,
   registration: facetMoveRegistration.nullable(),
   progress: facetMoveRunProgress.optional().catch(undefined),
-  /** A rollback's route that the object form refuses after the facet's seal (absent from an older adapter). */
+  /** A rollback's route that the object form refuses after the facet's seal. Absent means no refusal is known
+   *  (an older adapter, or a facet that did not answer the read), never that the route is not held. */
   routeBack: facetRouteBackHeld.optional().catch(undefined),
   /** The route's last move by the scope's own wake (`facetRouteByWake`). */
   lastWakeRoute: facetRouteByWake.optional().catch(undefined),

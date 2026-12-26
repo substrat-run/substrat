@@ -127,3 +127,23 @@ it("shows no refused route back for a rollback's copy the facet is not sealed to
   expect(state.class).toBe('supervised');
   expect(state).not.toHaveProperty('routeBack');
 });
+
+it('reads the move state when the facet cannot answer, showing no refused route back rather than failing', async () => {
+  const { s } = await provisioned();
+  await routed.moveScopeIntoFacetLocal(s);
+  // A supervisor that refuses every call (`ScopeFacetFenced`): its own storage holds scope rows, and no
+  // supervisor ever marked it served. The object form's marked copy names it.
+  const refusing = ulid();
+  const supervisor = e.SCOPE.get(e.SCOPE.idFromName(refusing));
+  await runInDurableObject(supervisor, (_i, state) => {
+    state.storage.sql.exec('DROP TABLE IF EXISTS _substrat_supervisor');
+    state.storage.sql.exec('CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY)');
+    state.storage.sql.exec(`INSERT INTO _substrat_outbox (id) VALUES ('x')`);
+  });
+  await runInDurableObject(supervisor, (_i, state) => state.abort('route-by-wake test: fenced from now on')).catch(() => undefined);
+  await expect(() => side(e.SCOPE, refusing as ScopeId).moveCheck()).rejects.toThrow(/ScopeFacetFenced/);
+  await runInDurableObject(stub(s), (_i, state) => state.storage.kv.put(OBJECT_COPY_KEY, refusing));
+  const state = await routed.facetMoveStateLocal(s);
+  expect(state.class).toBe('supervised');
+  expect(state).not.toHaveProperty('routeBack');
+});
