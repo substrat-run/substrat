@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { checkRelayCaller, platformCallRefusal, relayGatewayRequest, scopeNamedBy } from '../../control-plane/src/relay-caller.js';
+import { checkRelayCaller, platformCallRefusal, type RelayRoute, relayGatewayRequest, scopeNamedBy } from '../../control-plane/src/relay-caller.js';
 
 /**
  * The control plane's relay, as relay-from-handle.workerd.test.ts needs it: the real `relayGatewayRequest`,
@@ -15,7 +15,7 @@ export class Gateway extends WorkerEntrypoint<{ PLATFORM_SECRET: string }> {
     const named = scopeNamedBy(body);
     const refusal = platformCallRefusal(served, this.env, { proofSuffices: true });
     if (refusal) return refusal;
-    const verdict = await checkRelayCaller(served, {}, named, async () => undefined);
+    const verdict = await checkRelayCaller(served, {}, named, async () => undefined, new URL(served.url).pathname as RelayRoute);
     return Response.json({ path: new URL(served.url).pathname, named, verdict, credentialSent: served.headers.has('x-substrat-platform') });
   }
 }
