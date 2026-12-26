@@ -323,7 +323,7 @@ export function servingScopeStub<T extends object>(
   const object = objectForm as unknown as AnyRpc;
   const signed = (method: string) => platformProof !== undefined && PLATFORM_HELD_SCOPE_METHODS.has(method);
   // A host serving the control plane's call makes a read the platform holds by its `…Platform` twin.
-  const named = (method: string) => (platformProof !== undefined ? (PLATFORM_READ_TWINS[method] ?? method) : method);
+  const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
     throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
