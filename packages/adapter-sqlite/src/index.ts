@@ -1343,6 +1343,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
   versionRetirementJudgement,
+  CONNECTION_USE_WINDOW,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -3982,7 +3983,6 @@ export class SqliteScopeHost implements ScopeHost {
         drained_at   TEXT,
         at           TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
       CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
       -- Per-subject encryption keys (#37). In the DIRECTORY on purpose: these keys seal
       -- PII inside platform-retained copies of SCOPE databases, so keeping them in the
@@ -17600,25 +17600,28 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
-        const now = new Date().toISOString();
+        // The host's clock, so the window the line is written on is judged as the rest of this host's time.
+        const now = this.clock();
         if (outcome.ok) {
+          // Written on change (the kernel's CONNECTION_USE_WINDOW), as the Durable-Object host does.
           this.directory
             .prepare(
               `UPDATE _substrat_connections
                SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                    status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-               WHERE id = ?`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.okChanges}`,
             )
-            .run(now, id);
+            .run(now, id, CONNECTION_USE_WINDOW.restampBefore(now));
         } else {
+          const message = outcome.error.slice(0, 2000);
           this.directory
             .prepare(
               `UPDATE _substrat_connections
                SET last_error = ?, last_error_at = ?,
                    status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-               WHERE id = ?`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.errorChanges}`,
             )
-            .run(outcome.error.slice(0, 2000), now, id);
+            .run(message, now, id, message, CONNECTION_USE_WINDOW.restampBefore(now));
         }
         // #1691: the line is settled — now the data point, off the row's own identity
         // (never the caller's input), fire-and-forget. With the no-op default there is
@@ -17645,7 +17648,8 @@ export class SqliteScopeHost implements ScopeHost {
             `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
              VALUES (?, ?, ?, ?)
              ON CONFLICT (connection_id, state_key)
-             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+             WHERE _substrat_connector_state.value IS NOT excluded.value`,
           )
           .run(id, key, JSON.stringify(value ?? null), new Date().toISOString());
       },
@@ -17684,7 +17688,8 @@ export class SqliteScopeHost implements ScopeHost {
           `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT (connection_id, state_key)
-           DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+           DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+           WHERE _substrat_connector_state.value IS NOT excluded.value`,
         );
         // One directory transaction: the fence read and every write commit together, and a write
         // that throws rolls back the ones before it.
@@ -19031,6 +19036,8 @@ export class SqliteScopeHost implements ScopeHost {
     // adds the external-account leg so one tenant can hold the same provider
     // under several accounts. Existing data always satisfies the wider key.
     this.directory.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: as the Durable Object host drops it (`ensureDirectoryColumns`): no read but a test's filtered on actor.
+    this.directory.exec('DROP INDEX IF EXISTS _substrat_access_log_actor');
     this.ensureColumn(this.directory, '_substrat_admin_log', 'caused_by', 'caused_by TEXT');
     // #977: after the rebuild above, like `caused_by`.
     this.ensureColumn(this.directory, '_substrat_admin_log', 'on_behalf_of', 'on_behalf_of TEXT');

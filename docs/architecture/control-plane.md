@@ -367,6 +367,14 @@ Three decisions worth not re-litigating:
   sweep has not judged yet and a `retained` one, which a reap also wipes; and a store that was
   provisioned and never got the old rows, which has its migrations and so looks like any unused
   app. The retention sweep takes no backup, so neither check is in its way.
+- **An archive may ask for its copy first** (`POST …/archive` with `{ "backup": true }`): the copy is
+  taken and checked while the scope still serves, and one that cannot be taken (no store, a copy that
+  does not hold the data, an app too large for one request's budget, a pinned jurisdiction) refuses the
+  archive with the scope as it was. The dashboard's delete and bulk retire and the console's retire send
+  it. The reap still takes its final copy after the archive, when nothing can be written. The reap's
+  copy is not a job today, so an app past one request's budget cannot be retired by those paths. The
+  staff way is explicit: a plain archive (the console's Archive, which sends no body), the copy taken as
+  a job (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a
