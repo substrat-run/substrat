@@ -10473,7 +10473,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
   // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
-  // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
+  // (K-69), where the uploader set the move switch; a withdrawal stops one before its seal; a rollback runs
   // while the request waits. Registering is refused for an app the selection does not name; reading,
   // withdrawing and rolling back are not, so staff can always see, stop and undo what was moved, also
   // after taking the app out of the selection (a rollback needs only the supervisor class on the
@@ -10650,7 +10650,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
     const step = await facetMoveStep(c, at, 'request');
     if (!step.ok) return relayRefusal(c, step.error);
-    if (step.outcome !== 'registered') return refuse(c, 'conflict', `the scope refused the move: ${step.outcome}; nothing was registered`, { reason: step.outcome });
+    if (step.outcome !== 'registered') {
+      const detail = step.answer && 'detail' in step.answer ? `: ${step.answer.detail}` : '';
+      return refuse(c, 'conflict', `the scope refused the move: ${step.outcome}${detail}; nothing was registered`, { reason: step.outcome });
+    }
     return c.json(step.answer, 202);
   });
 
@@ -10660,7 +10663,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const step = await facetMoveStep(c, at, 'withdraw');
     if (!step.ok) return relayRefusal(c, step.error);
     if (step.outcome === 'in-flight') {
-      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: step.outcome });
+      return refuse(c, 'conflict', 'a rollback, or a move with nothing registered here, holds the scope now; ask again once it ends', { reason: step.outcome });
+    }
+    if (step.outcome === 'sealed') {
+      return refuse(
+        c,
+        'conflict',
+        'the move is past its seal, its point of no return, and will finish; nothing was withdrawn. Roll the scope back once it has moved',
+        { reason: step.outcome },
+      );
     }
     return c.json(step.answer);
   });
@@ -10783,7 +10794,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!reg) return { ...at, standing: 'object' };
       return {
         ...at,
-        standing: reg.attempts > 0 ? 'retrying' : 'registered',
+        standing: reg.stopped ? 'stopped' : reg.attempts > 0 ? 'retrying' : 'registered',
+        ...(reg.stopped ? { stopped: { reason: reg.stopped.reason, detail: reg.stopped.detail, rows: reg.stopped.rows } } : {}),
         attempts: reg.attempts,
         ...(reg.lastError ? { lastError: reg.lastError } : {}),
       };

@@ -80,7 +80,7 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, safetyCopyLines, type PromoteResult } from './promote.js';
+import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, pushResultBody, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview, refusedReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
@@ -1188,7 +1188,7 @@ function pushResult(
   /** Installs a live promote did not move, for a script reading stdout; present only when there are some. */
   installsNotMoved: { scopeId: string; reason: string }[] = [],
 ): void {
-  console.log(JSON.stringify({ outcome, version: pushedId, needs, review, ...(installsNotMoved.length > 0 ? { installsNotMoved } : {}) }));
+  console.log(pushResultBody(outcome, pushedId, needs, review, installsNotMoved));
 }
 
 async function cmdVersions(): Promise<void> {

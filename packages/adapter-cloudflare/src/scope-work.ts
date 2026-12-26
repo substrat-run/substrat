@@ -119,7 +119,7 @@ export const SCOPE_WORK_ORIGINS = {
     'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
     'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
     'attachmentTextBackfillStart', 'attachmentTextBackfillBatch', 'attachmentTextRecheckPage', 'attachmentTextRequeueUnsupported', 'capabilityAttachmentList', 'capabilityAttachmentOpen',
-    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite',
+    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform',
   ],
   erasure: ['redactSubject', 'readSubject'],
   observe: [

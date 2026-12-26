@@ -45,17 +45,30 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   /** Scopes whose deployment cannot be resolved (a directory read that throws), and those whose deployment refuses. */
   const unresolvable = new Set<string>();
   const refusing = new Set<string>();
-  const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
+  /** Scopes whose move is past its seal: a withdrawal is refused, and the move finishes. */
+  const sealed = new Set<string>();
+  /** Scopes whose move stopped by itself, and scopes too large to move. */
+  const stopped = new Set<string>();
+  const tooLarge = new Set<string>();
+  const STOP = { at: '2026-12-16T01:00:00.000Z', reason: 'tries', detail: 'ask again in a quiet hour, or withdraw the move', rows: 1_000, bytes: 1_000_000 } as const;
+  const registration = (s: string) => ({
+    scopeId: s,
+    requestedAt: '2026-12-16T00:00:00.000Z',
+    attempts: registered.get(s)!,
+    ...(stopped.has(s) ? { copiedTries: 3, stopped: STOP } : {}),
+  });
   const deployment = {
     requestFacetMove: async (s: string) => {
       calls.push(`request ${s}`);
       if (refusing.has(s)) throw new ControlPlaneError(503, 'the scope could not arm its wake');
+      if (tooLarge.has(s)) return { refused: 'too-large', detail: 'the scope holds 6.0 GB, over the 10.0 GB object limit' };
       registered.set(s, 0);
       return { registered: registration(s) };
     },
     facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
+      if (sealed.has(s)) return { refused: 'sealed' };
       return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
@@ -168,6 +181,19 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     registered.delete(other);
   });
 
+  it('refuses a withdrawal past the seal in words that say the move finishes and a rollback is the way back, alone and in a wave', async () => {
+    registered.set(named, 0);
+    sealed.add(named);
+    const refused = await post(named, 'facet-move/withdraw');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'sealed', detail: expect.stringMatching(/past its seal.*will finish.*nothing was withdrawn.*Roll the scope back/) });
+    expect(await audited(named)).toContainEqual(['withdrawScopeFacetMove', { outcome: 'sealed' }]);
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'withdraw' })).json();
+    expect(answer.scopes).toEqual([{ tenantId: t, scopeId: named, outcome: 'sealed' }]);
+    sealed.delete(named);
+    registered.delete(named);
+  });
+
   const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });
   const progress = async (query: string) => (await app.request(`/facet-moves/progress?vertical=acme%2Fnamed&${query}`, { headers: auth })).json();
 
@@ -190,7 +216,25 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(second.nextCursor).toBeNull();
 
     expect(await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'withdraw' })).json()).toMatchObject({ counts: { withdrawn: 2 } });
-    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, supervised: 0, unreachable: 0 });
+    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, stopped: 0, supervised: 0, unreachable: 0 });
+  });
+
+  it('shows staff a move that stopped by itself, with its reason and rows, and relays a size refusal in its own words', async () => {
+    registered.set(named2, 3);
+    stopped.add(named2);
+    const page = await progress(`tenantId=${t2}`);
+    expect(page.scopes).toEqual([
+      { tenantId: t2, scopeId: named2, standing: 'stopped', attempts: 3, stopped: { reason: 'tries', detail: STOP.detail, rows: 1_000 } },
+    ]);
+    expect(page.counts).toMatchObject({ stopped: 1 });
+    stopped.delete(named2);
+    registered.delete(named2);
+
+    tooLarge.add(named2);
+    const refused = await app.request(`/tenants/${t2}/scopes/${named2}/facet-move`, { method: 'POST', headers: auth });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'too-large', detail: expect.stringMatching(/too-large: the scope holds 6\.0 GB.*nothing was registered/) });
+    tooLarge.delete(named2);
   });
 
   it('rolls back only the moved scopes of a wave, and tells a still-registered move apart, auditing only the rollback', async () => {

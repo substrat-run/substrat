@@ -8,6 +8,7 @@ import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, PLATFOR
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { channelHistoryRow, dashboardRoutes, deployFailureRow } from '../src/routes.js';
+import { notMovedSentence } from '../src/not-moved.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 /**
@@ -526,6 +527,22 @@ describe('deployments: reads and the two writes', () => {
     const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/promote`), { body: { channel: 'prod', versionId: 'v1' } });
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ detail: said, reason: FACET_SCOPES_NEED_CLASS_REASON });
+  });
+
+  it('a promote refused after the serve names the installs it left behind, in the success toast\'s words, and stays a 409', async () => {
+    const { a } = await teams();
+    const said = 'promoted and served, but an app still on its own version was not moved onto the serving script: x. Promote again with the export-break acknowledgement to move it';
+    const left = { scopeId: 'S9', reason: 'the copy its script serves holds only a mark; its data is not lost' };
+    planeAnswers = (method, path) =>
+      method === 'POST' && path.endsWith('/channels/prod/promote')
+        ? Response.json(
+            { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, installsNotMoved: [left] },
+            { status: 409, headers: { 'content-type': 'application/problem+json' } },
+          )
+        : undefined;
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/promote`), { body: { channel: 'prod', versionId: 'v1' } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining(`${said} ${notMovedSentence(left)}`) });
   });
 
   it('a listed vertical is not promoted or deleted self-serve, in its own team', async () => {

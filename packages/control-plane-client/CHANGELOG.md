@@ -1,5 +1,15 @@
 # @substrat-run/control-plane-client
 
+## 0.28.5
+
+### Patch Changes
+
+- 7f3eedc: A promote that did not move an install onto the new version, because the install's script serves a copy marked as carried away, now finishes and says so: `PromoteResult` carries `installsNotMoved`, and `substrat promote` prints one line per such install. The version is live and the other installs moved.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
 ## 0.28.4
 
 ### Patch Changes
