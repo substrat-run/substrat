@@ -11674,7 +11674,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // copy while the scope still serves, and a copy that cannot be taken refuses the archive with the
       // scope exactly as it was. Nothing is lost between this copy and the wipe: the archive stops every
       // write, and the reap takes its final copy after it. An archive that asks for nothing is unchanged.
-      if (action === 'archive' && z.object({ backup: z.boolean().optional() }).parse(await c.req.json().catch(() => ({}))).backup === true) {
+      // Anything but `backup: true` (a body that is not an object, a non-boolean) is an archive as it always was.
+      const copyFirst = action === 'archive' && z.object({ backup: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;
+      if (copyFirst) {
         const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
         if (rec && rec.status !== 'archived' && rec.status !== 'reaped') {
           // As the reap does: a copy asked for and no store to put it in is a refusal, never a silent skip.

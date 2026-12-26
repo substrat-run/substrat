@@ -26,7 +26,7 @@ import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@s
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, keptServingRefusal, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, keptServingRefusal, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import {
   INSTALL_STEPS,
@@ -650,11 +650,15 @@ export async function deprovisionApp(
       const cur = await readArchivable(input.controlPlane, input.appScopeId);
       early = await archiveConnected(input.controlPlane, input.appScopeId, cur, input.backupFirst).then(
         () => ({}),
-        (e: unknown) => {
+        async (e: unknown) => {
           if (isInstallBound(e)) throw e;
-          // Refused for want of the copy: nothing was archived, so the record stays too.
-          const kept = input.backupFirst ? keptServingRefusal(e) : null;
-          if (kept) throw new ControlPlaneError((e as ControlPlaneError).status, kept, undefined, { body: (e as ControlPlaneError).body });
+          // With the copy asked for first, an archive that did not answer ok never goes on to remove the
+          // record: it may not have happened, and one that did leaves the app listed for a second try.
+          if (input.backupFirst) {
+            const kept = keptServingRefusal(e);
+            const text = kept ?? (await archiveNotOkText(input.controlPlane!, input.appScopeId));
+            throw new ControlPlaneError(e instanceof ControlPlaneError ? e.status : 502, text, undefined, { body: e instanceof ControlPlaneError ? e.body : undefined });
+          }
           return { failed: e };
         },
       );

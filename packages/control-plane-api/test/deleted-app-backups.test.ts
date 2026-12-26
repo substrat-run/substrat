@@ -224,6 +224,17 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect(await list(t, s)).toHaveLength(1);
   });
 
+  it.each([['null', 'null'], ['an array', '[]'], ['a non-boolean', '{"backup":"yes"}']])(
+    'an archive whose body is %s is an archive as it always was, not an error',
+    async (_case, body) => {
+      const t = await team();
+      const s = await install(t);
+      const res = await app.request(`/tenants/${t}/scopes/${s}/archive`, { method: 'POST', headers: auth, body });
+      expect(res.status).toBe(200);
+      expect(await list(t, s)).toHaveLength(0);
+    },
+  );
+
   it('a reap whose ends cannot be filed is not finished, and asking again ends every copy', async () => {
     const t = await team();
     const s = await install(t);

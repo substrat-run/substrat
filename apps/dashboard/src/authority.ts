@@ -154,10 +154,24 @@ export function keptServingRefusal(e: unknown): string | null {
   return why ? `${why} Nothing was changed: the app is still running. Try again later, or contact Substrat support.` : null;
 }
 
+/**
+ * What a team reads when the archive that asks for a copy first did not answer ok, and the cause is not
+ * a named refusal (a timeout, a 5xx, a network error). The archive may still have happened, so the scope
+ * is read again before the words are chosen, and they are true whichever it was.
+ */
+export async function archiveNotOkText(cp: Pick<TenantNarrowedControlPlane, 'scopeStatus'>, scopeId: ScopeId): Promise<string> {
+  const status = await cp.scopeStatus(scopeId, { strict: true }).then((s) => s?.status ?? null, () => null);
+  if (status === 'archived' || status === 'reaped') {
+    return 'The delete did not finish: the app was taken offline, and its data is kept. It is still on your list. Delete it again to finish.';
+  }
+  if (status !== null) return 'The delete did not start: the app is still running and nothing was changed. Try again later, or contact Substrat support.';
+  return 'The delete may or may not have started, and nothing was removed from your list. Check the app, then delete it again.';
+}
+
 const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
-  ['backup_failed', 'No backup could be made before the delete, so the app was not deleted.'],
+  ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
 ]);
 
 /** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
