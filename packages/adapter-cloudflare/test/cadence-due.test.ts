@@ -148,29 +148,61 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect(await alarmAt(s)).toBeLessThan(Date.now() + HOUR);
   });
 
-  it('a pass that finds the alarm set in the past and never fired calls it late (overdue); one just due is not', async () => {
+  it('a pass that finds the alarm set in the past and never fired calls it late (overdue) and sets it again; one just due, or one whose run is in progress, is not', async () => {
     const s = await running();
     const seen = await runInDurableObject(scopeDo(s), async (instance, state) => {
-      const arm = (at: number) => (instance as unknown as { armAlarmBy(at: number, byPass: boolean): Promise<void> }).armAlarmBy(at, true);
+      const scope = instance as unknown as { armAlarmBy(at: number, byPass: boolean): Promise<void>; alarm(): Promise<void>; runScopeWake(): Promise<void> };
       const noted = () => state.storage.kv.get(OVERDUE_SEEN_KEY) !== undefined;
-      state.storage.kv.delete(OVERDUE_SEEN_KEY);
+      // Each arm: whether it noted the alarm late, and whether it set the alarm.
+      const arm = async (): Promise<{ late: boolean; set: boolean }> => {
+        state.storage.kv.delete(OVERDUE_SEEN_KEY);
+        const setAlarm = state.storage.setAlarm.bind(state.storage);
+        let set = false;
+        state.storage.setAlarm = async (...args: Parameters<typeof setAlarm>) => {
+          set = true;
+          return setAlarm(...args);
+        };
+        try {
+          await scope.armAlarmBy(Date.now(), true);
+        } finally {
+          state.storage.setAlarm = setAlarm;
+        }
+        const late = noted();
+        state.storage.kv.delete(OVERDUE_SEEN_KEY);
+        return { late, set };
+      };
       await state.storage.setAlarm(Date.now());
-      await arm(Date.now());
-      const justDue = noted();
+      const justDue = await arm();
       // workerd stores a past time as now and its clock stands still inside a call, so the alarm a runtime
       // never delivered is what `getAlarm` reads once the clock has moved on: two minutes past.
-      const real = state.storage.getAlarm.bind(state.storage);
+      const getAlarm = state.storage.getAlarm.bind(state.storage);
       state.storage.getAlarm = async () => Date.now() - 2 * MINUTE;
+      let stale: { late: boolean; set: boolean };
+      let running: { late: boolean; set: boolean };
       try {
-        await arm(Date.now());
+        stale = await arm();
+        // The alarm's own run in progress, held in its wake: its next alarm is its own to set, not lost.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        scope.runScopeWake = () => gate;
+        const run = scope.alarm();
+        try {
+          running = await arm();
+        } finally {
+          release();
+          await run;
+          delete (scope as Partial<typeof scope>).runScopeWake;
+        }
       } finally {
-        state.storage.getAlarm = real;
+        state.storage.getAlarm = getAlarm;
       }
-      const stale = noted();
-      state.storage.kv.delete(OVERDUE_SEEN_KEY);
-      return { justDue, stale };
+      return { justDue, stale, running };
     });
-    expect(seen).toEqual({ justDue: false, stale: true });
+    expect(seen).toEqual({
+      justDue: { late: false, set: false },
+      stale: { late: true, set: true },
+      running: { late: false, set: false },
+    });
   });
 
   it('a due: event schedule whose alarm was lost is re-armed by the pass, which says so (overdue)', async () => {
@@ -892,6 +924,32 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       expect(found).toMatchObject({ skipped: 0, overdue: 1, overdueScopes: [s] });
       expect(found.repaired).toBeUndefined();
       await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+    });
+
+    it('on: a loss in flight when SUBSTRAT_EXECUTOR_FIRST_DUE is unbound is the net’s, said once by the pass that makes it', async () => {
+      const { s, netPass } = await provenIn('on');
+      const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      // The alarm lost: unset, and its last run began before the attempt came due, so no run met it (`metAt`).
+      await runInDurableObject(fdDo(s), async (_i, state) => {
+        await state.storage.deleteAlarm();
+        const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await state.storage.put(PURGE_ALARM_KEY, { ...held, metAt: Date.now() - 3 * FIRST_DUE_GRACE_MS } satisfies PurgeAlarmState);
+      });
+      expect(await netPass()).toMatchObject({ skipped: 1 });
+      firstDueScript().firstDue = null;
+      try {
+        // The pass reads the first attempt again and makes it: the alarm held it and lost it.
+        const found = await netPass();
+        expect(found).toMatchObject({ skipped: 0, overdue: 1, overdueScopes: [s] });
+        await vi.waitFor(() => expect(deliveredTimes(lost)).toBe(1), { timeout: 5_000, interval: 50 });
+        // From here the first attempts are the pass's own, so an old one it meets later is not the alarm's loss.
+        await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+        const after = await netPass();
+        expect(after.overdue).toBe(0);
+        expect(after.repaired).toBeUndefined();
+      } finally {
+        firstDueScript().firstDue = undefined;
+      }
     });
 
     it.each(['compare', 'on'] as const)('%s: a switch unbound with no push sends the scope back to every pass, which makes what the alarm no longer does', async (mode) => {

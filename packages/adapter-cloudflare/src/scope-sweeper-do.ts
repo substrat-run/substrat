@@ -153,7 +153,7 @@ export const SWEEP_NET_ROW_PREFIX = 'netrow:';
 /** K-69: that row's reason. */
 export const sweepNetReason = (overdue: boolean, missed: boolean): string =>
   [
-    overdue ? 'K-69 net: the scope’s alarm had lost work that was due; this visit re-armed it' : null,
+    overdue ? 'K-69 net: the scope’s alarm had lost work that was due; this visit re-armed the alarm or made the work itself' : null,
     missed ? 'K-69 net compare: `on` would have left this visit, and it did work' : null,
   ]
     .filter((x) => x !== null)
