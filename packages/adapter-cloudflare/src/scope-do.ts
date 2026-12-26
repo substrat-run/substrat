@@ -208,6 +208,14 @@ import {
   rowSequencesOf,
   outboxSubscribersOf,
   pruneDrainedOutbox,
+  prunableOutbox,
+  outboxPruneHourStart,
+  outboxPruneLapOpen,
+  outboxPruneSummaryOf,
+  outboxSubscriberDigest,
+  OUTBOX_PRUNE_BATCH,
+  OUTBOX_RETENTION_DAYS,
+  type OutboxPruneAlarmAnswer,
   type SwitchedOff,
   type PeerGrantsRow,
   type SystemGrantsEntry,
@@ -833,6 +841,7 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
+import { OUTBOX_PRUNE_ALARM_KEY, outboxPruneAlarmStateOf, outboxPruneWakeWanted, type OutboxPruneAlarmState } from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -4484,6 +4493,8 @@ function scopeClass(
     /**
      * The retention prune (#1334): the kernel's `pruneDrainedOutbox`, on the queue and in one
      * transaction, so the rows, their deliveries and the pruned-through floor go together.
+     * #3540: a plain prune forgets the alarm prune's state, so a pass that no longer compares
+     * (`pruneDrainedEventsCompared`) leaves no alarm prune behind it.
      */
     async pruneDrainedEvents(
       drainedBefore: string,
@@ -4491,13 +4502,8 @@ function scopeClass(
       executors: readonly OutboxSubscriber[],
       due = true,
     ): Promise<number> {
-      // K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
-      // which are only ever at or below what the broker holds, so the prune keeps more, never less.
-      // A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
-      const handedOffThrough = this.platformSwitches().broker && (await this.handoffOptions()) !== null
-        ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
-        : undefined;
-      return this.queue.enqueue(() =>
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const pruned = await this.queue.enqueue(() =>
         this.revision.transactionSync(() =>
           pruneDrainedOutbox(this.switchSql(), {
             drainedBefore,
@@ -4510,6 +4516,157 @@ function scopeClass(
           }),
         ),
       );
+      if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
+        await this.ctx.storage.delete(OUTBOX_PRUNE_ALARM_KEY);
+      }
+      return pruned;
+    }
+
+    /**
+     * K-74: with a broker bound, only what it has acknowledged may go: the scope's own marks,
+     * which are only ever at or below what the broker holds, so the prune keeps more, never less.
+     * A5: only while this scope hands off at all; off, the broker holds nothing it still owes.
+     */
+    private async pruneHandedOffThrough(): Promise<string | null | undefined> {
+      return this.platformSwitches().broker && (await this.handoffOptions()) !== null
+        ? ((await this.ctx.storage.get<HandoffState>(DELIVERY_HANDOFF_KEY))?.marks?.event ?? null)
+        : undefined;
+    }
+
+    /**
+     * #3540: the subscribers this scope's alarm would prune with, named without a pass: its modules'
+     * consumers and the executors its own vertical's host registers (`dueRunHost`), and their digest.
+     * Unavailable where the bundle gives the scope no host, in a facet (whose env builds none), or where
+     * naming them fails: the alarm then judges nothing, so it could prune nothing.
+     */
+    private async alarmPruneSubscribers(): Promise<{ subscribers: OutboxSubscriber[]; digest: string } | { unavailable: string }> {
+      if (runtime === 'facet') return { unavailable: "a facet's env builds no host, so its executors are not known here" };
+      const host = this.dueRunHost();
+      if (!host) return { unavailable: 'this bundle registers no scope host that names its executors' };
+      if (typeof host.outboxExecutorSubscribers !== 'function') return { unavailable: "this bundle's scope host does not name its executors" };
+      try {
+        const subscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...host.outboxExecutorSubscribers()];
+        return { subscribers, digest: await outboxSubscriberDigest(subscribers) };
+      } catch (err) {
+        return { unavailable: `naming the executors failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+      }
+    }
+
+    /**
+     * #3540: arm the alarm prune's next run, in the scope's one alarm slot: only when nothing else is due
+     * within a day (`outboxPruneWakeWanted`), and through `armAlarmBy`, which never moves the alarm later.
+     */
+    private async armOutboxPrune(at: number): Promise<void> {
+      if (runtime === 'facet') return;
+      if (!outboxPruneWakeWanted(await this.ctx.storage.getAlarm(), Date.now())) return;
+      await this.armAlarmBy(at);
+    }
+
+    /**
+     * #3540: the pass's prune, as `pruneDrainedEvents`, with this scope's alarm prune set beside it. A
+     * compare visit arms the alarm prune where nothing has, and in the same transaction, over the same rows,
+     * judges what the alarm's own inputs (its retention cutoff, its hour, its subscribers) would take next to
+     * what the pass's call takes. Only the pass's call deletes: the alarm's judgement writes nothing.
+     */
+    async pruneDrainedEventsCompared(
+      drainedBefore: string,
+      limit: number,
+      executors: readonly OutboxSubscriber[],
+      due = true,
+    ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
+      const scope = scopeIdOf.safeParse(this.ctx.id.name);
+      const handedOffThrough = await this.pruneHandedOffThrough();
+      const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
+      const alarmIn = await this.alarmPruneSubscribers();
+      const now = Date.now();
+      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
+      if ('unavailable' in alarmIn) answer.unavailable = alarmIn.unavailable;
+      else if (state?.last && state.last.digest !== alarmIn.digest) answer.digestChanged = true;
+      // The first compare visit arms it: an idle scope that never hands anything off is armed here too.
+      if (!state && scope.success && !('unavailable' in alarmIn)) {
+        // The latest prune hour started at or before now, so the next starts a day after it.
+        state = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000 };
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
+        await this.armOutboxPrune(state.armedFor);
+      }
+      const passDigest = await outboxSubscriberDigest(passSubscribers);
+      const alarmBefore = now - OUTBOX_RETENTION_DAYS * 86_400_000;
+      const alarmDue = scope.success && now - outboxPruneHourStart(scope.data, now) < 3_600_000;
+      const exportTypes = this.crossVertical.exportTypes();
+      const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
+      const done = await this.queue.enqueue(() =>
+        this.revision.transactionSync(() => {
+          const sql = this.switchSql();
+          const passInput = { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes };
+          let compare: OutboxPruneAlarmAnswer['compare'];
+          if (!('unavailable' in alarmIn) && (due || alarmDue || outboxPruneLapOpen(sql))) {
+            const passIds = prunableOutbox(sql, passInput);
+            const alarmIds = prunableOutbox(sql, {
+              drainedBefore: new Date(alarmBefore).toISOString(),
+              limit,
+              due: alarmDue,
+              ...broker,
+              subscribers: alarmIn.subscribers,
+              exportTypes,
+            });
+            const inAlarm = new Set(alarmIds);
+            const inPass = new Set(passIds);
+            compare = {
+              pass: outboxPruneSummaryOf(passIds, passDigest),
+              alarm: outboxPruneSummaryOf(alarmIds, alarmIn.digest),
+              onlyPass: passIds.filter((id) => !inAlarm.has(id)).length,
+              onlyAlarm: alarmIds.filter((id) => !inPass.has(id)).length,
+              cutoffMs: alarmBefore - Date.parse(drainedBefore),
+              ...(due !== alarmDue ? { dueDiffers: true } : {}),
+            };
+          }
+          return { pruned: pruneDrainedOutbox(sql, passInput), compare };
+        }),
+      );
+      if (done.compare) answer.compare = done.compare;
+      return { pruned: done.pruned, alarm: answer };
+    }
+
+    /**
+     * #3540: the alarm prune's half of `alarm()`, armed by a compare visit. Once its hour has come it
+     * judges, with the kernel's condition and its own inputs, what it would prune, and keeps that for the
+     * next compare visit: it deletes nothing. Then it arms its next hour, a day on.
+     */
+    private async runOutboxPruneAlarm(): Promise<void> {
+      try {
+        const state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+        const scope = scopeIdOf.safeParse(this.ctx.id.name);
+        if (!state || !scope.success) return;
+        const now = Date.now();
+        if (now < state.armedFor) {
+          await this.armOutboxPrune(state.armedFor);
+          return;
+        }
+        await this.ensureMigrations();
+        const alarmIn = await this.alarmPruneSubscribers();
+        const handedOffThrough = await this.pruneHandedOffThrough();
+        const next: OutboxPruneAlarmState = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000, ranAt: now };
+        if ('unavailable' in alarmIn) next.unavailable = alarmIn.unavailable;
+        else {
+          const ids = await this.queue.enqueue(() =>
+            prunableOutbox(this.switchSql(), {
+              drainedBefore: new Date(now - OUTBOX_RETENTION_DAYS * 86_400_000).toISOString(),
+              limit: OUTBOX_PRUNE_BATCH,
+              due: true,
+              ...(handedOffThrough === undefined ? {} : { handedOffThrough }),
+              subscribers: alarmIn.subscribers,
+              exportTypes: this.crossVertical.exportTypes(),
+            }),
+          );
+          next.last = outboxPruneSummaryOf(ids, alarmIn.digest);
+        }
+        await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);
+        await this.armOutboxPrune(next.armedFor);
+      } catch (err) {
+        // Never thrown into the shared alarm: the next compare visit sees it overdue.
+        console.error('substrat: the alarm prune could not judge', err);
+      }
     }
 
     /**
@@ -6748,6 +6905,8 @@ function scopeClass(
         await this.runScopeWake();
         await this.retryHandoff();
         await this.runPurgeAlarm();
+        // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
+        await this.runOutboxPruneAlarm();
       } finally {
         this.#alarmRuns--;
       }

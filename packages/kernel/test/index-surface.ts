@@ -346,6 +346,9 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
+  // #3540: the pass's prune batch and retention, which the scope's alarm judges by too.
+  'OUTBOX_PRUNE_BATCH',
+  'OUTBOX_RETENTION_DAYS',
   // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
   'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
@@ -1354,6 +1357,14 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
+  // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
+  'outboxPruneAlarmAnswer',
+  'outboxPruneHour',
+  'outboxPruneHourStart',
+  'outboxPruneLapOpen',
+  'outboxPruneSummary',
+  'outboxPruneSummaryOf',
+  'outboxSubscriberDigest',
   'outboxSubscribersOf',
   'outsideCeiling',
   'outsideConnectorStartsPendingIn',
@@ -1451,6 +1462,8 @@ export const INDEX_VALUE_EXPORTS = [
   'provisionedScopeType',
   'provisionedVersionsParams',
   'provisioningChain',
+  // #3540: the prune's judgement with nothing written, the scope alarm's dry run beside the pass's prune.
+  'prunableOutbox',
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
   'pruneDirectoryLakeWindow',

@@ -339,7 +339,7 @@ export const SCOPE_RPC_METHODS = [
   'lifecycleFlowIfHeld', 'operationSeriesIfHeld', 'eventCauseIfHeld', 'entityHistoryIfHeld',
   'appliedMigrationsIfHeld', 'migrationBookmarksIfHeld', 'introspectTablesIfHeld', 'introspectTableIfHeld',
   'introspectQueryIfHeld', 'undrainedEventsReadIfHeld', 'redrainCountIfHeld', 'admission', 'importApply',
-  'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
+  'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'pruneDrainedEventsCompared', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
   'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
