@@ -150,7 +150,7 @@ describe('substrat promote — a version without the supervisor class, refused w
     const text = await refusalOf();
     expect(text).toBe(`promote failed (409 conflict): ${said}`);
     expect(text).toContain('A version without the class cannot serve scopes that live in facets');
-    expect(text).toContain('Roll them back out of their facets first, or use a version that has the class');
+    expect(text).toContain('moving them back out of their facets is done by platform staff');
     expect(seen).toEqual(['POST /api/verticals/desk/channels/prod/promote']);
     refusing();
     const structured = await promote({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', structuredReview: true })

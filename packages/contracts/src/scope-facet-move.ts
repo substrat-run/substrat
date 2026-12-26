@@ -173,12 +173,13 @@ export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): s
     return (
       `${lead}: ${installs(inFacets)} of this app ${one ? 'lives' : 'live'} in a facet or ${one ? 'is' : 'are'} moving into or out of one` +
       (unread > 0 ? `, and where ${installs(unread)} more ${unread === 1 ? 'stands' : 'stand'} could not be read` : '') +
-      `. Roll ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} first, or use a version that has the class. Nothing was moved or changed.`
+      `. Nothing was moved or changed. Push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it; ` +
+      `moving ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} is done by platform staff.`
     );
   }
   return (
     `${lead}, and whether ${installs(unread)} of this app ${unread === 1 ? 'lives' : 'live'} in one could not be read: ` +
-    `the platform could not reach ${unread === 1 ? 'it' : 'them'}, so it refuses rather than guess. Nothing was moved or changed. ` +
-    'Try again once it can be read, or use a version that has the class.'
+    `the platform could not tell where ${unread === 1 ? 'it stands' : 'they stand'}, so it refuses rather than guess. Nothing was moved or changed. ` +
+    'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it.'
   );
 }

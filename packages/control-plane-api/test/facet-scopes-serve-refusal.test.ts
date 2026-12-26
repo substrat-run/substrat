@@ -176,7 +176,8 @@ describe('a version without the supervisor class is refused while scopes live in
     expect(body.reason).toBe(FACET_SCOPES_NEED_CLASS_REASON);
     expect(body.error).toContain('a version without the class cannot serve scopes that live in facets'.replace(/^a/, 'A'));
     expect(body.error).toContain('1 install of this app lives in a facet');
-    expect(body.error).toContain('Roll it back out of its facet first, or use a version that has the class');
+    expect(body.error).toContain('keeps substrat.entry.scopes: "new-supervised"');
+    expect(body.error).toContain('moving it back out of its facet is done by platform staff');
     expect(puts.length).toBe(putsBefore);
     expect(await prodOf(w.slug)).toBe(w.withClass.id);
     expect((await host.admin.verticalServing(staff, w.slug))?.versionId).toBe(w.withClass.id);
@@ -305,6 +306,26 @@ describe('a version without the supervisor class is refused while scopes live in
       method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
     });
     await refusedWith(res, 'could not be read');
+    expect(puts.length).toBe(putsBefore);
+  });
+
+  it('asks the deployment of a preview whose script classes cannot be read, and refuses the environment serve when it stands in a facet', async () => {
+    const w = await world('env-unread-classes', 0);
+    const bound = await push('env-unread-classes', '0.2.1', true);
+    const s = await scopeOn(w.slug, bound.id, { kind: 'preview', slug: previewScopeSlug(w.slug, 'staging') });
+    const base = `/verticals/${encodeURIComponent(w.slug)}`;
+    expect((await app.request(`${base}/environments`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'staging' }) })).status).toBe(201);
+    // The preview's bound version keeps a manifest whose classes cannot be read: the script it runs on is unknown.
+    const db = (host as unknown as { directory: { prepare(q: string): { get(...a: unknown[]): unknown; run(...a: unknown[]): unknown } } }).directory;
+    const { manifest_json } = db.prepare('SELECT manifest_json FROM vertical_versions WHERE id = ?').get(bound.id) as { manifest_json: string };
+    db.prepare('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(manifest_json), doClasses: 'unreadable' }), bound.id);
+    supervised.add(s);
+    const putsBefore = puts.length;
+    const { review } = (await (await app.request(`${base}/versions/${w.without.id}/migrations?base=${bound.id}`, { headers: auth })).json()) as { review: unknown };
+    const res = await app.request(`${base}/environments/staging/serve`, {
+      method: 'POST', headers: json, body: JSON.stringify({ versionId: w.without.id, acknowledge: { migrationChange: true, review } }),
+    });
+    await refusedWith(res, '1 install of this app lives in a facet');
     expect(puts.length).toBe(putsBefore);
   });
 
