@@ -88,42 +88,113 @@ describe('the queue', () => {
     expect(m.started).toEqual(['x']);
   });
 
-  it('waits for one of its own to end when the platform refuses a start for the caps, and gives it up when none is open', async () => {
-    const m = manual();
-    const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 3 });
-    const a = queue.add(sized(1, 'a'), noSteps);
-    const b = queue.add(sized(1, 'b'), noSteps);
-    const c = queue.add(sized(1, 'c'), noSteps);
-    // Another tab holds the person's other sessions: the platform says no to c.
-    m.running.get('c')?.reject(new SourceUploadError('refused', 'rate_limited', { code: 'rate_limited', retryAfterSeconds: 60 }));
-    await tick();
-    expect(c.state).toBe('queued');
-    expect(m.started).toEqual(['a', 'b', 'c']);
-    m.running.get('a')?.resolve();
-    await tick();
-    expect(m.started).toEqual(['a', 'b', 'c', 'c']);
-    // With nothing of its own open, the refusal is the person's.
-    m.running.get('b')?.resolve();
-    await tick();
-    m.running.get('c')?.reject(new SourceUploadError('refused', 'rate_limited', { code: 'rate_limited', retryAfterSeconds: 60 }));
-    await tick();
-    expect(c).toMatchObject({ state: 'failed', error: { code: 'rate_limited', retryAfterSeconds: 60 } });
-    expect(a.state).toBe('done');
-    expect(b.state).toBe('done');
+  it('waits out a start refused for the caps and mints exactly one start per wait, whatever else finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 3 });
+      const a = queue.add(sized(1, 'a'), noSteps);
+      const b = queue.add(sized(1, 'b'), noSteps);
+      const c = queue.add(sized(1, 'c'), noSteps);
+      const refuse = () => m.running.get('c')?.reject(new SourceUploadError('refused', 'rate_limited', { code: 'rate_limited', retryAfterSeconds: 60 }));
+      refuse();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.state).toBe('queued');
+      // Others finishing does not start it again.
+      m.running.get('a')?.resolve();
+      m.running.get('b')?.resolve();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(m.started).toEqual(['a', 'b', 'c']);
+      // At the time the answer gave, one start, and only one while it is open.
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(m.started).toEqual(['a', 'b', 'c', 'c']);
+      expect(queue.open).toBe(1);
+      // Refused again: it waits again, with the new answer's time.
+      m.running.get('c')?.reject(new SourceUploadError('refused', 'rate_limited', { code: 'rate_limited', retryAfterSeconds: 10 }));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(m.started).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(m.started).toHaveLength(5);
+      m.running.get('c')?.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([a.state, b.state, c.state]).toEqual(['done', 'done', 'done']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('aborts the session of an upload that ended refused and cannot resume, so it stops counting toward the five', async () => {
+  it('backs off with no named time, holds the file behind it, is cancelled while it waits, and gives up after a bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      const queue = createSourceUploadQueue({ upload: m.upload });
+      const c = queue.add(sized(1, 'c'), noSteps);
+      const d = queue.add(sized(1, 'd'), noSteps);
+      const limited = () => new SourceUploadError('refused', 'rate_limited', { code: 'rate_limited' });
+      m.running.get('c')?.reject(limited());
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(m.started).toEqual(['c', 'd']);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(m.started).toEqual(['c', 'd', 'c']);
+      // Waits double, to a bound of 60 s.
+      const waits = [10_000, 20_000, 40_000, 60_000];
+      for (const w of waits) {
+        m.running.get('c')?.reject(limited());
+        await vi.advanceTimersByTimeAsync(w - 1);
+        const before = m.started.length;
+        await vi.advanceTimersByTimeAsync(2);
+        expect(m.started.length).toBe(before + 1);
+      }
+      // Five waits in all: the refusal after the fifth is given to the person.
+      m.running.get('c')?.reject(limited());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c).toMatchObject({ state: 'failed', error: { code: 'rate_limited' } });
+      void d;
+      // A file cancelled while it waits starts nothing.
+      const e = queue.add(sized(1, 'e'), noSteps);
+      m.running.get('e')?.reject(limited());
+      await vi.advanceTimersByTimeAsync(0);
+      const count = m.started.length;
+      e.cancel();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(e.state).toBe('cancelled');
+      expect(m.started).toHaveLength(count);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['source_upload_too_large', 'source_upload_expired', 'source_upload_refused', 'source_write_refused', 'source_disconnected', 'source_credential_refused'])(
+    'aborts the session of an upload refused with %s, which says it can never continue',
+    async (reason) => {
+      const m = manual();
+      const aborted: string[] = [];
+      const steps = { abort: async (id: string) => void aborted.push(id) } as never;
+      const queue = createSourceUploadQueue({ upload: m.upload });
+      const ended = queue.add(sized(1, 'k'), steps);
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'no', { reason, sessionId: 's-k', resumable: false }));
+      await tick();
+      expect(ended.state).toBe('failed');
+      expect(aborted).toEqual(['s-k']);
+    },
+  );
+
+  it('keeps the session of every refusal it does not recognise, and of a failure, for the app to resume', async () => {
     const m = manual();
     const aborted: string[] = [];
     const steps = { abort: async (id: string) => void aborted.push(id) } as never;
     const queue = createSourceUploadQueue({ upload: m.upload });
-    const taken = queue.add(sized(1, 'k'), steps);
+    const unknown = queue.add(sized(1, 'u'), steps);
+    const taken = queue.add(sized(1, 't'), steps);
+    const code = queue.add(sized(1, 'c'), steps);
     const dropped = queue.add(sized(1, 'd'), steps);
-    m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+    m.running.get('u')?.reject(new SourceUploadError('refused', 'new', { reason: 'source_something_new', sessionId: 's-u', resumable: false }));
+    m.running.get('t')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-t', resumable: false }));
+    m.running.get('c')?.reject(new SourceUploadError('refused', 'conflict', { code: 'conflict', sessionId: 's-c', resumable: false }));
     m.running.get('d')?.reject(new SourceUploadError('failed', 'dropped', { sessionId: 's-d', resumable: true }));
     await tick();
-    expect([taken.state, dropped.state]).toEqual(['failed', 'failed']);
-    expect(aborted).toEqual(['s-k']);
+    expect([unknown, taken, code, dropped].map((i) => i.state)).toEqual(['failed', 'failed', 'failed', 'failed']);
+    expect(aborted).toEqual([]);
   });
 
   it('cancels a file whose own signal fires while it waits, and one whose signal has fired already', async () => {
@@ -208,7 +279,7 @@ describe('the queue', () => {
       const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, abortTimeoutMs: 5000 });
       queue.add(sized(1, 'k'), slow);
       const next = queue.add(sized(1, 'n'), noSteps);
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(0);
       // The platform still counts the session: the next file waits for it.
       expect(m.started).toEqual(['k']);
@@ -223,7 +294,7 @@ describe('the queue', () => {
       const q2 = createSourceUploadQueue({ upload: m2.upload, maxOpen: 1, abortTimeoutMs: 5000 });
       q2.add(sized(1, 'k'), hung);
       q2.add(sized(1, 'n'), noSteps);
-      m2.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m2.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(4999);
       expect(m2.started).toEqual(['k']);
       await vi.advanceTimersByTimeAsync(2);
@@ -246,7 +317,7 @@ describe('the queue', () => {
       const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1 });
       queue.add(sized(1, 'k'), flaky);
       const next = queue.add(sized(1, 'n'), noSteps);
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(20_000);
       expect(calls).toBe(3);
       expect(next.state).toBe('uploading');
@@ -264,7 +335,7 @@ describe('the queue', () => {
       const done = queue.add(sized(1, 'd'), noSteps);
       const refused = queue.add(sized(1, 'k'), slow);
       m.running.get('d')?.resolve();
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(0);
       queue.clearEnded();
       expect(queue.uploads).toEqual([refused]);
@@ -286,7 +357,7 @@ describe('the queue', () => {
       const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, abortTimeoutMs: Number.NaN });
       queue.add(sized(1, 'k'), hung);
       queue.add(sized(1, 'n'), noSteps);
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(9999);
       expect(m.started).toEqual(['k']);
       await vi.advanceTimersByTimeAsync(2);

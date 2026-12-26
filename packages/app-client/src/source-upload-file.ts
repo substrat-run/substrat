@@ -215,6 +215,21 @@ export const SOURCE_UPLOAD_REFUSAL_HANDLING: Readonly<Record<string, 'retry' | '
   source_credential_refused: 'person',
 };
 
+/**
+ * The refusals that say a session can never continue: too large for what was declared, a session that is
+ * gone or already ended, or access that was withdrawn (the binding, the connection or its credential).
+ * Only on one of these does anything abort a session on its own; losing the parts already sent is worse
+ * than a session that stays open until it expires, so every other refusal leaves it resumable.
+ */
+export const SOURCE_UPLOAD_SESSION_ENDING_REASONS: ReadonlySet<string> = new Set([
+  'source_upload_too_large',
+  'source_upload_expired',
+  'source_upload_refused',
+  'source_write_refused',
+  'source_disconnected',
+  'source_credential_refused',
+]);
+
 interface Refusal {
   reason: string | undefined;
   code: string | undefined;
@@ -464,13 +479,14 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
   const failed = (message: string, cause: unknown, refusal?: Refusal): SourceUploadError =>
     new SourceUploadError('failed', message, { reason: refusal?.reason, code: refusal?.code, sessionId, resumable: sessionId !== undefined, cause });
   /** A platform refusal, as the person is told it. */
-  const refused = (r: Refusal, cause: unknown, resumable = false): SourceUploadError =>
+  const refused = (r: Refusal, cause: unknown): SourceUploadError =>
     new SourceUploadError('refused', r.reason ?? r.code ?? 'the platform refused the upload', {
       reason: r.reason,
       code: r.code,
       retryAfterSeconds: r.retryAfterSeconds,
       sessionId,
-      resumable: resumable && sessionId !== undefined,
+      // Only a reason that says the session can never continue ends it; any other refusal keeps what was sent.
+      resumable: sessionId !== undefined && !(r.reason !== undefined && SOURCE_UPLOAD_SESSION_ENDING_REASONS.has(r.reason)),
       cause,
     });
 
@@ -483,8 +499,8 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         if (signal.aborted || err instanceof Stop) throw err;
         const r = refusalOf(err);
         if (!isTransient(r)) {
-          // `rate_limited` leaves an open session open: it is waited out by the person, and resumed.
-          throw refused(r, err, r.code === 'rate_limited' || r.reason === 'source_upload_incomplete');
+          // An open session stays open (`rate_limited` is waited out and resumed) unless the reason ends it.
+          throw refused(r, err);
         }
         // A step whose answer may have been lost after it took effect is asked again only on the platform's word that it did not.
         if (attempt >= tries || (onlyUnreachable && r.reason !== 'source_unreachable')) throw failed(`the ${name} step kept failing`, err, r);
@@ -707,8 +723,9 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
         const short = err instanceof SourceUploadError && (err.reason === 'source_upload_incomplete' || (err.reason === undefined && err.code === 'conflict'));
         if (!(err instanceof SourceUploadError) || !short || attempt >= completeTries) throw err;
         missing = await readStatus();
-        // Nothing is missing and the platform still refused with no reason: the name is taken, which is the person's.
-        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: false, cause: err });
+        // Nothing is missing and the platform still refused with no reason: probably the name is taken, which is the person's.
+        // The parts stay at the storage and the session open, so the item ends resumable.
+        if (missing.length === 0 && err.reason === undefined) throw new SourceUploadError('refused', err.message, { code: err.code, sessionId, resumable: sessionId !== undefined, cause: err });
         report();
         await sendMissing(missing);
       }
