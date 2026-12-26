@@ -20,7 +20,7 @@ const page = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id
 const load = { tenantId, scopeId, sourceScopeId: scopeId, exact: true, loadStamp: 'l1' };
 
 /** One request per held route and method: the smallest one the route accepts. */
-const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?: unknown }>> = {
+const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?: unknown; /** The route answers by more than the host (the directory, the app's roles): only which host it made is asked. */ onlyHost?: true }>> = {
   'GET /internal/export': { query: { scopeId } },
   'POST /internal/restore': { body: { ...load, tables: [] } },
   'POST /internal/rewind': { body: { scopeId, bookmark: 'b1' } },
@@ -40,7 +40,26 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/kept-copy/discard': { body: { scopeId, revision: null, carriedTo: 'script-b', at: '2026-01-01T00:00:00.000Z' } },
   'POST /internal/stage/discard': { body: { scopeId, stageId: 'st1' } },
   'POST /internal/capture/end': { body: { scopeId, copyId: 'cp1' } },
+  'POST /internal/lifecycle': { body: { scopeId, tenantId, lifecycle: { scope: 'active', tenant: 'active', at: '2026-01-01T00:00:00.000Z', revision: { epoch: 1, scope: 1, tenant: 1 } } } },
+  'POST /internal/entity-grants/revoke': { body: { tenantId, scopeId, principalId: ulid(), permission: 'facets:read', entity: { entityType: 'note', entityId: ulid() }, actor: ulid() }, onlyHost: true },
+  'POST /internal/capabilities/revoke': { body: { scopeId, capabilityId: ulid(), actor: ulid() }, onlyHost: true },
+  'POST /internal/members/role': { body: { tenantId, scopeId, caller: ulid(), principal: ulid(), from: 'admin', to: 'admin' } , onlyHost: true },
+  'POST /internal/members/remove': { body: { tenantId, scopeId, caller: ulid(), principal: ulid() } , onlyHost: true },
+  'POST /internal/role-seats/take-back': { body: { tenantId, scopeId, principal: ulid(), roleKey: 'admin' } , onlyHost: true },
+  'POST /internal/system-switch': { body: { scopeId, tenantId, moduleId: 'm1', to: 'off', tenantHeld: true, fence: 'f1' } },
+  'GET /internal/system-grants': { query: { scopeId } },
+  'GET /internal/peer-grants': { query: { scopeId } },
 };
+
+/** The route table with every optional dependency supplied as a stub, so a route registered only behind one is reached. */
+function mountEverything(app: Hono<{ Bindings: any }>, hostFor: () => VerticalScopeHost): void {
+  const required = { platformSecret: (env: Record<string, string>) => env.PLATFORM_SECRET ?? SECRET, hostFor, roles: [], ownerRoleKey: 'admin' };
+  const everything = new Proxy(required, {
+    get: (target, key) => (key in target ? target[key as keyof typeof target] : key === 'connectors' ? undefined : () => undefined),
+    has: () => true,
+  });
+  mountPlatformSurface(app, everything as never);
+}
 
 /** What a host was asked, by which of the two hosts answered. */
 function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: string[]; proofs: unknown[] } {
@@ -65,7 +84,7 @@ function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: st
 describe('every held route reaches its scope through the host made for the control plane\'s call', () => {
   const methodsOf = (route: string): string[] => {
     const app = new Hono<{ Bindings: object }>();
-    mountPlatformSurface(app, { platformSecret: () => SECRET, hostFor: () => ({}) as unknown as VerticalScopeHost, roles: [], ownerRoleKey: 'admin' });
+    mountEverything(app, () => ({}) as unknown as VerticalScopeHost);
     return [...new Set(app.routes.filter((r) => r.path === route && r.method !== 'ALL').map((r) => r.method))];
   };
 
@@ -79,7 +98,7 @@ describe('every held route reaches its scope through the host made for the contr
       const [method, route] = key.split(' ') as [string, string];
       const recorded = recordingHost();
       const app = new Hono<{ Bindings: Record<string, string> }>();
-      mountPlatformSurface(app, { platformSecret: (env) => env.PLATFORM_SECRET!, hostFor: () => recorded.host, roles: [], ownerRoleKey: 'admin' });
+      mountEverything(app, () => recorded.host);
       const url = `https://vertical.test${route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
       const response = await app.fetch(
         new Request(url, {
@@ -89,11 +108,11 @@ describe('every held route reaches its scope through the host made for the contr
         }),
         { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' },
       );
-      expect([response.status, await response.clone().text()], 'the route answered').toEqual([200, expect.any(String)]);
+      if (request.onlyHost === undefined) expect([response.status, await response.clone().text()], 'the route answered').toEqual([200, expect.any(String)]);
       expect(recorded.proofs, 'the route made its host for the call').toHaveLength(1);
       expect(recorded.proofs[0], 'with the call\'s proof').toMatchObject({ envelope: 'envelope', signature: 'signature' });
       expect(recorded.plain, 'asked the plain host').toEqual([]);
-      expect(recorded.signed.length, 'asked the host made for the call').toBeGreaterThan(0);
+      if (request.onlyHost === undefined) expect(recorded.signed.length, 'asked the host made for the call').toBeGreaterThan(0);
     });
   }
 });

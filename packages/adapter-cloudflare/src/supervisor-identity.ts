@@ -438,6 +438,13 @@ function stampedNear(stamp: unknown, nowMs: number): boolean {
   return Number.isFinite(at) && Math.abs(at - nowMs) <= HOST_STAMP_MARGIN_MS;
 }
 
+/** The writer the host stamps on a platform write: these keys, and the attribution the host itself may add, and no others. */
+function exactKeys(value: unknown, keys: readonly string[]): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const have = Object.keys(value);
+  return keys.every((k) => have.includes(k)) && have.every((k) => keys.includes(k) || k === 'onBehalfOf' || k === 'causedBy');
+}
+
 /** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
 const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
 function doorFragment(table: unknown): unknown {
@@ -641,7 +648,7 @@ function signedArguments(
         args[0] === body.moduleId &&
         args[1] === scopeId &&
         args[2] === body.to &&
-        typeof args[3] === 'string' &&
+        stampedNear(args[3], nowMs, skew) &&
         args[4] === (body.tenantHeld ?? false) &&
         (args[5] ?? null) === (body.fence ?? null),
       );
@@ -663,7 +670,8 @@ function signedArguments(
         args[0] === `principal:${String(body.principalId)}` &&
         args[1] === `granted:${String(body.permission)}` &&
         args[2] === object &&
-        typeof args[3] === 'string' &&
+        stampedNear(args[3], nowMs, skew) &&
+        exactKeys(writer, ['tenantId', 'door', 'actor']) &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.tenantId === body.tenantId &&
         writer.door === 'revokeEntityGrant' &&
@@ -680,6 +688,7 @@ function signedArguments(
         args[3] === body.principal &&
         args[4] === body.from &&
         args[5] === body.to &&
+        exactKeys(writer, ['door', 'actor']) &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.door === 'changeScopeRoleBounded' &&
         writer.actor === body.caller,
@@ -693,6 +702,7 @@ function signedArguments(
         args[1] === body.scopeId &&
         args[2] === body.caller &&
         args[3] === body.principal &&
+        exactKeys(writer, ['door', 'actor']) &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.door === 'revokeScopeRolesBounded' &&
         writer.actor === body.caller,
@@ -706,7 +716,8 @@ function signedArguments(
         args[1] === `role:${String(body.roleKey)}` &&
         args[2] === `scope:${scopeId}` &&
         body.scopeId === scopeId &&
-        typeof args[3] === 'string' &&
+        stampedNear(args[3], nowMs, skew) &&
+        exactKeys(writer, ['door', 'actor']) &&
         writer !== undefined && writer !== null && typeof writer === 'object' &&
         writer.door === 'revokeScopeRole',
       );
