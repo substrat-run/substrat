@@ -4,7 +4,7 @@
  * comes before the account is looked up, so it says nothing about who has an account.
  */
 import { runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ANN, ORIGIN, issuer } from './issuer-world.js';
 
 const post = (path: string, body: unknown) =>
@@ -34,5 +34,30 @@ describe('mail in a region that offers none', () => {
       expect(unknown).toEqual(known);
     }
     expect(asked.queued).toBe(0);
+  });
+
+  it('still sends where the issuer has its own mail provider enabled: a known and an unknown address get the same answer', async () => {
+    const calls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      calls.push(url);
+      return url.includes('/oauth2/v2.0/token')
+        ? Response.json({ access_token: 'TOKEN', expires_in: 3600 })
+        : new Response(null, { status: 202 });
+    });
+    const i = await issuer(false);
+    const asked = await runInDurableObject(i.stub, async (object, state) => {
+      (object as unknown as { env: Record<string, unknown> }).env = { ...(object as unknown as { env: object }).env, SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' };
+      state.storage.sql.exec('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', 'email-provider', JSON.stringify({
+        provider: 'microsoft365', enabled: true, updatedAt: 1,
+        credential: { tenantId: 'tenant-1', clientId: 'client-1', senders: 'no-reply@reset.test', signInWith: 'client-secret', clientSecret: 'S3CRET' },
+      }));
+      const known = await answer(await object.fetch(post('/request-password-reset', { email: ANN.email, redirectTo: '/reset-password' })));
+      const unknown = await answer(await object.fetch(post('/request-password-reset', { email: 'nobody@reset.test', redirectTo: '/reset-password' })));
+      return { known, unknown };
+    });
+    expect(asked.known.status).toBe(200);
+    expect(asked.unknown).toEqual(asked.known);
+    await vi.waitFor(() => expect(calls.some((u) => u.endsWith('/sendMail'))).toBe(true));
   });
 });
