@@ -1076,8 +1076,7 @@ describe('router kick (platform-intents)', () => {
       ROUTER_SECRET: SECRET,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
-      CONTROL_PLANE_KICK: kick.binding,
-      PLATFORM_SECRET: 'sekret',
+      ROUTER_KICKS: kick.binding,
     } as unknown as Env;
 
     // The user's response comes back immediately — the kick is out of band — and without the
@@ -1091,7 +1090,7 @@ describe('router kick (platform-intents)', () => {
     expect(kick.calls()).toHaveLength(1);
     const call = kick.calls()[0]!;
     expect(new URL(call.url).pathname).toBe('/internal/drain-scope');
-    expect(call.secret).toBe('sekret'); // presents the global platform secret
+    expect(call.secret).toBeNull(); // the binding names the router; no credential travels
     // The RESOLVED node from the directory, never anything the caller could name.
     expect(call.body).toEqual({ tenantId: T, scopeId: S, platformRequests: true, exports: false });
   });
@@ -1107,8 +1106,7 @@ describe('router kick (platform-intents)', () => {
         ROUTER_SECRET: SECRET,
         CONTROL_PLANE: directory({ 'acme.example.com': row() }),
         VERTICAL_FSM: { fetch: async () => new Response('accepted', { status: 202, headers: { 'x-substrat-platform-request': value } }) },
-        CONTROL_PLANE_KICK: kick.binding,
-        PLATFORM_SECRET: 'sekret',
+        ROUTER_KICKS: kick.binding,
       } as unknown as Env;
       await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx);
       await settle();
@@ -1121,28 +1119,20 @@ describe('router kick (platform-intents)', () => {
     }
   });
 
-  it('kicks with no credential over the binding that names the router, and the old way while the control plane has no such entrypoint', async () => {
-    const kicked = async (routerKicks: Fetcher) => {
-      const kick = kickSpy();
-      const { ctx, settle } = collectingCtx();
-      const env = {
-        ROUTER_SECRET: SECRET,
-        CONTROL_PLANE: directory({ 'acme.example.com': row() }),
-        VERTICAL_FSM: verticalFlaggingIntent(),
-        CONTROL_PLANE_KICK: kick.binding,
-        ROUTER_KICKS: routerKicks,
-        PLATFORM_SECRET: 'sekret',
-      } as unknown as Env;
-      await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx);
-      await settle();
-      return kick.calls();
-    };
-    const named = kickSpy();
-    const body = { tenantId: T, scopeId: S, platformRequests: true, exports: false };
-    expect(await kicked(named.binding)).toEqual([]);
-    expect(named.calls()).toEqual([{ url: 'https://control-plane/internal/drain-scope', secret: null, body }]);
-    const older = { fetch: async () => Promise.reject(new TypeError('no such entrypoint')) } as unknown as Fetcher;
-    expect(await kicked(older)).toMatchObject([{ secret: 'sekret', body }]);
+  it('a kick that throws is not asked again another way, a control plane worker bound beside it included, and the response is unaffected', async () => {
+    const { ctx, settle } = collectingCtx();
+    const worker_ = kickSpy(); // what an older config bound as CONTROL_PLANE_KICK, with the secret beside it
+    const env = {
+      ROUTER_SECRET: SECRET,
+      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
+      VERTICAL_FSM: verticalFlaggingIntent(),
+      ROUTER_KICKS: { fetch: async () => Promise.reject(new TypeError('no such entrypoint')) } as unknown as Fetcher,
+      CONTROL_PLANE_KICK: worker_.binding,
+      PLATFORM_SECRET: 'sekret',
+    } as unknown as Env;
+    expect((await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx)).status).toBe(202);
+    await settle();
+    expect(worker_.calls()).toEqual([]);
   });
 
   it('does NOT kick when the response carries no platform-intent flag', async () => {
@@ -1152,37 +1142,12 @@ describe('router kick (platform-intents)', () => {
       ROUTER_SECRET: SECRET,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: spyVertical().binding, // a plain 200, no flag
-      CONTROL_PLANE_KICK: kick.binding,
-      PLATFORM_SECRET: 'sekret',
+      ROUTER_KICKS: kick.binding,
     } as unknown as Env;
 
     await worker.fetch(get('https://acme.example.com/'), env, ctx);
     await settle();
     expect(kick.calls()).toHaveLength(0);
-  });
-
-  it('skips the kick without throwing when PLATFORM_SECRET is unconfigured — and says so', async () => {
-    const kick = kickSpy();
-    const { ctx, settle } = collectingCtx();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const env = {
-      ROUTER_SECRET: SECRET,
-      CONTROL_PLANE: directory({ 'acme.example.com': row() }),
-      VERTICAL_FSM: verticalFlaggingIntent(),
-      CONTROL_PLANE_KICK: kick.binding,
-      // PLATFORM_SECRET intentionally unset — the sweep is the backstop.
-    } as unknown as Env;
-
-    try {
-      const res = await worker.fetch(get('https://acme.example.com/api/sites'), env, ctx);
-      expect(res.status).toBe(202); // the response is unaffected
-      await settle();
-      expect(kick.calls()).toHaveLength(0);
-      // #966: a bound kick with no secret is a half-provisioned router, never silent.
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('PLATFORM_SECRET'));
-    } finally {
-      errorSpy.mockRestore();
-    }
   });
 
   /**
@@ -1196,8 +1161,7 @@ describe('router kick (platform-intents)', () => {
         ROUTER_SECRET: SECRET,
         CONTROL_PLANE: directory({ 'acme.example.com': row() }),
         VERTICAL_FSM: vertical,
-        CONTROL_PLANE_KICK: kick.binding,
-        PLATFORM_SECRET: 'sekret',
+        ROUTER_KICKS: kick.binding,
       }) as unknown as Env;
 
     it('kicks the RESOLVED scope with `exports` when the vertical flags an exported event', async () => {
@@ -1254,7 +1218,7 @@ describe('router kick (platform-intents)', () => {
       ROUTER_SECRET: SECRET,
       CONTROL_PLANE: directory({ 'acme.example.com': row() }),
       VERTICAL_FSM: verticalFlaggingIntent(),
-      // No CONTROL_PLANE_KICK binding at all: the documented dev / self-host shape.
+      // No ROUTER_KICKS binding at all: the documented dev / self-host / regional shape.
     } as unknown as Env;
 
     try {
