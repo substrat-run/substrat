@@ -69,6 +69,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   SIGNALS_SCOPE: DurableObjectNamespace;
   /** The fixture app under a pre-arm no test outlasts (`HeldScopeDO`). */
   HELD_SCOPE: DurableObjectNamespace;
+  /** `alarm-writes.test.ts`: the fixture app under a short pre-arm, its alarm runs noted (`AlarmLogScopeDO`). */
+  ALARM_LOG_SCOPE: DurableObjectNamespace;
 }
 
 /** Short, so a test sees the pre-armed alarm fire; production's default is `DEFAULT_PREARM_MS`. */
@@ -82,7 +84,7 @@ const fixtureScope = {
     compatibilityFlags: ['nodejs_compat'],
   }),
   app: 'facets-fixture',
-  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits'],
+  forward: ['probe', 'hold', 'claimTenant', 'facetAdmits', 'holdAlarms', 'storageDigest'],
 } satisfies Parameters<typeof defineScopeSupervisorDO>[0];
 
 export const ScopeDO = defineScopeSupervisorDO({ ...fixtureScope, prearmMs: FIXTURE_PREARM_MS });
@@ -110,6 +112,19 @@ export const OlderFacetScopeDO = defineScopeSupervisorDO({
   }),
   prearmMs: FIXTURE_PREARM_MS,
 });
+
+/**
+ * `alarm-writes.test.ts`: the fixture scope under `FIXTURE_PREARM_MS`, whose every alarm run notes how
+ * the runtime called it (a first run or a retry, and which) in its own storage before it runs.
+ */
+export class AlarmLogScopeDO extends ScopeDO {
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put('fixture:alarm-runs', [...(kv.get<unknown[]>('fixture:alarm-runs') ?? []), { isRetry: info?.isRetry ?? false, retryCount: info?.retryCount ?? 0 }]);
+    await this.ctx.storage.sync();
+    await (ScopeDO.prototype as unknown as { alarm(this: unknown, info?: AlarmInvocationInfo): Promise<void> }).alarm.call(this, info);
+  }
+}
 
 export class ScratchDO extends DurableObject {}
 

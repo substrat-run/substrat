@@ -81,6 +81,8 @@ writeFileSync(
         { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
         // `move-try-bound.test.ts`: the object form whose wake judges a move against a 4 KB object limit.
         { name: 'OBJECT_SCOPE_SMALL_LIMIT', class_name: 'ObjectScopeSmallLimitDO' },
+        // `alarm-writes.test.ts`: a supervised scope whose alarm runs are noted, under a short pre-arm.
+        { name: 'ALARM_LOG_SCOPE', class_name: 'AlarmLogScopeDO' },
       ],
     },
     migrations: [
@@ -102,6 +104,7 @@ writeFileSync(
       { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
       { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
       { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
+      { tag: 'v19', new_sqlite_classes: ['AlarmLogScopeDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static

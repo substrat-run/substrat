@@ -15,7 +15,7 @@ let isolate: string | undefined;
 const Base = defineScopeFacet(MODULES, {}, { permissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
-  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply>;
+  supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, unarmed?: boolean): Promise<SupervisedReply>;
 };
 
 export class ScopeFacet extends Base {
@@ -25,7 +25,23 @@ export class ScopeFacet extends Base {
   /** Counts each alarm the supervisor forwards, in the facet's own storage, then runs the scope's. */
   override async alarm(): Promise<void> {
     await this.ctx.storage.put('fixture:alarms', ((await this.ctx.storage.get<number>('fixture:alarms')) ?? 0) + 1);
+    // `holdAlarms`: the run stays inside the facet until it is let go, so a test can reset the object mid-alarm.
+    while ((await this.ctx.storage.get<boolean>('fixture:hold-alarms')) === true) await new Promise((resolve) => setTimeout(resolve, 10));
     await super.alarm?.();
+  }
+
+  /** While on, every alarm the supervisor forwards waits inside the facet (`alarm`). */
+  async holdAlarms(on: boolean): Promise<void> {
+    await this.ctx.storage.put('fixture:hold-alarms', on);
+  }
+
+  /** Every row of every table and every key this facet's storage holds, as text: what a call changed. */
+  async storageDigest(): Promise<string> {
+    const tables = (this.ctx.storage.sql.exec(`SELECT name, sql FROM sqlite_master WHERE name NOT LIKE '_cf_%' ORDER BY name`).toArray() as { name: string; sql: string | null }[]);
+    const rows = tables
+      .filter((t) => t.sql?.startsWith('CREATE TABLE'))
+      .map((t) => [t.name, this.ctx.storage.sql.exec(`SELECT * FROM "${t.name}"`).toArray()]);
+    return JSON.stringify({ tables, rows, kv: [...this.ctx.storage.kv.list()] });
   }
 
   async probe(): Promise<{
@@ -96,8 +112,8 @@ export class ScopeFacet extends Base {
     return out;
   }
 
-  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
-    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder);
+  async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, unarmed?: boolean): Promise<SupervisedReply> {
+    const reply = await inherited.supervisedCall.call(this, method, args, platform, routedUnder, unarmed);
     const claimed = await this.ctx.storage.get<string>('fixture:claimed-tenant');
     return claimed === undefined ? reply : { ...reply, tenant: claimed };
   }

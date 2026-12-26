@@ -3234,6 +3234,12 @@ function scopeClass(
      * every alarm user re-arms from what the store holds.
      */
     #facetWakeAt: number | null = null;
+    /**
+     * Track B: whether this facet has run a call since it started. Until it has, a call the supervisor
+     * sent without its pre-arm (`unarmed`) is answered `cold` and runs nothing: a start writes before any
+     * method runs, so the first call after one is armed whatever it names (`SUPERVISED_READS`).
+     */
+    #facetServed = false;
     /** Track B: the tenant this facet's scope was provisioned for, once read (it never changes). */
     #facetTenant: string | null = null;
     /**
@@ -6781,11 +6787,20 @@ function scopeClass(
      * A call that throws carries no wake: the supervisor keeps the alarm it armed before the call,
      * and the wake stays here for the next call to carry.
      */
-    async supervisedCall(method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number): Promise<SupervisedReply> {
+    async supervisedCall(
+      method: string,
+      args: unknown[],
+      platform?: ScopePlatformCall,
+      routedUnder?: number,
+      unarmed?: boolean,
+    ): Promise<SupervisedReply> {
       this.assertFacet('supervisedCall');
       // A caller that remembered this facet as the scope's (`servingScopeStub`): a seal or a load since
       // the route moved here was admitted under a later token, whether or not the route came back.
       if (routedUnder !== undefined && routedUnder !== this.admittedTransitionFence()) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), moved: true };
+      // A read the supervisor did not arm for, reaching a facet that has just started: nothing runs, and
+      // the supervisor arms and asks again.
+      if (unarmed === true && !this.#facetServed) return { value: undefined, wakeAt: null, tenant: this.facetTenant(), cold: true };
       const callable =
         method === 'alarm' ||
         method === 'liveAdmit' ||
@@ -6795,12 +6810,23 @@ function scopeClass(
       if (typeof fn !== 'function') throw new Error(noForwardedMethod(String(method)));
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
-      const value: unknown = await this.#asPlatformCall(live, async () =>
-        (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
-      );
+      let value: unknown;
+      try {
+        value = await this.#asPlatformCall(live, async () =>
+          (fn as (...a: unknown[]) => unknown).apply(this, Array.isArray(args) ? args : []),
+        );
+      } finally {
+        this.#facetServed = true;
+      }
       const wakeAt = this.#facetWakeAt;
       this.#facetWakeAt = null;
-      return { value, wakeAt, tenant: this.facetTenant(), ...(live?.switches.readSignals === true ? { writes: this.facetWriteMark() } : {}) };
+      return {
+        value,
+        wakeAt,
+        tenant: this.facetTenant(),
+        warm: true,
+        ...(live?.switches.readSignals === true ? { writes: this.facetWriteMark() } : {}),
+      };
     }
 
     /** #4361 row 9: which writes this facet has seen, as its supervisor compares them (`SupervisedReply.writes`). */

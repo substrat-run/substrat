@@ -1,0 +1,175 @@
+/**
+ * The supervisor's alarm writes (`scope-supervisor-do.ts`, `#preArm`, `#settleAlarm`): a call that
+ * commits nothing (`SUPERVISED_READS`) on a warm facet writes no alarm; a call that may commit arms
+ * once, and the calls behind it in that window write nothing, until the wake it set has run and
+ * settled; the first call after the facet loads is armed whatever it names; and the alarm's own run
+ * arms only when the runtime retries it, which no run of resets in a row ever leaves without a wake.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '../src/host.js';
+import { SUPERVISED_READS } from '../src/scope-supervisor-do.js';
+import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
+import { HELD_PREARM_MS, type FixtureEnv } from './fixture/worker.js';
+
+const e = env as unknown as FixtureEnv;
+const owner = principalId.parse(ulid());
+
+interface SupervisedStub {
+  probe(): Promise<{ alarms: number }>;
+  holdAlarms(on: boolean): Promise<void>;
+  storageDigest(): Promise<string>;
+  lifecycle(): Promise<unknown>;
+  admission(t: string): Promise<unknown>;
+  scopeTypeHere(): Promise<unknown>;
+}
+
+const hostOver = (ns: DurableObjectNamespace) => {
+  const host = new CloudflareScopeHost({ scope: ns, permissions });
+  for (const m of MODULES) host.registerModule(m);
+  return host;
+};
+const held = hostOver(e.HELD_SCOPE);
+const logged = hostOver(e.ALARM_LOG_SCOPE);
+const stubIn = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as DurableObjectStub & SupervisedStub;
+
+async function freshScope(host: CloudflareScopeHost): Promise<{ t: TenantId; s: ScopeId }> {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
+  return { t, s };
+}
+
+const alarmOf = (stub: DurableObjectStub) => runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+
+/** Count the alarm writes this object makes from here on, until it resets. */
+const TALLY = Symbol.for('substrat.test.alarm-writes');
+const tally = (stub: DurableObjectStub, name: string) =>
+  runInDurableObject(stub, (_i, state) => {
+    const counts = { alarm: 0 };
+    ((globalThis as Record<symbol, Map<string, { alarm: number }>>)[TALLY] ??= new Map()).set(name, counts);
+    const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const method of ['setAlarm', 'deleteAlarm'] as const) {
+      const original = storage[method]!.bind(state.storage);
+      storage[method] = (...a: unknown[]) => {
+        counts.alarm += 1;
+        return original(...a);
+      };
+    }
+  });
+const writesOf = (name: string) => (globalThis as Record<symbol, Map<string, { alarm: number }>>)[TALLY]!.get(name)!.alarm;
+
+async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms: number): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (done(v) || Date.now() > deadline) return v;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+describe('the supervisor\'s alarm writes', () => {
+  it('writes no alarm for a read, and one for a run of committing calls until the wake it set has run', async () => {
+    const { t, s } = await freshScope(held);
+    const stub = stubIn(e.HELD_SCOPE, s);
+    // The provision's own pre-arm, run and settled: nothing is wanted, so no alarm is left.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf(stub)).toBeNull();
+    await tally(stub, s);
+
+    await stub.lifecycle();
+    await stub.admission(t);
+    expect([writesOf(s), await alarmOf(stub)]).toEqual([0, null]);
+
+    for (const noteId of ['a', 'b', 'c']) await (await held.getScope(owner, t, s)).invoke('facets/touch', { noteId });
+    await stub.scopeTypeHere();
+    // Armed once by the first call; the rest found that alarm due within the pre-arm and wrote nothing.
+    expect(writesOf(s)).toBe(1);
+    expect(await alarmOf(stub)).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+
+    // The wake runs and finds nothing wanted, so its settle writes nothing. The second write is the
+    // harness's: `runDurableObjectAlarm` deletes the alarm it runs, where the runtime writes none.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
+  });
+
+  it('holds every listed read to leaving the facet\'s storage as it found it', async () => {
+    const { t, s } = await freshScope(held);
+    const stub = stubIn(e.HELD_SCOPE, s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>> & SupervisedStub;
+    const calls: Record<string, unknown[]> = {
+      admission: [t],
+      executorAttempts: [ulid(), 'facets'],
+      freshnessProbe: [['facets.touched']],
+      jobRunsDueKeys: [new Date().toISOString(), 10],
+      lifecycle: [],
+      migrationFailure: [],
+      peerDoorState: ['facets-fixture'],
+      scheduleLastRun: ['facets/touch'],
+      scopeTypeHere: [],
+      systemDoorState: [MODULES[0]!.manifest.id],
+    };
+    expect(Object.keys(calls).sort()).toEqual([...SUPERVISED_READS].sort());
+    for (const [method, args] of Object.entries(calls)) {
+      const before = await stub.storageDigest();
+      // A read that refuses still must not write.
+      await stub[method]!(...args).catch(() => undefined);
+      expect({ method, digest: await stub.storageDigest() }).toEqual({ method, digest: before });
+    }
+  });
+
+  it('arms the first call after the facet loads, even a read, and its wake reaches the facet', async () => {
+    const { s } = await freshScope(held);
+    const stub = stubIn(e.HELD_SCOPE, s);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const alarms = (await stub.probe()).alarms;
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await stub.lifecycle();
+    expect(await alarmOf(stub)).toBeNull();
+
+    // New code (a promote) restarts the facet; the supervisor is not told.
+    await runInDurableObject(stub, (_i, state) => {
+      state.facets.abort('scope', new Error('alarm-writes test: a promote'));
+    });
+    await stub.lifecycle();
+    expect(await alarmOf(stub)).toBeLessThanOrEqual(Date.now() + HELD_PREARM_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.probe()).alarms).toBe(alarms + 2);
+  });
+
+  // The runtime's own retries, as workerd schedules them (about 2 s after a failed first run), so
+  // this runs for about 10 s; its timeout is over three times that.
+  it('never leaves the scope without a wake when the object resets inside its alarm, again and again', { timeout: 45_000 }, async () => {
+    const { s } = await freshScope(logged);
+    // A stub that saw the object reset stays broken: each step takes a new one.
+    const stub = () => stubIn(e.ALARM_LOG_SCOPE, s);
+    await until(() => alarmOf(stub()), (a) => a === null, 5_000);
+    type Run = { isRetry: boolean; retryCount: number };
+    // Read between resets: an object still breaking from the last one answers nothing new.
+    let seen: Run[] = [];
+    const runs = () =>
+      runInDurableObject(stub(), (_i, state) => state.storage.kv.get<Run[]>('fixture:alarm-runs') ?? []).then(
+        (r) => (seen = r),
+        () => seen,
+      );
+    const start = (await runs()).length;
+
+    // Every alarm now waits inside the facet, and each is reset there: more resets than the runtime retries.
+    await stub().holdAlarms(true);
+    const RESETS = 8;
+    for (let i = 1; i <= RESETS; i++) {
+      await until(runs, (r) => r.length >= start + i, 10_000);
+      await runInDurableObject(stub(), (_i, state) => state.abort('alarm-writes test: reset inside the alarm')).catch(() => undefined);
+    }
+    // Nothing called the scope since: it woke by itself once more.
+    const after = await until(runs, (r) => r.length >= start + RESETS + 1, 10_000);
+    expect(after.length).toBe(start + RESETS + 1);
+    expect(after.slice(start).filter((r) => r.isRetry).length).toBeGreaterThan(0);
+    expect(Math.max(...after.slice(start).map((r) => r.retryCount))).toBeLessThan(6);
+
+    await stub().holdAlarms(false);
+    expect(await until(() => alarmOf(stub()), (a) => a === null, 10_000)).toBeNull();
+  });
+});
