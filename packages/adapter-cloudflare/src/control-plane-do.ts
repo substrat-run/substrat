@@ -11945,6 +11945,34 @@ export class ControlPlaneDO extends DurableObject {
     return this.sql.exec(`SELECT 1 FROM scopes WHERE scope_id = ? AND status <> 'reaped' LIMIT 1`, scopeId).toArray().length > 0;
   }
 
+  /**
+   * A script's whole liveness pulse in one call (`sweep-pulse.ts`): each named scope the directory holds
+   * for `vertical`, and whose tenant is not cut over, gets its stamp. A scope of another vertical, a
+   * reaped or an unknown one is passed over, so a script can vouch only for its own.
+   */
+  recordSweepPulses(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): { held: number } {
+    if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+    const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
+    const rows = this.sql
+      .exec(
+        `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND status <> 'reaped'`,
+        JSON.stringify([...operations.keys()]),
+        input.vertical,
+      )
+      .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    let held = 0;
+    for (const r of rows) {
+      if (this.ledgersCutOver(r.tenant_id)) continue;
+      const operation = operations.get(r.scope_id)!;
+      const wrote = recordPulse(this.ctx.storage.kv, {
+        kind: 'schedule', unit: `${r.scope_id}:${operation}`, outcome: 'skipped', tenant_id: r.tenant_id, scope_id: r.scope_id,
+        vertical: input.vertical, version: input.version, operation, error: null, at: input.at,
+      }, () => true);
+      if (wrote) held += 1;
+    }
+    return { held };
+  }
+
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
     // A liveness pulse is a held stamp, not a row (`sweep-pulse.ts`). A cut-over tenant keeps its rows.
     if (isPulse(row) && !this.ledgersCutOver(row.tenant_id)) {

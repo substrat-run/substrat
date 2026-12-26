@@ -1957,6 +1957,14 @@ export const sweepRunsPayload = z.object({
     )
     .min(1)
     .max(64),
+  /**
+   * The liveness pulse of a whole script's pass, in the one report that carries it: the scopes the sweeper
+   * reached that had nothing due, each with the schedule operation a stamp is named by. Not rows: the
+   * drain holds each as the scope's pulse stamp. A scope the sweeper did not reach is not named, so one it
+   * has lost still ages to silent. Optional, and an older drain that does not know it ignores it: the
+   * `entries` of such a report carry the one scope's own pulse as before.
+   */
+  pulses: z.array(z.object({ scopeId, operation: z.string().min(1) })).max(1000).optional(),
 });
 export type SweepRunsPayload = z.infer<typeof sweepRunsPayload>;
 

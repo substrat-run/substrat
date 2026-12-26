@@ -14,6 +14,7 @@ const scopes = Array.from({ length: SCOPES }, (_, i) => `01SCOPE${String(i).padS
 
 type Cp = {
   recordSweepRun(row: object): unknown;
+  recordSweepPulses(input: object): { held: number };
   listSweepRuns(q: object): { id: string; scopeId: string; at: string; tenantId: string | null; version: string | null }[];
   pruneTelemetry(limit: number): { sweepRuns: number };
 };
@@ -129,3 +130,27 @@ it('the prune drops a stamp past the retention, and one whose scope is gone once
   expect(out.bGone).toBe(0);
   expect(out.second).toBe(0);
 });
+
+it('the same hour from an adapter that reports its idle scopes once a window is six calls, holds a stamp per scope, writes no sweep-run row, and vouches only for its own vertical', async () => {
+  const out = await inCp(async (cp, state) => {
+    state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES ('01SCOPEOTHER00000000000001', 'TENANT-A', 'other', '2030-01-01T00:00:00.000Z')`);
+    const counter = countRowsWritten(() => state.storage);
+    const t0 = HOUR_START + 8 * 3_600_000;
+    let calls = 0;
+    let held = 0;
+    for (let at = t0; at < t0 + 3_600_000; at += 600_000) {
+      calls += 1;
+      held += cp.recordSweepPulses({
+        vertical: 'acme', version: 'v1', at: new Date(at + 30_000).toISOString(),
+        pulses: [...scopes, '01SCOPEOTHER00000000000001'].map((scopeId) => ({ scopeId, operation: 'tick' })),
+      }).held;
+    }
+    const written = counter.total();
+    counter.stop();
+    return { calls, held, written, other: cp.listSweepRuns({ scopeId: '01SCOPEOTHER00000000000001', limit: 1 }).length };
+  });
+  expect(out.calls).toBe(6);
+  expect(Object.keys(out.written).filter((k) => k.includes('_substrat_sweep_runs')), JSON.stringify(out.written)).toEqual([]);
+  expect(out.held).toBe(SCOPES * 6);
+  expect(out.other).toBe(0);
+}, 120_000);

@@ -2392,6 +2392,19 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     else expect((outcome as { result: object }).result).not.toHaveProperty('deliveryPath');
   });
 
+  it('a script’s idle scopes, named in one report, are handed to the host as pulses for the drained scope’s vertical and version', async () => {
+    const seen: unknown[] = [];
+    const stub = { admin: { recordSweepRun: async () => {}, recordSweepPulses: async (i: unknown) => { seen.push(i); return { held: 2 }; } } } as never;
+    const idle = [scopeId.parse(ulid()), scopeId.parse(ulid())];
+    const outcome = await sweepRunsHandler({ host: stub })(
+      ctx,
+      request({ version: '01JPASSVERSIONAAAAAAAAAAAA', entries: [{ operation: 'sched/tick', outcome: 'skipped', at: passAt(3) }], pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }),
+    );
+    expect(outcome).toMatchObject({ status: 'done', result: { pulsed: 2 } });
+    // The vertical is the drained scope's, never the payload's: a script can vouch only for its own scopes.
+    expect(seen).toEqual([{ vertical: 'demo-vert', version: '01JPASSVERSIONAAAAAAAAAAAA', at: passAt(3), pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }]);
+  });
+
   it('a replayed drain writes nothing twice — idempotent on (intent id, kind, unit)', async () => {
     const handler = sweepRunsHandler({ host });
     const outcome = await handler(ctx, request(payload, '01JSWEEPINTENTAAAAAAAAAAAA'));
