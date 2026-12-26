@@ -38,6 +38,7 @@ import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { CannotRun } from './changeset.js';
 import { pinnedModelEmit } from './entry.js';
+import { RoutesFacetCallsRefused, routesFacetCallsRefusal } from './routes-facet-calls.js';
 
 /**
  * Render and bundle the scope facet of the vertical at `dir`: its `substrat.permissions` provision
@@ -81,7 +82,14 @@ export async function bundleScopeFacet(dirArg: string): Promise<string> {
 }
 
 /** `source` bundled into one ES module, resolved from the vertical at `dir`: what the loader is handed. */
-async function bundleFacet(dir: string, source: string, sourcefile: string, refusal: (first: string) => string): Promise<string> {
+async function bundleFacet(
+  dir: string,
+  source: string,
+  sourcefile: string,
+  refusal: (first: string) => string,
+  /** Told the app's own files that went into the bundle (not packages), as paths from `dir`. */
+  ownFiles?: (files: string[]) => void,
+): Promise<string> {
   try {
     const result = await build({
       // Written beside the vertical's package.json, so every import resolves where the vertical
@@ -97,8 +105,18 @@ async function bundleFacet(dir: string, source: string, sourcefile: string, refu
       mainFields: ['module', 'main'],
       external: ['cloudflare:*', 'node:*', ...builtinModules],
       write: false,
+      metafile: ownFiles !== undefined,
       logLevel: 'silent',
     });
+    if (ownFiles !== undefined && result.metafile !== undefined) {
+      const kept = new Set<string>();
+      for (const out of Object.values(result.metafile.outputs)) {
+        for (const [input, used] of Object.entries(out.inputs)) {
+          if (used.bytesInOutput > 0 && !input.includes('node_modules/') && !input.startsWith('<') && !input.startsWith('..')) kept.add(input);
+        }
+      }
+      ownFiles([...kept]);
+    }
     return result.outputFiles[0]!.text;
   } catch (e) {
     const first = (e as { errors?: { text?: string }[] }).errors?.[0]?.text ?? (e instanceof Error ? e.message : String(e));
@@ -168,9 +186,44 @@ export async function bundleRoutesFacet(dirArg: string, options: BundleRoutesFac
   } catch (e) {
     throw new CannotRun(`renderRoutesFacet refused substrat.entry: ${e instanceof Error ? e.message : String(e)}`);
   }
-  return bundleFacet(dir, source, 'substrat-routes-facet.ts', (first) =>
-    `the routes facet does not bundle from ${dir}: ${first}\n` +
-    '  Remedy: depend on @substrat-run/adapter-cloudflare and @substrat-run/vertical-host at releases that serve the routes facet, ' +
-    'and keep the routes and door modules bundleable for a worker.',
+  let own: string[] = [];
+  const bundle = await bundleFacet(
+    dir,
+    source,
+    'substrat-routes-facet.ts',
+    (first) =>
+      `the routes facet does not bundle from ${dir}: ${first}\n` +
+      '  Remedy: depend on @substrat-run/adapter-cloudflare and @substrat-run/vertical-host at releases that serve the routes facet, ' +
+      'and keep the routes and door modules bundleable for a worker.',
+    (files) => {
+      own = files;
+    },
   );
+  // A call to the platform's relay fails at the first request in a facet, which has no network: refused here.
+  const refusal = routesFacetCallsRefusal(
+    bundle,
+    own.flatMap((file) => {
+      try {
+        return [{ file, text: readFileSync(join(dir, file), 'utf8') }];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  if (refusal !== null) throw new RoutesFacetCallsRefused(refusal);
+  return bundle;
+}
+
+/**
+ * The pre-flight of `substrat push`: bundle the routes facet here, before anything is uploaded, only to
+ * refuse a call it cannot make. The platform builds the release from the source sent, so this costs the
+ * person no upload for a refusal that build would give. Anything else this bundling meets (no packages
+ * installed on this machine, say) is the platform's build to judge, and is not raised here.
+ */
+export async function assertRoutesFacetCalls(dirArg: string): Promise<void> {
+  try {
+    await bundleRoutesFacet(dirArg);
+  } catch (e) {
+    if (e instanceof RoutesFacetCallsRefused) throw e;
+  }
 }

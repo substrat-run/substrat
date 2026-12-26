@@ -839,6 +839,24 @@ export async function runIntentStep(
 }
 
 /**
+ * The refill is never a reason to fail a pass, but a refusal of it is not silent either: the client already
+ * answers `null` for a deployment that predates the route (404, 501), so what reaches here is any other
+ * failure, written once with the scope it was for.
+ */
+export function routeDueFailed(scope: { tenantId: string; scopeId: string }, err: unknown): null {
+  console.warn(
+    JSON.stringify({
+      event: 'route-due.failed',
+      tenantId: scope.tenantId,
+      scopeId: scope.scopeId,
+      ...(err instanceof ControlPlaneError ? { status: err.status } : {}),
+      error: err instanceof Error ? err.message : String(err),
+    }),
+  );
+  return null;
+}
+
+/**
  * Drain one scope's pending platform intents: list them from the vertical, dispatch each to the
  * handler for its `kind`, and settle the outcome back in the vertical. An unknown kind settles
  * `failed` (never silently dropped); a thrown handler settles `pending` (retried on the next drain);
@@ -1043,7 +1061,7 @@ export async function drainScopePlatformRequests(
     // and never a reason to fail the drain: a deployment that predates it answers null, and the
     // next pass routes them.
     if (report!.done + report!.failed > settledBefore && client.routeDueDeliveries) {
-      await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch(() => null);
+      await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch((err: unknown) => routeDueFailed(ctx, err));
     }
   }
   return report!;

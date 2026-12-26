@@ -192,4 +192,28 @@ describe("a worker's calls to the platform", () => {
       expect(coded).toMatchObject({ status: 404, problemCode: 'not_found', message: expect.stringContaining('unknown connection') });
     });
   });
+
+  describe('with no platform address', () => {
+    // What a routes facet hands the helpers: its env has no CONTROL_PLANE_URL, so the app's value is undefined.
+    const none = { ...ids, controlPlaneUrl: undefined as unknown as string };
+    const said = (call: () => Promise<unknown>) => call().then(() => null, (e: unknown) => e);
+
+    it.each([
+      ['listBindings', () => listBindings(none)],
+      ['mailInAddress', () => mailInAddress(none)],
+      ['listConnectLinks', () => listConnectLinks({ ...none, linkIds: [linkId] })],
+    ])('%s says what is missing, as an unavailable refusal, and sends nothing', async (_name, call) => {
+      const err = await said(call);
+      expect(err).toMatchObject({ code: 'unavailable', message: expect.stringContaining('CONTROL_PLANE_URL') });
+      expect(err).not.toBeInstanceOf(TypeError);
+    });
+
+    it('an app on its own worker answers as it always did: any string is used, an empty one included', async () => {
+      const seen: string[] = [];
+      const fetchImpl = (async (url: string) => (seen.push(url), new Response(JSON.stringify({ bindings: [] }), { status: 200 }))) as unknown as typeof fetch;
+      await listBindings({ ...ids, controlPlaneUrl: '', fetchImpl });
+      await listBindings({ ...ids, controlPlaneUrl: 'https://cp.example//', fetchImpl });
+      expect(seen).toEqual(['/internal/connections/bindings', 'https://cp.example/internal/connections/bindings']);
+    });
+  });
 });
