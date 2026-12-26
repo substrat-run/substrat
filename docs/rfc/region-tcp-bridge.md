@@ -150,7 +150,8 @@ Neither a Worker's nor a Durable Object's WebSocket exposes `bufferedAmount`; `s
 without limit. So the bridge and the app run a **credit window**:
 
 - Data travels in binary frames of at most 64 KiB. Control travels in text frames
-  (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`).
+  (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`, and, from the app only,
+  `{"t":"auth"}`: §7).
 - **Client → app:** the bridge reads from the TCP socket only while the bytes it has sent and
   the app has not credited stay under the window (256 KiB). The app credits what it has
   processed. A slow app stops the bridge reading, the TCP receive window fills, and the client
@@ -170,6 +171,10 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | new connections per source | 120 a minute, refilled evenly, with a burst of 200 (as many as it may hold) | stops a reconnect loop or a scan from costing upgrades, without dropping that office's reconnect |
 | sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one whose rate has refilled is forgotten |
 | sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
+| connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
+| new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
+| connections not yet signed in | 25 % of the total (`preAuthShare`, 0.05 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced on a listener once its app has said one connection signed in (below) |
+| buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
@@ -177,7 +182,10 @@ Per node, held in the worker's memory (one isolate serves every connection):
 
 A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
 form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds
-nobody. Every count is taken at admission, before the upgrade, so connections still upgrading
+nobody. An IPv6 source also counts in its **/48**, for the connections held and for the rate, each
+a bucket of its own beside the /64's; both must have room, and the refusals are `per-prefix` and
+`rate`. (The node's firewall below still counts by /64 only: the /48 aggregate is the bridge's,
+after TLS. Its set of /64s is bounded as the other, by `sources`.) Every count is taken at admission, before the upgrade, so connections still upgrading
 count against the total.
 
 **Before the TLS handshake** none of this applies: workerd ends TLS before the bridge runs, and
@@ -232,6 +240,29 @@ at most 1 KiB (a user name or a password). Failed sign-ins and per-account conne
 the app's too, since only it sees attempts on both nodes: `MAX_FAILURES` in the trial is per
 connection, which is enough for one high-entropy test password, and the real app limits per
 account.
+
+**Connections not yet signed in.** Only the app knows when a connection has signed in, so it says
+so: one text frame, `{"t":"auth"}`, app to bridge, once, with nothing in it. The inbound contract
+carries it as an optional `signedIn()` the handler calls on a successful sign-in (§14.1); the
+Durable Object host sends the frame, the Worker host has no bridge to tell. The bridge counts the
+connections that have not said it and refuses a new one, `pre-auth`, while they are at their share.
+An honest client that arrives while strangers hold all of that share is refused too, until one of
+them is closed by the app's 60-second sign-in deadline: the share bounds what a stranger can take
+from the node, not what a flood costs one person's first attempt. **An app that never sends the
+frame is treated as before**: a listener's share is enforced only after its first `auth` frame
+since the bridge started, and the bridge logs `sign-in-signal` once when that happens. A repeat is
+ignored. **Deploy the bridge first**: a bridge older than this reads the frame as a protocol error
+and closes the connection, so an app must not send it to one.
+
+**Buffered bytes.** Each side of a connection may hold a window of 256 KiB (§6): bytes the app has
+sent that the client has not read, and bytes the client sent that the app has not credited. The
+bridge adds them up across the node, and when they pass `bufferBudget` it closes the connection
+that has waited longest (a write the client has not taken, or credit the app has not returned),
+holding most on a tie, and does so until the node is back under it; the reason is `budget`, and
+`/health` shows `buffered` and `bufferEvicted` (closed for it since the node started). A
+connection is closed from its own timer, within a second, since a socket may not be touched from
+another connection's event; the bytes it queued are dropped at once. A reader that is only slow
+is unharmed while the node is under the budget.
 
 **Half-close.** The client's FIN becomes `{"t":"eof"}`; the WebSocket stays open so the app can
 finish writing. The app ends a connection only by closing it: the bytes it wrote reach the
@@ -425,6 +456,40 @@ messages = 570 MB, plus 25 % margin = about 710 MB, so 768 MB, on a 2 GB node wi
 the system and anything beside it. On a 1 GB node (not run: derived by the same sum) the cap would be
 2,000 with MemoryMax 512 MB. The change itself is a separate pull request.
 
+#### Against a stranger: results on the same Mac (local, not on a node)
+
+Run with `load/run.ts readers` and the unit and real-socket tests (`test/admission.test.ts`,
+`budget.test.ts`, `hardening.test.ts`), on the Mac above: no memory limit, no container, the
+clients and the stub app beside the bridge. **Not measured on a node.**
+
+| check | result | method |
+|---|---|---|
+| 1,000 signed-in clients each ask for a 1 MiB message and never read it, budget **off** | the node holds up to a window each: bridge peak 452 MB (against 184 MB for 1,000 idle), and the clients' kernel buffers beside it. The ramp took about a minute and 560 were closed meanwhile (the 60-second stall limit, probably: not checked) | `readers --budget 0` |
+| The same, budget 32 MB | at most 32 MB buffered at any reading (28.7 MB at 250 readers); 722–760 of the 1,000 closed for the budget, 0 failed to open; peak 312, 349 and 353 MB in three runs, and the same 353 MB after everything was closed (memory the process keeps, not memory in use) | `readers` |
+| 20 clients doing their work beside them (a NOOP each second, 20 s to 30 s) | 0 failed, none closed, p50 2–3 ms, p95 5–11 ms; the same at 250 readers | `readers` |
+| The same with the budget at 8 MB | peak 320 MB, no lower than at 32 MB: **the peak is not the buffered bytes**, so the budget bounds one part of the node's memory, not all of it | `readers --budget 8` |
+| 1,000 clients that each fetch 256 KiB (nothing stuck) | 1,020 open, peak 202 MB | `readers --msg 256` |
+| A source holding connections from many /64s of one /48 | a connection over the /48's count is refused `per-prefix` whichever /64 it comes from, another /48 is unaffected, and the /48's rate bucket empties across /64s (small numbers) | unit test |
+| Connections not yet signed in | at the share, the next is refused `pre-auth` and the signed-in connection's NOOP is answered; before the app's first signal, as before | real sockets, share of 4 of 20 |
+
+So the budget does what it was made for: the live buffered bytes stay under it, the slowest are
+closed and the others are not harmed. It does **not** keep the process under the old 256 MB unit
+cap at 1,000 stuck readers on this Mac (312–353 MB peak), because resident memory also grows with
+the traffic that went through (up to about 1 GiB of frames in the ramp against 256 MiB in the last row) and
+the process keeps it; why was not found (allocator retention on macOS is the first suspect, and a
+Linux node may differ). Read it as: under 768 MB at a third of the planned cap, by a wide margin,
+and not under 256 MB; to be measured on the node with the same `readers` run (below).
+
+**What one 2 GB node then carries** (the proposed 3,000, on hold with its own pull request, and
+these limits; sizes from the rows above and the budget, **local, to be confirmed on a node**):
+
+| | at the total of 3,000 | at today's 1,000 |
+|---|---|---|
+| connections not yet signed in, at most | 750 (25 %), the other 2,250 for signed-in | 250 and 750 |
+| from one IPv4 address or IPv6 /64 | 200 at once, 120 a minute | the same |
+| from one IPv6 /48 | 800 at once, 480 a minute | the same |
+| memory | 3,000 × 160 KB + 30 MB, and the buffers bounded by the budget: 32 MB in place of the 60 MB for messages above: about 540 MB, against MemoryMax 768 MB | 160 KB × 1,000 + 30 + 32 = 222 MB, against 256 MB: **little room** with the budget on; the 1,000 stuck readers above peaked at 312–353 MB on the Mac, so do not lower the unit's 256 MB cap or raise the total beyond what the node runs show |
+
 **How sure.** Descriptors per connection and the limits: high (counted, same binary, same code).
 Memory per connection: medium: it is 105–130 KB here against 160 KB measured on Linux, and the
 high-water mark after churn was seen for only four cycles. Failover time and CPU: low to medium: a
@@ -445,6 +510,7 @@ npx tsx load/run.ts takeover --n 1000 --mode planned
 npx tsx load/run.ts takeover --n 1000 --mode hard
 npx tsx load/run.ts cycles --n 1000 --rounds 8
 npx tsx load/run.ts limits
+npx tsx load/run.ts readers --n 1000 --budget 32      # then --budget 0 for what it saves; 3,000 where the cap allows
 cat /sys/fs/cgroup/system.slice/load-bridge.scope/memory.peak   # while a scope is alive: what MemoryMax judges
 ```
 
@@ -535,6 +601,7 @@ Protocol code implements a handler, and the host calls it for each event:
 | `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
 | `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
 | `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
+| `signedIn()` (optional) | the client has signed in; the bridge host tells the bridge, so the connection leaves the share it limits for those that have not (§7). Once, on the sign-in's success |
 
 The contract is push-shaped because only that shape survives a sleep: a handler that pulled with
 `read()` would be holding a promise across the hibernation that ends it. Its one rule is

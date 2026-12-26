@@ -288,6 +288,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
           save();
           log({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
           c.deadline(null);
+          c.signedIn?.();
           return ok('LOGIN completed');
         }
         s.failures++;

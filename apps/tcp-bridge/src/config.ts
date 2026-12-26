@@ -12,6 +12,25 @@ export interface Limits {
   /** New connections a source may open a minute, refilled evenly; the burst is `perAddress`. */
   newPerAddressPerMinute: number;
   total: number;
+  /**
+   * IPv6 only: connections a /48 may hold at once, over all its /64s. A site is given a /48, so
+   * the /64 key alone lets one holder open `perAddress` from each of 65,536 of them.
+   */
+  perPrefix: number;
+  /** New connections a /48 may open a minute, over all its /64s; the burst is `perPrefix`. */
+  newPerPrefixPerMinute: number;
+  /**
+   * The share of `total` connections not yet signed in may hold (0.05 to 1), so they can never fill
+   * the node for signed-in users. Enforced on a listener once its app has sent a first sign-in
+   * signal (`{"t":"auth"}`); an app that never sends one is treated as before, with a log line.
+   */
+  preAuthShare: number;
+  /**
+   * Bytes the node may hold buffered for all connections together, both directions: output the
+   * client has not read, and input the app has not credited. Over it, the slowest connection is
+   * closed first (RFC §7). It bounds the live buffers, not the process's resident memory: 32 MB is 128 stuck windows.
+   */
+  bufferBudget: number;
   /** Sources the bridge remembers at once; a new one is refused while full. */
   sources: number;
   /**
@@ -49,6 +68,10 @@ export interface BridgeConfig {
 export const DEFAULT_LIMITS: Limits = {
   perAddress: 200,
   newPerAddressPerMinute: 120,
+  perPrefix: 800,
+  newPerPrefixPerMinute: 480,
+  preAuthShare: 0.25,
+  bufferBudget: 32 * 1024 * 1024,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
   firewallSources: 500_000,

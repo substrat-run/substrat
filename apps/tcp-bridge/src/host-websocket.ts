@@ -296,6 +296,10 @@ export class WebSocketHost<S> {
           host.markHeld(ws, false);
         }
       },
+      signedIn() {
+        // Idempotent at the bridge, so a handler that wakes and says it again does no harm.
+        if (!m.closed) ws.send(JSON.stringify({ t: 'auth' }));
+      },
       async subscribe(topic: string) {
         const a = att();
         if (!a.topics.includes(topic)) {

@@ -19,11 +19,17 @@ export const WINDOW = 256 * 1024;
 export const PING = '{"t":"ping"}';
 export const PONG = '{"t":"pong"}';
 
-/** Control frames. Data is always a binary frame. */
+/**
+ * Control frames. Data is always a binary frame. `auth` goes app to bridge, once a connection has
+ * signed in: it carries nothing, and moves the connection out of the share the bridge limits for
+ * connections not yet signed in (RFC §7). A bridge older than it reads it as a protocol error, so
+ * a bridge is deployed before an app that sends it.
+ */
 export type Control =
   | { t: 'credit'; n: number }
   | { t: 'eof' }
   | { t: 'drain' }
+  | { t: 'auth' }
   | { t: 'ping' }
   | { t: 'pong' };
 
@@ -144,6 +150,7 @@ export function parseControl(text: string): Control | null {
         return typeof v.n === 'number' && Number.isSafeInteger(v.n) && v.n > 0 ? { t: 'credit', n: v.n } : null;
       case 'eof':
       case 'drain':
+      case 'auth':
       case 'ping':
       case 'pong':
         return { t: v.t };

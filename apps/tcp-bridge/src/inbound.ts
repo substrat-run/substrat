@@ -64,6 +64,13 @@ export interface Inbound<S> extends InboundInfo {
   hold(): void;
   release(): void;
 
+  /**
+   * The client has signed in. Tells the host, which tells the bridge, so a connection that never
+   * signs in counts against the share the node keeps for those (`preAuthShare`, RFC §7). Optional:
+   * a host that has no bridge to tell leaves it out. Call it once, on the sign-in's success.
+   */
+  signedIn?(): void;
+
   /** Delivers what the app publishes to `topic` to the handler's `notify`. */
   subscribe(topic: string): Promise<void>;
   unsubscribe(topic: string): Promise<void>;
