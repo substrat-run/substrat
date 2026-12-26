@@ -23,7 +23,9 @@ import type { Authenticator, LoginResult } from './store.js';
  * most `pair.inFlight` attempts on one pair are checked at once, each holding a reservation that
  * expires after `pair.holdMs` (so one left by a crashed process goes away), and those in flight
  * count against the failures the pair still has room for, so no more passwords are checked at once
- * than could all be wrong without passing the limit. An attempt without a place waits, up to
+ * than could all be wrong without passing the limit. The store grants a place only on that
+ * condition (`hold.atMost`), so a refused attempt and a poll that gets no place write nothing. An
+ * attempt without a place waits, up to
  * `pair.queueMs`, for one to finish, and is refused only if it is still waiting then. So several
  * devices signing in to one account at once all get in, and a parallel burst of wrong passwords gets
  * no more checks than the limit.
@@ -92,8 +94,9 @@ export interface AttemptStore {
    *   3. `reset` sets the score to 0; then `add` is added and the score held between 0 and `ceiling`.
    *   4. `markMs` sets `knownUntil = now + markMs`.
    *   5. `release` drops the hold with that id; `hold` adds one, with `until = now + ttlMs`, only if
-   *      fewer than `max` holds have not expired, and answers whether it did and how many unexpired
-   *      holds the key has after the change.
+   *      fewer than `max` holds have not expired and the score plus those holds is at most `atMost`,
+   *      and answers whether it did and how many unexpired holds the key has after the change. A hold
+   *      not granted, in a change that does nothing else, writes nothing and makes no row.
    *   6. The row is kept with `at = now` and `expiresAt` = the latest of `now + score × decayMs`,
    *      `knownUntil` and its holds' `until`, or forgotten once none is ahead of `now`.
    * A change that adds nothing and sets nothing need not be written: decay is a function of `at`.
@@ -113,8 +116,11 @@ export interface AttemptChange {
   reset?: boolean;
   /** Marks the key known for this long from now: only a successful login sets it. */
   markMs?: number;
-  /** Takes a reservation, if fewer than `max` are held. */
-  hold?: { id: string; ttlMs: number; max: number };
+  /**
+   * Takes a reservation, only if fewer than `max` are held AND the score plus the holds already held
+   * is at most `atMost`: the room left before the limit. A hold not granted writes nothing.
+   */
+  hold?: { id: string; ttlMs: number; max: number; atMost: number };
   /** Gives back the reservation with this id. */
   release?: string;
 }
@@ -232,6 +238,7 @@ async function ask(store: AttemptStore, changes: AttemptChange[], now: number): 
     if (typeof row !== 'object' || !Number.isFinite(row.score) || row.score < 0 || row.score > c.ceiling) throw new Error('the store answered a score outside 0..ceiling');
     if (typeof row.known !== 'boolean' || typeof row.held !== 'boolean' || (row.held && !c.hold)) throw new Error('the store answered a malformed row');
     if (!Number.isInteger(row.holds) || row.holds < (row.held ? 1 : 0) || (c.hold !== undefined && row.holds > c.hold.max)) throw new Error('the store answered a malformed count of holds');
+    if (row.held && row.score + row.holds - 1 > c.hold!.atMost) throw new Error('the store granted a hold past the room left');
   });
   return rows;
 }
@@ -272,7 +279,9 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
       ...extra,
     });
     const id = randomId();
-    const hold = { id, ttlMs: limits.pair.holdMs, max: limits.pair.inFlight };
+    // The store grants a place only while the failures and the attempts already in flight leave room
+    // for this one to be wrong too, so refusing and waiting both write nothing.
+    const hold = { id, ttlMs: limits.pair.holdMs, max: limits.pair.inFlight, atMost: limits.pair.refuseAfter - 1 };
 
     const tooMany = (row: AttemptRow | null) => row !== null && row.score > limits.pair.refuseAfter - 1;
 
@@ -298,14 +307,8 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
     const queueEnds = now() + limits.pair.queueMs;
     for (;;) {
       [pair = null] = await ask(o.store, [change('pair', pairKey, { create: true, hold })], now());
-      if (pair === null) throw new Error('the store answered null for a row it was asked to make');
-      if (tooMany(pair)) {
-        if (pair.held) await ask(o.store, [change('pair', pairKey, { release: id })], now());
-        return refused;
-      }
-      if (pair.held && pair.score + pair.holds - 1 <= limits.pair.refuseAfter - 1) break;
-      if (pair.held) await ask(o.store, [change('pair', pairKey, { release: id })], now());
-      if (now() >= queueEnds) return refused;
+      if (pair?.held) break;
+      if (tooMany(pair) || now() >= queueEnds) return refused;
       await sleep(limits.pair.pollMs);
     }
     const wait = known
@@ -402,10 +405,10 @@ export class MemoryAttemptStore implements AttemptStore {
         return null;
       }
       const score = Math.min(c.ceiling, Math.max(0, (c.reset ? 0 : decayed) + c.add));
-      const writes = c.add !== 0 || c.reset === true || c.markMs !== undefined || c.hold !== undefined || c.release !== undefined || !present;
-      if (!writes) return { score, known: knownUntil > 0, held: false, holds: holds.size };
       if (c.release !== undefined) holds.delete(c.release);
-      const held = c.hold !== undefined && holds.size < c.hold.max;
+      const held = c.hold !== undefined && holds.size < c.hold.max && score + holds.size <= c.hold.atMost;
+      const writes = c.add !== 0 || c.reset === true || c.markMs !== undefined || c.release !== undefined || held || (!present && c.hold === undefined);
+      if (!writes) return present ? { score, known: knownUntil > 0, held: false, holds: holds.size } : null;
       if (held) holds.set(c.hold!.id, now + c.hold!.ttlMs);
       const marked = c.markMs !== undefined ? now + c.markMs : knownUntil;
       const expiresAt = Math.max(now + score * c.decayMs, marked, ...holds.values());

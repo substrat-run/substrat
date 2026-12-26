@@ -56,7 +56,7 @@ export async function checkAttemptStore(make: () => AttemptStore | Promise<Attem
   }
   {
     const s = await make();
-    const hold = (id: string) => c('a', { hold: { id, ttlMs: 2 * D, max: 2 } });
+    const hold = (id: string) => c('a', { hold: { id, ttlMs: 2 * D, max: 2, atMost: 9 } });
     const first = await s.add([hold('1'), hold('2'), hold('3')], T);
     const got = first.map((r) => `${r?.held}/${r?.holds}`);
     if (got.join() !== 'true/1,true/2,false/2') fail('at most `max` holds, each answering how many are held', got);
@@ -69,10 +69,20 @@ export async function checkAttemptStore(make: () => AttemptStore | Promise<Attem
   }
   {
     const s = await make();
+    const room = (id: string) => c('r', { hold: { id, ttlMs: D, max: 5, atMost: 2 } });
+    await s.add([c('r', { add: 2 })], T);
+    const got = (await s.add([room('1'), room('2')], T)).map((r) => `${r?.held}/${r?.holds}`);
+    if (got.join() !== 'true/1,false/1') fail('a hold granted only while the score and the holds leave room', got);
+    const none = (await s.add([c('n', { hold: { id: 'x', ttlMs: D, max: 5, atMost: -1 } })], T))[0];
+    const after = (await s.add([c('n', { create: false })], T))[0];
+    if (none !== null || after !== null) fail('a hold not granted makes no row', [none, after]);
+  }
+  {
+    const s = await make();
     const rows = await Promise.all(Array.from({ length: 50 }, () => s.add([c('a', { add: 1, ceiling: 100 })], T)));
     const scores = rows.map((r) => score(r[0])).sort((x, y) => (x ?? 0) - (y ?? 0));
     if (scores.join() !== Array.from({ length: 50 }, (_, i) => i + 1).join()) fail('each change applied atomically under parallel calls', scores);
-    const holds = await Promise.all(Array.from({ length: 10 }, (_, i) => s.add([c('h', { hold: { id: String(i), ttlMs: D, max: 3 } })], T)));
+    const holds = await Promise.all(Array.from({ length: 10 }, (_, i) => s.add([c('h', { hold: { id: String(i), ttlMs: D, max: 3, atMost: 9 } })], T)));
     const granted = holds.filter((r) => r[0]?.held).length;
     if (granted !== 3) fail('holds granted atomically under parallel calls', granted);
   }

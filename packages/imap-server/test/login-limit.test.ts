@@ -54,6 +54,15 @@ describe('the login limiter', () => {
     expect(await w.login('ann@example.test', PASSWORD, '198.51.100.7')).toEqual(ann);
   });
 
+  it('writes nothing for 1,000 refused tries', async () => {
+    const w = world();
+    for (let i = 0; i < pair.refuseAfter; i++) await w.login('ann@example.test', 'wrong');
+    const writes = () => [...w.store.writes.values()].reduce((a, b) => a + b, 0);
+    const before = writes();
+    for (let i = 0; i < 1_000; i++) expect(await w.login('ann@example.test', 'wrong')).toEqual(refused);
+    expect(writes()).toBe(before);
+  });
+
   it('checks a parallel burst of wrong passwords no more than the attempts in flight plus the limit', async () => {
     const w = world();
     await Promise.all(Array.from({ length: 50 }, () => w.login('ann@example.test', 'slow')));
@@ -70,7 +79,10 @@ describe('the login limiter', () => {
     const w = world({ advanceOnSleep: true });
     for (let i = 0; i < pair.inFlight; i++) void w.login('ann@example.test', 'hang');
     await new Promise((r) => setTimeout(r, 10));
+    const writes = () => [...w.store.writes.values()].reduce((a, b) => a + b, 0);
+    const before = writes();
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused); // waited its queue time for a place
+    expect(writes()).toBe(before); // and its polls wrote nothing
     w.advance(pair.holdMs);
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann);
   });
