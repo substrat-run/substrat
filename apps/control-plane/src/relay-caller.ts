@@ -313,9 +313,11 @@ export const RELAY_CALLER_ROUTES: ReadonlySet<string> = new Set([
 export interface RelayCallerRequirement {
   readonly all: boolean;
   readonly routes: ReadonlySet<string>;
+  /** How many entries of a list name no route. */
+  readonly unknown: number;
 }
 
-const NOTHING_REQUIRED: RelayCallerRequirement = { all: false, routes: new Set() };
+const NOTHING_REQUIRED: RelayCallerRequirement = { all: false, routes: new Set(), unknown: 0 };
 /** The last value read, so a list is split (and an unknown name warned about) once, not on every call. */
 let readRequirement: { readonly value: string; readonly requirement: RelayCallerRequirement } | undefined;
 
@@ -328,11 +330,11 @@ let readRequirement: { readonly value: string; readonly requirement: RelayCaller
  */
 export function relayCallerRequirementOf(value: unknown, warn: (line: string) => void = (line) => console.warn(line)): RelayCallerRequirement {
   if (typeof value !== 'string' || value.trim() === '') return NOTHING_REQUIRED;
-  if (value === 'true') return { all: true, routes: new Set() };
+  if (value === 'true') return { all: true, routes: new Set(), unknown: 0 };
   if (readRequirement?.value === value) return readRequirement.requirement;
   const named = value.split(',').map((name) => name.trim()).filter((name) => name !== '');
   const unknown = named.filter((name) => !RELAY_CALLER_ROUTES.has(name));
-  const requirement: RelayCallerRequirement = { all: false, routes: new Set(named.filter((name) => RELAY_CALLER_ROUTES.has(name))) };
+  const requirement: RelayCallerRequirement = { all: false, routes: new Set(named.filter((name) => RELAY_CALLER_ROUTES.has(name))), unknown: unknown.length };
   // Counted, never quoted: the value may be held as a secret, and an unknown entry may be anything.
   if (unknown.length > 0) warn(JSON.stringify({ substrat: 'relay-require-caller-unknown', unknown: unknown.length, holding: [...requirement.routes] }));
   readRequirement = { value, requirement };
@@ -343,6 +345,18 @@ export function relayCallerRequirementOf(value: unknown, warn: (line: string) =>
 export function relayCallerRequired(env: RelayCallerEnv, route: string): boolean {
   const requirement = relayCallerRequirementOf(env.RELAY_REQUIRE_CALLER);
   return requirement.all || requirement.routes.has(route);
+}
+
+/**
+ * What the setting covers, for the readiness report: route names and a count of unknown entries,
+ * never the value. `covers` answers as the routes do, the drain prompt's checked only when named.
+ */
+export function relayCallerCoverageOf(env: RelayCallerEnv): { setting: { all: boolean; routes: string[]; unknown: number }; covers(path: string): boolean } {
+  const requirement = relayCallerRequirementOf(env.RELAY_REQUIRE_CALLER);
+  return {
+    setting: { all: requirement.all, routes: [...requirement.routes].sort(), unknown: requirement.unknown },
+    covers: (path) => (path === RELAY_DRAIN_ROUTE ? requirement.routes.has(path) : requirement.all || requirement.routes.has(path)),
+  };
 }
 
 /** What a relay route decides about its caller before it acts on the scope the body names. */

@@ -745,6 +745,12 @@ export interface ObservabilityReader {
     readonly deploymentRefs: readonly string[];
   }): Promise<import('./wire-readiness.js').WireUpCallCounts>;
   /**
+   * Over a window, the control plane's `up-call` lines with no proven caller, by path and by the app
+   * serving the named scope (`RelayUnprovenCounts`). Optional: without it the readiness report says
+   * they cannot be read.
+   */
+  relayUnprovenCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-readiness.js').RelayUnprovenCounts>;
+  /**
    * D-90: over a window, the synchronous calls one app made into another as itself, by target,
    * operation and calling app, with how many the target declares a query and how many wrote — what
    * `peer-call-read.ts` judges. Optional: without it the read answers 501, never an empty fleet.
