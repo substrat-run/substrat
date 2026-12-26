@@ -195,30 +195,26 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
     // Only while it is also the scope's newest schedule row by id, whatever the operation or outcome: the dashboard's
     // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
     // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
-    // The unary plus keeps the planner on the tenant's own (tenant_id, id) index: it seeks to the pulse's id and reads
-    // what the tenant wrote after it, which is a few rows, not the scope's whole fourteen days. Do not simplify it to the unit's
-    // range with `id > ?`: id is the index's third column, so that read walks every row of the scope (301 at 300 rows,
-    // measured), and never stops early when there is no later row, which is the moving case. A row with no tenant has
-    // no such index to use, and takes that range read (tests only).
+    // A skip scan over the scope's own units, one seek per unit, so the read costs about the number of operations the scope
+    // has, not its rows (15 at 300 and at 900, measured) and not what its tenant's other scopes wrote since this pulse's id,
+    // which a moved pulse keeps (it may be days old). Do not simplify it: the unit range with `id > ?` walks every row of
+    // the scope (id is the index's third column, and with no later row it never stops early), and the tenant's
+    // (tenant_id, id) index walks every row the tenant's other scopes wrote after the pulse.
     const laterRow = newest
-      ? (row.tenant_id !== null
-          ? store.sql
-              .exec(
-                `SELECT 1 FROM _substrat_sweep_runs WHERE tenant_id = ? AND id > ? AND +kind = 'schedule' AND +unit >= ? AND +unit < ? LIMIT 1`,
-                row.tenant_id,
-                newest.id,
-                `${row.scope_id}:`,
-                `${row.scope_id};`,
-              )
-              .toArray().length > 0
-          : store.sql
-              .exec(
-                `SELECT 1 FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND id > ? LIMIT 1`,
-                `${row.scope_id}:`,
-                `${row.scope_id};`,
-                newest.id,
-              )
-              .toArray().length > 0)
+      ? store.sql
+          .exec(
+            `WITH RECURSIVE u(unit) AS (
+               SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ?1 AND unit < ?2
+               UNION ALL
+               SELECT (SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit > u.unit AND unit < ?2) FROM u WHERE u.unit IS NOT NULL)
+             SELECT 1 FROM u WHERE u.unit IS NOT NULL
+               AND EXISTS (SELECT 1 FROM _substrat_sweep_runs r WHERE r.kind = 'schedule' AND r.unit = u.unit AND r.id > ?3)
+             LIMIT 1`,
+            `${row.scope_id}:`,
+            `${row.scope_id};`,
+            newest.id,
+          )
+          .toArray().length > 0
       : true;
     if (newest && !laterRow && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
       store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
