@@ -113,3 +113,25 @@ it('a report covers only scopes its own script serves: a scope of another script
   expect(out.rows.map((r) => r.scope_id)).toEqual(['01FORGE0SAMEVER00000000001']);
   expect(out.rows[0]!.at < '2090').toBe(true); // a time in the future is stamped now
 }, 120_000);
+
+it('a scope with no serving ref is on the script of the version it is bound to (`deployment_ref`): scopes bound to one deployment are named, one bound to another is not', async () => {
+  const out = await inCp(async (cp, state) => {
+    const version = (id: string, ref: string) =>
+      state.storage.sql.exec(
+        `INSERT OR IGNORE INTO vertical_versions (id, vertical_slug, version, manifest_digest, permission_digest, migration_digest, deployment_ref, admission, created_at) VALUES (?, 'acme', ?, 'm', 'p', 'g', ?, 'admitted', '2030-01-01T00:00:00.000Z')`,
+        id, `1.0.${id.toLowerCase()}`, ref,
+      );
+    version('01DEPLOY0VERSION0000000001', 'script-a');
+    version('01DEPLOY0VERSION0000000002', 'script-a'); // another version, the same deployment
+    version('01DEPLOY0VERSION0000000003', 'script-b');
+    const add = (id: string, versionId: string) =>
+      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, created_at) VALUES (?, 'TENANT-D', 'acme', ?, '2030-01-01T00:00:00.000Z')`, id, versionId);
+    add('01DEPLOY0CARRIER00000000001', '01DEPLOY0VERSION0000000001');
+    add('01DEPLOY0SAMEDEP00000000001', '01DEPLOY0VERSION0000000002');
+    add('01DEPLOY0OTHERDEP0000000001', '01DEPLOY0VERSION0000000003');
+    const pulses = ['01DEPLOY0SAMEDEP00000000001', '01DEPLOY0OTHERDEP0000000001'].map((scopeId) => ({ scopeId, operation: 'tick' }));
+    await cp.recordSweepPulses({ carrierScopeId: '01DEPLOY0CARRIER00000000001', vertical: 'acme', version: 'v1', at: new Date(Date.now() - 1000).toISOString(), requestedAt: new Date().toISOString(), pulses });
+    return state.storage.sql.exec(`SELECT scope_id FROM _substrat_sweep_runs WHERE scope_id LIKE '01DEPLOY0%'`).toArray().map((r) => r.scope_id);
+  });
+  expect(out).toEqual(['01DEPLOY0SAMEDEP00000000001']);
+}, 120_000);
