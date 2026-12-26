@@ -1129,6 +1129,14 @@ export interface ControlPlaneApiOptions {
    */
   platformCopyInstallCap?: number;
   /**
+   * K-79 (amended 2026-12-26): the time those copies may take together (`PLATFORM_COPY_BUDGET_MS` unless
+   * a test needs a smaller one), judged before each install and each page. Spent part way, nothing
+   * moves unless a person acknowledges, in counts, the installs left with no copy.
+   */
+  platformCopyBudgetMs?: number;
+  /** The clock that budget is read from; `Date.now` unless a test drives it. */
+  platformCopyClock?: () => number;
+  /**
    * Uploads a built vertical bundle to the platform runtime (a WfP dispatch
    * namespace), injected by the host so this package holds no Cloudflare SDK and the
    * builder never holds a Cloudflare credential (D-34). Absent ⇒ the deploy route
@@ -2081,6 +2089,12 @@ export const ROLE_STATE_SCOPE_CAP = 500;
  * well under a Worker's thousand. Past it no copy is tried and a person acknowledges, in counts, that none is taken.
  */
 export const PLATFORM_COPY_INSTALL_CAP = 20;
+/**
+ * K-79 (amended 2026-12-26): how long a platform-owned app's copies may take together. Half the ten
+ * minutes a CLI waits for a promote, so the serve and the moves after the copies still answer inside it;
+ * the install count alone cannot hold this, since one large install can use a whole request by itself.
+ */
+export const PLATFORM_COPY_BUDGET_MS = 5 * 60_000;
 /** #2446: how many of those reads are in flight at once. */
 const ROLE_STATE_CONCURRENCY = 8;
 /** #2446: what a promote answers about the scopes it could not ask for their roles. */
@@ -2586,6 +2600,17 @@ class ReapBackupRefused extends ControlPlaneError {
  * copy (K-79) is skipped instead of refused (`copyBeforePromote`'s caller), since the promote that
  * meets one is how such a scope is served from its data again.
  */
+/**
+ * K-79 (amended 2026-12-26): a platform-owned app's safety copies ran out of their time budget part way,
+ * thrown before the next page is staged. What was staged of that copy is discarded; copies already
+ * taken are kept with their ordinary end date.
+ */
+class CopyBudgetSpent extends ControlPlaneError {
+  constructor(scopeId: string) {
+    super(412, `the safety copy of install ${scopeId} did not fit in the time a release has for its copies`);
+  }
+}
+
 class SealedCopyRefused extends ControlPlaneError {
   constructor(
     scopeId: string,
@@ -8195,7 +8220,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     slug: string,
     versionId: string,
     earlierMajor?: number,
-  ): Promise<{ copy: Scope[]; uncopied: Scope[] }> => {
+  ): Promise<{ copy: Scope[]; uncopied: Scope[]; budgeted?: true }> => {
     const none = { copy: [], uncopied: [] };
     if (!options.deployVertical || !options.fetchVerticalModules) return none;
     const actor = c.get('actor');
@@ -8242,7 +8267,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     if (v.listed) return { copy: [], uncopied: on };
     const cap = options.platformCopyInstallCap ?? PLATFORM_COPY_INSTALL_CAP;
-    return on.length > cap ? { copy: [], uncopied: on } : { copy: on, uncopied: [] };
+    // Taken inside a time budget as well, since one large install can use a request on its own.
+    return on.length > cap ? { copy: [], uncopied: on } : { copy: on, uncopied: [], budgeted: true };
   };
 
   /**
@@ -8270,18 +8296,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * version's script or to this host's own storage, and a copy of a place that does not hold the
    * data, or one holding none, would be called a safety copy and be none.
    */
-  const copyBeforePromote = async (c: ReqCtx, scope: Scope): Promise<PromoteSafetyCopy> => {
+  const copyBeforePromote = async (c: ReqCtx, scope: Scope, spent?: () => boolean): Promise<PromoteSafetyCopy> => {
     const deployment = await deploymentForScope(c, scope);
     const runsOn = scope.servingRef ? 'serving-script' : scope.verticalVersionId ? 'bound-version' : 'slug';
     if (deployment?.via !== runsOn) throw new ControlPlaneError(501, 'the deployment it runs on could not be reached');
     const expiresAt = instant.parse(prePromoteSnapshotExpiresAt(Date.now()));
     if (options.scopeBackups && scope.jurisdiction === 'global') {
-      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt }).catch((e: unknown) => {
+      const taken = await takeBackup(c, scope.tenantId, scope, undefined, { refuseEmpty: true, expiresAt, ...(spent ? { spent } : {}) }).catch((e: unknown) => {
         throw e instanceof ReapBackupRefused && e.reason === 'backup_empty' ? new ControlPlaneError(409, 'the copy holds none of the app’s data', undefined, { cause: e }) : e;
       });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return { kind: 'backup', scopeId: scope.id, capturedAt: taken.backup.capturedAt, expiresAt };
     }
+    // Copied inside its own script in one call, so its time is judged when it returns: kept, with its
+    // ordinary end date, and the budget is spent for the installs after it.
     const { snapId } = await orchestratedSnapshot(c, scope.tenantId, scope, { expiresAt }, deployment);
     return { kind: 'snapshot', scopeId: scope.id, snapshotScopeId: snapId, expiresAt };
   };
@@ -12352,7 +12380,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; spent?: () => boolean } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -12392,8 +12420,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // moves it into another scope (#2450): captured, so a scope taking writes meanwhile is still
     // copied as it was at one moment, and never held whole here. A deployment that predates
     // paging answers whole, and that is stored as one entry, as the co-located host's tables are.
+    // K-79: a promote's copy judges its time budget before each page.
+    const spent = opts.spent;
+    const dest = spent
+      ? {
+        ...backup.dest,
+        stageScopePage: async (...page: Parameters<typeof backup.dest.stageScopePage>) => {
+          if (spent()) throw new CopyBudgetSpent(scope.id);
+          return backup.dest.stageScopePage(...page);
+        },
+      }
+      : backup.dest;
+    // A copy cut short is abandoned by `transferScope`, its staged pages with it.
     const transferred = vertical
-      ? await transferScope(vertical, backup.dest, { from: scope.id }, { retry: retryTransient, stamp: false, alwaysStage: true })
+      ? await transferScope(vertical, dest, { from: scope.id }, { retry: retryTransient, stamp: false, alwaysStage: true })
       : null;
     const moved = transferred ? transferred.dump : hostTables;
     if (Array.isArray(moved)) await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
@@ -18074,7 +18114,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // with the promote's other acknowledgements. A release into an earlier major is a listed app's.
     const safetyCopies: PromoteSafetyCopy[] = [];
     const safetyCopiesSkipped: PromoteCopySkip[] = [];
-    const { copy: migrated, uncopied } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
+    const { copy: migrated, uncopied, budgeted } = await installsPromoteMigrates(c, slug, versionId, earlierMajor);
     if (migrated.length > 0 || uncopied.length > 0) {
       const refused = await askHost(true);
       if (refused) return refused;
@@ -18167,10 +18207,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // K-79 (amended 2026-12-26): installs migrated with no copy at all (a listed app's, an earlier
     // major's, a platform-owned app's past the cap). Refused before anything moves until a person
     // acknowledges how many, in counts that name no team; asked again when either count grows.
-    const noCopyTaken = uncopied.length > 0
-      ? { installs: uncopied.length, teams: new Set(uncopied.map((s) => s.tenantId)).size }
-      : null;
-    if (noCopyTaken && !(acknowledge?.noCopy && acknowledge.noCopy.installs >= noCopyTaken.installs && acknowledge.noCopy.teams >= noCopyTaken.teams)) {
+    const countsOf = (scopes: readonly Scope[]) => ({ installs: scopes.length, teams: new Set(scopes.map((s) => s.tenantId)).size });
+    const noCopyCovers = (counts: { installs: number; teams: number }) =>
+      acknowledge?.noCopy !== undefined && acknowledge.noCopy.installs >= counts.installs && acknowledge.noCopy.teams >= counts.teams;
+    let noCopyTaken = uncopied.length > 0 ? countsOf(uncopied) : null;
+    if (noCopyTaken && !noCopyCovers(noCopyTaken)) {
       return refuse(
         c,
         'precondition_failed',
@@ -18181,11 +18222,52 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     if (!acknowledge?.withoutCopy) {
-      for (const scope of migrated) {
-        if (safetyCopiesSkipped.some((s) => s.scopeId === scope.id)) continue;
+      // A platform-owned app's copies share one time budget. Spent part way, the installs not yet copied
+      // join those with no copy: refused with nothing moved unless a person acknowledged those counts,
+      // and otherwise released without them. Copies already taken keep their ordinary end date.
+      const now = options.platformCopyClock ?? Date.now;
+      const deadline = budgeted ? now() + (options.platformCopyBudgetMs ?? PLATFORM_COPY_BUDGET_MS) : null;
+      const spent = deadline === null ? undefined : () => now() >= deadline;
+      const budgetRefusal = (left: readonly Scope[]): Response | null => {
+        const counts = countsOf([...uncopied, ...left]);
+        noCopyTaken = counts;
+        recordFailure({
+          actor: c.get('actor'),
+          operation: 'promote.serve',
+          stage: 'pre-promote-copy-budget',
+          tenantId: left[0]!.tenantId,
+          scopeId: left[0]!.id,
+          vertical: slug,
+          version: versionId,
+          status: 412,
+          message: `${safetyCopies.length} safety copies taken, ${left.length} did not fit in ${options.platformCopyBudgetMs ?? PLATFORM_COPY_BUDGET_MS} ms`,
+        });
+        if (noCopyCovers(counts)) return null;
+        return refuse(
+          c,
+          'precondition_failed',
+          `nothing was changed: the safety copies did not fit in the time a release has for them; ${safetyCopies.length} ` +
+            `${safetyCopies.length === 1 ? 'was' : 'were'} taken and keep their ordinary end date, and ${counts.installs} ` +
+            `install${counts.installs === 1 ? '' : 's'} in ${counts.teams} team${counts.teams === 1 ? '' : 's'} would have none. ` +
+            'A person may release it without those copies by acknowledging both counts (acknowledge.noCopy)',
+          { reason: PRE_PROMOTE_NO_COPY_REASON, noCopy: counts, copiesDidNotFit: true },
+        );
+      };
+      const toCopy = migrated.filter((scope) => !safetyCopiesSkipped.some((s) => s.scopeId === scope.id));
+      for (const [i, scope] of toCopy.entries()) {
+        if (spent?.()) {
+          const refusal = budgetRefusal(toCopy.slice(i));
+          if (refusal) return refusal;
+          break;
+        }
         try {
-          safetyCopies.push(await copyBeforePromote(c, scope));
+          safetyCopies.push(await copyBeforePromote(c, scope, spent));
         } catch (cause) {
+          if (cause instanceof CopyBudgetSpent) {
+            const refusal = budgetRefusal(toCopy.slice(i));
+            if (refusal) return refusal;
+            break;
+          }
           // Marked as carried away after the read above: skipped only when a person acknowledged it,
           // and otherwise refused with the whole list, as though it had been there from the start.
           if (cause instanceof SealedCopyRefused) {

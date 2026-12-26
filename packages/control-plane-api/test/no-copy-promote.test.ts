@@ -28,10 +28,15 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   const asToken = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const asPerson = { ...asToken, 'x-test-staff-person': '1' };
   const CAP = 3;
+  const BUDGET_MS = 100;
+  /** The clock the copies' budget reads, and how far each page read moves it (0: copies take no time). */
+  let clock = 0;
+  let pageMs = 0;
+  let snapshotMs = 0;
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
-  const { bucket } = fakeBucket();
+  const { bucket, objects } = fakeBucket();
   const backups = createR2BackupStore(bucket);
   const scripts = new Map<string, Map<string, ScopeDumpTable[]>>();
   const at = (ref: string) => {
@@ -41,8 +46,14 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   const clientFor = (ref: string) =>
     ({
       exportScope: async (sc: string) => at(ref).get(sc) ?? [],
+      // Two pages: the install's rows, then nothing more.
+      exportScopePage: async (sc: string, cursor: string | null) => {
+        clock += pageMs;
+        return { tables: cursor === null ? (at(ref).get(sc) ?? []) : [], next: cursor === null ? 'p1' : null, loadStamp: null, revision: 'r0' };
+      },
       exportScopeStamped: async (sc: string) => ({ tables: at(ref).get(sc) ?? [], loadStamp: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
+        clock += snapshotMs;
         at(ref).set(newScopeId, structuredClone(at(ref).get(sourceScopeId) ?? []));
         return { tables: 1 };
       },
@@ -68,6 +79,8 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
       scopeBackups: backups,
       platformCopyInstallCap: CAP,
+      platformCopyBudgetMs: BUDGET_MS,
+      platformCopyClock: () => clock,
       humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
     });
   });
@@ -75,6 +88,8 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
 
   /** A platform-owned app (a staff push with no team), served on prod at migration digest `g1`, and two teams. */
   const world = async () => {
@@ -114,9 +129,9 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     const v1 = await push('0.1.0', 'g1');
     expect((await promote(v1.id)).status).toBe(200);
     const stable = stableDeploymentRefFor(slug);
-    const install = async (t: TenantId): Promise<ScopeId> => {
+    const install = async (t: TenantId, jurisdiction?: 'eu'): Promise<ScopeId> => {
       const s = scopeId.parse(ulid());
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, ...(jurisdiction ? { jurisdiction } : {}) });
       await host.admin.activateScope(staff, t, s);
       await host.admin.bindScopeVersion(staff, t, s, v1.id);
       at(stable).set(s, [{ name: 'notes', ddl: 'CREATE TABLE notes(body TEXT)', columns: ['body'], rows: [[s]] }]);
@@ -186,5 +201,61 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect(refused.status, await refused.clone().text()).toBe(412);
     expect(await refused.json()).toMatchObject({ reason: 'pre_promote_no_copy', noCopy: { installs: 2, teams: 2 } });
     expect((await backups.list({ tenantId: a, scopeId: (await host.admin.listScopes(staff, { tenantId: a }))[0]!.id }))).toEqual([]);
+  });
+
+  // One large install can use the whole budget by itself, so it is judged page by page as well.
+  it('copies that run out of time part way move nothing until a person acknowledges the installs left', async () => {
+    const w = await world();
+    const [a, b] = w.teams as [TenantId, TenantId];
+    const installs = [[a, await w.install(a)], [b, await w.install(b)], [b, await w.install(b)]] as const;
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    // 30 per page against 100: the first install's two pages fit, the second runs out before its second.
+    pageMs = 30;
+    try {
+      const refused = await w.promote(v2.id, ack, asPerson);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      const problem = (await refused.json()) as { detail: string; noCopy: { installs: number; teams: number } };
+      expect(problem).toMatchObject({ reason: 'pre_promote_no_copy', copiesDidNotFit: true, noCopy: { installs: 2 } });
+      // What a deploy that stops here prints first: one line.
+      expect(problem.detail).toMatch(/^nothing was changed: the safety copies did not fit in the time a release has for them; 1 was taken[^\n]*$/);
+      const lists = await Promise.all(installs.map(([t, s]) => backups.list({ tenantId: t, scopeId: s })));
+      expect(lists.map((l) => l.length)).toEqual([1, 0, 0]);
+      // The copy taken keeps its ordinary end date; no page of the one cut short is left in the store.
+      expect(lists[0]![0]!.expiresAt).toBeDefined();
+      // Its end marker alone stays, filed before its first page so the pass that ends copies sweeps it.
+      const left = [...objects.keys()].filter((k) => k.includes(installs[1][1]));
+      expect(left).toHaveLength(1);
+      expect(left[0]).toMatch(/^scope-backup-expiry\//);
+      expect(await prodOf(w.slug)).toBe(w.v1.id);
+
+      const res = await w.promote(v2.id, { ...ack, noCopy: problem.noCopy }, asPerson);
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.json()).toMatchObject({ noCopyTaken: problem.noCopy, safetyCopies: [{ scopeId: installs[0][1] }] });
+      expect(await prodOf(w.slug)).toBe(v2.id);
+    } finally {
+      pageMs = 0;
+    }
+  });
+
+  // A pinned install is copied inside its own script in one call, so it is judged when that returns.
+  it('a snapshot that uses the budget is kept, and the installs after it have none', async () => {
+    const w = await world();
+    const [a, b] = w.teams as [TenantId, TenantId];
+    const pinned = await w.install(a, 'eu');
+    const next = await w.install(b, 'eu');
+    const v2 = await w.push('0.2.0', 'g2');
+    snapshotMs = 120;
+    try {
+      const refused = await w.promote(v2.id, await w.acked(v2.id), asPerson);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      expect(await refused.json()).toMatchObject({ copiesDidNotFit: true, noCopy: { installs: 1, teams: 1 } });
+      const forks = [...(await host.admin.listScopes(staff, { tenantId: a })), ...(await host.admin.listScopes(staff, { tenantId: b }))]
+        .filter((s) => s.forkedFrom === pinned || s.forkedFrom === next);
+      expect(forks).toHaveLength(1);
+      expect(await prodOf(w.slug)).toBe(w.v1.id);
+    } finally {
+      snapshotMs = 0;
+    }
   });
 });

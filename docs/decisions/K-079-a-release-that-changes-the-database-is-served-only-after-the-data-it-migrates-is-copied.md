@@ -51,7 +51,10 @@ any skipped install was shown. An automatic release never carries either.
 **A platform-owned app's installs are copied too, and installs that get no copy are counted.** A platform-owned
 app's installs are copied the same way, in every team they run in, up to 20 in one promote. The copies run in
 turn inside the promote's own request, and a copy's size is not known before it is taken, so the bound counts
-installs. Past it, no copy is tried. A listed app's installs (K-65 gives them none) and those on an earlier major's
+installs. Past it, no copy is tried. The copies also share a time budget, judged before each install and before
+each page is stored, since one large install can use a whole request by itself. If the budget runs out part way,
+the installs not yet copied are counted with those that get none, and nothing moves unless a person has
+acknowledged those counts; the refusal says the copies did not fit. Copies already taken keep their ordinary end. A listed app's installs (K-65 gives them none) and those on an earlier major's
 script get none either. When the version changes the database, the promote is refused, with nothing changed,
 until a person acknowledges how many installs in how many teams go without a copy: `acknowledge.noCopy`, or
 `--no-copy <installs>:<teams>` in the CLI. It gives counts only, so it names no team. It is bound to the review
