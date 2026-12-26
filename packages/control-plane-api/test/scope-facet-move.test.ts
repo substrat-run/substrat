@@ -50,7 +50,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   /** Scopes whose move stopped by itself, and scopes too large to move. */
   const stopped = new Set<string>();
   const tooLarge = new Set<string>();
-  const STOP = { at: '2026-12-16T01:00:00.000Z', reason: 'tries', detail: 'ask again in a quiet hour, or withdraw the move', rows: 700_000, bytes: 215_000_000 } as const;
+  const STOP = { at: '2026-12-16T01:00:00.000Z', reason: 'tries', detail: 'ask again in a quiet hour, or withdraw the move', rows: 1_000, bytes: 1_000_000 } as const;
   const registration = (s: string) => ({
     scopeId: s,
     requestedAt: '2026-12-16T00:00:00.000Z',
@@ -224,7 +224,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     stopped.add(named2);
     const page = await progress(`tenantId=${t2}`);
     expect(page.scopes).toEqual([
-      { tenantId: t2, scopeId: named2, standing: 'stopped', attempts: 3, stopped: { reason: 'tries', detail: STOP.detail, rows: 700_000 } },
+      { tenantId: t2, scopeId: named2, standing: 'stopped', attempts: 3, stopped: { reason: 'tries', detail: STOP.detail, rows: 1_000 } },
     ]);
     expect(page.counts).toMatchObject({ stopped: 1 });
     stopped.delete(named2);
