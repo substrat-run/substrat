@@ -592,10 +592,15 @@ export function servingScopeStub<T extends object>(
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
     // Under the record's word: a facet loaded since under a later token (a rollback came back and another
-    // move began) answers that it moved, and nothing ran. An erasure and a deletion too: the object form has
-    // reached its own copy by now. An object form that sends no `upTo` is followed as before.
+    // move began, or a rollback was taken over) answers that it moved, and nothing ran. An erasure and a
+    // deletion too: the object form has reached its own copy by now. Asked once more from the object form,
+    // within the same one extra round as the hint's (`again`, which also carries `routeBack`), so a call
+    // makes at most two rounds. An object form that sends no `upTo` is followed as before.
     if (answer.upTo !== undefined) {
-      return served((await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall, method);
+      const there = (await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall;
+      if ('served' in there) return there.served;
+      if (!again) return call(method, args, true);
+      return served(there, method);
     }
     return supervisor()[method]!(...args);
   };
