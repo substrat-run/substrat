@@ -215,10 +215,12 @@ export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
 // A platform request pending long past what its kind waits for: filed once per scope and kind.
 export {
   fileStaleIntents,
+  shownIntentKind,
   staleIntentAfterMs,
   staleIntentOperation,
   STALE_INTENT_AFTER_MS,
   STALE_INTENT_AFTER_MS_BY_KIND,
+  STALE_INTENT_KIND_CHARS,
   STALE_INTENT_MARGIN_MS,
   type StaleIntentsFiled,
 } from './stale-intents.js';

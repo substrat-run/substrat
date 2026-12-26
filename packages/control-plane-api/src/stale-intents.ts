@@ -51,8 +51,21 @@ export function staleIntentAfterMs(kind: string): number {
   return STALE_INTENT_AFTER_MS_BY_KIND[kind] ?? STALE_INTENT_AFTER_MS;
 }
 
+/**
+ * The most characters of a request's kind a staff row carries. Module code chooses the kind, and the stored
+ * row is decoded with no length bound of its own, so the row holds a bounded, printable form of it.
+ */
+export const STALE_INTENT_KIND_CHARS = 64;
+
+/** The kind as a staff row shows it: control characters replaced, at most {@link STALE_INTENT_KIND_CHARS}. */
+export function shownIntentKind(kind: string): string {
+  // eslint-disable-next-line no-control-regex
+  const printable = [...kind.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '?')];
+  return printable.length > STALE_INTENT_KIND_CHARS ? `${printable.slice(0, STALE_INTENT_KIND_CHARS).join('')}…` : printable.join('');
+}
+
 /** The ledger operation a stale kind is filed under. Under `intent.`, beside the drain's other rows. */
-export const staleIntentOperation = (kind: string): string => `intent.stale.${kind}`;
+export const staleIntentOperation = (kind: string): string => `intent.stale.${shownIntentKind(kind)}`;
 
 /** How many remembered filings a {@link StaleIntentsFiled} keeps before it starts over. */
 export const STALE_INTENTS_REMEMBERED = 1_000;
@@ -112,7 +125,7 @@ export async function fileStaleIntents(input: {
           origin: 'platform',
           code: 'unavailable',
           message:
-            `${k.waiting} platform request${k.waiting === 1 ? '' : 's'} of kind '${k.kind}' pending in this scope; ` +
+            `${k.waiting} platform request${k.waiting === 1 ? '' : 's'} of kind '${shownIntentKind(k.kind)}' pending in this scope; ` +
             `the oldest was requested at ${k.oldestAt}, ${hours(now - Date.parse(k.oldestAt))} ago, past the ` +
             `${hours(staleIntentAfterMs(k.kind))} its kind waits at most. Nothing was settled or dropped.`,
         });

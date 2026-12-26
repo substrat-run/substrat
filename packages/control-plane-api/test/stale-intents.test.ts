@@ -20,6 +20,8 @@ import {
   drainScopePlatformRequests,
   fileStaleIntents,
   MAX_PLATFORM_REQUEST_ATTEMPTS,
+  shownIntentKind,
+  STALE_INTENT_KIND_CHARS,
   staleIntentAfterMs,
   staleIntentOperation,
   STALE_INTENT_AFTER_MS,
@@ -146,6 +148,15 @@ describe('stale platform requests', () => {
     ledger.failReads(false);
     await fileStaleIntents({ ...ledger, scope, stale, filed, pausedUntil: async () => null });
     expect(ledger.rows).toHaveLength(1);
+  });
+
+  it('a staff row carries a bounded, printable form of the kind module code chose', async () => {
+    const ledger = ledgerOf();
+    const long = `connector:${'x'.repeat(200)}\u0007\n`;
+    await fileStaleIntents({ ...ledger, scope: { scopeId: ctx.scopeId, vertical: ctx.vertical }, stale: [{ kind: long, oldestAt: at(100), waiting: 1 }], filed: new Set() });
+    const shown = `${long.slice(0, STALE_INTENT_KIND_CHARS)}…`;
+    expect(ledger.rows[0]).toMatchObject({ operation: `intent.stale.${shown}`, message: expect.stringContaining(`of kind '${shown}' pending`) });
+    expect(shownIntentKind('a\u0007b\nc')).toBe('a?b?c');
   });
 
   it('each threshold is past the longest wait its kind is allowed', () => {
