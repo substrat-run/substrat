@@ -107,6 +107,8 @@ import {
   impersonationStamp,
   promotionAcknowledgement,
   PRE_PROMOTE_COPY_REASON,
+  PRE_PROMOTE_COPY_SKIPPED_REASON,
+  type PromoteCopySkip,
   type PromoteSafetyCopy,
   bindAcknowledgement,
   rebindAcknowledgement,
@@ -17991,26 +17993,87 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // what changed while the copies were taken is seen. `withoutCopy` copies nothing, and is recorded
     // with the promote's other acknowledgements. A release into an earlier major is a listed app's.
     const safetyCopies: PromoteSafetyCopy[] = [];
-    const safetyCopiesSkipped: { scopeId: string; reason: string }[] = [];
-    if (earlierMajor === undefined && !acknowledge?.withoutCopy) {
-      const migrated = await installsPromoteMigrates(c, slug, versionId);
-      if (migrated.length > 0) {
-        const refused = await askHost(true);
-        if (refused) return refused;
+    const safetyCopiesSkipped: PromoteCopySkip[] = [];
+    const migrated = earlierMajor === undefined ? await installsPromoteMigrates(c, slug, versionId) : [];
+    if (migrated.length > 0) {
+      const refused = await askHost(true);
+      if (refused) return refused;
+    }
+    // K-79 (amended 2026-12-26): an install whose script serves a copy marked as carried away has none
+    // of its data there, so it gets no copy, and the promote is how it is served from its data again.
+    // It is refused, after every other gate and before anything moves, until a person acknowledges
+    // those installs by name (`copySkipped`), every one in one answer. `withoutCopy` does not stand in
+    // for it: it is often given for one install whose copy failed, before this list was ever shown.
+    const acknowledgedSkips = new Set(acknowledge?.copySkipped ?? []);
+    const skipOf = (scope: Scope, mark: string | null): PromoteCopySkip => ({
+      scopeId: scope.id,
+      reason: `its script serves a copy that was ${carriedAwayPhrase(mark)} and wiped, which holds none of its data`,
+    });
+    const skipRefusal = (): Response | null => {
+      if (safetyCopiesSkipped.every((s) => acknowledgedSkips.has(s.scopeId))) return null;
+      const named = safetyCopiesSkipped.map((s) => s.scopeId).join(', ');
+      return refuse(
+        c,
+        'precondition_failed',
+        `nothing was changed: this version changes the database, and no safety copy can be taken of ` +
+          `${safetyCopiesSkipped.length === 1 ? `install ${named}` : `${safetyCopiesSkipped.length} installs (${named})`}, ` +
+          'whose script serves a copy that holds none of its data. Releasing it is how such an install is served from its data ' +
+          'again. A person may release it without those copies by acknowledging each install by name (acknowledge.copySkipped)',
+        { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: safetyCopiesSkipped },
+      );
+    };
+    for (const scope of migrated) {
+      const deployment = await deploymentForScope(c, scope);
+      let mark: string | null;
+      try {
+        mark = deployment?.client ? await sealedMarkOf(deployment.client, scope) : null;
+      } catch (cause) {
+        // Whether it holds its data cannot be told, so it is neither copied nor called skipped.
+        const { reference } = withheldFailure(c, {
+          operation: 'promote.serve',
+          stage: 'pre-promote-copy-mark',
+          vertical: slug,
+          version: versionId,
+          tenantId: (await failureSubject(c)).tenantId,
+          scopeId: scope.id,
+          status: 412,
+          message: messageOfThrow(cause),
+        }, cause);
+        return refuse(
+          c,
+          'precondition_failed',
+          `nothing was changed: whether install ${scope.id} holds its data where its script serves it could not be read ` +
+            `(reference ${reference}), so its safety copy can be neither taken nor skipped. Try again`,
+          { reason: PRE_PROMOTE_COPY_REASON, scopeId: scope.id, reference },
+        );
       }
+      if (mark === null) continue;
+      safetyCopiesSkipped.push(skipOf(scope, mark));
+      // Staff see each skipped copy on an ops row, acknowledged or not.
+      recordFailure({
+        actor: c.get('actor'),
+        operation: 'promote.serve',
+        stage: 'pre-promote-copy-skipped',
+        tenantId: scope.tenantId,
+        scopeId: scope.id,
+        vertical: slug,
+        version: versionId,
+        status: 412,
+        message: skipOf(scope, mark).reason,
+      });
+    }
+    const skipsUnacknowledged = skipRefusal();
+    if (skipsUnacknowledged) return skipsUnacknowledged;
+    if (!acknowledge?.withoutCopy) {
       for (const scope of migrated) {
+        if (safetyCopiesSkipped.some((s) => s.scopeId === scope.id)) continue;
         try {
           safetyCopies.push(await copyBeforePromote(c, scope));
         } catch (cause) {
-          // An install whose script answers from a copy marked as carried away has none of its data
-          // there to copy, and the promote is how it is served from its data again (a version serving
-          // the class that holds it). Refusing would block that, and storing the copy would keep an
-          // empty one as good, so the install is named as skipped, and staff see it on an ops row.
+          // Marked as carried away after the read above: skipped only when a person acknowledged it,
+          // and otherwise refused with the whole list, as though it had been there from the start.
           if (cause instanceof SealedCopyRefused) {
-            safetyCopiesSkipped.push({
-              scopeId: scope.id,
-              reason: `its script serves a copy that was ${carriedAwayPhrase(cause.mark)} and wiped, which holds none of its data`,
-            });
+            safetyCopiesSkipped.push(skipOf(scope, cause.mark));
             recordFailure({
               actor: c.get('actor'),
               operation: 'promote.serve',
@@ -18022,6 +18085,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               status: cause.status,
               message: cause.message,
             }, cause);
+            const refusal = skipRefusal();
+            if (refusal) return refusal;
             continue;
           }
           // Why, in the answer only where the sentence is ours: a refusal this control plane wrote (one
