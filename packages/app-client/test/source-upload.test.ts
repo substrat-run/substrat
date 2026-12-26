@@ -358,7 +358,38 @@ describe('the platform\u2019s refusals', () => {
     taken.steps.complete = async () => {
       throw new SourceUploadStepError('conflict', { code: 'conflict', status: 409 });
     };
-    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', resumable: false });
+    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', sessionId: 's1', resumable: true });
+  });
+
+  it('keeps every part and the session when the last completion of a many-part file is refused with a bare conflict, and when its reason is not one it knows', async () => {
+    for (const refusal of [{ code: 'conflict', status: 409 }, { code: 'conflict', status: 409, reason: 'source_something_new' }]) {
+      const fake = fakeUpload({ partSize: 4 });
+      fake.steps.complete = async () => {
+        throw new SourceUploadStepError('conflict', refusal);
+      };
+      const err = await failure(run(fake, fileOf(40), { concurrency: 1 }));
+      expect(err).toMatchObject({ kind: 'refused', sessionId: 's1', resumable: true });
+      // Nothing was aborted and no part was lost: all ten are at the storage, each sent once.
+      expect(fake.calls.abort).toBe(0);
+      expect(fake.store.get('s1')?.size).toBe(10);
+      expect(fake.puts).toHaveLength(10);
+    }
+  });
+
+  it.each([
+    ['source_upload_too_large', false],
+    ['source_upload_expired', false],
+    ['source_upload_refused', false],
+    ['source_write_refused', false],
+    ['source_disconnected', false],
+    ['source_credential_refused', false],
+    ['source_item_exists', true],
+    ['source_name_refused', true],
+    ['source_something_new', true],
+  ])('a refusal %s after the session began ends resumable: %s', async (reason, resumable) => {
+    const fake = fakeUpload({ partSize: 4 });
+    fake.hooks.parts = refuse(reason, { status: 403 });
+    expect(await failure(run(fake, fileOf(8)))).toMatchObject({ kind: 'refused', reason, sessionId: 's1', resumable });
   });
 
   it('never reports more than the file, and falls only by a part the storage really lost, after a short completion', async () => {
