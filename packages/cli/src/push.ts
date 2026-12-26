@@ -119,7 +119,7 @@ import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
-import { collectSourceSnapshot, SourceOverUploadLimit } from './source-snapshot.js';
+import { collectSourceSnapshot, SourceOverUploadLimit, uploadedPaths } from './source-snapshot.js';
 import { failureMessage } from './problem.js';
 import { assertWorkerNodeImports } from './worker-node-imports.js';
 import { cliVersion } from './version.js';
@@ -1451,14 +1451,6 @@ export function assertUiIsServed(
   );
 }
 
-/**
- * Whether a nested lockfile REFUSES the push (#4656). It warns for now: the scaffold and the docs
- * once told builders to run `npm --prefix app install`, which writes exactly such a lockfile, so
- * the first release carrying the check must not turn that advice into a refusal. Flip this to
- * `true` in the release after, and the warning below becomes the refusal with the same text.
- */
-const NESTED_LOCKFILE_REFUSED = false;
-
 /** The lockfiles that make the directory holding one a package manager project of its own. */
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
 
@@ -1467,24 +1459,18 @@ const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.loc
  * makes its directory a separate project: the root `pnpm install` leaves it empty, so the next
  * machine fails on a missing dependency, its install follows none of the root's pnpm policy, and
  * a build that installs it by hand (`npm --prefix app install`) passes on the platform, so nothing
- * else says it is wrong. The root's own lockfile is the push's to judge (#2959), not this one's.
+ * else says it is wrong. It warned for one release
+ * (0.104.0, #5131) and refuses since. The root's own lockfile is the push's to judge (#2959), not this one's.
  *
- * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
- * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
+ * Judged on the files the push uploads (`uploadedPaths`, the listing the upload uses), so an ignored or excluded directory is not read.
+ * Only a lockfile whose directory also holds a `package.json` counts: that pair is a project of its
+ * own, while a fixture, a static folder or a vendored example with a stray lockfile is not one.
+ *
  */
-export function assertNoNestedLockfile(dir: string, warn: (message: string) => void = console.warn): void {
-  const found: string[] = [];
-  const walk = (at: string, nested: boolean): void => {
-    for (const entry of readdirSync(at, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-        walk(join(at, entry.name), true);
-      } else if (nested && entry.isFile() && LOCKFILES.has(entry.name)) {
-        found.push(relative(dir, join(at, entry.name)).split('\\').join('/'));
-      }
-    }
-  };
-  walk(dir, false);
+export function assertNoNestedLockfile(dir: string): void {
+  const names = uploadedPaths(dir).filter((n) => existsSync(join(dir, n)));
+  const projects = new Set(names.filter((n) => basename(n) === 'package.json').map((n) => dirname(n)));
+  const found = names.filter((n) => n.includes('/') && LOCKFILES.has(basename(n)) && projects.has(dirname(n)));
   if (found.length === 0) return;
   found.sort();
   const lines = found.map((file) => {
@@ -1498,12 +1484,10 @@ export function assertNoNestedLockfile(dir: string, warn: (message: string) => v
     '',
     "  Move its dependencies into the root package.json and build it from the root (for an app/,",
     '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
-    '  Then delete its lockfile and run `pnpm install` at the root.',
+    '  Then delete its lockfile, run `pnpm install` at the root, and change `runtimeNeeds.build`',
+    '  in package.json from `npm --prefix app …` to `vite build app`.',
   ];
-  if (NESTED_LOCKFILE_REFUSED) throw new Error(message.join('\n'));
-  warn(
-    ['warning: ' + message[0], ...message.slice(1), '', '  This only warns in this release; a later version of the CLI refuses the push.'].join('\n'),
-  );
+  throw new Error(message.join('\n'));
 }
 
 /**

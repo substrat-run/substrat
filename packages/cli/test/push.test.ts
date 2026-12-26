@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1496,19 +1496,77 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
   };
 
   it.each(['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'npm-shrinkwrap.json', 'bun.lock'])(
-    'warns about app/%s, naming the file, the way out and that a later version refuses, without throwing',
+    'refuses app/%s, naming the file and the exact way out',
     (lockfile) => {
       const dir = vertical();
+      writeFileSync(join(dir, 'app', 'package.json'), '{"name":"x-app"}');
       writeFileSync(join(dir, 'app', lockfile), '{}');
-      const warnings: string[] = [];
-      expect(() => assertNoNestedLockfile(dir, (m) => warnings.push(m))).not.toThrow();
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain(`app/${lockfile}`);
-      expect(warnings[0]).toContain('vite build app');
-      expect(warnings[0]).toContain('pnpm-workspace.yaml');
-      expect(warnings[0]).toContain('a later version of the CLI refuses the push');
+      let message = '';
+      try {
+        assertNoNestedLockfile(dir);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toContain(`app/${lockfile}`);
+      expect(message).toContain('vite build app');
+      expect(message).toContain('pnpm-workspace.yaml');
+      expect(message).toContain('runtimeNeeds.build');
+      expect(message).not.toContain('later version');
     },
   );
+
+  it('does not count a lockfile in a directory with no package.json (a fixture, a vendored example)', () => {
+    const dir = vertical();
+    mkdirSync(join(dir, 'fixtures', 'sample'), { recursive: true });
+    writeFileSync(join(dir, 'fixtures', 'sample', 'package-lock.json'), '{}');
+    writeFileSync(join(dir, 'app', 'yarn.lock'), '');
+    expect(() => assertNoNestedLockfile(dir)).not.toThrow();
+  });
+
+  describe('in a git checkout, judges what the push uploads', () => {
+    const git = (dir: string, ...args: string[]) =>
+      execFileSync('git', ['-C', dir, '-c', 'user.email=a@b.c', '-c', 'user.name=t', ...args], { stdio: 'ignore' });
+    const project = (): string => {
+      const dir = vertical();
+      git(dir, 'init', '-q');
+      return dir;
+    };
+    const nested = (dir: string, at: string) => {
+      mkdirSync(join(dir, at), { recursive: true });
+      writeFileSync(join(dir, at, 'package.json'), '{"name":"n"}');
+      writeFileSync(join(dir, at, 'package-lock.json'), '{}');
+    };
+
+    it('passes a gitignored directory holding a package.json and a lockfile', () => {
+      const dir = project();
+      writeFileSync(join(dir, '.gitignore'), 'preview/\n');
+      nested(dir, 'preview');
+      expect(() => assertNoNestedLockfile(dir)).not.toThrow();
+    });
+
+    it('refuses a tracked dot directory, which the upload carries', () => {
+      const dir = project();
+      nested(dir, '.tools');
+      expect(() => assertNoNestedLockfile(dir)).toThrow('.tools/package-lock.json');
+    });
+
+    it('refuses the same directory once it is tracked or untracked-but-not-ignored', () => {
+      const dir = project();
+      nested(dir, 'preview');
+      expect(() => assertNoNestedLockfile(dir)).toThrow('preview/package-lock.json');
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'x');
+      expect(() => assertNoNestedLockfile(dir)).toThrow('preview/package-lock.json');
+    });
+  });
+
+  it('outside a git checkout reads the disk, so a project with a lockfile is refused', () => {
+    const dir = vertical();
+    mkdirSync(join(dir, 'tools'), { recursive: true });
+    writeFileSync(join(dir, 'tools', 'package.json'), '{}');
+    writeFileSync(join(dir, 'tools', 'yarn.lock'), '');
+    expect(() => assertNoNestedLockfile(dir)).toThrow('tools/yarn.lock');
+  });
 
   it('passes the root lockfile, app/ as a listed member without one, and lockfiles under node_modules or a dot directory', () => {
     const dir = vertical();
@@ -1520,8 +1578,6 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
     writeFileSync(join(dir, 'app', 'node_modules', 'vite', 'yarn.lock'), '');
     mkdirSync(join(dir, '.wrangler', 'tmp'), { recursive: true });
     writeFileSync(join(dir, '.wrangler', 'tmp', 'package-lock.json'), '{}');
-    const warnings: string[] = [];
-    assertNoNestedLockfile(dir, (m) => warnings.push(m));
-    expect(warnings).toEqual([]);
+    expect(() => assertNoNestedLockfile(dir)).not.toThrow();
   });
 });

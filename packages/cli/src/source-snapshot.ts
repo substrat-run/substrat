@@ -78,6 +78,30 @@ export function workspaceRootOf(directory: string): { dir: string; root: string 
 }
 
 /**
+ * The paths a push uploads from `root`, relative to it, sorted: what git lists (tracked, and untracked
+ * but not ignored) less `excludedSourcePath`; outside a git checkout, the disk walked with the same
+ * exclusions. THE listing: the source snapshot and the nested-lockfile check both call it, so what the
+ * check judges is what is uploaded. A path may name a tracked file deleted on disk; the snapshot skips it.
+ */
+export function uploadedPaths(root: string): string[] {
+  let names: string[];
+  try {
+    names = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+    // git prints paths relative to cwd; it must never select an ancestor's unrelated files.
+  } catch {
+    const walk = (prefix: string): string[] => readdirSync(join(root, prefix)).flatMap((name) => {
+      const path = prefix ? `${prefix}/${name}` : name;
+      if (excludedSourcePath(path)) return [];
+      const stat = lstatSync(join(root, path));
+      return stat.isDirectory() ? walk(path) : [path];
+    });
+    names = walk('');
+  }
+  return [...new Set(names)].filter((path) => !excludedSourcePath(path)).sort();
+}
+
+/**
  * Include workspace manifests and local packages when pushing a monorepo member. With `held`, the
  * contents the platform's builder holds (#4196), a file it holds is named by its SHA-256 instead of
  * carried, and does not count towards the upload limit, which is on what a push sends.
@@ -117,34 +141,22 @@ export function collectSourceSnapshot(directory: string, held?: Pick<ReadonlySet
     }
     included = [...selected].map((p) => `${relative(root, p).split(sep).join('/')}/`);
   }
-  let names: string[];
+  const names = uploadedPaths(root);
   const gitExecutable = new Set<string>();
-  try {
-    names = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
-      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
-    if (process.platform === 'win32') {
+  if (process.platform === 'win32') {
+    try {
       const modes = execFileSync('git', ['-C', root, 'ls-files', '--stage', '-z', '--', '.'],
         { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
       for (const entry of modes.split('\0')) {
         const match = /^100755 [0-9a-f]+ \d\t(.+)$/.exec(entry);
         if (match) gitExecutable.add(match[1]!);
       }
-    }
-    // git prints paths relative to cwd; it must never select an ancestor's unrelated files.
-  } catch {
-    const walk = (prefix: string): string[] => readdirSync(join(root, prefix)).flatMap((name) => {
-      const path = prefix ? `${prefix}/${name}` : name;
-      if (excludedSourcePath(path)) return [];
-      const stat = lstatSync(join(root, path));
-      return stat.isDirectory() ? walk(path) : [path];
-    });
-    names = walk('');
+    } catch { /* not a git checkout: no modes to read */ }
   }
   const files: SourceSnapshot['files'] = [];
   let bytes = 0;
   const own = `${relative(root, dir).split(sep).join('/')}/`;
-  for (const path of [...new Set(names)].sort()) {
-    if (excludedSourcePath(path)) continue;
+  for (const path of names) {
     if (included && path.includes('/') && !path.startsWith('tools/') && !path.startsWith('scripts/') && !included.some((prefix) => path.startsWith(prefix))) continue;
     // A dependency package is only built (`tsc` over its `src`), never tested, so its tests
     // and changelog are bytes every hop carries for nothing. The vertical's own tree stays whole.
