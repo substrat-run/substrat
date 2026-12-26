@@ -33948,6 +33948,9 @@
                   },
                   "confirm": {
                     "type": "string"
+                  },
+                  "exportOffered": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -33995,6 +33998,25 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "needsExport": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": [
