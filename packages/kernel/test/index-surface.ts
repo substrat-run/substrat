@@ -601,6 +601,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WIRE_NONCE_CAP',
   'WIRE_NONCE_DDL',
   'WIRE_NONCE_FULL',
+  'WIRE_NONCE_LEDGER',
+  'WIRE_NONCE_LEGACY_TABLE_NAMES',
   'WIRE_NONCE_PURGE_BATCH',
   'WIRE_NONCE_TABLE_NAMES',
   // K-70: the fleet walk's passes, a record both adapters' directories carry.
@@ -799,6 +801,7 @@ export const INDEX_VALUE_EXPORTS = [
   'capabilityByIdQuery',
   'capabilityTokenHash',
   'carriedAwayDump',
+  'carryWireNoncesIn',
   'changeScopeRole',
   // #4361 row 6: the live filter's write notes forget the schema on a schema change.
   'changesSchema',
@@ -815,6 +818,7 @@ export const INDEX_VALUE_EXPORTS = [
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
   // #3530 step 4: an environment's serve lease, so its serves run one at a time.
+  'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
   'claimStoreDriverRebuildIn',

@@ -3,6 +3,8 @@ import type {
   ExportBreak,
   MigrationDiff,
   PermissionRegistry,
+  PromoteCopySkip,
+  PromoteNoCopy,
   PromotionAcknowledgement,
   PromotionReviewBinding,
   RegistryDiff,
@@ -153,4 +155,31 @@ export async function readReview(
   } catch (e) {
     return { kind: 'error', message: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** What a release takes no safety copy of, as the promote's copy refusals have shown it (K-79). */
+export interface CopyGap {
+  none: PromoteNoCopy | null;
+  skips: PromoteCopySkip[] | null;
+}
+
+/**
+ * After a copy refusal (K-79): the refused acknowledgement is asked again from scratch, so a tick given
+ * for an earlier list or count never carries over. The other one stays, ticked, with what it was shown,
+ * or a release that meets both refusals would go back and forth, taking its copies again each round.
+ */
+export function afterCopyRefusal(
+  ack: PromotionAcknowledgement,
+  gap: CopyGap | null,
+  refused: CopyGap,
+): { ack: PromotionAcknowledgement; gap: CopyGap } {
+  const { noCopy, copySkipped, ...rest } = ack;
+  return {
+    ack: {
+      ...rest,
+      ...(refused.none || noCopy === undefined ? {} : { noCopy }),
+      ...(refused.skips || copySkipped === undefined ? {} : { copySkipped }),
+    },
+    gap: { none: refused.none ?? gap?.none ?? null, skips: refused.skips ?? gap?.skips ?? null },
+  };
 }

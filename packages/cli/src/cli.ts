@@ -364,6 +364,10 @@ Usage:
                                                  none of its data gets no copy, and the promote is
                                                  refused naming each one; a person who has read
                                                  them names them here, from their own sign-in
+                    [--no-copy <installs>:<teams>] a listed app, an earlier major, or a platform app
+                                                 past the copy limit takes no copy; the promote is
+                                                 refused with both counts, and a person who has
+                                                 read them gives them here
                     [--review <token>]           the review the acks answer, as the refusal printed it
                     [--earlier-major-ends <date>] releasing a listed app's new major: when the
                                                  major it supersedes stops being served (at
@@ -1461,7 +1465,7 @@ async function cmdPromote(): Promise<void> {
   const version = flag('version');
   if (!slug || slug.startsWith('--') || !version) {
     console.error(
-      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--copy-skipped <id,…>] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
+      'usage: substrat promote <slug> --version <versionId> [--ack-permissions] [--ack-migrations] [--ack-export-break] [--ack-entitlement-change] [--without-copy] [--copy-skipped <id,…>] [--no-copy <installs>:<teams>] [--review <token>] [--earlier-major-ends <date>] [--earlier-major <N>]',
     );
     process.exit(1);
   }
@@ -1479,12 +1483,20 @@ async function cmdPromote(): Promise<void> {
     console.error('--copy-skipped takes the installs a refused promote named, comma-separated');
     process.exit(1);
   }
+  // K-79 (amended): the counts a refused promote named of installs that get no copy at all.
+  const noCopyFlag = flag('no-copy');
+  const noCopyMatch = noCopyFlag === undefined ? undefined : /^([1-9]\d*):([1-9]\d*)$/.exec(noCopyFlag.trim());
+  if (noCopyFlag !== undefined && !noCopyMatch) {
+    console.error('--no-copy takes the counts a refused promote named: <installs>:<teams>');
+    process.exit(1);
+  }
+  const noCopy = noCopyMatch ? { installs: Number(noCopyMatch[1]), teams: Number(noCopyMatch[2]) } : undefined;
   const auth = environmentAuth();
   const { controlPlaneUrl, header } = auth;
   announce(auth);
   const acknowledge =
     argv.includes('--ack-permissions') || argv.includes('--ack-migrations') || argv.includes('--ack-export-break') ||
-    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy') || copySkipped
+    argv.includes('--ack-entitlement-change') || argv.includes('--without-copy') || copySkipped || noCopy
       ? {
           ...(argv.includes('--ack-permissions') ? { permissionChange: true } : {}),
           ...(argv.includes('--ack-migrations') ? { migrationChange: true } : {}),
@@ -1494,6 +1506,7 @@ async function cmdPromote(): Promise<void> {
           // K-79: release it without the safety copy of the data it migrates.
           ...(argv.includes('--without-copy') ? { withoutCopy: true } : {}),
           ...(copySkipped ? { copySkipped } : {}),
+          ...(noCopy ? { noCopy } : {}),
           ...(review ? { review } : {}),
         }
       : review

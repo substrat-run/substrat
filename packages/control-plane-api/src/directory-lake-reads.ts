@@ -853,10 +853,19 @@ export function prunableDirectoryDatasets(
   setting: DirectoryLakeReadsSetting,
   spelledAll = false,
   adminLog: { archive: boolean; windowDays: number | null } = { archive: false, windowDays: null },
+  lakeRetention: DirectoryLakeRetention = { kind: 'undeclared' },
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
+    // A window prune of an audit or ledger log deletes rows the lake then holds alone, so it starts only against a declared
+    // retention that outlasts them. The two storage-sample prunes (`pruneTenantScopeStorageRows` and the pass's own) are not
+    // window prunes and do not come through here: samples, not an audit record.
+    const retention = lakeRetentionRefusal(lakeRetention, dataset === DIRECTORY_LAKE_ARCHIVED ? adminLog.windowDays ?? DIRECTORY_LAKE_WINDOW_DAYS : DIRECTORY_LAKE_WINDOW_DAYS);
+    if (retention) {
+      refused.push({ dataset, reason: retention });
+      continue;
+    }
     const reads = directoryLakeReadsFor(setting, dataset);
     if (dataset === DIRECTORY_LAKE_ARCHIVED) {
       if (spelledAll) refused.push({ dataset, reason: 'the admin log is pruned only when the switch names it, after its census; all does not' });
@@ -877,6 +886,40 @@ export function prunableDirectoryDatasets(
     else allowed.push(dataset);
   }
   return { allowed, refused };
+}
+
+/**
+ * What the lake's retention is DECLARED to be (`DIRECTORY_LAKE_RETENTION_DAYS`): `none` (nothing in the lake
+ * expires, which is the stated policy: `apps/docs/book/13-audit-and-the-lake.md`), or a number of days. It is a
+ * declaration, not a fact: the code cannot read the bucket's lifecycle rules (the R2 binding exposes none), so a
+ * rule set by hand on the bucket is not seen. A person confirms the bucket's rules before any prune is switched
+ * on, and writes down what they found here. Unset is `undeclared`; anything not exactly `none` or a whole number
+ * is `invalid`, and neither is ever read as `none`.
+ */
+export type DirectoryLakeRetention =
+  | { kind: 'undeclared' }
+  | { kind: 'invalid'; value: string }
+  | { kind: 'none' }
+  | { kind: 'days'; days: number };
+
+/** How many days beyond a window the lake must keep what a prune took: the copies' own reach (30) and a margin. */
+export const DIRECTORY_LAKE_RETENTION_MARGIN_DAYS = 30;
+
+export function parseDirectoryLakeRetention(value: string | undefined): DirectoryLakeRetention {
+  const v = (value ?? '').trim();
+  if (v === '') return { kind: 'undeclared' };
+  if (v === 'none') return { kind: 'none' };
+  const days = /^[0-9]+$/.test(v) ? Number(v) : NaN;
+  return Number.isSafeInteger(days) && days > 0 && days <= 36_500 ? { kind: 'days', days } : { kind: 'invalid', value: v.slice(0, 40) };
+}
+
+/** Why a prune with this `windowDays` may not start against `retention`, or null when it may. */
+export function lakeRetentionRefusal(retention: DirectoryLakeRetention, windowDays: number): string | null {
+  if (retention.kind === 'none') return null;
+  if (retention.kind === 'undeclared') return 'the lake\'s retention is not declared (DIRECTORY_LAKE_RETENTION_DAYS: none, or the days it keeps), and a pruned row lives only there';
+  if (retention.kind === 'invalid') return `DIRECTORY_LAKE_RETENTION_DAYS is "${retention.value}", which is neither none nor a whole number of days, so it is not read as none`;
+  const needed = windowDays + DIRECTORY_LAKE_RETENTION_MARGIN_DAYS;
+  return retention.days >= needed ? null : `the lake is declared to keep ${retention.days} days, less than this window (${windowDays}) plus ${DIRECTORY_LAKE_RETENTION_MARGIN_DAYS}`;
 }
 
 /**
