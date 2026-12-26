@@ -4936,6 +4936,21 @@ describe('control-plane API — vertical registry', () => {
     expect((await pinned(other, `pinned-${other.toLowerCase()}`)).status).toBe(400);
   });
 
+  it("serves no version whose stored deployment ref is not the derived name: a preview over it is refused", async () => {
+    // The host stores what it is given; serving judges the stored ref.
+    await host.admin.registerVertical(staff, { slug: 'staleref', name: 'Stale Ref', source: 'cli', ownerTenant: t1 });
+    const id = ulid();
+    await host.admin.publishVersion(staff, { ...version(id, { verticalSlug: 'staleref' }), deploymentRef: `other-${ulid().toLowerCase()}` } as never);
+    const papp = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), platformBaseDomains: ['substrat.run', 'global.substrat.run'],
+    });
+    const res = await papp.request('/verticals/staleref/previews', {
+      method: 'POST', headers: auth, body: JSON.stringify({ tag: 'stale-ref', versionId: id, empty: true }),
+    });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toMatch(/deployment ref is not the name derived/);
+  });
+
   it('refuses to publish under an unregistered vertical (404)', async () => {
     const res = await json('/verticals/ghost/versions', 'POST', version(ulid(), { verticalSlug: 'ghost' }));
     expect(res.status).toBe(404);
