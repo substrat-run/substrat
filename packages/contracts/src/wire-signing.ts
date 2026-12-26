@@ -1188,6 +1188,27 @@ export function wireReplayOf(method: string, pathname: string): 'none' | 'nonce'
 }
 
 /**
+ * The routes of a vertical that answer only a call the control plane signed when the signed platform switch
+ * is on (`platformCallOnly`, vertical-host): each asks for the platform's verified caller, which the entry
+ * records only for a call whose envelope it verified to the end. The exact paths, and the prefixes whose
+ * whole subtree is held. Spelled out here because the entry reads it and imports only zero-import subpaths;
+ * vertical-host mounts its check from this same list.
+ */
+export const WIRE_PLATFORM_CALL_ONLY_PATHS: readonly string[] = Object.freeze(
+  [
+    'service-accounts', 'owner-claim', 'broker/dead-letters', 'broker/dead-letters/resend', 'broker/dead-letters/discard',
+    'broker/queue', 'broker/queue/resume', 'broker/queue/send-now', 'owner-transfer', 'platform-contract', 'connector-invoke',
+    'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase',
+  ].map((name) => `/internal/${name}`),
+);
+export const WIRE_PLATFORM_CALL_ONLY_PREFIXES: readonly string[] = Object.freeze(['/internal/staff-read/']);
+
+/** Whether `pathname` is one of the routes above. */
+export function wirePlatformCallOnlyPath(pathname: string): boolean {
+  return WIRE_PLATFORM_CALL_ONLY_PATHS.includes(pathname) || WIRE_PLATFORM_CALL_ONLY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+/**
  * How one request fared (RFC §8). `legacy-accepted` is an envelope refused beside a legacy
  * credential that was valid, and carries the refusal's reason; `refused` is an envelope refused
  * with no valid legacy credential beside it.

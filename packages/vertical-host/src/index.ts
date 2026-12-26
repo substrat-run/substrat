@@ -64,6 +64,8 @@ import {
   wirePersonActor,
   wireStateOf,
   wireVerifiedCallerOf,
+  WIRE_PLATFORM_CALL_ONLY_PATHS,
+  WIRE_PLATFORM_CALL_ONLY_PREFIXES,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
@@ -2204,13 +2206,7 @@ export function mountPlatformSurface<Env extends object>(
     }
     await next();
   };
-  for (const path of [
-    SERVICE_ACCOUNTS_PATH, '/internal/owner-claim', BROKER_DEAD_LETTERS_PATH, BROKER_DEAD_LETTER_RESEND_PATH,
-    BROKER_DEAD_LETTER_DISCARD_PATH, BROKER_QUEUE_PATH, BROKER_RECEIVER_RESUME_PATH, BROKER_SEND_NOW_PATH,
-    '/internal/owner-transfer', '/internal/platform-contract', '/internal/connector-invoke', '/internal/snapshot',
-    `${STAFF_READ_PATH}*`, '/internal/provision', '/internal/environment-seat', '/internal/reconcile',
-    '/internal/attachment-sweep', '/internal/people/erase',
-  ]) {
+  for (const path of [...WIRE_PLATFORM_CALL_ONLY_PATHS, ...WIRE_PLATFORM_CALL_ONLY_PREFIXES.map((prefix) => `${prefix}*`)]) {
     app.use(path, platformCallOnly);
   }
 

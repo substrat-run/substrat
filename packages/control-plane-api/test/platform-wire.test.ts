@@ -759,6 +759,27 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(noStore.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'valid' })]);
   });
 
+  it('a route held to the platform’s verified caller answers a nonce store that fails as the store’s fault, resent once; any other route in dual is served as today', async () => {
+    const owner = principalId.parse('01JZ0000000000000000PRNCP1');
+    const provision = (c: VerticalClient) => c.provisionInstance({ tenantId: T, scopeId: S, owner, slug: 'acme', name: 'Acme' } as never);
+    const remove = (c: VerticalClient) => c.deleteScope({ tenantId: T, scopeId: S });
+    const down = () => {
+      throw new Error('no such table');
+    };
+    const run = async (switchOn: boolean, call: (c: VerticalClient) => Promise<unknown>, claims: (() => boolean)[]) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) }, () => ({ claim: () => claims.shift()!() }), 20);
+      const client = new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET });
+      const status = await call(client).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, outcomes: d.lines.map((l) => l.fault ?? l.outcome) };
+    };
+    // On a held route: one failure is resent and served once, with its caller recorded; a store that stays down is a 503.
+    expect(await run(true, provision, [down, () => true])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store', 'signed-accepted'] });
+    expect(await run(true, provision, [down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'] });
+    // Not held: the switch off, or a route that asks for no caller, is served on its legacy credential as before.
+    expect(await run(false, provision, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });
+    expect(await run(true, remove, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });
+  });
+
   it.each([
     ['a connection grant, which names only its scope', (c: VerticalClient) => c.connectorGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never })],
     ['a connection grant on one entity, which names only its scope', (c: VerticalClient) => c.connectorEntityGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never, entity: { entityType: 'box', entityId: 'b1' } })],
