@@ -523,7 +523,7 @@ copy then starts again) and wipe a marked copy first, and are refused, with noth
 or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
 finish with a copy they never reached. An erasure and a move take turns: the erasure (and a deletion) holds the
 scope's transition claim from before the wipe until its own work is done (the redaction and the broker's, or the
-deletion), and lets it go when it fails too, so a registered move's wake that runs meanwhile is refused, copies
+deletion), and lets it go when it fails too, so a registered move's wake that runs meanwhile (an erasure's own call arms it) is refused, copies
 nothing, and moves the scope after, erased. One that dies holding it frees it when the claim's lease lapses
 (15 minutes). A deletion also drops the scope's alarm. A scope that was never moved is not asked: nothing is marked, and
 its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the

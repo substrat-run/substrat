@@ -873,19 +873,20 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     if (how === 'erased') await routed.redactSubjectLocal(s, 'person-a');
     if (how === 'deleted') await routed.deleteScopeLocal(s, t);
     expect(await facetNotes(s)).toBe(0);
-    if (how === 'deleted') return;
+    // The deletion's own call armed the registered move; the alarm goes with the storage, so no wake runs on it.
+    if (how === 'deleted') return expect(await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => state.storage.getAlarm())).toBeNull();
     // The source serves the scope whole, and the wiped facet takes the next move whole too.
     expect(await count(routed, t, s)).toBe(2);
     if (how === 'erased') {
       // Still registered: the erasure's own call armed it (`migrate`), and its wake moves the scope, from the start.
       await eventually(async () => expect(await routed.scopeClassLocal(s)).toBe('supervised'));
       expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([2, 2]);
+      // And it carried the scope as erased: the facet holds person-a's event, its payload cleared.
+      expect(await subjectPayloads(e.SCOPE, s)).toEqual([null]);
       return;
     }
     await routed.moveScopeIntoFacetLocal(s);
     expect([await count(facetOnly, t, s), await count(routed, t, s)]).toEqual([2, 2]);
-    // An erased scope moves erased: the facet holds person-a's event, its payload cleared.
-    if (how === 'erased') expect(await subjectPayloads(e.SCOPE, s)).toEqual([null]);
   });
 
   it('takes turns with an erasure: a move woken during it copies nothing, and lands with the erased rows after', async () => {

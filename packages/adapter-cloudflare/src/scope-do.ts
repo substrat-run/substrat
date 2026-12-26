@@ -16242,7 +16242,7 @@ function scopeClass(
         const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
         if (held?.copy) {
           await this.endPausedCopy(held.scopeId, held.copy);
-          const { copy: _ended, ...rest } = held;
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
           await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
         return none;
@@ -16264,7 +16264,7 @@ function scopeClass(
         const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
         if (held?.copy) {
           await this.endPausedCopy(held.scopeId, held.copy);
-          const { copy: _ended, ...rest } = held;
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
           await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
         const wipe = await this.wipeFacetCopyUnder(claimed.fence);
