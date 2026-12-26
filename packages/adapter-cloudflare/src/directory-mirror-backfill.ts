@@ -62,6 +62,7 @@ import {
   MIRROR_CLAIMS_DUE_TABLE,
   firstFieldsOf,
   MIRRORED_TABLES,
+  RETIRED_MIRROR_ROUTES,
   mirrorKeyColumns,
   mirrorKeySql,
   mirrorKeyTermSql,
@@ -226,7 +227,8 @@ export function parseDirectoryBackfill(value: unknown): string[] {
   const text = typeof value === 'string' ? value.trim() : '';
   if (text === '' || text === 'off') return [];
   if (text === 'all') return [...MIRRORED_TABLES];
-  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))];
+  // A retired table named in a list is left out, as `parseDirectoryMirror` leaves it out.
+  const names = [...new Set(text.split(',').map((s) => s.trim()).filter((s) => s !== ''))].filter((n) => !(n in RETIRED_MIRROR_ROUTES));
   const unknown = names.filter((n) => !MIRRORED_TABLES.includes(n));
   if (unknown.length > 0) throw new Error(`directory backfill: unknown or unmirrored table ${unknown.join(', ')} (or all, or off)`);
   return names;
