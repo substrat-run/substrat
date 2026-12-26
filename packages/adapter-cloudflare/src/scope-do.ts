@@ -308,6 +308,7 @@ import {
   enqueueAttachmentText,
   reconcileAttachmentText,
   readAttachmentTextPage,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
@@ -1819,8 +1820,9 @@ type ImportDumpOptions = {
   /**
    * Track B: a scope class move only (`copyAndSeal`). The scope's attachment text goes with the move
    * (`takeAttachmentTextPage`, after the load), so the load queues no extraction for the attachments
-   * it brings back: it only drops the text of attachments it did not. Absent (a restore, a fork, a
-   * carry) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
+   * it brings back: it only drops the text of attachments it did not. #5260: so does a carry onto
+   * another script, whose text pages end with a take that queues what no row stood for. Absent (a
+   * restore, a fork) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
    */
   carriesAttachmentText?: boolean;
 };
@@ -13833,6 +13835,7 @@ function scopeClass(
         keepPermissionFlags,
         onObjects,
         movedPeerCap,
+        carriesAttachmentText,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13894,7 +13897,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
             repair,
             directory,
             stageId,
@@ -15114,6 +15117,47 @@ function scopeClass(
           return { taken, marker: this.loadMarker() };
         }),
       );
+    }
+
+    /**
+     * #5260: `exportAttachmentTextPage` as the control plane's carry onto another script asks for it
+     * (`/internal/attachment-text`), a method of its own so a supervisor can hold it to the control
+     * plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding a move's own calls. A page is
+     * at most `SCOPE_DUMP_PAGE_MAX_BYTES`, whatever is asked.
+     */
+    exportAttachmentTextPlatform(after: string | null, opts: { maxBytes?: number } = {}): Promise<DoReply<AttachmentTextCarryPage>> {
+      const maxBytes = opts.maxBytes;
+      return this.exportAttachmentTextPage(after, {
+        maxBytes: maxBytes === undefined ? SCOPE_DUMP_PAGE_MAX_BYTES : Math.min(maxBytes, SCOPE_DUMP_PAGE_MAX_BYTES),
+      });
+    }
+
+    /**
+     * #5260: `takeAttachmentTextPage` as that carry takes a page: always verified against the digests,
+     * and at most `ATTACHMENT_TEXT_TAKE_MAX_ROWS` rows (a page the export can serve is never more).
+     */
+    takeAttachmentTextPlatform(
+      rows: readonly AttachmentTextCarryRow[],
+      opts: { first: boolean; last: boolean; expect?: LoadMarker },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
+      return replyOf(() => {
+        if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
+          throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
+        }
+        return this.revision.transactionSync(() => {
+          const now = this.loadMarker();
+          const { expect } = opts;
+          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
+            return { refused: 'changed' as const };
+          }
+          const spine = doSpineSql(this.sql);
+          const taken = takeAttachmentTextPage(spine, rows, opts.first, { verified: true });
+          // What no carried row stood for is extracted here, as a load that carried nothing would; and a
+          // row left pending whose run finished here meanwhile, which nothing else would extract again.
+          const queued = opts.last ? reconcileAttachmentText(spine, ulid, new Date().toISOString(), { orphans: true }).queued : undefined;
+          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
+        });
+      });
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */
