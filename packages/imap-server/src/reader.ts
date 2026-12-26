@@ -26,7 +26,10 @@ export type ReaderEvent =
 const LITERAL_SUFFIX = /\{(\d{1,10})(\+?)\}$/;
 const dec = new TextDecoder();
 
-type Mode = { m: 'line' } | { m: 'literal'; data: Uint8Array; have: number } | { m: 'dead' };
+type Mode = { m: 'line' } | { m: 'literal'; need: number; data: Uint8Array; have: number } | { m: 'dead' };
+
+/** A literal's buffer starts here and doubles as bytes arrive: an announcement reserves nothing. */
+const LITERAL_START = 64 * 1024;
 
 /**
  * Frames a client's bytes into commands, however they are split, and never holds more than its
@@ -52,7 +55,7 @@ export class CommandReader {
   private literals = 0;
   private bytes = 0;
   private mode: Mode = { m: 'line' };
-  /** Bytes scanned or copied so far, for tests that hold cost to the input's size. */
+  /** Bytes scanned or copied so far, counted where each is examined, for tests that hold cost to the input's size. */
   work = 0;
 
   constructor(private readonly limits: ReaderLimits) {}
@@ -60,6 +63,11 @@ export class CommandReader {
   /** Whether bytes of a command are held: a partial line, or a literal in flight. */
   get pending(): boolean {
     return this.heldBytes > 0 || this.parts.length > 0 || this.mode.m === 'literal';
+  }
+
+  /** What the line buffer and the literal in flight have reserved, for tests that hold memory to what arrived. */
+  get capacity(): number {
+    return this.buf.byteLength + (this.mode.m === 'literal' ? this.mode.data.byteLength : 0);
   }
 
   /** The bytes held for a partial command. */
@@ -113,16 +121,22 @@ export class CommandReader {
     const mode = this.mode;
     if (mode.m === 'dead') return false;
     if (mode.m === 'literal') {
-      const take = Math.min(mode.data.byteLength - mode.have, this.wr - this.rd);
+      const take = Math.min(mode.need - mode.have, this.wr - this.rd);
       if (take > 0) {
+        if (mode.have + take > mode.data.byteLength) {
+          const grown = new Uint8Array(Math.min(mode.need, Math.max(mode.data.byteLength * 2, mode.have + take)));
+          grown.set(mode.data.subarray(0, mode.have));
+          this.work += mode.have;
+          mode.data = grown;
+        }
         mode.data.set(this.buf.subarray(this.rd, this.rd + take), mode.have);
         mode.have += take;
         this.rd += take;
         this.scan = this.rd;
         this.work += take;
       }
-      if (mode.have < mode.data.byteLength) return false;
-      this.bytes += mode.data.byteLength;
+      if (mode.have < mode.need) return false;
+      this.bytes += mode.need;
       this.parts.push(mode.data);
       this.mode = { m: 'line' };
       return true;
@@ -131,12 +145,12 @@ export class CommandReader {
     let nl = -1;
     let i = Math.max(this.scan, this.rd);
     for (; i + 1 < this.wr; i++) {
+      this.work++;
       if (b[i] === 13 && b[i + 1] === 10) {
         nl = i;
         break;
       }
     }
-    this.work += i - Math.max(this.scan, this.rd) + 1;
     if (nl < 0) {
       // The line's CR may be the last byte held, its LF still to come.
       this.scan = Math.max(this.rd, this.wr - 1);
@@ -176,7 +190,7 @@ export class CommandReader {
       return true;
     }
     if (sync) events.push({ kind: 'continue' });
-    this.mode = { m: 'literal', data: new Uint8Array(need), have: 0 };
+    this.mode = { m: 'literal', need, data: new Uint8Array(Math.min(need, LITERAL_START)), have: 0 };
     return true;
   }
 }
