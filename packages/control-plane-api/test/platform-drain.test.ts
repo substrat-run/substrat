@@ -2340,7 +2340,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
   const s = scopeId.parse(ulid());
   const ctx = { tenantId: t, scopeId: s, vertical: 'demo-vert', versionId: '01JBOUNDATDRAINAAAAAAAAAAA' };
   const request = (payload: unknown, id = ulid()) =>
-    ({ id, kind: 'sweep-runs', payload, attempts: 0 }) as never;
+    ({ id, kind: 'sweep-runs', payload, attempts: 0, requestedAt: '2026-11-25T10:00:00.000Z' }) as never;
   const payload = {
     version: '01JPASSVERSIONAAAAAAAAAAAA',
     entries: [
@@ -2402,7 +2402,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     );
     expect(outcome).toMatchObject({ status: 'done', result: { pulsed: 2 } });
     // The vertical is the drained scope's, never the payload's: a script can vouch only for its own scopes.
-    expect(seen).toEqual([{ carrierScopeId: ctx.scopeId, vertical: 'demo-vert', version: '01JPASSVERSIONAAAAAAAAAAAA', at: passAt(3), pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }]);
+    expect(seen).toEqual([{ carrierScopeId: ctx.scopeId, vertical: 'demo-vert', version: '01JPASSVERSIONAAAAAAAAAAAA', at: passAt(3), requestedAt: '2026-11-25T10:00:00.000Z', pulses: idle.map((id) => ({ scopeId: id, operation: 'sched/tick' })) }]);
   });
 
   it('a replayed drain writes nothing twice — idempotent on (intent id, kind, unit)', async () => {

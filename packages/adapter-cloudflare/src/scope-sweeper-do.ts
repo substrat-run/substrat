@@ -872,6 +872,7 @@ export function defineScopeSweeperDO<Env>(
         if (this.#scriptPulsed.window !== pulseWindow) this.#scriptPulsed = { window: pulseWindow, sent: new Set() };
         const perReport = Math.max(1, Math.min(config.pulsesPerReport?.(this.env) ?? PULSES_PER_REPORT, PULSES_PER_REPORT));
         const chunks = Math.ceil(idleScopes.length / perReport);
+        const unsent = (c: number) => report.errors.push({ kind: 'schedule', id: 'script-pulse', error: `no idle scope took report ${c + 1} of ${chunks} (${Math.min(idleScopes.length, PULSE_CARRIER_TRIES)} tried); it is sent on the next pass in the window` });
         for (let c = 0; c < chunks; c++) {
           if (this.#scriptPulsed.sent.has(c)) continue;
           const named = idleScopes.slice(c * perReport, (c + 1) * perReport).map(({ scopeId, operation }) => ({ scopeId, operation }));
@@ -891,6 +892,7 @@ export function defineScopeSweeperDO<Env>(
               // Telemetry never sinks a pass — the next candidate, then the next pass in the window, tries again.
             }
           }
+          if (!this.#scriptPulsed.sent.has(c)) unsent(c);
         }
       }
       // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.

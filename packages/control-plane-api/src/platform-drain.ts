@@ -2780,7 +2780,7 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
     const pulses = parsed.data.pulses;
     if (pulses && pulses.length > 0 && deps.host.admin.recordSweepPulses) {
       const at = parsed.data.entries.reduce((a, e) => (e.at > a ? e.at : a), '');
-      held = (await deps.host.admin.recordSweepPulses({ carrierScopeId: ctx.scopeId, vertical: ctx.vertical ?? null, version: parsed.data.version ?? ctx.versionId ?? null, at, pulses })).held;
+      held = (await deps.host.admin.recordSweepPulses({ carrierScopeId: ctx.scopeId, vertical: ctx.vertical ?? null, version: parsed.data.version ?? ctx.versionId ?? null, at, requestedAt: request.requestedAt, pulses })).held;
     }
     // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
     return {

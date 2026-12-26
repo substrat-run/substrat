@@ -77,7 +77,7 @@ it('the same hour from an adapter that reports its idle scopes once a window is 
     for (let at = t0; at < t0 + 3_600_000; at += 600_000) {
       calls += 1;
       named += (await cp.recordSweepPulses({
-        carrierScopeId: scopes[0], vertical: 'acme', version: 'v1', at: new Date(at + 30_000).toISOString(),
+        carrierScopeId: scopes[0], vertical: 'acme', version: 'v1', at: new Date(at + 30_000).toISOString(), requestedAt: new Date(at + 40_000).toISOString(),
         pulses: [...scopes, '01SCOPEOTHER00000000000001', '01SCOPEOTHER00000000000002'].map((scopeId) => ({ scopeId, operation: 'tick' })),
       })).held;
     }
@@ -93,7 +93,7 @@ it('the same hour from an adapter that reports its idle scopes once a window is 
   expect(out.other).toBe(0);
 }, 120_000);
 
-it('a report is believed only so far: a scope of another version or vertical is not vouched for, a carrier the directory does not hold names nobody, and a future time is stamped now', async () => {
+it('a report covers only scopes its own script serves: a scope of another version or vertical is not vouched for, a carrier the directory does not hold names nobody, and a future time is stamped now', async () => {
   const out = await inCp(async (cp, state) => {
     const add = (id: string, vertical: string, version: string, tenant = 'TENANT-B') =>
       state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, created_at) VALUES (?, ?, ?, ?, '2030-01-01T00:00:00.000Z')`, id, tenant, vertical, version);
@@ -103,13 +103,13 @@ it('a report is believed only so far: a scope of another version or vertical is 
     add('01FORGE0OTHERVERT000000001', 'other', 'v-live');
     const pulses = ['01FORGE0SAMEVER00000000001', '01FORGE0OTHERVER0000000001', '01FORGE0OTHERVERT000000001'].map((scopeId) => ({ scopeId, operation: 'tick' }));
     const far = '2099-01-01T00:00:00.000Z';
-    const unknown = await cp.recordSweepPulses({ carrierScopeId: '01FORGE0NOSUCH0000000000001', vertical: 'acme', version: 'v1', at: far, pulses });
-    const ok = await cp.recordSweepPulses({ carrierScopeId: '01FORGE0CARRIER00000000001', vertical: 'acme', version: 'v1', at: far, pulses });
+    const unknown = await cp.recordSweepPulses({ carrierScopeId: '01FORGE0NOSUCH0000000000001', vertical: 'acme', version: 'v1', at: far, requestedAt: far, pulses });
+    const ok = await cp.recordSweepPulses({ carrierScopeId: '01FORGE0CARRIER00000000001', vertical: 'acme', version: 'v1', at: far, requestedAt: far, pulses });
     const rows = state.storage.sql.exec(`SELECT scope_id, at FROM _substrat_sweep_runs WHERE scope_id LIKE '01FORGE0%'`).toArray() as { scope_id: string; at: string }[];
     return { unknown: unknown.held, ok: ok.held, rows };
   });
   expect(out.unknown).toBe(0);
   expect(out.ok).toBe(1);
   expect(out.rows.map((r) => r.scope_id)).toEqual(['01FORGE0SAMEVER00000000001']);
-  expect(out.rows[0]!.at < '2090').toBe(true);
+  expect(out.rows[0]!.at < '2090').toBe(true); // a time in the future is stamped now
 }, 120_000);

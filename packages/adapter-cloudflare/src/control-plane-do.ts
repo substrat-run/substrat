@@ -11948,7 +11948,7 @@ export class ControlPlaneDO extends DurableObject {
    * future time cannot hold off the honest pulses behind it. A scope of another vertical or version, a reaped
    * or an unknown one is passed over.
    */
-  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
+  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
     if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
     const carrier = this.sql
       .exec(`SELECT vertical, vertical_version_id FROM scopes WHERE scope_id = ? AND status <> 'reaped'`, input.carrierScopeId)
@@ -11963,8 +11963,11 @@ export class ControlPlaneDO extends DurableObject {
         carrier.vertical_version_id,
       )
       .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    // The time is the earliest of what the report says, when its request was made, and now: a report cannot
+    // stamp a time that holds off the pulses behind it.
     const now = new Date().toISOString();
-    const at = input.at > now ? now : input.at;
+    const at = [input.at, input.requestedAt, now].reduce((a, b) => (b < a ? b : a));
+    if (scopes.length < operations.size) console.warn(JSON.stringify({ msg: 'directory: a sweep report named scopes its own script does not serve', named: operations.size, dropped: operations.size - scopes.length }));
     for (const s of scopes) {
       const operation = operations.get(s.scope_id)!;
       await this.recordSweepRun({

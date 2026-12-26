@@ -78,6 +78,18 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(pulseReports![0]!.carrier).toBe(attempts![2]);
   });
 
+  it('when no idle scope takes the report, the pass says so and sends nothing, and the next pass tries again', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().refuse = 3;
+    const sweeper = sweeperOf();
+    await noted(sweeper); await noted(sweeper); await noted(sweeper);
+    const first = await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports).toEqual([]);
+    expect(first.errors).toContainEqual(expect.objectContaining({ id: 'script-pulse', error: expect.stringContaining('no idle scope took report 1 of 1') }));
+    await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports!.length).toBe(1);
+  });
+
   it('a script with more idle scopes than one report names sends several, each in a different carrier’s queue', async () => {
     sweepNetTest().mode = undefined;
     sweepNetTest().perReport = 2;
