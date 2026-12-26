@@ -108,6 +108,21 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
   });
 
+  it('a removal that parks never replaces a change the dual-write parked for the same key', async () => {
+    const t = await holding(['a', 'b']);
+    await refuseDelete(t, 'b', true);
+    // The dual-write's delete of `b` parks first; then a refill page's removal of `b` parks too.
+    expect(await apply(t, { version: 5, changes: [deleted(t, 'b')] })).toMatchObject({ parked: 1 });
+    expect(await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()], removes: true })).toMatchObject({ parked: 1 });
+    await refuseDelete(t, 'b', false);
+    // The switch off: the dual-write's own delete is retried and applies; nothing is dropped and nothing counted.
+    const r = await apply(t, { version: 11, changes: [roleChange(t, 'a', '["x:read"]')] });
+    expect(r).toMatchObject({ applied: 1, healed: 1 });
+    expect(r.droppedRemovals).toBeUndefined();
+    expect(await rolesOf(t)).toEqual(['a']);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0, removed: {} });
+  });
+
   it('a removal parked and retried while the switch is on is applied and counted once', async () => {
     const t = await holding(['a', 'b']);
     await refuseDelete(t, 'b', true);

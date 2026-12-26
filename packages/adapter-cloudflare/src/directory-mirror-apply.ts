@@ -217,9 +217,12 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number, rem
       sql.exec(
         `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (tbl, row_key) DO UPDATE SET version = excluded.version, change = excluded.change, error = excluded.error, parked_at = excluded.parked_at
-           WHERE excluded.version >= directory_mirror_parked.version`,
+           WHERE excluded.version >= directory_mirror_parked.version AND NOT (?)`,
         // A removal (3c's ranges) is marked as one, so its retry obeys the switch of the batch that retries it.
         change.table, change.key, version, JSON.stringify(removal ? { ...change, removal: true } : change), error, new Date(target.now()).toISOString(),
+        // A removal never replaces a change already parked for its key: that one came from the dual-write, which
+        // the switch does not govern, and dropping the removal with the switch off must not drop it too.
+        removal ? 1 : 0,
       ).rowsWritten,
     );
     return { kind: 'parked', rowsWritten, error };
