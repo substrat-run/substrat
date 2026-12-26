@@ -1,10 +1,25 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
+
+// CONTRACT_RUNTIME=workerd runs the same suite against `workerd serve` (one instance, no bucket) over the
+// config tools/local-env/capnp.mjs writes; the default is celld dev.
+const RUNTIME = process.env.CONTRACT_RUNTIME === 'workerd' ? 'workerd' : 'celld';
+
+function workerdBin() {
+  if (process.env.WORKERD_BIN) return process.env.WORKERD_BIN;
+  const pnpm = resolve('../../node_modules/.pnpm');
+  const found = readdirSync(pnpm).filter((d) => d.startsWith('workerd@')).sort().reverse()
+    .map((d) => join(pnpm, d, 'node_modules', 'workerd', 'bin', 'workerd')).find((f) => existsSync(f));
+  if (!found) throw new Error('no workerd under node_modules/.pnpm (pnpm install first)');
+  return found;
+}
 
 // celld dev requires a nonzero port. Pick a free one for this test process.
 async function freePort() {
@@ -53,11 +68,28 @@ export default async function setup(project) {
         },
       }],
     });
-    copyFileSync('celld/wrangler.json', join(dir, 'wrangler.json'));
-    writeFileSync(join(dir, '.dev.vars'), `TOKEN=${token}\n`);
-    child = spawn('celld', ['dev', dir, '--no-watch', '--port', String(port)], { detached: true });
+    if (RUNTIME === 'workerd') {
+      const wrangler = JSON.parse(readFileSync('celld/wrangler.json', 'utf8'));
+      const config = await writeCapnp(
+        {
+          compatibility_date: wrangler.compatibility_date,
+          vars: { ...wrangler.vars, TOKEN: token },
+          durable_objects: wrangler.durable_objects,
+          migrations: [{ new_sqlite_classes: wrangler.durable_objects.bindings.map((b) => b.class_name) }],
+        },
+        join(dir, 'config'),
+        { workerJs: readFileSync(join(dir, 'worker.js')) },
+      );
+      mkdirSync(join(dir, 'do-storage'));
+      // The listener is the config's `http` socket, moved to this process's free port.
+      child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do-storage')}`, '-s', `http=127.0.0.1:${port}`, config, 'config'], { detached: true });
+    } else {
+      copyFileSync('celld/wrangler.json', join(dir, 'wrangler.json'));
+      writeFileSync(join(dir, '.dev.vars'), `TOKEN=${token}\n`);
+      child = spawn('celld', ['dev', dir, '--no-watch', '--port', String(port)], { detached: true });
+    }
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('celld did not start within 30s')), 30_000);
+      const timer = setTimeout(() => reject(new Error(`${RUNTIME} did not start within 30s`)), 30_000);
       const fail = (error) => {
         clearTimeout(timer);
         reject(error);
@@ -76,7 +108,7 @@ export default async function setup(project) {
         });
       }
       child.once('error', fail);
-      child.once('exit', (code) => fail(new Error(`celld exited with code ${code}`)));
+      child.once('exit', (code) => fail(new Error(`${RUNTIME} exited with code ${code}`)));
     });
     project.provide('celld', { url, token });
     return cleanup;
