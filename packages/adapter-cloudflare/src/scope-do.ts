@@ -7397,8 +7397,10 @@ function scopeClass(
       const lifted = cadenceAt !== undefined && held?.untilPass === true;
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
-      if (handover) {
+      // K-69: what this pass gives the alarm that it did not hold. A lifted hold is not one: the alarm held
+      // that work, and the pass is re-arming it.
+      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers);
+      if (handover || lifted) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,

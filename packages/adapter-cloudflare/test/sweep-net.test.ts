@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
+import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { SWEEP_NET_PREFIX, netVisitAt, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
 /**
@@ -40,10 +40,12 @@ const noted = async (sweeper: NetSweeper, answer?: SweepNetAnswer): Promise<Scop
   return s;
 };
 const visits = (s: ScopeId) => sweepNetTest().visits[s] ?? 0;
+/** The net's own rows among what a scope's visits reported to its sweep record. */
+const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) => e.kind === 'schedule' && e.operation === SWEEP_NET_OPERATION);
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {} });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {} });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
@@ -178,6 +180,67 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect([visits(quiet), visits(busy), visits(lapsed)]).toEqual([2, 2, 2]);
     // The marks are kept as `on` keeps them, so the comparison is with the net's own schedule.
     expect(await markOf(sweeper, busy)).toBeDefined();
+    // Staff see each in the fleet's sweep record: one row a scope, `skipped` with its reason, which the
+    // control plane keeps whatever the time (platform-drain.test.ts, "a reasoned skip"). None for the quiet one.
+    expect(netRows(quiet)).toEqual([]);
+    expect(netRows(busy)).toEqual([expect.objectContaining({ outcome: 'skipped', error: expect.stringContaining('compare') })]);
+    expect(netRows(lapsed)).toEqual([expect.objectContaining({ outcome: 'skipped', error: expect.stringMatching(/lost work.*compare/) })]);
+    expect(sweepRunsPayload.safeParse({ version: null, entries: [...netRows(busy), ...netRows(lapsed)] }).success).toBe(true);
+  });
+
+  it('on: a scope whose alarm lost work is seen by staff, not only in the log', async () => {
+    const sweeper = sweeperOf();
+    const s = await noted(sweeper);
+    await reportOf(sweeper);
+    expect(netRows(s)).toEqual([]);
+    await netDue(sweeper, s);
+    sweepNetTest().answers[s] = { freshness: { checks: [], byAlarm: true, overdue: true } };
+    expect((await reportOf(sweeper)).net).toMatchObject({ overdue: 1, overdueScopes: [s] });
+    expect(netRows(s)).toEqual([expect.objectContaining({ outcome: 'skipped', error: expect.stringContaining('lost work') })]);
+    expect(netRows(s)[0]!.error).not.toContain('compare');
+  });
+
+  it('a visit outside the pulse window starts no net: the scope is visited as before until one inside it does', async () => {
+    const sweeper = sweeperOf();
+    const s = await noted(sweeper);
+    sweepNetTest().pulse = false;
+    expect((await reportOf(sweeper)).net).toMatchObject({ proven: 0, skipped: 0 });
+    expect(await markOf(sweeper, s)).toBeUndefined();
+    sweepNetTest().pulse = true;
+    expect((await reportOf(sweeper)).net).toMatchObject({ proven: 1 });
+    expect(await markOf(sweeper, s)).toBeDefined();
+    expect(visits(s)).toBe(2);
+  });
+
+  it('on, a scope the net leaves still pulses within the thirty minutes after which the dashboard calls its sweeper silent', () => {
+    // The dashboard's verdict (apps/dashboard/src/schedules.ts, SWEEPER_SILENT_AFTER_MS): no sweep row for 30 minutes.
+    const silentAfter = 30 * 60_000;
+    // A pass every two minutes, for a day, from every phase of the pulse period. The scope's visit lands at its
+    // place in the pass (up to ten minutes in: a long pass over a large roster), moving by up to a minute from
+    // pass to pass. A visit in the pulse window reports the scope's pulse; the net leaves the scope until its mark.
+    const worstGap = (offsetMs: number, phaseMs: number): number => {
+      let seed = offsetMs + phaseMs + 1;
+      const spread = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648) * 60_000;
+      const start = Date.UTC(2026, 11, 26) + phaseMs;
+      let mark: number | null = null;
+      let lastPulse = start;
+      let worst = 0;
+      for (let pass = start; pass < start + 24 * 3_600_000; pass += 120_000) {
+        const visit = pass + offsetMs + spread();
+        if (mark !== null && mark > visit) continue;
+        if (schedulePulseDue(visit)) {
+          worst = Math.max(worst, visit - lastPulse);
+          lastPulse = visit;
+        }
+        mark = netMarkAt(visit, SWEEP_NET_INTERVAL_MS);
+      }
+      return worst;
+    };
+    let worst = 0;
+    for (let offset = 0; offset <= 10 * 60_000; offset += 30_000) {
+      for (let phase = 0; phase < 10 * 60_000; phase += 13_000) worst = Math.max(worst, worstGap(offset, phase));
+    }
+    expect(worst).toBeLessThan(silentAfter);
   });
 
   it('a net that spans a pulse window is due at the start of one, so the dashboard still hears from the scope', () => {
