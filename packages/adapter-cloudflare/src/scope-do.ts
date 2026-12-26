@@ -479,6 +479,7 @@ import {
   type ScopeDirectoryMethod,
   type ScopePlatformCall,
   type ScopePlatformSwitches,
+  noForwardedMethod,
 } from './scope-facets.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import {
@@ -6779,7 +6780,7 @@ function scopeClass(
         method === 'readsAdmit' ||
         (typeof method === 'string' && (SCOPE_RPC.has(method) || addedBelow(this, method, ScopeDO.prototype)));
       const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
-      if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
+      if (typeof fn !== 'function') throw new Error(noForwardedMethod(String(method)));
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
       const value: unknown = await this.#asPlatformCall(live, async () =>
