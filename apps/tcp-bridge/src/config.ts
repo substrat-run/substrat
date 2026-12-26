@@ -35,6 +35,13 @@ export interface Limits {
    */
   preAuthShare: number;
   /**
+   * A source group (an IPv4 /24 or an IPv6 /48) is the one a full share turns against only when it
+   * holds more than this part of the share (0 to 1), and at least `MIN_GROUP` connections: an office,
+   * a campus or a carrier address is one group, and a crowd behind it must not be what is closed
+   * first. Otherwise the oldest connection of the whole share is closed.
+   */
+  preAuthGroupShare: number;
+  /**
    * Bytes the node may hold buffered for all connections together, both directions: output the
    * client has not read, and input the app has not credited. Over it, the slowest connection is
    * closed first (RFC §7). It bounds the live buffers, not the process's resident memory: 32 MB is 128 stuck windows.
@@ -80,6 +87,7 @@ export const DEFAULT_LIMITS: Limits = {
   perPrefix: 800,
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
+  preAuthGroupShare: 0.1,
   bufferBudget: 32 * 1024 * 1024,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
@@ -90,3 +98,37 @@ export const DEFAULT_LIMITS: Limits = {
   pingMs: 5 * 60_000,
   drainMs: 10_000,
 };
+
+/** The fewest connections a source group must hold before a full share turns against it. */
+export const MIN_GROUP = 10;
+
+/**
+ * What is wrong with a configuration, one line each, or nothing. A value outside its range stops the
+ * start (`writeBridge`) and, if one reaches the running bridge anyway, makes it refuse every
+ * connection: a limit that is mistyped must never turn into no limit.
+ */
+export function configProblems(cfg: BridgeConfig): string[] {
+  const out: string[] = [];
+  for (const [port, l] of Object.entries(cfg.listeners ?? {})) {
+    const v = (l as { signInSignal?: unknown }).signInSignal;
+    if (v !== undefined && v !== 'required' && v !== 'none')
+      out.push(`listeners.${port}.signInSignal must be exactly "required" or "none", not ${JSON.stringify(v)}`);
+  }
+  const lim = (cfg.limits ?? {}) as Record<string, unknown>;
+  const fraction = (k: string) => {
+    const v = lim[k];
+    if (v !== undefined && !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1))
+      out.push(`limits.${k} must be a number above 0 and at most 1, not ${JSON.stringify(v)}`);
+  };
+  const positive = (k: string) => {
+    const v = lim[k];
+    if (v !== undefined && !(typeof v === 'number' && Number.isSafeInteger(v) && v >= 1))
+      out.push(`limits.${k} must be a whole number of at least 1, not ${JSON.stringify(v)}`);
+  };
+  fraction('preAuthShare');
+  fraction('preAuthGroupShare');
+  positive('perPrefix');
+  positive('newPerPrefixPerMinute');
+  positive('bufferBudget');
+  return out;
+}

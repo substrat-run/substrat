@@ -10,7 +10,7 @@
  * Connections not yet signed in have a share of the total of their own (`preAuthShare`), so they
  * cannot fill the node for those who are.
  */
-import type { Limits } from './config.js';
+import { MIN_GROUP, type Limits } from './config.js';
 
 export type Refusal = 'draining' | 'total' | 'pre-auth' | 'per-address' | 'per-prefix' | 'rate' | 'busy';
 
@@ -27,8 +27,8 @@ export interface Ticket {
   counted: boolean;
   /** Closed to make room for another; the connection's own timer acts on it. */
   evicted: boolean;
-  /** When admitted (ms), for the oldest-first order. */
-  at: number;
+  /** Order of admission, for oldest first. */
+  seq: number;
 }
 
 /** The group a source belongs to for the pre-sign-in share: an IPv4 /24, or the IPv6 /48. */
@@ -75,6 +75,7 @@ export class Admission {
   private groups = new Map<string, Set<Ticket>>();
   private inShare = 0;
   private signalled = new Set<string>();
+  private seq = 0;
   private warned = false;
   private pendingWarning = false;
   /** Refused because the share was full and the newcomer's own source held most; and made room for. */
@@ -99,7 +100,6 @@ export class Admission {
     const prefix = prefixKey(key);
     const group = groupKey(key);
     if (this.draining) return 'draining';
-    if (this.active >= this.limits.total) return 'total';
     if ((this.perKey.get(key) ?? 0) >= this.limits.perAddress) return 'per-address';
     if (prefix && (this.perPrefixCount.get(prefix) ?? 0) >= this.limits.perPrefix) return 'per-prefix';
     const known = this.buckets.has(key) || this.perKey.has(key);
@@ -109,13 +109,16 @@ export class Admission {
       return 'busy';
     // The share, decided before any count changes: a refusal here costs nothing, and room is made
     // only once the newcomer is certain to be admitted.
+    const totalFull = this.active >= this.limits.total;
+    const shareFull = needsSignal && this.inShare >= this.preAuthCap;
     let victim: Ticket | undefined;
-    if (needsSignal && this.inShare >= this.preAuthCap) {
-      if (this.signalled.size === 0 && !this.warned) this.warned = this.pendingWarning = true;
+    if (totalFull || shareFull) {
+      if (shareFull && this.signalled.size === 0 && !this.warned) this.warned = this.pendingWarning = true;
+      // A signed-in connection is never the one closed: only the share's can be.
       victim = this.whoMakesRoom(group);
       if (!victim) {
-        this.preAuthRefused++;
-        return 'pre-auth';
+        if (this.inShare > 0) this.preAuthRefused++;
+        return totalFull ? 'total' : 'pre-auth';
       }
     }
     const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
@@ -133,7 +136,7 @@ export class Admission {
     this.perKey.set(key, (this.perKey.get(key) ?? 0) + 1);
     if (prefix) this.perPrefixCount.set(prefix, (this.perPrefixCount.get(prefix) ?? 0) + 1);
     this.active++;
-    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, at: now };
+    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, seq: this.seq++ };
     if (needsSignal) {
       let set = this.groups.get(group);
       if (!set) this.groups.set(group, (set = new Set()));
@@ -144,18 +147,27 @@ export class Admission {
   }
 
   /**
-   * The oldest connection of the group that holds most of the share, unless the newcomer's own
-   * group is one that holds most: then there is no one to close, and it is refused. A source that
-   * has filled the share is the one that loses a connection, not a person who just arrived.
+   * Who is closed to make room, from the connections not yet signed in (never a signed-in one).
+   * If one source group (an IPv4 /24 or an IPv6 /48) holds more than a crowd's part of the share, it
+   * is that group's oldest, and a newcomer from the group holding most is refused instead. If no
+   * group is that big, the oldest of the whole share: a few people behind one address are no more
+   * likely to be closed than one person alone.
    */
   private whoMakesRoom(own: string): Ticket | undefined {
-    const mine = this.groups.get(own)?.size ?? 0;
-    let best: Set<Ticket> | undefined;
+    if (this.inShare === 0) return undefined;
+    const crowd = Math.max(MIN_GROUP, Math.ceil(this.preAuthCap * this.limits.preAuthGroupShare));
+    let biggest: Set<Ticket> | undefined;
+    let first: Ticket | undefined;
     for (const set of this.groups.values()) {
-      if (!best || set.size > best.size || (set.size === best.size && this.oldest(set).at < this.oldest(best).at)) best = set;
+      if (!biggest || set.size > biggest.size || (set.size === biggest.size && this.oldest(set).seq < this.oldest(biggest).seq)) biggest = set;
+      const o = this.oldest(set);
+      if (!first || o.seq < first.seq) first = o;
     }
-    if (!best || mine >= best.size) return undefined;
-    return this.oldest(best);
+    if (biggest && biggest.size > crowd) {
+      if ((this.groups.get(own)?.size ?? 0) >= biggest.size) return undefined;
+      return this.oldest(biggest);
+    }
+    return first;
   }
 
   private oldest(set: Set<Ticket>): Ticket {

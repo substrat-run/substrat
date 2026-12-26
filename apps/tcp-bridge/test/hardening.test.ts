@@ -42,7 +42,7 @@ function raw(): Promise<Raw> {
   });
 }
 
-async function health(): Promise<{ open: number; notSignedIn: number; buffered: number; bufferEvicted: number }> {
+async function health(): Promise<{ open: number; notSignedIn: number; buffered: number; bufferEvicted: number; preAuthMadeRoom: number }> {
   return (await (await fetch(`http://127.0.0.1:${w.adminPort}/health`)).json()) as never;
 }
 
@@ -56,7 +56,7 @@ const refused = (reason: string) => w.logs().filter((l) => l.event === 'refused'
 const closes = (reason: string) => w.logs().filter((l) => l.event === 'close' && l.reason === reason).length;
 
 describe('connections not yet signed in', () => {
-  it('hold at most their share of the node once the app has said a connection signed in', async () => {
+  it('hold at most their share of the node, and a newcomer closes the oldest of them rather than being refused', async () => {
     const signedIn = await raw();
     signedIn.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
     await until(() => signedIn.text().includes('a OK'));
@@ -65,13 +65,18 @@ describe('connections not yet signed in', () => {
     const strangers = await Promise.all([raw(), raw(), raw(), raw()]);
     await until(() => strangers.every((c) => c.text().startsWith('* OK')));
     expect((await health()).notSignedIn).toBe(4);
+    // The share is full of strangers, all from this one address, and no one is a crowd (under 10):
+    // a fifth arrival gets in by closing the oldest not-signed-in connection, never a signed-in one.
     const fifth = await raw();
-    await fifth.ended; // refused before an upgrade is spent on it
-    expect(fifth.text()).toBe('');
-    expect(refused('pre-auth')).toBe(1); // the one source holding the whole share is the one refused
+    await until(() => fifth.text().startsWith('* OK'));
+    await strangers[0]!.ended;
+    expect(strangers[0]!.text()).toMatch(/^\* OK/);
+    expect((await health()).preAuthMadeRoom).toBe(1);
+    expect(refused('pre-auth')).toBe(0);
+    strangers.push(fifth);
 
     // The signed-in connection is unharmed, and the node still has 15 more places for others.
-    signedIn.s.write('b NOOP\r\n');
+    signedIn.s.write('b NOOP\r\n'); // the signed-in connection was never the one closed
     await until(() => signedIn.text().includes('b OK'));
     for (const c of [signedIn, ...strangers]) c.s.destroy();
     await healthUntil((h) => h.open === 0);

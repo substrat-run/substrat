@@ -11,7 +11,7 @@
  */
 import { Admission, type Ticket } from './admission.js';
 import { BufferBudget } from './budget.js';
-import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from './config.js';
+import { DEFAULT_LIMITS, configProblems, type BridgeConfig, type Limits } from './config.js';
 import { HEADER, MAX_FRAME, OFFERED_FEATURES, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
 
 export type { BridgeConfig, Limits, Listener } from './config.js';
@@ -79,6 +79,17 @@ function targetAllowed(cfg: BridgeConfig, target: string): boolean {
 }
 
 
+let configChecked: boolean | undefined;
+/** A configuration out of range refuses every connection, said once: a mistyped limit is never no limit. */
+function configBad(cfg: BridgeConfig): boolean {
+  if (configChecked === undefined) {
+    const problems = configProblems(cfg);
+    configChecked = problems.length === 0;
+    if (problems.length) log({ event: 'refused', reason: 'configuration', problems });
+  }
+  return !configChecked;
+}
+
 function connectionId(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -94,6 +105,7 @@ async function closeSocket(socket: Socket): Promise<void> {
 
 async function handle(socket: Socket, env: Env): Promise<void> {
   const cfg = env.CONFIG;
+  if (configBad(cfg)) return closeSocket(socket);
   const limits = { ...DEFAULT_LIMITS, ...cfg.limits };
   const info = await socket.opened;
   const client = info.remoteAddress ?? 'unknown';

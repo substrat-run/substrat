@@ -12,6 +12,7 @@ const limits: Limits = {
   perPrefix: 100,
   newPerPrefixPerMinute: 1000,
   preAuthShare: 1,
+  preAuthGroupShare: 0.1,
   bufferBudget: 1000,
   total: 3,
   sources: 50_000,
@@ -36,7 +37,11 @@ describe('admission', () => {
 
   it('counts a connection against the total from admission, before its upgrade answers', () => {
     const a = new Admission(limits);
-    for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3']) expect(a.admit(ip, 0)).not.toBeTypeOf('string');
+    for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3']) {
+      const t = a.admit(ip, 0);
+      if (typeof t === 'string') throw new Error(t);
+      a.signIn(t); // signed in: never the one closed to make room
+    }
     expect(a.admit('192.0.2.4', 0)).toBe('total');
   });
 
@@ -94,20 +99,24 @@ describe('admission', () => {
   it('holds a listener whose app signals to the share from the first connection, and a listener that does not as before', () => {
     const a = new Admission({ ...limits, total: 8, perAddress: 100, preAuthShare: 0.25 }); // 2 not signed in
     const t1 = a.admit('192.0.2.1', 0, 'imaps');
-    const t2 = a.admit('192.0.2.1', 1, 'imaps');
+    const t2 = a.admit('192.0.2.2', 1, 'imaps');
     if (typeof t1 === 'string' || typeof t2 === 'string') throw new Error('refused');
     expect(a.notSignedIn).toBe(2);
-    // Full, and the newcomer's own /24 is the one holding most: refused.
-    expect(a.admit('192.0.2.9', 2, 'imaps')).toBe('pre-auth');
-    expect(a.preAuthRefused).toBe(1);
     // A listener whose app sends no signal is not in the share.
     expect(a.admit('198.51.100.1', 3, 'plain', false)).not.toBeTypeOf('string');
     expect(a.notSignedIn).toBe(2);
-    expect(a.signIn(t1)).toBe(true);
-    expect(a.signIn(t1)).toBe(false); // a repeat changes nothing
+    // Full, and no source is a crowd: the oldest is closed for the newcomer.
+    const t3 = a.admit('192.0.2.9', 4, 'imaps');
+    expect(t3).not.toBeTypeOf('string');
+    expect(t1.evicted).toBe(true);
+    expect(t2.evicted).toBe(false);
+    expect(a.notSignedIn).toBe(2);
+    expect(a.signIn(t2)).toBe(true);
+    expect(a.signIn(t2)).toBe(false); // a repeat changes nothing
     expect(a.notSignedIn).toBe(1);
-    a.release(t2);
-    expect(a.notSignedIn).toBe(0);
+    a.release(t1); // the closed connection ends: nothing is counted twice
+    expect(a.notSignedIn).toBe(1);
+    expect(a.open).toBe(3);
   });
 
   it('says once, when the share fills and no app has ever signalled', () => {
@@ -120,31 +129,71 @@ describe('admission', () => {
     expect(a.takeWarning()).toBe(false);
   });
 
-  describe('when the share is full, a newcomer makes room', () => {
-    // Share of 10 (total 40). Each tick is a second; a person signs in 3 s after arriving.
-    const mk = () => new Admission({ ...limits, total: 40, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.25, sources: 100_000 });
+  describe('when the share or the total is full, a newcomer makes room', () => {
+    // Share of 20 (total 80). A crowd is more than 10 connections from one /24 or /48.
+    const mk = (over: Partial<Limits> = {}) =>
+      new Admission({ ...limits, total: 80, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.25, sources: 100_000, ...over });
+    const ev = (t: unknown) => (t as Ticket).evicted;
 
-    it('closes the oldest connection of the source holding most, and refuses the source that holds most itself', () => {
+    it('closes the oldest of a crowd from one source, and refuses a newcomer from that source', () => {
       const a = mk();
-      const flood = Array.from({ length: 10 }, (_, i) => a.admit(`203.0.113.${i + 1}`, i, 'imaps')); // one /24: the whole share
+      const flood = Array.from({ length: 20 }, (_, i) => a.admit(`203.0.113.${i + 1}`, i, 'imaps')); // one /24: the whole share
       const user = a.admit('192.0.2.7', 20, 'imaps');
       if (typeof user === 'string') throw new Error(`the user was refused: ${user}`);
       expect(a.preAuthMadeRoom).toBe(1);
-      expect((flood[0] as { evicted: boolean }).evicted).toBe(true); // the oldest of the flood
-      expect((flood[1] as { evicted: boolean }).evicted).toBe(false);
-      expect(a.notSignedIn).toBe(10);
-      // The flood coming again: its own /24 holds most, so it is refused, not given a second place by closing another.
-      expect(a.admit('203.0.113.99', 21, 'imaps')).toBe('pre-auth');
+      expect(ev(flood[0])).toBe(true);
+      expect(ev(flood[1])).toBe(false);
+      expect(a.admit('203.0.113.99', 21, 'imaps')).toBe('pre-auth'); // the crowd's own /24 holds most: refused, no one else is closed
       expect(a.preAuthRefused).toBe(1);
-      // A person's own earlier connection is not what the flood costs: 192.0.2.7 holds 1 of 10.
-      expect((user as { evicted: boolean }).evicted).toBe(false);
+      expect(ev(user)).toBe(false);
+    });
+
+    it('does not turn against a few people behind one address when strangers come one from each network', () => {
+      // After the share is full of strangers each from its own /24, arrivals go on; count how many
+      // arrivals after the first person each person survives. Three behind one address live as long as one alone.
+      const survival = (people: number): number[] => {
+        const a = mk();
+        for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
+        const mine = Array.from({ length: people }, (_, i) => a.admit(`192.0.2.${i + 1}`, 100 + i, 'imaps') as Ticket);
+        const out: number[] = mine.map(() => -1);
+        for (let n = 1; n <= 60; n++) {
+          a.admit(`10.2.${n}.1`, 200 + n, 'imaps');
+          mine.forEach((t, k) => {
+            if (out[k] === -1 && t.evicted) out[k] = n;
+          });
+        }
+        return out;
+      };
+      const [alone] = survival(1);
+      const three = survival(3);
+      expect(alone).toBeGreaterThan(0);
+      // First in, first out, whoever they are: the three are closed one after another, the last after
+      // as many arrivals as one alone, never ahead of their turn because they share an address.
+      expect(three).toEqual([alone! - 2, alone! - 1, alone!]);
+    });
+
+    it('closes an unsigned connection for a newcomer when the total is full, and never a signed-in one', () => {
+      const a = mk({ total: 4, preAuthShare: 1 });
+      const signed = ['192.0.2.1', '192.0.2.2'].map((ip) => a.admit(ip, 0, 'imaps') as Ticket);
+      for (const t of signed) a.signIn(t);
+      const u1 = a.admit('198.51.100.1', 1, 'imaps') as Ticket;
+      const u2 = a.admit('198.51.100.2', 2, 'imaps') as Ticket;
+      const user = a.admit('203.0.113.1', 3, 'imaps');
+      expect(user).not.toBeTypeOf('string');
+      expect(ev(u1)).toBe(true);
+      expect(ev(u2)).toBe(false);
+      expect(signed.some((t) => t.evicted)).toBe(false);
+      // Total full of signed-in connections: refused, nobody is closed.
+      const b = mk({ total: 2, preAuthShare: 1 });
+      for (const ip of ['192.0.2.1', '192.0.2.2']) b.signIn(b.admit(ip, 0, 'imaps') as Ticket);
+      expect(b.admit('192.0.2.3', 1, 'imaps')).toBe('total');
     });
 
     // Strangers keep the share full, from `sources` sources, `perSecond` connections a second, each
     // held until it is closed to make room; a person arrives each 5 s and signs in after 3 s.
     function run(sources: number, perSecond: number): { signedIn: number; tried: number } {
       const a = mk();
-      const people: { t: { evicted: boolean }; at: number; done: boolean }[] = [];
+      const people: { t: Ticket; at: number; done: boolean }[] = [];
       const open = new Set<Ticket>(); // closed and released once evicted, as the connection's own timer does within a second
       const reap = () => {
         for (const t of open) if (t.evicted) (open.delete(t), a.release(t));
@@ -161,19 +210,18 @@ describe('admission', () => {
         }
         if (sec % 5 === 0) {
           tried++;
-          const t = a.admit('192.0.2.200', sec * 1000 + 999, 'imaps');
           reap();
+          const t = a.admit('192.0.2.200', sec * 1000 + 999, 'imaps');
           if (typeof t !== 'string') {
             open.add(t);
             people.push({ t, at: sec, done: false });
           }
-
         }
         for (const p of people) {
           if (!p.done && sec - p.at >= 3) {
             p.done = true;
             if (!p.t.evicted) {
-              a.signIn(p.t as never);
+              a.signIn(p.t);
               signedIn++;
             }
           }
@@ -182,14 +230,14 @@ describe('admission', () => {
       return { signedIn, tried };
     }
 
-    it('lets a real person in and signed in while a few sources keep the share full', () => {
-      const r = run(3, 5);
+    it('lets a real person in and signed in while one source floods the share', () => {
+      const r = run(1, 40);
       expect(r.signedIn).toBe(r.tried);
     });
 
     it('stops helping when the strangers come from more sources, faster than the share turns over', () => {
-      // 5,000 sources, 40 a second: the share of 10 turns over in a quarter of a second, so the
-      // oldest connection, the person's, is closed before they can sign in in 3 s.
+      // 5,000 sources, 40 a second: the share of 20 turns over in half a second, so the oldest,
+      // the person's, is closed before they can sign in in 3 s. No source is a crowd.
       const r = run(5000, 40);
       expect(r.signedIn).toBeLessThan(r.tried);
     });

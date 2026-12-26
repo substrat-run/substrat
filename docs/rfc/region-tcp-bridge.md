@@ -174,7 +174,7 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
 | connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
 | new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
-| connections not yet signed in | 25 % of the total (`preAuthShare`, 0.05 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
+| connections not yet signed in | 25 % of the total (`preAuthShare`, above 0 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
 | buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
@@ -258,21 +258,40 @@ With `required` and an app that never sends the frame, every connection stays in
 first time the share fills with no signal ever seen the bridge logs, once, a `sign-in-signal` line
 saying so, with the way out. No listener is in production, so the strict default harms nobody.
 
-**When the share is full a newcomer makes room**, so strangers cannot hold the door shut for someone
-about to sign in. The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48.
-The newcomer is admitted by closing the **oldest not-signed-in connection of the group that holds
-most**, unless the newcomer's own group is among those holding most, which is refused (`pre-auth`).
-So a flood from one place loses its own connections, and a person arriving from elsewhere gets in.
-Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own timer,
-within a second; it counts as gone at once. A simulation in `test/admission.test.ts` (a share of 10,
-a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers from 3 sources
-at 5 connections a second, **every** person gets in and signs in; with strangers from 5,000 sources at
-40 a second, a person is closed before signing in (the share turns over in a quarter of a second, and
-no source holds most, so the oldest, theirs, goes). **Where it stops helping:** strangers from more
-sources than the share has places, arriving faster than a person signs in, can still push the
-person out; what bounds that is the per-source and per-/48 rates and counts, the firewall, and the
-app's own sign-in deadline (15 seconds in the trial handler), not this rule. It makes the cheap case,
-one place or a few, harmless; it does not make a botnet harmless.
+**When the share, or the node's total, is full, a newcomer makes room**, so strangers cannot hold
+the door shut for someone about to sign in. Only a connection not yet signed in is ever closed for
+a newcomer; a signed-in one never is, so a total full of signed-in connections refuses as before.
+The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48:
+
+- if one group holds **more than a crowd** (`preAuthGroupShare`, 10 % of the share, and at least 10
+  connections), it is that group's oldest that is closed, and a newcomer from the group that holds
+  most is refused (`pre-auth`, or `total`): a flood from one place loses its own connections;
+- otherwise the **oldest of the whole share** is closed. A few people behind one address (an
+  office, a campus, a carrier address) are then no more likely to be closed than one person alone, even when strangers arrive one
+  from each network: first in, first out.
+
+Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own
+timer, within a second, and counts as gone at once, so the node can briefly hold a few more than
+its total (the firewall's tenth above it is the fence). Simulations in `test/admission.test.ts` (a
+share of 20, a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers
+from **one** source at 40 connections a second, every person gets in and signs in; with strangers
+from 5,000 sources at 40 a second, a person is closed before signing in (the share turns over in
+half a second and no source is a crowd). **Where it stops helping:** strangers from more sources
+than the share has places, arriving faster than a person signs in, can still push the person out;
+what bounds that is the per-source and per-/48 rates and counts, the firewall, and the app's own
+sign-in deadline (15 seconds in the trial handler), not this rule. It makes the cheap case, one
+place or a few, harmless; it does not make a botnet harmless.
+
+**An app that never signals, under `required`, keeps every one of its sessions in the share**,
+signed in or not, since the bridge cannot tell: they are then the ones closed first for a newcomer
+once the share is full. So **an app must call `signedIn()` before its listener opens**, and a
+listener whose app cannot is set to `none`.
+
+**The configuration fails closed.** `signInSignal` is exactly `"required"` or `"none"`;
+`preAuthShare` and `preAuthGroupShare` are numbers above 0 and at most 1; `perPrefix`,
+`newPerPrefixPerMinute` and `bufferBudget` are whole numbers of at least 1. Anything else stops
+`writeBridge` with a line naming the value, and a bridge that is nevertheless handed one refuses every connection and
+says why once: a mistyped limit is never no limit (`configProblems`, tested for each).
 
 **Buffered bytes.** Each side of a connection may hold a window of 256 KiB (§6): bytes the app has
 sent that the client has not read, and bytes the client sent that the app has not credited. The
