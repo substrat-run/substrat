@@ -1,5 +1,30 @@
 # @substrat-run/control-plane-api
 
+## 0.301.0
+
+### Minor Changes
+
+- 01a5799: The kernel names `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET` and their values, and the WfP uploader binds each on the apps a control-plane setting names (`VERTICAL_EXECUTOR_FIRST_DUE`, `VERTICAL_SWEEP_NET`); unset, an upload is unchanged.
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 58d3319: A platform request still pending long past the longest wait its kind is allowed is named in the drain's report (`staleAfter`, `stale`) and filed for staff once per scope and kind (`fileStaleIntents`), saying the kind, the oldest request's age and how many wait. Nothing is settled or dropped, and a drain with no such request reads and writes nothing more.
+
+### Patch Changes
+
+- 0dc54e1: A connector call resolves its target only for an active scope, as the other doors do.
+- 0b24e25: A prune of a directory data set is refused unless the lake's retention is declared (`DIRECTORY_LAKE_RETENTION_DAYS`: `none`, or days at least the window plus 30), because a pruned row then lives only in the lake.
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
 ## 0.300.0
 
 ### Minor Changes

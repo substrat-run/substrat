@@ -1,5 +1,34 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.301.0
+
+### Minor Changes
+
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 312e42f: The control plane's directory counts its access rows per (who, method), with who a code from a closed list of the platform's own actors or `person`/`other`, and writes one point per pair each minute to the platform object meter's dataset.
+- 3324fde: The control plane's own objects (`ControlPlaneDO`, `TenantDirectoryDO`, `DirectoryRegistryDO`) count the rows each RPC method, alarm and cold start reads and writes, as points in the scope-work dataset, so Cloudflare's per-class totals can be split by method. An object counts nothing without a `PLATFORM_OBJECT_WORK` dataset binding, writes no row of its own and never waits for or fails on a point. `meterPlatformEntries`, `platformObjectWork` and `ASYNC_LOCAL_STORAGE_GLOBAL` are exported for an object of the platform's own.
+
+### Patch Changes
+
+- b1ea25e: The directory copy reads the admin log as a log table, not an append-only one: the K-70 prune can remove its rows, and a copy a prune overlapped was refused. A test holds every table a prune can name to the same.
+- b095269: The directory and a tenant's directory object look a table up by name (`pragma_table_info`, which every Durable Object runtime allows) instead of reading their whole schema each time. With the tenant summary or the install index on, a tenant's directory object made four such lookups after every write (each mirrored row included) and six in every alarm. A directory with the mirror or the cut-over on read every trigger's definition one lookup at a time each time it started, some 300,000 rows a start. Each installer now reads its triggers once.
+- 134aceb: The route that reads one person's data in a scope (`read-subject`) is held by the supervisor like the other routes. The platform's calls to it are held: with the signed relay on, it is admitted only for the arguments it was signed for.
+- d96d6b7: A scope looks its own tables up by name instead of scanning `sqlite_master`, so a wake, a sweeper visit and the control plane's pass read a handful of rows rather than the whole schema each time.
+- 6f91101: A container pass's public read counts its bytes in memory while the body streams and writes them to the pass record once per host: when the last open body ends, just before the pass commits or fails, at the read's time limit, or whenever 8 MiB of a host are unwritten, instead of once per chunk. A write that throws is not retried, and every wait on the record is bounded.
+- edbf3f3: A scope's liveness pulse writes no sweep-run row while the scope's newest one is under eight minutes old, so an adapter that pulses on every pass of a window writes one row a window.
+- c328ce1: A rollback out of a facet shows its claim's token to the facet before it touches it, so only the newest holder can seal the facet, and the route moves back only to the load the facet's seal names.
+- 01a5799: The sweeper's net holds a scope's mark only up to one interval ahead, so a clock that stepped back does not leave the scope longer.
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+
 ## 0.300.0
 
 ### Minor Changes
