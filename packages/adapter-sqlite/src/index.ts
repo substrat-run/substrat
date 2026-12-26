@@ -8620,6 +8620,8 @@ export class SqliteScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -8688,7 +8690,9 @@ export class SqliteScopeHost implements ScopeHost {
           ...(emitted ? { emitted } : {}),
           versionId: this.versionId,
         });
-        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
+        // An ok run that emitted nothing and asked for nothing (`idle`), as the Durable Object host marks it.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed', ...(idle ? { idle: true as const } : {}) });
         if (stillDue) continue;
         // On the scope actor (#1678): the cadence row joined whatever transaction an invoke
         // held open, so its rollback forgot the run and the next pass fired it AGAIN.

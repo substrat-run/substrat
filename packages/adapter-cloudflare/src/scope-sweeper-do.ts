@@ -900,7 +900,7 @@ function scheduleRunEntry(
             ? "held by the scope's lifecycle"
             : 'deferred: the platform-request queue is full'
         : undefined;
-  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }) };
+  return { kind: 'schedule', operation: run.operation, outcome: run.outcome, at, ...(error === undefined ? {} : { error }), ...(run.idle ? { idle: true as const } : {}) };
 }
 
 /**

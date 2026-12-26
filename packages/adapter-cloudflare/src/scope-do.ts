@@ -38,7 +38,10 @@ import {
   platformRequestId,
   MAX_PENDING_PLATFORM_REQUESTS,
   MAX_PENDING_SWEEP_RUNS,
+  SWEEP_IDLE_HOLD_MS,
   SWEEP_RUNS_KIND,
+  sweepRunsPayload,
+  type SweepRunsPayload,
   type DomainEvent,
   type DomainEventInput,
   type PlatformRequestInput,
@@ -1008,6 +1011,23 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+
+/**
+ * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it, and
+ * the idle ok runs held back since (`SWEEP_IDLE_HOLD_MS`). Store-local, as the alarm's state is: a dump
+ * never carries it, so a copy files its first run.
+ */
+export const HELD_RUNS_PREFIX = 'substrat:held-runs:';
+export interface HeldRuns {
+  /** When the last row for the schedule was filed (ms). */
+  filedAt: number;
+  outcome: string;
+  version: string | null;
+  /** Idle ok runs held back since, with the oldest's and the newest's time. */
+  n: number;
+  firstAt: string | null;
+  lastAt: string | null;
+}
 /**
  * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
  * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
@@ -12820,6 +12840,11 @@ function scopeClass(
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
+      // Idle ok runs are held back and counted, at most one row per schedule per window; past the cap
+      // above, so a dropped report never touches the count. Nothing left to file files nothing.
+      const filed = this.holdIdleRuns(payload);
+      if (filed === null) return null;
+      payload = filed;
       const now = instant.parse(new Date().toISOString());
       const id = platformRequestId.parse(this.mintIntentId());
       this.sql.exec(
@@ -12844,6 +12869,57 @@ function scopeClass(
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * The report as it is filed, or null when every entry was held. A schedule's idle ok run
+     * (`idle`) is held while the last row filed for it went ok, under the same version, less than
+     * `SWEEP_IDLE_HOLD_MS` ago: counted in `HELD_RUNS_PREFIX`, one key-value write. Any other entry
+     * of the schedule is filed at once and carries the held count: an ok one as `runs` and `firstAt`,
+     * any other after one ok entry for the held runs. A first run, a failure, an ok after a failure, a
+     * new version and a run that did something are therefore always filed at once. A reason-less
+     * skipped entry (the pulse) passes untouched and touches no count.
+     */
+    private holdIdleRuns(payload: string): string | null {
+      // A report this scope cannot read is filed as it came, as it always was: the drain judges it.
+      let parsed: ReturnType<typeof sweepRunsPayload.safeParse>;
+      try {
+        parsed = sweepRunsPayload.safeParse(JSON.parse(payload));
+      } catch {
+        return payload;
+      }
+      if (!parsed.success) return payload;
+      const report = parsed.data;
+      const kv = this.ctx.storage.kv;
+      const nowMs = Date.now();
+      const entries: SweepRunsPayload['entries'] = [];
+      for (const { idle, ...entry } of report.entries) {
+        if (entry.kind !== 'schedule' || !entry.operation || (entry.outcome === 'skipped' && !entry.error)) {
+          entries.push(entry);
+          continue;
+        }
+        const key = `${HELD_RUNS_PREFIX}${entry.operation}`;
+        const held = kv.get<HeldRuns>(key);
+        const age = held ? nowMs - held.filedAt : -1;
+        if (idle && held && held.outcome === 'ok' && held.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) {
+          kv.put(key, { ...held, n: held.n + 1, firstAt: held.firstAt ?? entry.at, lastAt: entry.at } satisfies HeldRuns);
+          continue;
+        }
+        if (held && held.n > 0 && held.firstAt !== null && held.lastAt !== null) {
+          if (entry.outcome === 'ok') {
+            entries.push({ ...entry, runs: held.n + 1, firstAt: instant.parse(held.firstAt) });
+          } else {
+            const at = instant.parse(held.lastAt);
+            entries.push({ kind: 'schedule', operation: entry.operation, outcome: 'ok', at, ...(held.n > 1 ? { runs: held.n, firstAt: instant.parse(held.firstAt) } : {}) });
+            entries.push(entry);
+          }
+        } else {
+          entries.push(entry);
+        }
+        kv.put(key, { filedAt: nowMs, outcome: entry.outcome, version: report.version, n: 0, firstAt: null, lastAt: null } satisfies HeldRuns);
+      }
+      if (entries.length === 0) return null;
+      return JSON.stringify({ ...report, entries: entries.slice(0, 64) });
     }
 
     /**

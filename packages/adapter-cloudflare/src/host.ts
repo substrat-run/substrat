@@ -9583,6 +9583,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -9666,7 +9668,9 @@ export class CloudflareScopeHost implements ScopeHost {
           latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
           ...(emitted ? { emitted } : {}),
         });
-        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
+        // An ok run that emitted nothing and asked for nothing: its report may be held back and counted.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed', ...(idle ? { idle: true as const } : {}) });
         if (stillDue) continue;
         // #1288: 'schedule', whatever this operation happens to be called — including
         // `freshness:<something>`, which is exactly the row the evaluator no longer eats.

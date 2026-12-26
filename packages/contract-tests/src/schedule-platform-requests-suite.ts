@@ -358,8 +358,9 @@ export function schedulePlatformRequestsContractSuite(
               platformRequests: MAX_PENDING_PLATFORM_REQUESTS,
               purgeRequests: MAX_PENDING_PLATFORM_REQUESTS,
             });
+            // The fill finds no row to act on, so it emits and asks for nothing: `idle` (a purge never is).
             expect(report.runs).toEqual([
-              { operation: 'purgetwo/fill', outcome: 'ok' },
+              { operation: 'purgetwo/fill', outcome: 'ok', idle: true },
               { operation: 'purgetwo/purge-a', outcome: 'ok' },
               { operation: 'purgetwo/purge-b', outcome: 'skipped' },
             ]);

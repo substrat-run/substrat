@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SweepRunEntry } from '@substrat-run/contracts';
+import { SWEEP_IDLE_HOLD_MS, type SweepRunEntry } from '@substrat-run/contracts';
 import { SWEEP_PASS_MINUTES, SWEEP_WINDOW_MINUTES, deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from '../src/schedules.js';
 
 /**
@@ -143,6 +143,16 @@ describe('deriveScheduleHealth — the verdicts', () => {
     const row = one(60, [run(min(30), 'failed', 'operation threw')], iso(min(5)));
     expect(row.health).toBe('healthy'); // it RAN — failing is the lastRun's fact, not lateness
     expect(row.lastRun).toMatchObject({ outcome: 'failed', error: 'operation threw' });
+  });
+
+  it('a 1-minute schedule whose idle runs are held reads healthy, and one that stops is found no later than before', () => {
+    // A scope files at most one row per SWEEP_IDLE_HOLD_MS for a schedule's idle ok runs: the newest
+    // row is then up to that window plus a pass old while the schedule runs. Neither verdict may fire.
+    const stale = SWEEP_IDLE_HOLD_MS + min(SWEEP_PASS_MINUTES);
+    expect(one(1, [run(stale)], iso(stale)).health).toBe('healthy');
+    // Holding only makes the newest row older, so a schedule that stops is overdue at its last row
+    // plus the cadence plus one window, as without the hold.
+    expect(one(1, [run(min(1 + SWEEP_WINDOW_MINUTES) + 1)], iso(min(1))).health).toBe('overdue');
   });
 });
 
