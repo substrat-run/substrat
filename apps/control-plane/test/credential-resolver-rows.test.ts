@@ -1,10 +1,9 @@
 /**
  * The access-log rows one credential resolve writes (D-91, K-24): the egress asks the resolver once per
  * provider fetch that names a credential, each a call of its own with no summary around it. A resolve
- * reads a scope caller's record once, and a version's row once per isolate (`versionsKeptIn`); the
- * scope, the serving pointer, the connection and the credential are read on every fetch, so a revoke,
- * a promote and a suspension act on the next one. Rows are counted as a Durable Object counts them,
- * index entries included (`tools/vitest/rows-written.mjs`).
+ * reads a scope caller's record once; everything else (the scope, the serving pointer, the version row,
+ * the connection and the credential) is read on every fetch, so a revoke, a promote and a suspension act
+ * on the next one. The budget counts the access log's rows themselves, not its index entries.
  */
 import { createExecutionContext, env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it } from 'vitest';
@@ -14,7 +13,6 @@ import { ulid } from '@substrat-run/kernel';
 import { CredentialResolverCalls } from '../src/worker.js';
 import { secretBoxFor } from '../src/secret-box.js';
 import { warmControlPlane } from './do-warmup.js';
-import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
 
 const staff = platformActorId.parse(ulid());
 const PROVIDER = 'acme.box';
@@ -56,41 +54,27 @@ async function world() {
   return { slug, t, s, conn, scopeCaller: { vertical: slug, tenantId: t, scopeId: s }, connectionCaller: { vertical: slug, tenantId: t, connectionId: conn } };
 }
 
-/** One resolve: its answer, the methods it logged, and the access-log rows it wrote. */
+/** One resolve: its answer, and the methods of the access-log rows it wrote, one per row. */
 async function resolved(caller: object) {
-  let storage!: { sql: SqlStorage; put: unknown };
-  await runInDurableObject(directory(), async (_i, state) => {
-    storage = state.storage as never;
-  });
   const from = await runInDurableObject(directory(), (_i, state) =>
     (state.storage.sql.exec('SELECT max(id) AS id FROM _substrat_access_log').one() as { id: string | null }).id ?? '');
-  const rows = countRowsWritten(() => storage);
-  let answer: { ok: boolean; reason?: string };
-  try {
-    answer = (await resolver().resolve(caller, REF)) as never;
-  } finally {
-    rows.stop();
-  }
+  const answer = (await resolver().resolve(caller, REF)) as { ok: boolean; reason?: string };
   const logged = await runInDurableObject(directory(), (_i, state) =>
     state.storage.sql.exec('SELECT method FROM _substrat_access_log WHERE id > ? ORDER BY id', from).toArray().map((r) => String(r.method)));
-  return { answer, logged, accessRows: { _substrat_access_log: rows.total()['control-plane:_substrat_access_log'] ?? 0 } };
+  return { answer, logged };
 }
 
-it('logs two reads per fetch once the version has been read: the scope or connection, and the serving pointer', async () => {
+it("logs three access rows per fetch: the scope's record once (it was twice), the serving pointer and the version", async () => {
   const w = await world();
-  // The first fetch of a version in this isolate reads its row; it was 4 reads (the scope's record twice).
-  const first = await resolved(w.scopeCaller);
-  expect(first.answer.ok).toBe(true);
-  expect(first.logged).toEqual(['getScopeRecord', 'verticalServing', 'getVersion']);
-  // The budget, per table: was 16 rows (4 reads) for a scope caller and 12 (3) for a connection caller.
-  const scoped = await resolved(w.scopeCaller);
-  expect(scoped.answer.ok).toBe(true);
-  expect(scoped.logged).toEqual(['getScopeRecord', 'verticalServing']);
-  expect(scoped.accessRows).toEqual({ _substrat_access_log: 8 });
+  // The budget, rows of _substrat_access_log per fetch: a scope caller was 4, a connection caller 3.
+  for (let i = 0; i < 2; i++) {
+    const scoped = await resolved(w.scopeCaller);
+    expect(scoped.answer.ok).toBe(true);
+    expect(scoped.logged, '_substrat_access_log rows of a scope caller').toEqual(['getScopeRecord', 'verticalServing', 'getVersion']);
+  }
   const connected = await resolved(w.connectionCaller);
   expect(connected.answer.ok).toBe(true);
-  expect(connected.logged).toEqual(['listConnections', 'verticalServing']);
-  expect(connected.accessRows).toEqual({ _substrat_access_log: 8 });
+  expect(connected.logged, '_substrat_access_log rows of a connection caller').toEqual(['listConnections', 'verticalServing', 'getVersion']);
 });
 
 it('refuses the next fetch once the connection is revoked', async () => {

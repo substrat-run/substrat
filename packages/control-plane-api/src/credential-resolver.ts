@@ -331,34 +331,3 @@ function scopeReadOnce(reads: VerticalConnectorReads): VerticalConnectorReads {
     },
   };
 }
-
-/** How many versions {@link versionsKeptIn} keeps; past it, the first kept is let go. */
-export const KEPT_VERSIONS_MAX = 256;
-
-/**
- * `reads` with a version's registry row kept in `kept` once it has been read, keyed by app and version id.
- * Only what a target takes from it is kept, `deploymentRef` and `outbound`, and neither changes for an id:
- * a version is published once (its id is the key, never written again) and those columns are never
- * updated. A version's rows go only with its app, which first needs no install, serving pointer or
- * channel left to name it. What does change about a version (its admission, retirement, a pruned
- * bundle) is not read here. A version not found is not kept. Everything else, the scope, the serving
- * pointer, the connection and the credential, is read on every resolve.
- */
-export function versionsKeptIn(
-  reads: VerticalConnectorReads,
-  kept: Map<string, { deploymentRef: string | null; outbound: string[] | null }>,
-): VerticalConnectorReads {
-  return {
-    ...reads,
-    version: async (vertical, versionId) => {
-      const key = `${vertical}/${versionId}`;
-      const hit = kept.get(key);
-      if (hit) return { deploymentRef: hit.deploymentRef, outbound: hit.outbound === null ? null : [...hit.outbound] };
-      const row = await reads.version(vertical, versionId);
-      if (!row) return row;
-      if (kept.size >= KEPT_VERSIONS_MAX) kept.delete(kept.keys().next().value!);
-      kept.set(key, { deploymentRef: row.deploymentRef, outbound: row.outbound ? [...row.outbound] : null });
-      return row;
-    },
-  };
-}
