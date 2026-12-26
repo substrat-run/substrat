@@ -6744,16 +6744,18 @@ function scopeClass(
       // alarm's own run, which arms for what it leaves due.
       // Set later is not late where the alarm's own run already met this work and chose to wait (`metAt`).
       let stuck = false;
+      let missing = false;
       if (byPass && at <= Date.now() + OVERDUE_SLACK_MS) {
         // An alarm set well in the past with no run of it in progress never fired: late as well.
         stuck = current !== null && current < Date.now() - OVERDUE_SLACK_MS;
-        const missing = current === null || stuck ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        missing = current === null || stuck ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
         stuck &&= missing;
-        if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
       }
       // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
       // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
       if (current === null || current > at || stuck) await this.ctx.storage.setAlarm(at);
+      // Noted after the alarm is set, so nothing waits between reading the alarm and setting it.
+      if (missing) await this.ctx.storage.put(OVERDUE_SEEN_KEY, Date.now());
     }
 
     /**
@@ -7296,14 +7298,16 @@ function scopeClass(
     /**
      * K-69: the condition `retries` and `freshness` share: the alarm runs the pass's due work, with the
      * vertical's own host. A facet has none of its own (`dueRunHost`): its alarm, its supervisor's, asks
-     * the sweeper to run that work (`sweepVia`'s `work`), so a sweeper its supervisor reaches stands in.
+     * the sweeper to run that work (`sweepVia`'s `work`), so a sweeper its supervisor reaches stands in,
+     * and only behind `SUBSTRAT_EXECUTOR_FIRST_DUE` as well: with that switch off a facet's retries and
+     * checks stay the pass's, as before it, whatever the cadence switch says.
      */
     private alarmTakesPassWork(state: PurgeAlarmState | null): boolean {
       return (
         state?.passDefers === true &&
         this.cadenceDueByAlarm() &&
         (runtime === 'facet'
-          ? this.platformSwitches().sweeper
+          ? this.platformSwitches().sweeper && this.executorFirstDueSwitched()
           : typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(SCOPE_DUE_HOST_KEY)] === 'function') &&
         // K-69: the scope's own roster gate, so a pass keeps the retries, first attempts and checks it holds.
         !this.ownPathHeld()
@@ -7565,14 +7569,15 @@ function scopeClass(
      * alarm acts on nothing by itself (no schedule, purge, job, retry, first attempt or freshness check)
      * unless the platform noted it here (`servedNoteMissing`), and never as a copy (`isCopy`), as a store
      * a carry moved away from (`carried_away`, whose writes are refused) or as a reaped one. A fact it
-     * cannot read holds it: a store with no copy classification table cannot say it is no copy. Facets
-     * are not gated here: their supervisor asks the sweeper, whose roster still decides. Off the switch,
-     * never held, so nothing changes.
+     * cannot read holds it: a store with no copy classification table cannot say it is no copy. A facet
+     * is held by the same facts of its own store; only the served note is the object form's alone (the
+     * platform notes the object it routes to), and the sweeper a facet's supervisor asks keeps its own
+     * roster gate. Off the switch, never held, so nothing changes.
      */
     private ownPathHeld(): boolean {
-      if (runtime === 'facet' || !this.executorFirstDueSwitched()) return false;
+      if (!this.executorFirstDueSwitched()) return false;
       try {
-        if (this.servedNoteMissing()) return true;
+        if (runtime !== 'facet' && this.servedNoteMissing()) return true;
         if (!this.hasTable('_substrat_copy_origin') || this.isCopy()) return true;
         if (this.metaValue(CARRIED_AWAY_KEY) !== null) return true;
         return this.ctx.storage.kv.get<boolean>(REAPED_MARKER) === true;

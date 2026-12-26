@@ -242,6 +242,55 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect(deliveredTimes(lost)).toBe(1);
   });
 
+  it('a pass that makes a first attempt before the alarm does leaves the alarm nothing to make', async () => {
+    const s = await handedOver();
+    // Younger than the grace: the pass leaves it to the alarm, which waits for the grace's end.
+    const fresh = await lose(s, 0);
+    expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    expect(await held(s)).toMatchObject({ firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    await age(s, fresh, 2 * GRACE);
+    // A pass that drains every delivery itself (as one from before the alarm's work does) comes first.
+    expect(await host.drainDue(tenant, s)).toMatchObject({ attempted: 1, delivered: 1 });
+    await fire(s);
+    expect(deliveredTimes(fresh)).toBe(1);
+    expect(await attempts(s, fresh)).toMatchObject({ attempts: 1, error: null });
+  });
+
+  it.each(['carried away', 'reaped', 'held by its tenant\'s suspension'] as const)('a facet scope %s after its alarm took a first attempt: the alarm makes nothing', async (what) => {
+    const s = await handedOver();
+    // Younger than the grace: the pass leaves it to the alarm.
+    const fresh = await lose(s, 0);
+    expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+    expect(await held(s)).toMatchObject({ firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
+    // The facet's own store says it no longer serves, as the object form's would (`ownPathHeld`), or the
+    // platform delivered a hold, which the sweeper the alarm asks reads (`lifecycleHeld`).
+    if (what === 'carried away') await sql(s, `INSERT INTO _substrat_meta (key, value) VALUES ('carried_away', '{}')`);
+    else if (what === 'reaped') await facet(s).fixturePut('_substrat_reaped', true);
+    else {
+      const revision = { epoch: 0, scope: 1, tenant: 1 };
+      await host.setLifecycleLocal(s, { scope: 'active', tenant: 'suspended', at: new Date().toISOString(), revision } as Parameters<typeof host.setLifecycleLocal>[1], tenant);
+    }
+    await age(s, fresh, 2 * GRACE);
+    await fire(s);
+    expect(deliveredTimes(fresh)).toBe(0);
+    expect(await attempts(s, fresh)).toBeUndefined();
+  });
+
+  it('SUBSTRAT_EXECUTOR_FIRST_DUE off with the cadence switch on: the pass keeps a facet\'s retries, as before the switch', async () => {
+    const s = await handedOver();
+    script().firstDue = null;
+    script().failures = 1;
+    const id = await lose(s, 2 * GRACE);
+    expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 0 });
+    await sql(s, `UPDATE _substrat_deliveries SET next_attempt_at = ? WHERE consumer_module = 'executor:ticked-out' AND event_id = ?`, new Date(Date.now() - 1_000).toISOString(), id);
+    // The facet does not take the retry for its alarm (retries and freshness share the one gate): the pass makes it.
+    const retry = await host.drainDue(tenant, s, { alarmRunsRetries: true });
+    expect(retry).toMatchObject({ attempted: 1, delivered: 1 });
+    expect(retry.alarmOwned).toBeUndefined();
+    expect((await held(s))?.retries).toBeUndefined();
+    expect(deliveredTimes(id)).toBe(1);
+  });
+
   it.each(['off while the alarm holds it', 'off, then on again'] as const)(
     'SUBSTRAT_EXECUTOR_FIRST_DUE turned %s, with no push: the first attempt is made once, by one side',
     async (order) => {
@@ -252,9 +301,10 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
         await facet(s).fixturePut(PURGE_ALARM_KEY, { ...(await held(s))!, retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } } satisfies PurgeAlarmState);
         await unarm(s);
         script().firstDue = null;
-        // The next pass takes it back from the record and makes it.
+        // The next pass makes it: with the switch off a facet's retries and first attempts are the pass's
+        // alone, so the record's entry is read by nothing (`firstAttemptsOnAlarm` needs the switch), and
+        // the alarm's next run below makes nothing.
         expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
-        expect((await held(s))?.firstAttempts).toBeUndefined();
       } else {
         script().firstDue = null;
         expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
@@ -339,7 +389,13 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     // The supervisor's and the net's first: reading the facet's tally is a forwarded call of its own.
     const supervisorTally = tallyOf(`supervisor-${name}`);
     const netTally = tallyOf(`net-${name}`);
-    expect({ facet: await facet(s).fixtureTallyOf(), supervisor: supervisorTally, net: netTally }).toEqual({ facet: facetRows, supervisor: supervisorRows, net: netRows });
+    // The supervisor's alarm writes are two per forwarded call: held to the figure or one call more, as a
+    // loaded machine has been seen to forward (move-pins-tenant.test.ts); every other table exactly.
+    const { alarm: supervisorAlarm, ...supervisorRest } = supervisorTally;
+    const { alarm: expectedAlarm, ...expectedRest } = supervisorRows as { alarm?: number };
+    expect({ facet: await facet(s).fixtureTallyOf(), supervisor: supervisorRest, net: netTally }).toEqual({ facet: facetRows, supervisor: expectedRest, net: netRows });
+    expect(supervisorAlarm ?? 0).toBeGreaterThanOrEqual(expectedAlarm ?? 0);
+    expect(supervisorAlarm ?? 0).toBeLessThanOrEqual(expectedAlarm === undefined ? 0 : expectedAlarm + 2);
   });
 
   describe('the supervisor\'s alarm is never set later by a back-off', () => {

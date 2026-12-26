@@ -236,7 +236,10 @@ nothing, since it may be pushed to a plane without the switch.
 freshness checks run from its supervisor's alarm, as the object form's run from its own: the supervisor
 forwards `SUBSTRAT_EXECUTOR_FIRST_DUE` with its other switches, and the facet's alarm asks the sweeper the
 supervisor reaches to run them (`ScopeAlarmWork`), which says what it took, so the sweeper's net can leave
-a facet scope as it leaves an object (scheduler.md §3.3). A move carries the alarm's record both ways, a
+a facet scope as it leaves an object (scheduler.md §3.3). A facet takes any of it only behind
+`SUBSTRAT_EXECUTOR_FIRST_DUE`: with that off, its retries and checks stay the pass's whatever the cadence
+switch says. Its own store holds it as the object form's does (a copy, a store carried away, a reaped one);
+the served note is the object form's alone, and the sweeper keeps its roster and lifecycle gates. A move carries the alarm's record both ways, a
 first attempt it holds among it, and the side that serves makes it once.
 
 Before any scope moves into a facet in production, two things must hold:
