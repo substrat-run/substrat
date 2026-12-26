@@ -15053,18 +15053,14 @@ function scopeClass(
           .filter(({ table: t }) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name))
           .map((d) => [d.table.name, d.table]),
       );
+      // Foreign keys stuck off since an earlier piece or round: nothing more is written until they read on.
+      if (!this.foreignKeysBackOn()) throw substratError('unavailable', FOREIGN_KEYS_OFF_REFUSAL);
+      // Off for the round alone, its writes in a transaction of their own, and on again once it has committed, each
+      // read back (`withForeignKeysOff`, which says why on the storage's own handle). Nothing in the round awaits a
+      // timer, a fetch or an RPC, so no other call, alarm or schedule runs while they are off.
       this.revisionSuspended = true;
-      this.sql.exec('PRAGMA foreign_keys = OFF');
       try {
-        const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-        if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a round of changes; nothing was applied');
-        // The async transaction commits before the finally turns foreign keys back on: SQLite ignores the pragma
-        // inside a transaction, and a call that has written holds one until its turn ends, so after a
-        // `transactionSync` the ON would be lost, and every later write here would run with foreign keys off.
-        // No other call, alarm or schedule runs here between the OFF and the ON: the only await between them is
-        // this storage transaction, and the input gate holds every other event while it is pending, the finally
-        // running as its continuation. That holds only while nothing in between awaits a timer, a fetch or an RPC.
-        return await this.revision.transaction(async () => {
+        return await this.withForeignKeysOff(() => this.revision.transaction(async () => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
           for (const t of tables) {
@@ -15116,12 +15112,9 @@ function scopeClass(
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
-        });
+        }));
       } finally {
-        this.sql.exec('PRAGMA foreign_keys = ON');
         this.revisionSuspended = false;
-        const on = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-        if (Number(on?.foreign_keys) !== 1) throw substratError('internal', 'foreign keys could not be turned back on after a round of changes');
       }
     }
 
@@ -15379,7 +15372,7 @@ function scopeClass(
         if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off; nothing was written');
         return await run();
       } finally {
-        if (!this.foreignKeysBackOn()) console.error('scope: foreign keys still read off after a load piece; calls are refused until they read on');
+        if (!this.foreignKeysBackOn()) console.error('scope: foreign keys still read off after a load piece or a round of changes; calls are refused until they read on');
       }
     }
 
