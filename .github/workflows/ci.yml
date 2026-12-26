@@ -233,6 +233,9 @@ jobs:
           # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
           # sources here, so renaming one reddens the PR that renames it, not the next deploy.
           node --test tools/wire-release-gate.test.mjs
+          # Whether a deploy may go on with the builder already in service when its own deploy was stopped at
+          # its limit (tools/builder-in-service.mjs): which run deployed it, and that every path it compares exists.
+          node --test tools/builder-in-service.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
@@ -1196,6 +1199,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency: deploy-test # never overlap two test deploys
+    # actions: read is for tools/builder-in-service.mjs, which reads this workflow's earlier runs.
+    permissions:
+      contents: read
+      actions: read
     env:
       # The deploy token `pnpm env:provision --env test` mints, else the shared one release.yml
       # deploys prod with. Its own token, so the two can be rolled apart: NOT a boundary, since
@@ -1239,8 +1246,27 @@ jobs:
       # a minute later. A deploy failing for any other reason fails at once
       # (tools/deploy-try-twice.sh says why the second try is safe). Two tries fit the job's 25
       # minutes. The step's own limit is the backstop if the script itself hangs.
-      - run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy:test
+      # Stopped twice (exit 124), and only then, the other deploys go on with the builder already in
+      # service, if nothing between the builder and the control plane changed since it was deployed
+      # (tools/builder-in-service.mjs); the job then ends red at its last step. Otherwise it stops here.
+      - name: Deploy builder studio
+        id: builder
+        run: |
+          status=0
+          bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy:test || status=$?
+          if [ "$status" -eq 124 ] && node tools/builder-in-service.mjs ci.yml deploy-test; then
+            echo "stopped=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::The builder's deploy was stopped at its limit; the other deploys go on with the builder already in service."
+            exit 0
+          fi
+          exit "$status"
         timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Marks a run that deployed the builder, for tools/builder-in-service.mjs. Keep the name.
+      - name: Builder deployed
+        if: steps.builder.outputs.stopped != 'true'
+        run: echo "The builder was deployed from ${{ github.sha }}."
       # The two signers' deploys (control plane, router) run the signers' release gate first
       # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
       # signed-only, a signer that would stop signing is refused.
@@ -1258,3 +1284,9 @@ jobs:
       # custom domain does not exist until someone creates it — so a failure here must not
       # take the deploys that were already working down with it (#1544).
       - run: pnpm --filter @substrat-run/social-relay cf:deploy:test
+      # The builder's deploy was stopped above and the rest went on: the job is red for that alone.
+      - name: The builder was not deployed
+        if: always() && steps.builder.outputs.stopped == 'true'
+        run: |
+          echo "::error::The builder was not deployed: its deploy was stopped at its limit twice, so TEST keeps the builder the Deploy builder studio step names. To deploy it, re-run this job (Re-run failed jobs), or from a checkout of ${{ github.sha }} run: pnpm build && pnpm --filter @substrat-run/builder cf:deploy:test"
+          exit 1
