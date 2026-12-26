@@ -260,6 +260,12 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       w.cloud.failAlways.add(`create:${resourceName(runId, 'storage')}`);
       expect(await drive(storage, w, runId)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/a person looks/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+      // Its undo answers in words, never 502: it waits out the settle time, then asks to go on without the step.
+      w.clock.t += 120_000;
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true }))
+        .toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/storage may have made something no list shows/) });
+      expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true })))
+        .toMatchObject({ ok: true, outcome: { unaccounted: ['storage'] } });
     });
     await inObject('run-stop-version', async (storage) => {
       const { runId } = await submitted(storage, w, 'run-stop-version');
