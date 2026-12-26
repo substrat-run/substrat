@@ -715,7 +715,7 @@ export interface VerticalScopeHost {
    * interface without them, and each route answers 501.
    */
   requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
-  facetMoveStateLocal?(scopeId: ScopeId): Promise<FacetMoveStateWire>;
+  facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
@@ -2926,7 +2926,8 @@ export function mountPlatformSurface<Env extends object>(
     const scope = scopeIdOf.parse(c.req.query('scopeId'));
     const read = facetMoveHost(c.env, 'facetMoveStateLocal');
     if (!read) return refuseStatus(c, 501, noFacetMoves);
-    return c.json(facetMoveAnswer(facetMoveState, await read(scope)));
+    // The staff read: with the route's last move by the scope's own wake, which no admin log entry records.
+    return c.json(facetMoveAnswer(facetMoveState, await read(scope, { wakeRoute: true })));
   });
   app.post('/internal/facet-move', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
