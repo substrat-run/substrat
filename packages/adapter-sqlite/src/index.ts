@@ -8383,11 +8383,11 @@ export class SqliteScopeHost implements ScopeHost {
       const observed = new Map<string, string>();
       for (const row of rt.db
         .prepare(
-          `SELECT t.value AS type, (SELECT MAX(o.occurred_at) FROM _substrat_outbox o WHERE o.type = t.value) AS at
+          `SELECT t.value AS type, (SELECT o.occurred_at FROM _substrat_outbox o WHERE o.type = t.value ORDER BY o.id DESC LIMIT 1) AS at
              FROM json_each(?) t`,
         )
-        // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776). A correlated
-        // MAX per type, one index seek each, as the DO twin reads it (where every row read is billed).
+        // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776). The newest id
+        // per type, one seek each on `(type, id)`, as the DO twin reads it (where every row read is billed).
         .all(JSON.stringify(types)) as { type: string; at: string | null }[]) {
         if (row.at !== null) observed.set(row.type, row.at);
       }

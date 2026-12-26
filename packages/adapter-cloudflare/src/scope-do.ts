@@ -11173,12 +11173,14 @@ function scopeClass(
       if (types.length === 0) return out;
       // Each list travels as ONE bound JSON array (#1776): a DO binds at most 100 parameters,
       // and nothing caps how many event types the registered modules declare a window for.
-      // The newest per type is a correlated MAX: one seek on `(type, occurred_at)` for each type.
+      // The newest per type is its newest id: one seek on `_substrat_outbox_type_id` for each type.
+      // Every id is minted from its event's `occurred_at` on one rising floor per scope (#956), so
+      // the newest id carries the newest time, and `(type, occurred_at)` needs no reader here.
       // `MAX … WHERE type IN (…) GROUP BY type` walked every event of each type instead, so each
       // pass read the type's whole history, which grows for as long as the scope emits it.
       for (const row of this.sql
         .exec(
-          `SELECT t.value AS type, (SELECT MAX(o.occurred_at) FROM _substrat_outbox o WHERE o.type = t.value) AS at
+          `SELECT t.value AS type, (SELECT o.occurred_at FROM _substrat_outbox o WHERE o.type = t.value ORDER BY o.id DESC LIMIT 1) AS at
              FROM json_each(?) t`,
           JSON.stringify(types),
         )
