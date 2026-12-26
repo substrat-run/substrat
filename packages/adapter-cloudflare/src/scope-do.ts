@@ -1,4 +1,4 @@
-import type { EntityGrantShape, RoleDefinition } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -503,6 +503,7 @@ import {
   FACET_MOVE_OBJECT_LIMIT_BYTES,
   facetMoveSizeRefusal,
   facetMoveTriesDetail,
+  facetMoveProgressOf,
   type FacetMoveStopped,
   type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
@@ -517,6 +518,7 @@ import {
   SCOPE_TRANSITION_ISSUED_KEY,
   SUPERSEDED_TRANSITION_REFUSAL,
   type FacetMoveCheck,
+  type FacetMoveProgressFacts,
   type FacetMoveRegistration,
   type FacetMoveSide,
   type FacetMoveWakeOptions,
@@ -16145,13 +16147,37 @@ function scopeClass(
       }
     }
 
-    /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
-    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
+    /**
+     * Where this scope's move stands: the class serving it, a move registered and not yet done, and how far
+     * one under way has come (`facetMoveProgressOf`). Reads only: the registration, the seal, the capture's
+     * last touch and the newest outbox id, each kept by the move or the scope anyway.
+     */
+    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
       this.assertObjectForm('facetMoveState');
-      return {
-        class: await this.scopeClassHere(),
-        registration: (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null,
-      };
+      const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
+      const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
+      return { class: await this.scopeClassHere(), registration, ...(progress ? { progress } : {}) };
+    }
+
+    /** What the state read knows of a move under way besides its registration, read and never written. */
+    private facetMoveProgressFacts(registration: FacetMoveRegistration): FacetMoveProgressFacts {
+      const copyId = registration.copy?.copyId;
+      const touched =
+        copyId !== undefined && this.hasTable('_substrat_capture')
+          ? (this.sql.exec(`SELECT touched_at AS t FROM _substrat_capture WHERE copy_id = ?`, copyId).toArray()[0] as { t: number } | undefined)?.t
+          : undefined;
+      const newest = this.hasTable('_substrat_outbox')
+        ? (this.sql.exec(`SELECT MAX(id) AS id FROM _substrat_outbox`).toArray()[0] as { id: string | null } | undefined)?.id
+        : null;
+      let lastEventAt: number | null = null;
+      try {
+        if (newest) lastEventAt = ulidTime(newest);
+      } catch {
+        // An id that is not a ULID tells no time: the read leaves it out.
+      }
+      const held = this.ctx.storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      const claim = held && held.until > Date.now() ? held.to : null;
+      return { sealed: this.sealedForFacetHere(), sourceReadAt: touched === undefined ? null : Number(touched), lastEventAt, claim };
     }
 
     /** The supervisor class a wake moves this scope into, or null while the switch is off. */
