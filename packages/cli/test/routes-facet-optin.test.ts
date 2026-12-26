@@ -22,7 +22,7 @@ const write = (root: string, rel: string, body: string) => {
   writeFileSync(join(root, rel), body);
 };
 const pin = (root: string, name: string, version: string, body: string, subpath = '.') => {
-  write(root, `node_modules/${name}/package.json`, JSON.stringify({ name, version, type: 'module', exports: { '.': './index.js', [subpath]: './index.js' } }));
+  write(root, `node_modules/${name}/package.json`, JSON.stringify({ name, version, type: 'module', exports: { '.': './index.js', './routes-facet': './index.js', [subpath]: './index.js' } }));
   write(root, `node_modules/${name}/index.js`, body);
 };
 
@@ -97,7 +97,7 @@ export function mountRoutes(app: { get(path: string, h: () => unknown): void }) 
 
   it.each([
     ['listBindings', '/internal/connections/bindings', /door\.platform\.listBindings\(c\)/],
-    ['mailInAddress', '/internal/mail-in/address', /requestMailInAddressChange/],
+    ['mailInAddress', '/internal/mail-in/address', /its outcome never names the address/],
     ['presignSourceItem', '/internal/connections/presign', /presignSourceItem or mountSourceItemOpen/],
     ['uploadSourceItem', '/internal/connections/upload/status', /uploadSourceItem or mountSourceUpload/],
     ['bindConnectionOnEntity', '/internal/connections/bind-entity', /requestConnectionBind/],
@@ -147,11 +147,30 @@ export function mountRoutes(app: { get(path: string, h: () => string): void }) {
     expect(routesFacetCallsIn(text)).toEqual([]);
   });
 
-  it('does not take a path that only begins like one', () => {
-    expect(routesFacetCallsRefusal('x("/internal/connections/bindings-of-mine")')).toBeNull();
-    expect(routesFacetCallsRefusal('x("/internal/connections/bind")')).toBeNull();
-    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")')).toMatch(/listBindings/);
+  it('does not take a path that only begins like one, and takes one only where the app names the helper', () => {
+    const own = [{ file: 'src/routes.ts', text: 'void listBindings;\n' }];
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings-of-mine")', own)).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings.json")', own)).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bind")', own)).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")', own)).toMatch(/listBindings or listOwnConnections \(src\/routes\.ts:1\)/);
+    // The route is in the bundle and the app's own code never names the helper: a presence, not a use.
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")', [{ file: 'src/routes.ts', text: 'void other;\n' }])).toBeNull();
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")')).toBeNull();
+    // A helper named only in a comment is not used.
+    const commented = [{ file: 'src/routes.ts', text: '// listBindings\n/* listBindings\n listBindings */\n' }];
+    expect(routesFacetCallsRefusal('x("/internal/connections/bindings")', commented)).toBeNull();
   });
+
+  it('passes a routes facet that imports the whole package dynamically for an unrelated helper', async () => {
+    // A dynamic import of the package bundles all of it, every helper's route with it, whatever is called.
+    pin(root, '@substrat-run/vertical-host', '8.8.8-pinned', `export const routesFacetApp = (mount) => ({ mount });\nexport const refuseStatus = () => 400;\nexport const listBindings = (r) => fetch(r.url + '/internal/connections/bindings');\n`);
+    write(root, 'src/routes.ts', `export function mountRoutes(app: { get(path: string, h: () => unknown): void }) {
+  app.get('/api/x', async () => (await import('@substrat-run/vertical-host')).refuseStatus());
+}\n`);
+    expect(await bundleRoutesFacet(root)).toContain('/internal/connections/bindings');
+    await expect(assertRoutesFacetCalls(root)).resolves.toBeUndefined();
+  });
+
 });
 
 describe('the routes facet opt-in', () => {

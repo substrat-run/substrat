@@ -43,7 +43,7 @@ export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
   {
     path: '/internal/mail-in/address',
     helpers: ['mailInAddress'],
-    use: 'Ask for, rotate or give up the address in an operation with requestMailInAddressChange. Read the address back through the routes\' door with door.platform.mailInAddress(c).',
+    use: 'Request a new address, rotate it or give it up in an operation with requestMailInAddressChange; its outcome never names the address. Read the address back through the routes\' door with door.platform.mailInAddress(c).',
   },
   { path: SOURCE_ITEM_PRESIGN_PATH, helpers: ['presignSourceItem', 'mountSourceItemOpen'], use: NOT_YET },
   { path: SOURCE_ITEM_PROCESS_PATH, helpers: ['processSourceItem'], use: NOT_YET },
@@ -57,7 +57,7 @@ export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Each path whole: a path that ends in `/` is a prefix, any other is not followed by more of a path. */
-const PATTERNS = ROUTES_FACET_CALLS.map((call) => [call, new RegExp(escape(call.path) + (call.path.endsWith('/') ? '' : '(?![\\w/-])'))] as const);
+const PATTERNS = ROUTES_FACET_CALLS.map((call) => [call, new RegExp(escape(call.path) + (call.path.endsWith('/') ? '' : '(?![\\w/.-])'))] as const);
 
 /** The calls a routes facet bundle's text writes, in the table's order. */
 export function routesFacetCallsIn(bundle: string): RoutesFacetCall[] {
@@ -70,10 +70,15 @@ export interface RoutesFacetSource {
   readonly text: string;
 }
 
+/** A source's text with its comments left out, so a helper named only in a comment is not a use. */
+function withoutComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' ')).replace(/(^|\s)\/\/.*$/gm, '$1');
+}
+
 /** Where the app's own code names a helper: `file:line` of its first mention, or null when no file of the app does. */
 function whereNamed(helpers: readonly string[], own: readonly RoutesFacetSource[]): string | null {
   for (const { file, text } of own) {
-    const lines = text.split('\n');
+    const lines = withoutComments(text).split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       if (helpers.some((h) => new RegExp(`\\b${h}\\b`).test(lines[i]!))) return `${file}:${i + 1}`;
     }
@@ -82,19 +87,19 @@ function whereNamed(helpers: readonly string[], own: readonly RoutesFacetSource[
 }
 
 /**
- * Why a routes facet bundle is refused, or null when it writes none of them. `own` is the app's own
- * source files that went into the bundle: the helper is named with the file and line that mentions it
- * where one does, and without where it is reached through a package the app imports.
+ * Why a routes facet bundle is refused, or null. A call is refused only when the bundle writes its route
+ * AND the app's own source (`own`, the files that went into the bundle) names the helper that makes it,
+ * outside a comment: that is a use the app really makes, and it is named with its file and line. A bundle
+ * that merely carries the route (a whole package pulled in by a dynamic import, a helper reached through
+ * another package) cannot tell a use from a presence, so it passes, and the helper's own error at run
+ * time says what it could not do: a stop that is not true is worse than a late error.
  */
 export function routesFacetCallsRefusal(bundle: string, own: readonly RoutesFacetSource[] = []): string | null {
-  const found = routesFacetCallsIn(bundle);
-  if (found.length === 0) return null;
-  const lines = found
-    .map((c) => {
-      const at = whereNamed(c.helpers, own);
-      return `  - ${c.helpers.join(' or ')}${at !== null ? ` (${at})` : ''}: ${c.use}`;
-    })
-    .join('\n');
+  const used = routesFacetCallsIn(bundle)
+    .map((c) => ({ call: c, at: whereNamed(c.helpers, own) }))
+    .filter((u): u is { call: RoutesFacetCall; at: string } => u.at !== null);
+  if (used.length === 0) return null;
+  const lines = used.map(({ call, at }) => `  - ${call.helpers.join(' or ')} (${at}): ${call.use}`).join('\n');
   return (
     "substrat.entry.routesFacet: the app's routes call the platform's relay, and a routes facet has no network and no CONTROL_PLANE_URL, " +
     `so the call would fail at the first request:\n${lines}\n` +

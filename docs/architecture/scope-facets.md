@@ -1421,8 +1421,9 @@ them, `mountSourceUpload` and `mountSourceItemOpen`. What an
 operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
 mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
 a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
-missing. `substrat push` (and `substrat serve`) refuse such a routes facet at build, naming the helper and what to
-use (`routes-facet-calls.ts` in the CLI, read from the route paths the bundle writes, which a minifier keeps); the
+missing. `substrat push` (and `substrat serve`) refuse such a routes facet at build, naming the helper, the file and line and what to
+use, when the app's own code names a helper whose route the bundle writes (a bundle that only carries the route, as a
+dynamic import of the whole package does, passes) (`routes-facet-calls.ts` in the CLI, read from the route paths the bundle writes, which a minifier keeps); the
 helpers say so themselves where they find no platform address. A call leaves that list when it has a way in the
 facet.
 
