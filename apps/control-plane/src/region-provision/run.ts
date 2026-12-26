@@ -297,12 +297,26 @@ async function findMine(record: RunRecord, spec: ResourceSpec, deps: RunDeps): P
 }
 
 /** Absent from enough lists over enough time since the create began: only then may it be made again. */
-function settled(step: StepRecord, deps: RunDeps): boolean {
-  const { ms, lists } = deps.settle ?? UNCERTAIN_SETTLE;
-  return (step.absentLists ?? 0) >= lists && deps.now().getTime() - Date.parse(step.since ?? '') >= ms;
+function settled(step: StepRecord, now: Date, settle: Settle): boolean {
+  return (step.absentLists ?? 0) >= settle.lists && now.getTime() - Date.parse(step.since ?? '') >= settle.ms;
 }
 
 const unsure = (s: StepRecord): boolean => s.status === 'creating' || s.status === 'uncertain';
+
+/**
+ * Whether an undo must still count a step as one that may have made something no list shows. The rule
+ * is the other way round: a step is settled ONLY when its record proves it, and open in every other state.
+ * Proof is one of: it never began a create (no create counted, not creating or uncertain); it is done
+ * (what it made is known); an undo found what it made and dealt with it (`accounted`); or it was looked
+ * up and stayed absent through the settle time (uncertain, settled). A step refused at the cap, or in a
+ * state added later, is open.
+ */
+export function stepOpen(s: StepRecord, now: Date, settle: Settle = UNCERTAIN_SETTLE): boolean {
+  if (s.accounted || s.status === 'done') return false;
+  if (!s.failedCreates && !unsure(s)) return false;
+  if (s.status === 'uncertain' && settled(s, now, settle)) return false;
+  return true;
+}
 const waitAbsent = (s: StepRecord): StepRecord => ({ ...s, status: 'uncertain', absentLists: (s.absentLists ?? 0) + 1 });
 const capRefusal = (s: StepRecord): StepRecord | undefined =>
   (s.failedCreates ?? 0) >= UNCERTAIN_CAP
@@ -316,7 +330,7 @@ function holdBack(current: StepRecord, deps: RunDeps, removed = 0): StepRecord |
   if (capped) return capped;
   if (removed > 0) return undefined; // what showed up was removed: nothing of ours is left unseen
   const waited = waitAbsent(current);
-  return settled(waited, deps) ? undefined : waited;
+  return settled(waited, deps.now(), deps.settle ?? UNCERTAIN_SETTLE) ? undefined : waited;
 }
 
 /** Store the step `creating`, then create. Whatever happens next, the stored record says a create may have happened. */
@@ -538,7 +552,7 @@ export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptio
   }
 
   // Look before judging: a step whose resource is listed now is dealt with by this undo, so it neither waits nor needs accepting.
-  const open = record.steps.filter((s) => unsure(s) && !s.accounted);
+  const open = record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE));
   const listedNow = await listedSteps(open, planned, runId, deps);
   const judged = open.filter((s) => !listedNow.has(s.key));
   for (const s of judged) {

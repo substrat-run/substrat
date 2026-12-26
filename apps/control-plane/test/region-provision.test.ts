@@ -4,8 +4,8 @@ import {
 } from '../src/region-provision/plan.js';
 import { CREATE_TIMEOUT_MS, guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
 import {
-  advance, attempt, RecordChanged, REVOKE_ATTEMPTS, runState, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, UNCERTAIN_SETTLE,
-  type RunDeps, type RunRecord, type UndoDeps, type UndoOptions,
+  advance, attempt, RecordChanged, REVOKE_ATTEMPTS, runState, stepOpen, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, UNCERTAIN_SETTLE,
+  type RunDeps, type RunRecord, type StepRecord, type UndoDeps, type UndoOptions,
 } from '../src/region-provision/run.js';
 import { DEPLOY_PUBLIC_KEY, FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
 
@@ -244,6 +244,43 @@ describe('a run', () => {
     expect(seen).toContain('the vault did not keep the key secret');
     expect(seen).not.toMatch(/key-secret-|write refused/);
   });
+});
+
+describe('which steps an undo counts as open (F)', () => {
+  // Settled only when the record proves it: never began a create, done, found and dealt with, or looked up and absent through the settle time.
+  const old = (w: World) => new Date(w.clock.t - 2 * SETTLE.ms).toISOString();
+  const STATES: [string, (w: World) => Partial<StepRecord>, boolean][] = [
+    ['never tried', () => ({ status: 'waiting', attempts: 0 }), false],
+    ['failed before any create', () => ({ status: 'waiting', attempts: 1, error: 'the provider answered http-500' }), false],
+    ['creating', (w) => ({ status: 'creating', attempts: 1, failedCreates: 1, since: old(w), absentLists: 0 }), true],
+    ['uncertain, not yet absent from enough lists', (w) => ({ status: 'uncertain', attempts: 1, failedCreates: 1, since: old(w), absentLists: 1 }), true],
+    ['uncertain, absent through the settle time', (w) => ({ status: 'uncertain', attempts: 2, failedCreates: 1, since: old(w), absentLists: SETTLE.lists }), false],
+    ['refused at the cap', (w) => ({ status: 'refused', attempts: 4, failedCreates: UNCERTAIN_CAP, since: old(w), absentLists: 1, error: 'capped' }), true],
+    ['refused without a create', () => ({ status: 'refused', attempts: 1, error: 'the price list does not price it' }), false],
+    ['waiting again after creates', (w) => ({ status: 'waiting', attempts: 3, failedCreates: 2, since: old(w) }), true],
+    ['done', () => ({ status: 'done', attempts: 1, id: 'st-1' }), false],
+    ['found and dealt with by an undo', (w) => ({ status: 'uncertain', attempts: 1, failedCreates: 1, since: old(w), absentLists: 0, accounted: true }), false],
+  ];
+  for (const [state, step, open] of STATES) {
+    for (const listed of [true, false]) {
+      it(`${state}, ${listed ? 'listed' : 'not listed'}: ${open ? 'open' : 'settled'}`, async () => {
+        const w = world();
+        const started = startRun(RUN, form);
+        const record = stopRun({ ...started, steps: started.steps.map((s) => (s.key === 'storage' ? { key: s.key, attempts: 0, ...step(w) } as StepRecord : s)) }, 'a person asked');
+        expect(stepOpen(record.steps.find((s) => s.key === 'storage')!, new Date(w.clock.t), SETTLE)).toBe(open);
+        if (listed) w.cloud.plant({ kind: 'storage', id: 'st-1', name: resourceName(RUN, 'storage'), labels: { [RUN_LABEL]: RUN } });
+        w.store.set(RUN, record);
+        if (open && !listed) await expect(w.undoing(w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/may have made something no list shows/);
+        const out = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
+        expect(out).toMatchObject({
+          unaccounted: open && !listed ? ['storage'] : [],
+          accounted: open && listed ? ['storage'] : [],
+          token: open && !listed ? 'not-revoked' : 'revoked',
+        });
+        expect(w.cloud.count('storage', RUN)).toBe(0);
+      });
+    }
+  }
 });
 
 describe('undo', () => {
