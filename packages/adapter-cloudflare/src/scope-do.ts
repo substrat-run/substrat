@@ -16251,7 +16251,7 @@ function scopeClass(
       const claimed = await this.claimScopeTransition(claim, 'supervised');
       if ('refused' in claimed) {
         if (claimed.refused === 'held') {
-          throw substratError('conflict', `${door} waits for the move or rollback under way on this scope; nothing was changed, retry`);
+          throw substratError('conflict', `${door} waits for the transition under way on this scope (a move, a rollback, an erasure or a deletion); nothing was changed, retry`);
         }
         const wipe = await this.wipeFacetCopy();
         if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
