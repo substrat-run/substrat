@@ -15694,37 +15694,58 @@ function scopeClass(
     }
 
     /**
-     * Withdraw a move registered on this scope and not yet run, so its wake copies nothing: how a wave
-     * is paused or stopped, scope by scope. Refused while a move or a rollback holds the scope's
-     * transition claim, since that run may still seal and route it; asked again after, it finds the
-     * scope moved or the registration gone. Idempotent: nothing registered is `withdrawn: false`.
+     * Withdraw a move registered on this scope, so the scope stays served by this object: how a wave is
+     * paused or stopped, scope by scope. A move's one point of no return is its seal, the fenced tombstone
+     * written here, and the withdrawal is decided against it in one step, in which the seal's own fenced
+     * write cannot interleave:
+     * - before the seal the withdrawal wins: it takes whatever claim a move holds (a wake's, a lapsed one,
+     *   the platform's own move's) with the next token, so that run's load, tombstone and route are
+     *   refused, and the registration goes with it;
+     * - from the seal on it is refused `sealed`: the move finishes, and a rollback is the way back.
+     * Refused `in-flight` while a rollback runs, or while a move holds the scope with nothing registered
+     * here to withdraw. Idempotent: nothing registered is `withdrawn: false`.
      */
-    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }> {
       this.assertObjectForm('withdrawFacetMove');
-      const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-      if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
-      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      // A lapsed claim may belong to a run still going past its lease: the withdrawal takes it, with
-      // the next token as any successor does, so that run's load, tombstone and route are refused, and
-      // the registration goes in the same step, so it writes neither back (`putWakeRegistration`).
       const { storage } = this.ctx;
-      storage.transactionSync(() => {
+      const decided = storage.transactionSync((): { refused: 'in-flight' | 'sealed' } | { held: FacetMoveRegistration | undefined; took: boolean } => {
+        const held = storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held && this.sealedForFacetHere()) return { refused: 'sealed' };
+        const claim = storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        const live = claim !== undefined && claim.until > Date.now();
+        if (live && (claim.to === 'object' || !held)) return { refused: 'in-flight' };
         if (claim) {
           storage.kv.delete(SCOPE_TRANSITION_KEY);
           storage.kv.put(SCOPE_TRANSITION_ISSUED_KEY, (storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1);
         }
         if (held) storage.kv.delete(FACET_MOVE_KEY);
+        return { held, took: claim !== undefined };
       });
+      if ('refused' in decided) return decided;
+      const { held, took } = decided;
       // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
       // would refuse another copy's until it aged out: both end with the move.
       if (held?.copy) await this.endPausedCopy(held.scopeId, held.copy);
       // And a copy it loaded into the facet, which serves nothing and holds the scope's rows. Asked
       // again, a withdrawal finds the registration gone and wipes what is still marked.
+      // A run this withdrawal took the claim from wipes its own copy as it fails, and holds the scope
+      // meanwhile: a `held` wipe then is that one, and the withdrawal stands as answered.
       const wipe = await this.wipeFacetCopy();
-      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+      if (!wipe.wiped && (wipe.reason === 'changed' || (wipe.reason === 'held' && !took))) {
         throw new Error(`the move was withdrawn, and its copy in the facet was not wiped (${wipe.reason}); withdraw again`);
       }
       return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
+    }
+
+    /**
+     * Whether a move into the facet has passed its seal here: the record names the facet, or this store's
+     * tombstone does (written by the seal, before the record). Read in the caller's turn, so it decides
+     * against the seal's own fenced write, never between its halves.
+     */
+    private sealedForFacetHere(): boolean {
+      if (this.ctx.storage.kv.get<ScopeClassRecord>(SCOPE_CLASS_KEY)?.class === 'supervised') return true;
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised');
     }
 
     /** End a paused copy: its capture here and its stage on the facet. */

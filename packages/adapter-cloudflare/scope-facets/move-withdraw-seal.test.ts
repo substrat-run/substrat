@@ -53,15 +53,20 @@ async function scopeWithNotes(): Promise<{ t: TenantId; s: ScopeId }> {
 it('keeps a withdrawal that lands between the move\'s last check and its seal: the run is refused at its tombstone', { timeout: 20_000 }, async () => {
   const { t, s } = await scopeWithNotes();
   // On the target, after both checks and right before the source's tombstone: no boundary of the copy
-  // lies between here and the seal, so only the token the withdrawal takes can stop it.
-  let answer: unknown;
+  // lies between here and the seal. The run goes on as soon as the withdrawal has decided, while it still
+  // ends the copy's capture and before its wipe takes a claim of its own, so only the token the
+  // withdrawal's decision took can stop the seal.
+  let withdrawal: Promise<unknown> | undefined;
   supervisor.takeScopeWorkState = async function (this: unknown, ...args: unknown[]) {
-    if (answer === undefined) answer = await hostNow().withdrawFacetMoveLocal(s);
+    if (!withdrawal) {
+      withdrawal = hostNow().withdrawFacetMoveLocal(s);
+      for (let i = 0; i < 200 && (await hostNow().facetMoveStateLocal(s)).registration; i++) await new Promise((r) => setTimeout(r, 2));
+    }
     return takeScopeWorkState.apply(this, args);
   };
   expect(await hostNow().requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
-  await vi.waitFor(() => expect(answer).toBeDefined(), { timeout: 10_000, interval: 10 });
-  expect(answer).toEqual({ withdrawn: true, class: 'object' });
+  await vi.waitFor(() => expect(withdrawal).toBeDefined(), { timeout: 10_000, interval: 10 });
+  expect(await withdrawal).toEqual({ withdrawn: true, class: 'object' });
 
   // The run ends without its seal; nothing it does after brings the move back.
   await vi.waitFor(async () => expect(await runInDurableObject(objectForm(s), (_i, st) => st.storage.get(SCOPE_TRANSITION_KEY))).toBeUndefined(), {
@@ -73,15 +78,16 @@ it('keeps a withdrawal that lands between the move\'s last check and its seal: t
   expect(await (await hostNow().getScope(owner, t, s)).invoke('facets/count', {})).toBe(2);
 });
 
+// Over the 2 s budget: the alarm the reset interrupts comes back on the runtime's own retry, about 2 s later.
 it('refuses a withdrawal from the seal on, and the move finishes', { timeout: 20_000 }, async () => {
   const { t, s } = await scopeWithNotes();
   // The source is sealed, then its run is reset before the route is recorded.
   let sealed = false;
-  objectProto.wipeCarried = async function (this: { ctx: DurableObjectState }, ...args: unknown[]) {
+  objectProto.wipeCarried = async function (this: unknown, ...args: unknown[]) {
     const out = await wipeCarried.apply(this, args);
     if (out === true && !sealed) {
       sealed = true;
-      this.ctx.abort('test: reset after the seal');
+      (this as { ctx: DurableObjectState }).ctx.abort('test: reset after the seal');
     }
     return out;
   };
