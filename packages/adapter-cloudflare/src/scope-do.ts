@@ -1130,9 +1130,6 @@ interface RegisteredModule {
   consumers: { eventType: string; handler: ConsumerHandler }[];
 }
 
-/** The journal's digest column (#2066), named so the one wake that adds it can be told from every later one. */
-const ADD_SQL_DIGEST_COLUMN = 'ALTER TABLE _substrat_migrations ADD COLUMN sql_digest TEXT';
-
 /** A scope's migration journal: `module@version` → the SQL digest it recorded (#2066). */
 function readAppliedMigrations(sql: SqlStorage): Map<string, string | null> {
   const rows = sql.exec('SELECT module_id, version, sql_digest FROM _substrat_migrations').toArray() as unknown as {
@@ -13821,7 +13818,7 @@ function scopeClass(
         'ALTER TABLE _substrat_migrations ADD COLUMN duration_ms INTEGER',
         'ALTER TABLE _substrat_migrations ADD COLUMN rows_changed INTEGER',
         // #2066: the rows already there get the legacy mark below, never a digest.
-        ADD_SQL_DIGEST_COLUMN,
+        'ALTER TABLE _substrat_migrations ADD COLUMN sql_digest TEXT',
         'ALTER TABLE _substrat_tuples ADD COLUMN revoked_at TEXT',
         // #2444: old projected rows keep NULL, retaining the old role-door decision.
         'ALTER TABLE _substrat_roles ADD COLUMN holder TEXT',
@@ -13929,7 +13926,8 @@ function scopeClass(
       ]) {
         try {
           this.sql.exec(alter);
-          if (alter === ADD_SQL_DIGEST_COLUMN) digestColumnAdded = true;
+          // The one wake that adds the journal's digest column (#2066) is told from every later one by the column's name.
+          if (alter.endsWith('ADD COLUMN sql_digest TEXT')) digestColumnAdded = true;
         } catch (err) {
           if (!/duplicate column name/i.test((err as Error).message)) throw err;
         }
