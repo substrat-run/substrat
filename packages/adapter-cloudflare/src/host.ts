@@ -921,6 +921,7 @@ import {
   type FacetMoveCheck,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveRequestAnswer,
   type FacetMoveSide,
   type ScopeClass,
 } from './scope-facet-move.js';
@@ -2623,10 +2624,10 @@ interface ScopeStubRpc {
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
-  requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
+  requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
-  /** Track B: withdraw a move registered on the scope and not yet run. */
+  /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
   wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
@@ -15902,7 +15903,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Register a move this scope's own wake runs (K-69), where the scope's switch is on. */
   async requestFacetMoveLocal(
     scopeId: ScopeId,
-  ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+  ): Promise<FacetMoveRequestAnswer> {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
   }
 
@@ -15911,7 +15912,7 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 
-  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
+  /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */
   async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }> {
     return this.objectFormStub(scopeId).withdrawFacetMove();
   }
