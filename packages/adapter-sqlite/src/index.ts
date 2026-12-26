@@ -18333,9 +18333,18 @@ export class SqliteScopeHost implements ScopeHost {
               pulse.vertical === (entry.vertical ?? null) &&
               pulse.version === (entry.version ?? null) &&
               pulse.operation === (entry.operation ?? null) &&
+              // The skip scan the hosted directory runs (one seek per operation of the scope), so the two hosts read alike.
               !this.directory
-                .prepare(`SELECT 1 FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND id > ? LIMIT 1`)
-                .get(`${entry.scopeId}:`, `${entry.scopeId};`, pulse.id)
+                .prepare(
+                  `WITH RECURSIVE u(unit) AS (
+                     SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ?
+                     UNION ALL
+                     SELECT (SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit > u.unit AND unit < ?) FROM u WHERE u.unit IS NOT NULL)
+                   SELECT 1 FROM u WHERE u.unit IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM _substrat_sweep_runs r WHERE r.kind = 'schedule' AND r.unit = u.unit AND r.id > ?)
+                   LIMIT 1`,
+                )
+                .get(`${entry.scopeId}:`, `${entry.scopeId};`, `${entry.scopeId};`, pulse.id)
             ) {
               this.directory.prepare('UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?').run(at, pulse.id);
               return;

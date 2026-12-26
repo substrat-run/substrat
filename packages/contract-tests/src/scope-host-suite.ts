@@ -6250,6 +6250,9 @@ export function scopeHostContractSuite(
         expect(await times()).toEqual([at(30), at(20), at(9)]);
         await pulse(40); // and from there it moves again
         expect(await times()).toEqual([at(40), at(20), at(9)]);
+        // Another version of the app is a row of its own, not the old one's time moved on.
+        await host.admin.recordSweepRun({ ...base, outcome: 'skipped', version: 'v2', at: at(50) });
+        expect(await times()).toEqual([at(50), at(40), at(20), at(9)]);
       });
 
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
