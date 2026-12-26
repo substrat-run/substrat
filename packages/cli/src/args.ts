@@ -83,7 +83,7 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
     environment: true,
     flags: env(
       'ack-migrations', 'ack-permissions', 'allow-unserved-ui', 'allow-unswept-schedules', 'empty', 'keep-world',
-      'refresh', 'skip-lint', 'require-data-loss-check', 'async-build', 'max-rows', 'review', 'sample', 'sample-over-cap', 'slug', 'source-scope', 'surface', 'tag',
+      'refresh', 'seed', 'skip-lint', 'require-data-loss-check', 'async-build', 'max-rows', 'review', 'sample', 'sample-over-cap', 'slug', 'source-scope', 'surface', 'tag',
       'ttl', 'version', 'version-id',
     ),
   },
