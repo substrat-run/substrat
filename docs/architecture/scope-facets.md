@@ -645,8 +645,8 @@ used and deleted are never handed out again. The frozen load stays, once per try
 be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
 bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
 rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a
-deployed object): the window was about half a second, the attachment text most of it. That says nothing yet
-about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
+deployed object): the window was about half a second while the attachment text was carried in it, and about a
+sixth of a second once it was not. That says nothing yet about a deployed object. Shown in local workerd (`move-rounds.test.ts`, `busy-move.test.ts`,
 `busy-rollback.test.ts`).
 
 **A rollback in pieces.** A rollback's load runs the same steps, on the object form (`loadStagedStep` is
