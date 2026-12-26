@@ -201,3 +201,48 @@ it("keeps a facet's due wake for the hold's end while a rollback holds the super
   await runDurableObjectAlarm(supervisor);
   expect((await seen()).want).not.toBe(planted);
 });
+
+it('keeps a followed capture from idling out through a long load, its log asked at every step', async () => {
+  const { t, s } = await existingScope();
+  const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  const to = bound(side(e.SCOPE, s));
+  const step = to.loadStagedStep.bind(to);
+  let steps = 0;
+  // Every step of the rows takes most of a lease, and the source takes a write meanwhile: a capture asked nothing
+  // since the pages would idle out at the second.
+  to.loadStagedStep = async (...args) => {
+    const out = await step(...args);
+    // The rows' steps only: a write after the final round is one the seal refuses, as it should.
+    if (out.refused !== false || out.rowsIn || out.done) return out;
+    steps++;
+    await runInDurableObject(source, (instance, state) => {
+      state.storage.sql.exec('UPDATE _substrat_capture SET touched_at = touched_at - ?', Math.ceil(SCOPE_COPY_LEASE_MS * 0.6));
+      (instance as unknown as { captureIdleAt: unknown }).captureIdleAt = undefined;
+    });
+    await invoke(routed, t, s, 'facets/touch', { noteId: `s${steps}` });
+    return out;
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised', loadPieceRows: 1 });
+  expect(steps).toBeGreaterThan(3);
+  expect(sealed).toMatchObject({ attempt: 1 });
+  expect(sealed.frozen).toBeUndefined();
+});
+
+it('runs an alarm job at the later of its due time and the hold\'s end: one due after the hold keeps its own time, never earlier, never lost', async () => {
+  const { s } = await existingScope();
+  const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  const source = side(e.OBJECT_SCOPE, s);
+  const dueAt = Date.now() + 60_000;
+  await runInDurableObject(stub, (_i, state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: dueAt }));
+  expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
+  // An alarm for something else fires under the hold: it comes back at the hold's end, earlier than the prune.
+  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
+  await runDurableObjectAlarm(stub);
+  const deferred = await pruneSeen(s);
+  expect(deferred.ranAt).toBeNull();
+  expect(deferred.alarm).toBeLessThan(dueAt);
+  await source.releaseCalls!('h');
+  // At the hold's end the prune is not due yet: it does not run, and the alarm is armed for its time again.
+  await runDurableObjectAlarm(stub);
+  expect(await pruneSeen(s)).toEqual({ ranAt: null, alarm: dueAt });
+});

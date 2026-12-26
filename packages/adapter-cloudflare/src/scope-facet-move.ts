@@ -1209,6 +1209,32 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(pages > 0 ? { chainRevision } : {}),
           ...(frozenWhy !== null ? { frozen: frozenWhy } : {}),
         });
+        /**
+         * One batch of the followed capture (`follow`). The source ends a capture whose log outgrew its bound (its log
+         * and triggers with it), and a source deployed before `follow` reads it as nothing (its final batch ended the
+         * capture, and from its tenth it serves a cut): either way the try goes frozen, and no answer of it is a round.
+         */
+        const followed = async (opts: { maxBytes?: number }): Promise<ScopeDumpChanges> => {
+          const followOpts = { ...opts, refuseSealed: true, follow: true, ...(input.followMaxRows !== undefined ? { followMaxRows: input.followMaxRows } : {}) };
+          let changes: ScopeDumpChanges;
+          try {
+            changes = unwrapReply(await from.exportDumpChanges(copyId, batches, followOpts));
+          } catch (err) {
+            if (isFollowBound(err)) throw new FallBackFrozen('the source\'s capture logged more rows than a move follows');
+            throw err;
+          }
+          if (changes.followed !== true) throw new FallBackFrozen('the source does not follow a capture (it was deployed before rounds)');
+          return changes;
+        };
+        /**
+         * After every page and every step of the rows, where the copy asks the source nothing else: a batch that serves
+         * no row (`maxBytes: 0`, asked again under the same number by the next round). It keeps the capture from idling
+         * out however long the pages and the rows take, and its log is held to the bound there too, not first at the
+         * first round. Rounds only: the frozen load drains its capture as it always did.
+         */
+        const touchFollowed = async (): Promise<void> => {
+          if (frozenWhy === null) await followed({ maxBytes: 0 });
+        };
         const boundary = async (): Promise<void> => {
           if (input.onProgress) await input.onProgress(progressNow());
           // A pause would end the hold and let the held calls in: none while it lasts, which is at most its bound.
@@ -1255,6 +1281,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                 seq++;
                 cursor = page.next;
                 pages++;
+                await touchFollowed();
                 await boundary();
               } while (cursor !== null && pages < MAX_PAGES);
               if (!sourceSealed && cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
@@ -1334,6 +1361,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               if (out.roundsRefused !== undefined) throw new FallBackFrozen(`the target's load takes no rounds of changes: ${out.roundsRefused}`);
               loading++;
               if (out.rowsIn || out.done) rowsIn = true;
+              await touchFollowed();
               await boundary();
             }
             // 3. Rounds: the capture's changes since the pages, applied to the load as they come (`follow`, so a
@@ -1345,18 +1373,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
              */
             const round = async (): Promise<void> => {
               if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
-              const followOpts = { ...pageOpts, refuseSealed: true, follow: true, ...(input.followMaxRows !== undefined ? { followMaxRows: input.followMaxRows } : {}) };
-              let changes: ScopeDumpChanges;
-              try {
-                changes = unwrapReply(await from.exportDumpChanges(copyId, batches, followOpts));
-              } catch (err) {
-                // The source ended the capture at its bound (its log and triggers with it): the try goes frozen.
-                if (isFollowBound(err)) throw new FallBackFrozen('the source\'s capture logged more rows than a move follows');
-                throw err;
-              }
-              // A source deployed before `follow` reads it as nothing: its final batch ended the capture, and from its
-              // tenth it serves a cut. Its answer is never taken as a round; the try goes frozen.
-              if (changes.followed !== true) throw new FallBackFrozen('the source does not follow a capture (it was deployed before rounds)');
+              const changes = await followed(pageOpts);
               const applied = unwrapReply(
                 await to.applyLoadedChanges(stageId, { seq, fromRevision: chainRevision, toRevision: changes.revision }, changes.tables, fenceOpts),
               );
