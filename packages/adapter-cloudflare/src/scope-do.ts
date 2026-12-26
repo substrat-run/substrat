@@ -295,14 +295,8 @@ import {
   isWireNonceTable,
   isWireNonceWrite,
   type WireNonceClaim,
-  clearExecutorWalks,
-  firstAttemptAfter,
-  firstAttemptBound,
-  isExecutorWalkWrite,
-  EXECUTOR_WALK_KEY_PREFIX,
-  metaWalkStamps,
+  executorWalks,
   readDueExecutorRows,
-  settleFirstAttemptWalk,
   clearOrphanSweepLicence,
   condemnLicensedOrphanAttachments,
   consumeOrphanSweepLicence,
@@ -2119,7 +2113,7 @@ function dumpRowFilter(name: string): { where: string; bindings: unknown[] } {
   if (name === '_substrat_meta') {
     // K-69: an executor walk stamp records what this store's drains read, so it never leaves either.
     return {
-      where: `key NOT IN (${STORE_LOCAL_META_KEYS.map(() => '?').join(', ')}) AND key NOT LIKE '${EXECUTOR_WALK_KEY_PREFIX}%'`,
+      where: `key NOT IN (${STORE_LOCAL_META_KEYS.map(() => '?').join(', ')}) AND ${executorWalks.notInDump}`,
       bindings: [...STORE_LOCAL_META_KEYS],
     };
   }
@@ -2271,7 +2265,7 @@ class WriteRevision {
         // nonce claim's own statements (RFC wire-signing §4) and an executor walk stamp (what a drain
         // read, never data; a load drops it) and nothing else: any other write here would be one the
         // revision never saw, which is the hole this class exists to close.
-        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query) && !isExecutorWalkWrite(query)) {
+        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query) && !executorWalks.isWrite(query)) {
           throw substratError('internal', `the bookkeeping path takes only the copy-marker insert, the lifecycle delivery, the wire nonce claim and an executor walk stamp (#1722, #1713), not: ${query.slice(0, 80)}`);
         }
         return raw.exec(query, ...bindings);
@@ -7193,7 +7187,7 @@ function scopeClass(
     /**
      * K-69, K-74: when the earliest first attempt of these deliveries falls to the alarm: its event's
      * time plus the grace its tail has, or null for none. `since` bounds the events read (a commit's
-     * own, `noteFirstAttemptDue`); null reads them by the drain's bound (`firstAttemptBound`): the last
+     * own, `noteFirstAttemptDue`); null reads them by the drain's bound (`executorWalks.firstAttemptEdge`): the last
      * day's, or all of them once a day, and an unbounded ask that walked them all and found none stamps
      * the walk as a drain's does.
      */
@@ -7201,25 +7195,12 @@ function scopeClass(
       let earliest: number | null = null;
       const now = Date.now();
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
-        const bound = firstAttemptBound(metaWalkStamps(doSpineSql(this.sql)), deliveryId, eventType, now);
-        const row = this.sql
-          .exec(
-            `SELECT MIN(o.occurred_at) AS at, MIN(o.id) AS oldest FROM _substrat_outbox o
-              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${firstAttemptAfter('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at >= ?) AND (? IS NULL OR o.occurred_at > ?)`,
-            deliveryId,
-            eventType,
-            bound.after,
-            since,
-            since,
-            after,
-            after,
-          )
-          .toArray()[0] as { at: string | null; oldest: string | null } | undefined;
-        if (since === null && after === null) {
-          this.revision.bookkeeping(() => settleFirstAttemptWalk(metaWalkStamps(doSpineSql(this.sql)), bound, row?.oldest ?? null));
-        }
-        const at = row?.at ? Date.parse(row.at) + firstAttemptGraceMs : null;
+        const spine = doSpineSql(this.sql);
+        // Bookkeeping: an unbounded ask that walked everything and found nothing stamps the walk.
+        const oldest = this.revision.bookkeeping(() =>
+          executorWalks.firstAttemptEdge(spine, executorWalks.inMeta(spine), deliveryId, eventType, { now, edge: 'oldest', since, after }),
+        );
+        const at = oldest ? Date.parse(oldest) + firstAttemptGraceMs : null;
         if (at !== null && (earliest === null || at < earliest)) earliest = at;
       }
       return earliest;
@@ -7230,20 +7211,9 @@ function scopeClass(
       let newest: string | null = null;
       const now = Date.now();
       for (const [deliveryId, eventType] of Object.entries(pairs)) {
-        const bound = firstAttemptBound(metaWalkStamps(doSpineSql(this.sql)), deliveryId, eventType, now);
-        const row = this.sql
-          .exec(
-            `SELECT MAX(o.occurred_at) AS at FROM _substrat_outbox o
-              LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
-              WHERE o.type = ? AND ${firstAttemptAfter('o.')} AND d.event_id IS NULL AND (? IS NULL OR o.occurred_at <= ?)`,
-            deliveryId,
-            eventType,
-            bound.after,
-            dueBy,
-            dueBy,
-          )
-          .toArray()[0] as { at: string | null } | undefined;
-        if (row?.at && (newest === null || row.at > newest)) newest = row.at;
+        const spine = doSpineSql(this.sql);
+        const at = executorWalks.firstAttemptEdge(spine, executorWalks.inMeta(spine), deliveryId, eventType, { now, edge: 'newest', dueBy });
+        if (at && (newest === null || at > newest)) newest = at;
       }
       return newest;
     }
@@ -12245,7 +12215,7 @@ function scopeClass(
     ): { events: DomainEvent[]; undecodable: { eventId: string; error: string }[] } {
       // The last day's events, walking them all once a day (`readDueExecutorRows`); its stamp is bookkeeping.
       const rows = this.revision.bookkeeping(() =>
-        readDueExecutorRows<OutboxRow>(doSpineSql(this.sql), metaWalkStamps(doSpineSql(this.sql)), deliveryId, eventType, { now: Date.now(), firstOnly, firstBefore }),
+        readDueExecutorRows<OutboxRow>(doSpineSql(this.sql), executorWalks.inMeta(doSpineSql(this.sql)), deliveryId, eventType, { now: Date.now(), firstOnly, firstBefore }),
       );
       const events: DomainEvent[] = [];
       const undecodable: { eventId: string; error: string }[] = [];
@@ -12792,7 +12762,7 @@ function scopeClass(
       if (!deliveryId.startsWith('executor:')) return false;
       // K-69: a re-drive is a retry, found by `_substrat_deliveries_retry_due`; the next drain walks
       // every first attempt as well, as after any change to the journal a person makes.
-      clearExecutorWalks(doSpineSql(this.sql));
+      executorWalks.clear(doSpineSql(this.sql));
       return (
         this.sql.exec(
           `UPDATE _substrat_deliveries
@@ -14267,7 +14237,7 @@ function scopeClass(
       clearOrphanSweepLicence(doSpineSql(this.sql));
       // K-69: a walk stamp says every event here had its journal row when it was written. A dump's events
       // arrive with their old ids beside whatever journal it carries, so the next drain walks them all.
-      clearExecutorWalks(doSpineSql(this.sql));
+      executorWalks.clear(doSpineSql(this.sql));
       // Re-point the restored grants at THIS scope (after the spine exists, so a dump
       // that carried no tuples table still finds one here).
       if (destScopeId) {

@@ -766,21 +766,7 @@ export {
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
-export {
-  EXECUTOR_FIRST_WINDOW_MS,
-  EXECUTOR_WALK_KEY_PREFIX,
-  EXECUTOR_WALK_PERIOD_MS,
-  clearExecutorWalks,
-  executorWalkKey,
-  firstAttemptAfter,
-  firstAttemptBound,
-  isExecutorWalkWrite,
-  metaWalkStamps,
-  readDueExecutorRows,
-  settleFirstAttemptWalk,
-  type ExecutorWalkStamps,
-  type FirstAttemptBound,
-} from './executor-first-window.js';
+export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,

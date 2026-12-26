@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, platformActorId, type PrincipalId } from '@substrat-run/contracts';
-import { EXECUTOR_WALK_PERIOD_MS, manualClock, ulid, type ManualClock } from '@substrat-run/kernel';
+import { executorWalks, manualClock, ulid, type ManualClock } from '@substrat-run/kernel';
 import { contractTestBareOps, testMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 
@@ -86,7 +86,7 @@ it('an event older than the window waits for the day’s walk, which delivers it
   delivered = [];
   await host.drainDue(t1, s1);
   expect(delivered).toEqual([]);
-  clock.advance(EXECUTOR_WALK_PERIOD_MS);
+  clock.advance(executorWalks.periodMs);
   await host.drainDue(t1, s1);
   expect(delivered).toEqual([old]);
 });

@@ -174,3 +174,56 @@ export function readDueExecutorRows<Row extends { id: string; occurred_at: strin
   if (retries.length === 0) return firstDue;
   return [...firstDue, ...retries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
+
+/**
+ * The oldest or newest event of one delivery's type that has no journal row yet, read by the drain's bound:
+ * its time, or null for none. One seek on `_substrat_outbox_type_id` in id order, which is time order
+ * because every id is minted from its `occurred_at` on one rising floor (#956). `since` and `after` (a
+ * commit's own events) and `dueBy` keep only events at or after, after, and at or before those times; an
+ * event's id is never below its own time, so `since` and `after` also move the seek's start. The oldest
+ * read of a full walk with neither settles the walk as a drain's does (`settleFirstAttemptWalk`).
+ */
+export function firstAttemptEdge(
+  sql: ScopedSql,
+  stamps: ExecutorWalkStamps,
+  deliveryId: string,
+  eventType: string,
+  { now, edge, since = null, after = null, dueBy = null }: { now: number; edge: 'oldest' | 'newest'; since?: string | null; after?: string | null; dueBy?: string | null },
+): string | null {
+  const bound = firstAttemptBound(stamps, deliveryId, eventType, now);
+  let start = bound.after;
+  for (const t of [since, after]) {
+    const ms = t === null ? Number.NaN : Date.parse(t);
+    if (!Number.isNaN(ms)) start = [start, ulidFloor(Math.max(0, ms)).slice(0, 10)].reduce((a, b) => (a > b ? a : b));
+  }
+  const row = sql.query<{ id: string; occurred_at: string }>(
+    `SELECT o.id, o.occurred_at FROM _substrat_outbox o
+      LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+      WHERE o.type = ? AND ${firstAttemptAfter('o.')} AND d.event_id IS NULL
+        AND (? IS NULL OR o.occurred_at >= ?) AND (? IS NULL OR o.occurred_at > ?) AND (? IS NULL OR o.occurred_at <= ?)
+      ORDER BY o.id ${edge === 'oldest' ? 'ASC' : 'DESC'} LIMIT 1`,
+    [deliveryId, eventType, start, since, since, after, after, dueBy, dueBy],
+  )[0];
+  if (edge === 'oldest' && since === null && after === null && dueBy === null) settleFirstAttemptWalk(stamps, bound, row?.id ?? null);
+  return row?.occurred_at ?? null;
+}
+
+/**
+ * The walk stamps as the scope hosts use them, gathered so the kernel index carries one name for them
+ * (#1978): the reads themselves are `readDueExecutorRows` and `firstAttemptEdge`.
+ */
+export const executorWalks = {
+  /** How often a drain walks every kept event (`EXECUTOR_WALK_PERIOD_MS`). */
+  periodMs: EXECUTOR_WALK_PERIOD_MS,
+  /** One stamp's key. */
+  key: executorWalkKey,
+  /** Whether a SQL string is a stamp's own write: bookkeeping, advancing no write revision. */
+  isWrite: isExecutorWalkWrite,
+  /** Drop every stamp in `_substrat_meta`. */
+  clear: clearExecutorWalks,
+  /** The `_substrat_meta` predicate that leaves the stamps out of a dump: they describe this store's journal. */
+  notInDump: `key NOT LIKE '${EXECUTOR_WALK_KEY_PREFIX}%'`,
+  /** The stamps in a Durable Object scope's `_substrat_meta`. */
+  inMeta: metaWalkStamps,
+  firstAttemptEdge,
+} as const;

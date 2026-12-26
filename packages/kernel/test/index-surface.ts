@@ -1047,6 +1047,8 @@ export const INDEX_VALUE_EXPORTS = [
   'exclusiveLandingsOf',
   'executableSqlStatements',
   'executorOutcomeOf',
+  // #5413: the executor drain's daily walk stamps and first-attempt reads, which both scope hosts read through.
+  'executorWalks',
   'expiredScopeCopiesQuery',
   'exportBreakRefusal',
   'exportBreaksOf',
@@ -1499,6 +1501,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readDirectoryLakeCapture',
   'readDirectoryLakeCensus',
   'readDirectoryOutbox',
+  // #5413: an executor drain's due rows, the last day's first attempts and the journal's due retries, for both scope hosts.
+  'readDueExecutorRows',
   'readExecutorDelivery',
   'readHistory',
   'readInvocation',

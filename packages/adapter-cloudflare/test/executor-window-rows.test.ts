@@ -10,7 +10,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { EXECUTOR_WALK_PERIOD_MS, executorWalkKey, ulid, ulidFloor } from '@substrat-run/kernel';
+import { executorWalks, ulid, ulidFloor } from '@substrat-run/kernel';
 import { CADENCE_EXECUTOR_TEST, cadenceDueHost, type CadenceExecutorTestState } from './worker.js';
 import { countRowsWritten, useStorage, type RowsWritten } from './rows-written.js';
 
@@ -19,7 +19,7 @@ const scopeDo = (s: ScopeId) => env.CADENCE_DUE_SCOPE.get(env.CADENCE_DUE_SCOPE.
 const tenant = tenantId.parse(ulid());
 const DELIVERY = 'executor:ticked-out';
 const TYPE = 'sched.ticked';
-const KEY = executorWalkKey(DELIVERY, TYPE);
+const KEY = executorWalks.key(DELIVERY, TYPE);
 /** A principal as the outbox stores an actor: JSON. */
 const ACTOR = JSON.stringify(principalId.parse(ulid()));
 const executor = () => (globalThis as unknown as Record<symbol, CadenceExecutorTestState>)[CADENCE_EXECUTOR_TEST]!;
@@ -254,8 +254,8 @@ it('a walk that finds a first attempt it does not make writes no stamp, so the n
 it('a new executor, or one moved to another type, has no stamp of its own, so its first drain walks everything', async () => {
   const s = await provisioned();
   await inScope(s, (sql) => {
-    sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, executorWalkKey(DELIVERY, 'sched.other'), new Date().toISOString());
-    sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, executorWalkKey('executor:retired', TYPE), new Date().toISOString());
+    sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, executorWalks.key(DELIVERY, 'sched.other'), new Date().toISOString());
+    sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES (?, ?)`, executorWalks.key('executor:retired', TYPE), new Date().toISOString());
   });
   const old = await inScope(s, (sql) => plantOld(sql, s, 3, false));
   await drain(s);
@@ -272,7 +272,7 @@ it('a stamp that was untrue is caught by the day’s walk, which delivers the ev
     const id = await inScope(s, (sql) => plantUnattempted(sql, s, Date.now() - 2 * 24 * 3_600_000));
     await drain(s);
     expect(executor().delivered).toEqual([]);
-    await setStamp(s, Date.now() - EXECUTOR_WALK_PERIOD_MS - 60_000);
+    await setStamp(s, Date.now() - executorWalks.periodMs - 60_000);
     await drain(s);
     expect(executor().delivered).toEqual([id]);
     expect(warn.mock.calls.filter((c) => String(c[0]).includes('executor walk found a first attempt the window missed'))).toHaveLength(1);
