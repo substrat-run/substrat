@@ -673,6 +673,15 @@ export const promotionAcknowledgement = z.object({
    */
   withoutCopy: z.boolean().optional(),
   /**
+   * K-79 (amended 2026-12-26): the installs this promote takes no safety copy of, named exactly as
+   * its refusal named them (`pre_promote_copy_skipped`). An install whose script serves a copy
+   * marked as carried away holds none of its data there, so there is nothing to copy, and the
+   * promote is how it is served from its data again. It is refused until a person acknowledges
+   * those installs by name: one the promote finds that this list does not name refuses again, and
+   * `withoutCopy` does not stand in for it. Recorded with the promote's other acknowledgements.
+   */
+  copySkipped: z.array(z.string().min(1).max(64)).min(1).max(1000).optional(),
+  /**
    * #2333: the review these acknowledgements were given against. A promote review is computed
    * from the version being promoted over the channel's CURRENT version, and a concurrent promote
    * between showing it and acknowledging it changes that base — so a bare flag would acknowledge
@@ -707,6 +716,36 @@ export const PRE_PROMOTE_COPY_REASON = 'pre_promote_copy_failed' as const;
 /** Whether a problem body (a transport's raw text, or parsed) is the refusal above. */
 export function isPrePromoteCopyRefusal(body: unknown): boolean {
   return reasonIn(body, { copy: PRE_PROMOTE_COPY_REASON }) !== undefined;
+}
+
+/**
+ * K-79 (amended 2026-12-26): the `reason` on a promote refused because it would take no safety copy
+ * of some install it migrates, and the person did not acknowledge those installs
+ * (`acknowledge.copySkipped`). Nothing was changed. The problem document carries `copySkipped`, every
+ * such install with why, in one answer.
+ */
+export const PRE_PROMOTE_COPY_SKIPPED_REASON = 'pre_promote_copy_skipped' as const;
+
+/** One install a promote takes no safety copy of, and why. */
+export const promoteCopySkip = z.object({ scopeId: z.string().min(1), reason: z.string().min(1) });
+export type PromoteCopySkip = z.infer<typeof promoteCopySkip>;
+
+/**
+ * The installs the refusal above names, from a problem body (a transport's raw text, or parsed), or
+ * null when the body is not that refusal.
+ */
+export function prePromoteCopySkipsIn(body: unknown): PromoteCopySkip[] | null {
+  let parsed = body;
+  if (typeof body === 'string') {
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return null;
+    }
+  }
+  if (reasonIn(parsed, { skipped: PRE_PROMOTE_COPY_SKIPPED_REASON }) === undefined) return null;
+  const listed = z.array(promoteCopySkip).min(1).safeParse((parsed as { copySkipped?: unknown }).copySkipped);
+  return listed.success ? listed.data : null;
 }
 
 /**

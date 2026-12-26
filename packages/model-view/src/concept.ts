@@ -452,17 +452,20 @@ export function entityDiagram(model: EmittedModel): string {
 
 /** One declared lifecycle as a `### <entity>` heading over a Mermaid `stateDiagram-v2` block. */
 export function lifecycleDiagram(entity: string, lc: EmittedLifecycle): string {
-  const states = lc.states as Record<string, { on?: Record<string, string>; terminal?: boolean }>;
+  const states = lc.states as Record<string, { on?: Record<string, string>; onEvent?: Record<string, string>; terminal?: boolean }>;
   // A state is any value of the field's enum, so its spelling is not Mermaid's to restrict:
   // `in-progress` is a parse error as an id. Each is declared once, as an alias with its name as the label.
-  const names = [...new Set([lc.initial, ...Object.keys(states), ...Object.values(states).flatMap((d) => Object.values(d.on ?? {}))])].sort();
+  const names = [...new Set([lc.initial, ...Object.keys(states), ...Object.values(states).flatMap((d) => [...Object.values(d.on ?? {}), ...Object.values(d.onEvent ?? {})])])].sort();
   const id = new Map(names.map((n, i) => [n, `s${i + 1}`] as const));
   const lines = ['stateDiagram-v2', ...names.map((n) => `    state ${label(n)} as ${id.get(n)}`), `    [*] --> ${id.get(lc.initial)}`];
   for (const state of Object.keys(states).sort()) {
     const def = states[state] ?? {};
     const targets = Object.entries(def.on ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     for (const [op, target] of targets) lines.push(`    ${id.get(state)} --> ${id.get(target)} : ${op.replace(/\s+/g, ' ')}`);
-    if (def.terminal || targets.length === 0) lines.push(`    ${id.get(state)} --> [*]`);
+    // #3824: an edge a registered consumer performs, told from an operation's by the word before it
+    const byEvent = Object.entries(def.onEvent ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const [event, target] of byEvent) lines.push(`    ${id.get(state)} --> ${id.get(target)} : event ${event.replace(/\s+/g, ' ')}`);
+    if (def.terminal || (targets.length === 0 && byEvent.length === 0)) lines.push(`    ${id.get(state)} --> [*]`);
   }
   return [`### ${entity}`, '', `Moves through its \`${lc.field}\`.`, '', '```mermaid', ...lines, '```'].join('\n');
 }

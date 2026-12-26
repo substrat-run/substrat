@@ -451,6 +451,19 @@ describe('parsePermissions — the Operations table, judged as the classifier ju
 });
 
 describe('entityDiagram / lifecycleDiagram', () => {
+  it('draws an edge an event consumer performs, labelled as the event (#3824)', () => {
+    const out = lifecycleDiagram('job', {
+      field: 'state',
+      initial: 'queued',
+      states: { queued: { onEvent: { 'job.run-ended': 'done' } }, done: { terminal: true } },
+    });
+    expect(out).toContain('s2 --> s1 : event job.run-ended');
+    // a state with an edge out is not drawn as an ending
+    expect(out).not.toContain('s2 --> [*]');
+    expect(out).toContain('s1 --> [*]');
+  });
+
+
   it('are the generated regions themselves, so `substrat plan` draws what concept.md draws', () => {
     const synced = syncConcept(DOC, inputs);
     expect(synced).toContain(`<!-- substrat:entities -->\n\n${entityDiagram(MODEL)}\n\n<!-- /substrat:entities -->`);
