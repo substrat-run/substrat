@@ -1,5 +1,23 @@
 # @substrat-run/kernel
 
+## 0.302.0
+
+### Minor Changes
+
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+
+### Patch Changes
+
+- 9e172b3: The directory's access log no longer keeps an index by actor, which no read outside the tests used: each logged read writes one row fewer.
+- 231b594: A connection's health line is written on change: an OK the line already says is stamped at most once every five minutes (`CONNECTION_USE_WINDOW`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
+- a468dc3: An executor drain reads the last day's events for first attempts and walks every kept event once a day, and finds due retries through a new partial index on the delivery journal, so an idle scope's drain no longer reads more as its history grows.
+- Updated dependencies [da86dc0]
+  - @substrat-run/contracts@0.291.0
+
 ## 0.301.0
 
 ### Minor Changes
