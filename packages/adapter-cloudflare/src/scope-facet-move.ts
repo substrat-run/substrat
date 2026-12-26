@@ -267,6 +267,29 @@ export interface FacetMoveWakeOptions {
   holdCallsMs?: number;
   /** The page size the wake's copy asks for, bytes. Default the exporter's. */
   maxBytes?: number;
+  /** How long the wake's transition claim is leased between renewals, ms. Default `facetMoveWakeLeaseMs`. */
+  claimLeaseMs?: number;
+}
+
+/**
+ * What a wake adds to its budget and the longest call hold for its claim's lease: the one step a wake
+ * may still be in when its budget runs out (a load piece, the check, a page of attachment text).
+ */
+export const FACET_MOVE_WAKE_LEASE_SLACK_MS = 60_000;
+
+/**
+ * How long a wake leases its transition claim, ms: the wake's own bound, its budget plus the longest hold
+ * it may run past that budget plus one step, never the fifteen minutes a rollback's single request may
+ * copy for (`SCOPE_TRANSITION_LEASE_MS`). A wake reset in the middle of its copy (a deploy resets every
+ * object) never reaches the release in its `finally`, and every later wake is refused the claim until the
+ * lease lapses: with the rollback's lease that was fifteen minutes of wakes copying nothing, and a
+ * withdrawal refused as in flight. A shorter lease makes a wake that outlasts it easier to meet, so such a
+ * wake is held to more than its token: a withdrawal takes its lapsed claim with the next token (its load,
+ * tombstone and route are refused), and it writes its registration only while it still holds the claim
+ * and the registration it started from, so it writes neither back nor arms a retry (`FacetMoveClaimLost`).
+ */
+export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
+  return opts.claimLeaseMs ?? (opts.budgetMs ?? FACET_MOVE_WAKE_BUDGET_MS) + FACET_MOVE_CALL_HOLD_MAX_MS + FACET_MOVE_WAKE_LEASE_SLACK_MS;
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
@@ -616,6 +639,17 @@ export class FacetMovePaused extends Error {
   override readonly name = 'FacetMovePaused';
   constructor(readonly progress: FacetMoveCopyProgress) {
     super(`the copy paused after ${progress.pages} pages; the next wake continues it`);
+  }
+}
+
+/**
+ * A scope's wake that no longer holds the scope (a withdrawal took its lapsed claim and its
+ * registration, or another transition holds it): it stops at the boundary it reached and writes nothing.
+ */
+export class FacetMoveClaimLost extends Error {
+  override readonly name = 'FacetMoveClaimLost';
+  constructor() {
+    super('the wake no longer holds the scope (the move was withdrawn, or another transition holds it); it stopped and wrote nothing');
   }
 }
 

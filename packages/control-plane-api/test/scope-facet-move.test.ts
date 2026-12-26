@@ -45,6 +45,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   /** Scopes whose deployment cannot be resolved (a directory read that throws), and those whose deployment refuses. */
   const unresolvable = new Set<string>();
   const refusing = new Set<string>();
+  /** Scopes whose move is past its seal: a withdrawal is refused, and the move finishes. */
+  const sealed = new Set<string>();
   const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
   const deployment = {
     requestFacetMove: async (s: string) => {
@@ -56,6 +58,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
+      if (sealed.has(s)) return { refused: 'sealed' };
       return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
@@ -166,6 +169,19 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(registered.get(other)).toBe(0);
     expect(await audited(other)).toHaveLength(before);
     registered.delete(other);
+  });
+
+  it('refuses a withdrawal past the seal in words that say the move finishes and a rollback is the way back, alone and in a wave', async () => {
+    registered.set(named, 0);
+    sealed.add(named);
+    const refused = await post(named, 'facet-move/withdraw');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'sealed', detail: expect.stringMatching(/past its seal.*will finish.*nothing was withdrawn.*Roll the scope back/) });
+    expect(await audited(named)).toContainEqual(['withdrawScopeFacetMove', { outcome: 'sealed' }]);
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'withdraw' })).json();
+    expect(answer.scopes).toEqual([{ tenantId: t, scopeId: named, outcome: 'sealed' }]);
+    sealed.delete(named);
+    registered.delete(named);
   });
 
   const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });

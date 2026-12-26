@@ -10655,7 +10655,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const step = await facetMoveStep(c, at, 'withdraw');
     if (!step.ok) return relayRefusal(c, step.error);
     if (step.outcome === 'in-flight') {
-      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: step.outcome });
+      return refuse(c, 'conflict', 'a rollback, or a move with nothing registered here, holds the scope now; ask again once it ends', { reason: step.outcome });
+    }
+    if (step.outcome === 'sealed') {
+      return refuse(
+        c,
+        'conflict',
+        'the move is past its seal, its point of no return, and will finish; nothing was withdrawn. Roll the scope back once it has moved',
+        { reason: step.outcome },
+      );
     }
     return c.json(step.answer);
   });

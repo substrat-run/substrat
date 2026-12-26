@@ -77,6 +77,8 @@ writeFileSync(
         { name: 'OLDER_FACET_SCOPE', class_name: 'OlderFacetScopeDO' },
         { name: 'SIGNED_MOVE_SCOPE', class_name: 'SignedMoveScopeDO' },
         { name: 'SIGNED_MOVE_OBJECT_SCOPE', class_name: 'SignedMoveObjectScopeDO' },
+        // `move-wake-reset.test.ts`: the object form whose wake's transition claim is leased for a moment.
+        { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
       ],
     },
     migrations: [
@@ -96,6 +98,7 @@ writeFileSync(
       { tag: 'v14', new_sqlite_classes: ['HeldScopeDO'] },
       { tag: 'v15', new_sqlite_classes: ['SignedMoveScopeDO', 'SignedMoveObjectScopeDO'] },
       { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
+      { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
