@@ -922,7 +922,10 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
+  type FacetRollbackFence,
+  type FacetRollbackRequest,
   type FacetRollbackRequestAnswer,
+  type FacetRollbackWithdrawn,
   type FacetMoveSide,
   type ScopeClass,
 } from './scope-facet-move.js';
@@ -2627,7 +2630,13 @@ interface ScopeStubRpc {
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: register a rollback the scope's own wakes run. */
-  requestFacetRollback(): Promise<FacetRollbackRequestAnswer>;
+  requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer>;
+  /** Track B: withdraw a rollback by wakes before the facet's seal. */
+  withdrawFacetRollback(): Promise<FacetRollbackWithdrawn>;
+  /** Track B: the rollback by wakes registered on the scope, or null. */
+  facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
+  /** Track B: the facet's answer to a rollback's new claim holder. */
+  fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
@@ -15852,8 +15861,16 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
+    // A rollback by wakes registered on the scope runs it: this call would only race it for the claim.
+    if (await to.facetRollbackRequested()) {
+      throw substratError('conflict', `scope ${scopeId} has a rollback by its own wakes registered; withdraw it first, or let it run`);
+    }
     try {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
+        // Decided in the facet: from now on no holder whose lease lapsed seals it (a facet sealed toward
+        // the object form already has only its route left, which the copy below finds).
+        const fenced = await from.fenceRollback(fence);
+        if ('refused' in fenced) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
@@ -15962,7 +15979,12 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Register a rollback this moved scope's own wakes run, for a scope whose rollback does not fit one call. */
   async requestFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackRequestAnswer> {
-    return this.objectFormStub(scopeId).requestFacetRollback();
+    return this.objectFormStub(scopeId).requestFacetRollback(scopeId);
+  }
+
+  /** Withdraw a rollback by wakes before the facet's seal; the facet goes on serving the scope. */
+  async withdrawFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
+    return this.objectFormStub(scopeId).withdrawFacetRollback();
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */

@@ -129,7 +129,14 @@ export const FACET_ROLLBACK_REQUEST_KEY = 'substrat:facet-rollback-request';
 
 /** A rollback registered on a moved scope (`FACET_ROLLBACK_REQUEST_KEY`): a move's registration without its copy. */
 export interface FacetRollbackRequest {
+  scopeId: string;
   requestedAt: string;
+  /**
+   * The move this rollback undoes: the class record's `since` and `under` when it was asked. A request whose
+   * move is no longer the one the record names (the scope was rolled back and moved again since, by an
+   * adapter that does not know this record) is void, and the wake drops it.
+   */
+  move: { since: string; under?: number };
   /** Wakes that tried and did not finish. */
   attempts: number;
   lastError?: string;
@@ -142,6 +149,23 @@ export interface FacetRollbackRequest {
 
 /** What a request for a rollback by wakes answers: registered, or refused with nothing written. */
 export type FacetRollbackRequestAnswer = { registered: FacetRollbackRequest } | { refused: 'not-moved' | 'no-class' };
+
+/** When a rollback by wakes may try next: now on its first try, after the move's backoff once it failed. */
+export function facetRollbackDueAt(request: FacetRollbackRequest): number {
+  if (request.attempts === 0 || !request.lastTriedAt) return 0;
+  return Date.parse(request.lastTriedAt) + facetMoveBackoffMs(request.attempts);
+}
+
+/**
+ * What the facet answers a rollback's new claim holder (`fenceRollback`), decided in one facet transaction:
+ * `sealed` (its tombstone toward the object form is written: the scope is the object form's copy, and only
+ * the route is left), `fenced` (not sealed, and from now on no tombstone under a lower token is taken), or
+ * `superseded` (a later token was admitted here already).
+ */
+export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
+
+/** What withdrawing a rollback by wakes answers (`withdrawFacetRollback`). */
+export type FacetRollbackWithdrawn = { withdrawn: boolean } | { refused: 'sealed' | 'held' };
 
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
 export interface FacetRollbackProgress {
@@ -166,6 +190,12 @@ export interface ScopeTransitionClaim {
   until: number;
   /** The fencing token the claim was issued (`SCOPE_TRANSITION_ISSUED_KEY`), kept across renewals. */
   fence: number;
+  /**
+   * Held by a wake running a rollback by wakes: a withdrawal, an erasure and a deletion take the scope
+   * from it at once (with the next token) rather than wait out its lease, so a wake that re-arms at once
+   * never starves them. Absent on every other claim, which they wait for.
+   */
+  wake?: true;
 }
 /**
  * The last fencing token the object form issued a transition claim, in its key-value storage. Every
@@ -662,6 +692,8 @@ export interface FacetMoveSide {
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
+  fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
   exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextPage>>;
   /** The target takes one page of it, fenced on the load the move committed (`expect`) and the claim's token. */
