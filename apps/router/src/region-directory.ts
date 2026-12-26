@@ -11,6 +11,8 @@ export interface DirectoryEnv {
   /** Bound on celld. Without it (workerd) the snapshot lives in the publisher's own storage and is read from there. */
   ROUTES?: KVNamespace;
   DIRECTORY: DurableObjectNamespace<DirectoryPublisher>;
+  /** How long the region retries its own read of the directory before it answers 503, in milliseconds (default 2000). */
+  REGION_DIRECTORY_RETRY_MS?: string;
 }
 
 const key = (id: string) => 'directory/v1/' + id;
@@ -102,6 +104,24 @@ export async function regionHealth(request: Request, env: DirectoryEnv): Promise
   const reply = await new EncryptJWT({ state }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(id).setSubject('health').setJti(nonce).setIssuedAt().setExpirationTime('30s').encrypt(key);
   return new Response(reply, { headers: { 'cache-control': 'no-store' } });
+}
+
+/**
+ * Retries the region's own directory read while its owner moves to another node: short waits, 2 s in all by default,
+ * then the last failure. Only a READ the region makes for itself, before anything is dispatched to an app, is passed
+ * through here; a call to an app is never retried.
+ */
+export async function withDirectoryRetry<T>(env: DirectoryEnv, read: () => Promise<T>): Promise<T> {
+  const budget = Number(env.REGION_DIRECTORY_RETRY_MS ?? 2000);
+  const until = Date.now() + (Number.isFinite(budget) && budget >= 0 ? budget : 2000);
+  for (let wait = 50; ; wait = Math.min(wait * 2, 400)) {
+    try {
+      return await read();
+    } catch (error) {
+      if (Date.now() + wait >= until) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
 }
 
 export async function directoryEntry(env: DirectoryEnv, hostname: string) {

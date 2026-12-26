@@ -3,7 +3,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
 import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, withDirectoryRetry, type DirectoryEnv } from './region-directory.js';
 
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
@@ -222,7 +222,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       let latest;
       try {
         latest = this.env.REGION_ID
-          ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
+          ? publishedInstall(await withDirectoryRetry(this.env, () => directoryEntry(this.env, new URL(request.url).hostname)), tenant, app, scope)
           : await installation(this.env.ROUTES!, tenant, app, scope);
       } catch {
         return unreachable();
@@ -318,7 +318,7 @@ export default {
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
     let entry;
     try {
-      entry = managed ? await directoryEntry(env, url.hostname) : undefined;
+      entry = managed ? await withDirectoryRetry(env, () => directoryEntry(env, url.hostname)) : undefined;
     } catch {
       return unreachable();
     }
