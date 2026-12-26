@@ -516,7 +516,17 @@ pass (under a moved hint, and without one: the object form answers "moved" and t
 supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
 made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
 the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
-held call then runs in the object form. Before this the way back held nothing, and in TEST a
+held call then runs in the object form. A call the bound lets in before the route is back is not sent to the
+sealed facet. The supervisor answers it "moved", and the route asks the object form a second time
+(`routeBack`, on `serveCall` and `serveSigned` alike): there, finding the facet sealed toward its copy and the
+record still naming the facet, the object form finishes the route back as the scope's next wake would
+(`routeSealedRollback`, the same function: its own transition claim, the seal checked, the route fenced and only to
+the load the seal names), or waits once for the run holding the claim to move it, at most
+`FACET_ROUTE_BACK_WAIT_MS` (500 ms), and serves the call only once the route is back. A call that waited that long is refused
+as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
+the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
+of this, so a call to a moved scope that is not mid-rollback pays nothing for it
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
 rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
 or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
 three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
