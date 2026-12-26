@@ -547,7 +547,7 @@ describe('preview create retries a transient platform fault (#1918)', () => {
       vi.useFakeTimers();
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       // The control plane's generic answer to an unmapped throw, then Cloudflare's redacted fault.
-      const generic = () => Response.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, error: 'internal error' }, { status: 500 });
+      const generic = () => Response.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, code: 'internal', error: 'internal error' }, { status: 500 });
       const redacted = () => new Response('internal error; reference = r500', { status: 500 });
       let bodies = scriptThrowing([copying, generic, redacted, () => Response.json(ok, { status: 200 })]);
       await expect(run(createPreview(polling))).resolves.toEqual(ok);
@@ -559,7 +559,7 @@ describe('preview create retries a transient platform fault (#1918)', () => {
       expect(bodies).toHaveLength(2);
       // And the first call, which may start a copy, still ends on any 500.
       bodies = scriptThrowing([generic, copying]);
-      await expect(run(createPreview(polling))).rejects.toThrow(/\(500\)/);
+      await expect(run(createPreview(polling))).rejects.toThrow(/\(500[ )]/);
       expect(bodies).toHaveLength(1);
     });
 

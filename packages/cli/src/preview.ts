@@ -221,15 +221,15 @@ class PreviewCallFailed extends Error {
 
 /**
  * Whether a 500 says only that something threw (#2450): the control plane's generic answer to a
- * throw it does not map (no `detail`, `error: 'internal error'`), or Cloudflare's redacted fault.
+ * throw it does not map (no `detail`, `code: 'internal'`), or Cloudflare's redacted fault.
  * A 500 that names its reason is a definite answer.
  */
 function unexplained500(status: number, body: string): boolean {
   if (status !== 500) return false;
   if (/\binternal error; reference\s*=\s*[a-z0-9]+/i.test(body)) return true;
   try {
-    const parsed = JSON.parse(body) as { detail?: unknown; error?: unknown };
-    return !parsed.detail && parsed.error === 'internal error';
+    const parsed = JSON.parse(body) as { detail?: unknown; code?: unknown } | null;
+    return !parsed?.detail && parsed?.code === 'internal';
   } catch {
     return false;
   }

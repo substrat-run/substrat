@@ -28,6 +28,15 @@ describe('asking together', () => {
     expect(n).toMatchObject({ data: { n: 1 } });
   });
 
+  it("says a failed batch with the problem's detail, and does not read the deprecated `error` twin", async () => {
+    const app = fakeApp();
+    connection = connect(app);
+    app.askReads = async () => Response.json({ title: undefined, detail: 'the desk is closed', error: 'the desk is closed' }, { status: 500 });
+    await expect(connection.live(list()).read()).rejects.toMatchObject({ status: 500, message: 'the desk is closed' });
+    app.askReads = async () => Response.json({ error: 'only the twin' }, { status: 500 });
+    await expect(connection.live(list('2')).read()).rejects.toMatchObject({ status: 500, message: 'the app answered 500' });
+  });
+
   it('splits more reads than one request may carry', async () => {
     const app = fakeApp();
     connection = connect(app);

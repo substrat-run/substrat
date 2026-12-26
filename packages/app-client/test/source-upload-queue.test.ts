@@ -233,6 +233,69 @@ describe('the queue', () => {
     }
   });
 
+  it('asks again for the abort of a refused upload when only the connection fails, as for a cancelled one', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      let calls = 0;
+      const flaky = {
+        abort: async () => {
+          if (++calls < 3) throw new TypeError('dropped');
+        },
+      } as never;
+      const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1 });
+      queue.add(sized(1, 'k'), flaky);
+      const next = queue.add(sized(1, 'n'), noSteps);
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls).toBe(3);
+      expect(next.state).toBe('uploading');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an item that is still releasing its place when the ended ones are cleared', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      const slow = { abort: () => new Promise<void>(() => undefined) } as never;
+      const queue = createSourceUploadQueue({ upload: m.upload, abortTimeoutMs: 5000 });
+      const done = queue.add(sized(1, 'd'), noSteps);
+      const refused = queue.add(sized(1, 'k'), slow);
+      m.running.get('d')?.resolve();
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      await vi.advanceTimersByTimeAsync(0);
+      queue.clearEnded();
+      expect(queue.uploads).toEqual([refused]);
+      expect(queue.open).toBe(1);
+      expect(done.state).toBe('done');
+      await vi.advanceTimersByTimeAsync(5001);
+      queue.clearEnded();
+      expect(queue.uploads).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('takes a bound that is not a finite number as the default', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = manual();
+      const hung = { abort: () => new Promise<void>(() => undefined) } as never;
+      const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, abortTimeoutMs: Number.NaN });
+      queue.add(sized(1, 'k'), hung);
+      queue.add(sized(1, 'n'), noSteps);
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(m.started).toEqual(['k']);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(m.started).toEqual(['k', 'n']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('tells a subscriber about progress, and forgets ended files on request', async () => {
     const m = manual();
     const queue = createSourceUploadQueue({ upload: m.upload });

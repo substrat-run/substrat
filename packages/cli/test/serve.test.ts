@@ -214,6 +214,12 @@ describe('localPlatform.bootstrap', () => {
     await expect(failing).rejects.toBeInstanceOf(LocalPlatformError);
     await expect(failing).rejects.toThrow('/internal/provision answered 403: not a platform call');
     expect(refused.calls).toHaveLength(1);
+
+    for (const [status, body, said] of [[500, { code: 'internal' }, 'internal error'], [409, { error: 'only the twin' }, '{"error":"only the twin"}']] as const) {
+      const entry = fakeEntry({ '/internal/provision': { status, body } });
+      const run = localPlatform({ origin: 'http://entry', secret: SECRET, outboxDir: scratch(), fetch: entry.fetch }).bootstrap({ ...AUTH, fresh: true });
+      await expect(run).rejects.toThrow(`/internal/provision answered ${status}: ${said}`);
+    }
   });
 });
 
