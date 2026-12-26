@@ -593,7 +593,7 @@ export const envVarSpec = z.object({
   label: z.string().optional(), // "Admin password" — falls back to the key
   description: z.string().min(1), // shown under the field
   placeholder: z.string().optional(), // "at least 8 characters"
-  kind: z.enum(['model']).optional(), // a priced model from the platform catalog
+  kind: z.enum(['model', 'count']).optional(), // 'model': a priced model from the platform catalog; 'count': a whole number from 0
   required: z.boolean().default(false),
   secret: z.boolean().default(false), // masked + write-only + delivered as a secret
   /** A non-secret per-install value may be re-delivered to a preview on every push. */
@@ -608,6 +608,16 @@ export const envVarSpec = z.object({
   path: ['previewCarry'],
 });
 export type EnvVarSpec = z.infer<typeof envVarSpec>;
+
+/**
+ * A `kind: 'count'` setting's value (#2773): a whole number from 0 in plain digits (at most nine, no sign,
+ * no leading zero), trimmed. Null for anything else, which a reader treats as the strictest reading of
+ * its setting, never as no value, and which a write refuses (`refuseMalformedCounts`).
+ */
+export function countOf(value: string): number | null {
+  const text = value.trim();
+  return /^(0|[1-9][0-9]{0,8})$/.test(text) ? Number(text) : null;
+}
 
 /** The built-in issuer predates capability declarations. A private name alone carries no contract. */
 export function usesInstallerSetup(slug: string, provides?: readonly string[], envSpec?: readonly { key: string }[]): boolean {

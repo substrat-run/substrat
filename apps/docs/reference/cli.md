@@ -180,7 +180,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"?, "rateSetting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -191,6 +191,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `rateSetting`, a non-secret key the `envSpec` declares with `kind: "count"`, each install limits how
+many new people it lets in a minute, in the same Settings. No value is no limit. `0`, and a value that
+is not a whole number, lets nobody in: a mistyped limit never reads as no limit, and Settings refuses
+one when it is saved. A newcomer past the limit is answered as when sign-up is closed (401), so nothing
+says a limit exists, and only people the app's `admits` lets through spend any of it. The count is held
+in the app's identity object's memory: exact while it stays there, and after an eviction the minute starts
+again. It is a brake on a flood, not a ledger.
 
 With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
 the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if

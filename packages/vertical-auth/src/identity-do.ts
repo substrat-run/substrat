@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { SignUpRate } from './sign-up-rate.js';
 import {
   SITE_REGISTRY_DDL,
   recordSite as recordSiteRow,
@@ -113,6 +114,9 @@ const SCHEMA_STATEMENTS: string[] = [
 export type IdentityDoEnv = Record<string, never>;
 
 export class IdentityDO extends DurableObject<IdentityDoEnv> {
+  /** Open sign-up's per-minute count (#2773): in this object's memory, forgotten on an eviction. */
+  private readonly signUpRate = new SignUpRate();
+
   constructor(ctx: DurableObjectState, env: IdentityDoEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -334,6 +338,14 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   /** Bind a seeded preview's persona to the principal it was seated as (#3108). */
   async bindPersona(scopeId: string, sub: string, principal: string): Promise<void> {
     bindPersonaRow(this.registrySql, scopeId, sub, principal);
+  }
+
+  /**
+   * Take one of this scope's per-minute newcomer admissions (#2773), asked before anything is written
+   * for them. False once the install's `limit` is spent, and always for a limit of 0.
+   */
+  async takeSignUp(scopeId: string, limit: number): Promise<boolean> {
+    return this.signUpRate.take(scopeId, limit, Date.now());
   }
 
   /** Bind a newcomer an open sign-up admitted (#3378), first write wins: the principal `sub` is bound to now. */
@@ -593,6 +605,7 @@ export type IdentityStub = {
   boundPrincipal(scopeId: string, sub: string): Promise<string | null>;
   bindPersona(scopeId: string, sub: string, principal: string): Promise<void>;
   bindNewcomer(scopeId: string, sub: string, principal: string): Promise<string>;
+  takeSignUp(scopeId: string, limit: number): Promise<boolean>;
   ownerClaimTarget(scopeId: string): Promise<string | null>;
   recordOwnerClaim(scopeId: string, principal: string, link: OwnerClaimLinkRow): Promise<{ previous: string | null } | null>;
   ownerClaimMatches(scopeId: string, tokenHash: string): Promise<boolean>;

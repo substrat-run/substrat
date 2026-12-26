@@ -179,7 +179,7 @@ platform's version. The generated entry is the app's, at the version it pinned.
   For a target to be reached, its install must also be marked as signing in at the team's shared
   issuer (`substrat:auth:shared-issuer`), and its delegation must name `peer` beside `mcp`, or the
   team auth server's person exchange mints no token for it.
-- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>" }`, open
+- `signUp` (optional): `{ "role": "<role>", "record"?: "<operation>", "setting"?: "<KEY>", "rateSetting"?: "<KEY>" }`, open
   sign-up (#3378).
   Someone signed in whom nothing else lets in (no binding, no open owner seat, no invite or invite
   address) and whose issuer verified their address is let in as a newcomer: the door mints a
@@ -237,7 +237,7 @@ that does not match them: an owner role no role defines, a join operation that i
 whose input is not `{ displayName }`, a `world`, `document` or `routes` module without the export, a `door` module exporting no `DOOR` object, a `host` module exporting no `configureHost` function, a
 `services` record with no `SERVICE_ROLES` or naming a role no role defines, a `signUp` role no role
 defines or that is the owner's or a service account's, a `signUp` record operation that is not
-declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret,
+declared or takes input, a `signUp` setting its `envSpec` does not declare or declares secret, a `signUp` `rateSetting` that is not a declared, non-secret `kind: "count"`,
 `signUp` beside `people`, `people` without a
 `substrat.people` to take the master from, a master `substrat.calls` does not name, or no
 `rolesFromMaster`, a `substrat.people` the entry does not take its people from, a delegation on the

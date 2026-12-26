@@ -65,7 +65,7 @@ export interface EntryDeclaration {
    * (#4578), the operation making their record, and the
    * declared setting each install opens or closes it with.
    */
-  signUp?: { role?: string; admits?: string; record?: string; setting?: string };
+  signUp?: { role?: string; admits?: string; record?: string; setting?: string; rateSetting?: string };
   /**
    * `"supervised"`: the scope class is the platform's supervisor and the vertical's scope code its
    * facet (#3466, Track B), for an app with no scopes yet. `"new-supervised"`: both classes, so every
@@ -468,9 +468,9 @@ export async function emitEntry(
 
   // Open sign-up (#3378): a role the provision module defines, never the owner's or a service
   // account's, for a vertical that owns its people; and a record operation it declares, taking no input.
-  let signUp: { role: string; admits?: string; record?: string; setting?: string } | undefined;
+  let signUp: { role: string; admits?: string; record?: string; setting?: string; rateSetting?: string } | undefined;
   if (decl.signUp !== undefined) {
-    const { role, admits, record, setting } = decl.signUp ?? {};
+    const { role, admits, record, setting, rateSetting } = decl.signUp ?? {};
     if (typeof role !== 'string' || !role) throw new CannotRun(`substrat.entry.signUp names the role a newcomer is given: { "role": "<role>" }`);
     if (!roles.includes(role)) throw new CannotRun(`substrat.entry.signUp gives '${role}', which no role in ${s.permissions} defines (${roles.join(', ')})`);
     if (role === decl.ownerRole) throw new CannotRun(`substrat.entry.signUp gives the owner's role '${role}'; a newcomer never takes the owner seat`);
@@ -495,7 +495,11 @@ export async function emitEntry(
       const why = signUpSettingRefusal(setting, provision.envSpec, s.permissions!);
       if (why) throw new CannotRun(why);
     }
-    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}) };
+    if (rateSetting !== undefined) {
+      const why = signUpRateSettingRefusal(rateSetting, provision.envSpec, s.permissions!);
+      if (why) throw new CannotRun(why);
+    }
+    signUp = { role, ...(admits !== undefined ? { admits } : {}), ...(record !== undefined ? { record } : {}), ...(setting !== undefined ? { setting } : {}), ...(rateSetting !== undefined ? { rateSetting } : {}) };
   }
 
   // Track B (#3466): the supervisor serves scopes that started behind it, and names its facet's isolate
@@ -646,6 +650,12 @@ export async function emitEntry(
   if (signUp?.setting !== undefined && !content.includes(`setting: '${signUp.setting}'`) && !content.includes(`"setting":${q(signUp.setting)}`)) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.setting.\n  Remedy: upgrade it to a release that lets each install close sign-up.`,
+    );
+  }
+  // And one that ignores the rate would deploy sign-up with no limit where an install set one.
+  if (signUp?.rateSetting !== undefined && !content.includes(`rateSetting: '${signUp.rateSetting}'`) && !content.includes(`"rateSetting":${q(signUp.rateSetting)}`)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render substrat.entry.signUp.rateSetting.\n  Remedy: upgrade it to a release that lets each install limit its sign-ups.`,
     );
   }
   // #4578: an emitter that drops `admits` would open sign-up to everyone the declaration meant to narrow.
@@ -907,6 +917,28 @@ export function signUpSettingRefusal(setting: unknown, envSpec: unknown, provisi
     );
   }
   if (declared.secret === true) return `substrat.entry.signUp.setting names '${setting}', a secret; whether sign-up is open is no secret`;
+  return null;
+}
+
+/**
+ * Why `substrat.entry.signUp.rateSetting` cannot be the setting each install limits its sign-ups with
+ * (#2773), or null: a key the provision module's `envSpec` declares, no secret, of `kind: 'count'` so a
+ * malformed value is refused where it is written rather than read as no limit.
+ */
+export function signUpRateSettingRefusal(setting: unknown, envSpec: unknown, provision: string): string | null {
+  if (typeof setting !== 'string' || !setting) {
+    return 'substrat.entry.signUp.rateSetting names the declared setting each install limits its sign-ups per minute with, or is absent';
+  }
+  const specs = Array.isArray(envSpec) ? (envSpec as Array<{ key?: unknown; secret?: unknown; kind?: unknown }>) : [];
+  const declared = specs.find((spec) => spec?.key === setting);
+  if (!declared) {
+    return (
+      `substrat.entry.signUp.rateSetting names '${setting}', which no envSpec in ${provision} declares.\n` +
+      `  Remedy: declare it, e.g. { key: '${setting}', kind: 'count', description: 'New people admitted per minute', default: '' }.`
+    );
+  }
+  if (declared.secret === true) return `substrat.entry.signUp.rateSetting names '${setting}', a secret; a rate is no secret`;
+  if (declared.kind !== 'count') return `substrat.entry.signUp.rateSetting names '${setting}', which is not \`kind: 'count'\`; a malformed number would be accepted there`;
   return null;
 }
 

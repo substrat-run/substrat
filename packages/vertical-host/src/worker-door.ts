@@ -98,6 +98,7 @@ import {
   WORLD_BUILD_FAILED,
   WORLD_BUILD_NONE,
   WORLD_BUILD_RUNNING,
+  countOf,
   type BecomeLinkState,
   type BoundedBecomeMint,
   type BoundedBecomeRevoke,
@@ -443,6 +444,15 @@ export interface DoorSignUp {
    * install, as before.
    */
   setting?: string;
+  /**
+   * The declared `kind: 'count'` setting (a key of `envSpec`, not a secret) that limits how many new
+   * people this install admits a minute (#2773): the install's own value, then the binding, then the
+   * declared default. No value (unset, or the empty string) is no limit. `0`, and any value that is
+   * not a whole number, admits nobody: a mistyped limit never reads as no limit. Counted in the identity
+   * object's memory (`IdentityStub.takeSignUp`), so exact until it is evicted. A refused newcomer is
+   * answered as sign-up closed is, a 401: nothing says a limit exists.
+   */
+  rateSetting?: string;
 }
 
 /** The values a sign-up `setting` takes (#3378): `open` (or none) admits newcomers, anything else does not. */
@@ -459,6 +469,18 @@ export function signUpOpenOn(open: Pick<DoorSignUp, 'setting'>, settings: Readon
   const value = settings[open.setting];
   if (value === undefined || value === '') return true;
   return value.trim().toLowerCase() === SIGN_UP_OPEN;
+}
+
+/**
+ * How many new people one install's sign-up admits a minute (#2773): null for no limit (the vertical names
+ * no `rateSetting`, or its value is unset or empty), otherwise a whole number, 0 admitting nobody. A value
+ * that is not a whole number reads as 0, never as no limit.
+ */
+export function signUpLimitOn(open: Pick<DoorSignUp, 'rateSetting'>, settings: Readonly<Record<string, string | undefined>>): number | null {
+  if (open.rateSetting === undefined) return null;
+  const value = settings[open.rateSetting];
+  if (value === undefined || value === '') return null;
+  return countOf(value) ?? 0;
 }
 
 /** The host verb a sign-up with a `record` gives its shapes with (#3378). `CloudflareScopeHost` has it. */
@@ -902,6 +924,13 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     if (!declared) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', which envSpec does not declare`);
     if (declared.secret) throw new Error(`workerDoor: signUp.setting names '${deps.signUp.setting}', a secret; whether sign-up is open is no secret`);
   }
+  if (deps.signUp?.rateSetting !== undefined) {
+    const declared = deps.envSpec.find((s) => s.key === deps.signUp!.rateSetting);
+    if (!declared) throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', which envSpec does not declare`);
+    if (declared.secret) throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', a secret; a rate is no secret`);
+    // Only a count is refused where it is written, so a malformed one never reaches a reader as no limit.
+    if (declared.kind !== 'count') throw new Error(`workerDoor: signUp.rateSetting names '${deps.signUp.rateSetting}', which is not kind 'count'`);
+  }
   const people = deps.people;
   /** K-67: whether a store call naming no `onBehalf` is the signed-in person's on this request's env. */
   const storeCallsPerson = (env: E): boolean => deps.storeCalls?.(env) === 'person';
@@ -1107,7 +1136,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         : await admit(env, node, directory, subject);
       // The routed scope's settings: whether sign-up is open is the install's, like its sign-in.
       if (!principal && deps.signUp && signUpOpenOn(deps.signUp, instance.settings)) {
-        principal = await signUp(env, node, directory, subject, deps.signUp);
+        principal = await signUp(env, node, directory, subject, deps.signUp, signUpLimitOn(deps.signUp, instance.settings));
       }
     }
     return { node, subject, principal, identity: instance.identity, instance, place };
@@ -1150,8 +1179,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * the role given on the way is taken back. Null for an unverified address and for a record
    * somebody already holds a shape on.
    */
-  const signUp = async (env: E, node: DoorNode, directory: IdentityStub, subject: AuthSubject, open: DoorSignUp): Promise<string | null> => {
+  const signUp = async (env: E, node: DoorNode, directory: IdentityStub, subject: AuthSubject, open: DoorSignUp, limit: number | null): Promise<string | null> => {
     if (verifiedEmailOf(subject) === null) return null;
+    // A limit of 0 admits nobody, and asks nothing of the scope or the directory.
+    if (limit === 0) return null;
     const host = deps.hostFor(env);
     const { assignScopeRole, revokeScopeRole, grantSignUpShapesLocal } = host;
     if (!assignScopeRole || !revokeScopeRole || (open.record && !grantSignUpShapesLocal)) {
@@ -1169,6 +1200,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         console.log(JSON.stringify({ host: 'door-sign-up-not-admitted', ...node }));
         return null;
       }
+    }
+    // After `admits`, so a stranger it refuses spends none of the install's minute; before the first write.
+    if (limit !== null && !(await directory.takeSignUp(node.scopeId, limit))) {
+      console.log(JSON.stringify({ host: 'door-sign-up-rate-limited', ...node, limit }));
+      return null;
     }
     let admitted = false;
     try {
