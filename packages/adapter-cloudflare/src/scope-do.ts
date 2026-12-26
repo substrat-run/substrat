@@ -3349,8 +3349,8 @@ function scopeClass(
         this.sql.exec(stmt);
       }
       this.applySpineColumnAdditions();
-      // #5385: a store from before the nonce ledger has its live rows carried into it and its old
-      // tables dropped, in one transaction, before any claim can run.
+      // #5385: a store from before the nonce ledger has its live rows carried into it, in one
+      // transaction, before any claim can run. Every start: it writes nothing once there is nothing new.
       this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;
       this.carriedAwayCopy = this.metaValue(CARRIED_AWAY_KEY) !== null;

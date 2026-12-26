@@ -1,7 +1,7 @@
 /**
  * #5385 on the SQLite host: a scope whose nonce store predates the ledger has its live rows carried
  * into it when the host opens the scope, so a nonce spent under the old store is refused under the
- * new one, and the old tables are gone.
+ * new one. The old tables are left as they were, for a version from before the ledger.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +17,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const nonce = (c: string) => `${c.repeat(21)}A`;
 
-it('carries the live rows of a store from before the ledger, with no gap, and drops its tables', async () => {
+it('carries the live rows of a store from before the ledger, with no gap, and leaves its tables', async () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
@@ -49,10 +49,10 @@ it('carries the live rows of a store from before the ledger, with no gap, and dr
     await host.close();
   }
   const after = new Database(join(dir, `${t}__${s}.sqlite`), { readonly: true });
-  const names = (after.prepare(`SELECT name FROM sqlite_master WHERE name LIKE '_substrat_wire_%' ESCAPE '\\' ORDER BY name`).all() as { name: string }[]).map((r) => r.name);
+  const names = (after.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '_substrat_wire_%' ESCAPE '\\' ORDER BY name`).all() as { name: string }[]).map((r) => r.name);
   // The expired row was not carried: a claim of it is refused as late before any table is read.
   const carried = (after.prepare(`SELECT nonce FROM ${WIRE_NONCE_LEDGER} ORDER BY nonce`).all() as { nonce: string }[]).map((r) => r.nonce);
   after.close();
-  expect(names).toEqual([WIRE_NONCE_LEDGER]);
+  expect(names).toEqual(['_substrat_wire_nonce_count', WIRE_NONCE_LEDGER, '_substrat_wire_nonces']);
   expect(carried).toEqual([nonce('a'), nonce('b'), nonce('d')]);
 });

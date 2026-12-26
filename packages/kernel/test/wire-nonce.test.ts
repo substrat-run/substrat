@@ -1,6 +1,6 @@
 /** RFC wire-signing §4: the nonce store's one claim, against a real SQLite. */
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import type { SwitchSql } from '../src/system-switch.js';
 import {
   WIRE_NONCE_DDL,
@@ -37,11 +37,33 @@ function store(ddl = WIRE_NONCE_DDL): { db: DatabaseSync; sql: SwitchSql; writes
   return { db, sql, writes };
 }
 
+
 /** A canonical 22-character nonce, distinct per `i`. */
 const nonce = (i: number) => `${i.toString(36).padStart(21, 'a')}A`;
 const rows = (db: DatabaseSync) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${WIRE_NONCE_LEDGER}`).get() as { n: number }).n);
+const ledger = (db: DatabaseSync) =>
+  (db.prepare(`SELECT until_s, nonce FROM ${WIRE_NONCE_LEDGER} ORDER BY until_s, nonce`).all() as { until_s: number; nonce: string }[]).map(
+    (r) => `${r.until_s}:${r.nonce}`,
+  );
 const tables = (db: DatabaseSync) =>
   (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[]).map((r) => r.name);
+/** `sql` without the claim's replay lookup of `held`, so only the write's own key can refuse it. */
+const withoutLookup = (sql: SwitchSql, held: string): SwitchSql => ({
+  all: (q, ...p) => (/^SELECT 1 FROM _substrat_wire_nonce_ledger WHERE until_s = \? AND nonce = \?$/.test(q) && p[1] === held ? [] : sql.all(q, ...p)),
+  run: sql.run,
+});
+/** One transaction around `fn`, rolled back when it throws, as each adapter runs a claim. */
+const inTransaction = (db: DatabaseSync) => <T>(fn: () => T): T => {
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+};
 
 describe('claimWireNonceIn', () => {
   it('answers true once for a nonce, then false while it is held', () => {
@@ -57,30 +79,44 @@ describe('claimWireNonceIn', () => {
     expect(claimWireNonceIn(sql, nonce(1), 100, 100)).toBe(true);
   });
 
-  it('at the edge of the window: a replay at `until` is refused although another claim reuses rows then', () => {
+  it('a live nonce is refused while an expired row waits to be reused, and the key refuses it when the lookup does not', () => {
+    for (const lookup of ['asked', 'not asked'] as const) {
+      const { db, sql: plain } = store();
+      const sql = (held: string) => (lookup === 'asked' ? plain : withoutLookup(plain, held));
+      claimWireNonceIn(plain, nonce(1), 110, 100);
+      claimWireNonceIn(plain, nonce(2), 300, 100);
+      const before = ledger(db);
+      // At 200 nonce(1)'s row is there to reuse and nonce(2) is live: its replay is refused on the
+      // reuse path, and changes nothing.
+      expect(claimWireNonceIn(sql(nonce(2)), nonce(2), 300, 200), lookup).toBe(false);
+      expect(ledger(db), lookup).toEqual(before);
+      // Nothing to reuse: refused on the insert path too.
+      claimWireNonceIn(plain, nonce(3), 320, 200);
+      expect(claimWireNonceIn(sql(nonce(3)), nonce(3), 320, 201), lookup).toBe(false);
+      expect(rows(db), lookup).toBe(2);
+    }
+  });
+
+  it('a replay after its row was reused is refused for being late, on the same clock reading that reused it', () => {
     const { db, sql } = store();
-    // `until` is exp + skew, as the verifier passes it. The row of a claim at its last second…
+    // `until` is exp + skew, as the verifier passes it. A row whose `until` is this second is live:
     claimWireNonceIn(sql, nonce(1), 150, 100);
-    // …is not reused by a claim in that same second, since it is still live then…
     expect(claimWireNonceIn(sql, nonce(2), 400, 150)).toBe(true);
     expect(rows(db)).toBe(2);
     expect(claimWireNonceIn(sql, nonce(1), 150, 150)).toBe(false);
-    // …and once it is past, the claim it would answer is late, and the row is reused.
-    expect(claimWireNonceIn(sql, nonce(1), 150, 151)).toBe(false);
+    // At 151 the next claim takes nonce(1)'s row, and nonce(1)'s replay at 151 is late.
     expect(claimWireNonceIn(sql, nonce(3), 400, 151)).toBe(true);
+    expect(ledger(db)).not.toContain(`150:${nonce(1)}`);
+    expect(claimWireNonceIn(sql, nonce(1), 150, 151)).toBe(false);
     expect(rows(db)).toBe(2);
   });
 
-  it('reuses the oldest expired row and never a live one, so a replay is refused while rows are reused', () => {
+  it('reuses the oldest expired row and never a live one, and adds a row when none has expired', () => {
     const { db, sql } = store();
     claimWireNonceIn(sql, nonce(1), 110, 100);
     claimWireNonceIn(sql, nonce(2), 300, 100);
-    // nonce(1) expired: the next claim takes its row and leaves nonce(2)'s.
     expect(claimWireNonceIn(sql, nonce(3), 320, 200)).toBe(true);
-    expect(rows(db)).toBe(2);
-    expect(claimWireNonceIn(sql, nonce(2), 300, 201)).toBe(false);
-    expect(claimWireNonceIn(sql, nonce(3), 320, 201)).toBe(false);
-    // Nothing expired: a row is added rather than a live one rewritten.
+    expect(ledger(db)).toEqual([`300:${nonce(2)}`, `320:${nonce(3)}`]);
     expect(claimWireNonceIn(sql, nonce(4), 330, 202)).toBe(true);
     expect(rows(db)).toBe(3);
   });
@@ -94,7 +130,7 @@ describe('claimWireNonceIn', () => {
     expect(claimWireNonceIn(sql, nonce(9), 500, 201, cap)).toBe(true);
   });
 
-  it('a remembered count is counted only once, and a stale high one is recounted before it refuses', () => {
+  it('the count in memory: counted once, recounted when stale high, counted afresh after a restart, never left low', () => {
     const { db, sql } = store();
     const counts: string[] = [];
     const watched: SwitchSql = {
@@ -105,22 +141,25 @@ describe('claimWireNonceIn', () => {
       run: sql.run,
     };
     const memo: WireNonceMemo = {};
-    for (let i = 1; i <= 3; i++) expect(claimWireNonceIn(watched, nonce(i), 200, 100, 5, memo)).toBe(true);
+    for (let i = 1; i <= 3; i++) expect(claimWireNonceIn(watched, nonce(i), 200, 100, 4, memo)).toBe(true);
     expect(counts).toHaveLength(1);
-    expect(memo.rows).toBe(3);
-    // Too high (a claim whose transaction then rolled back): recounted at the cap, and admitted.
-    memo.rows = 5;
-    expect(claimWireNonceIn(watched, nonce(4), 200, 100, 5, memo)).toBe(true);
+    // A claim whose transaction rolls back leaves the count high, never low.
+    expect(() => inTransaction(db)(() => (claimWireNonceIn(watched, nonce(4), 200, 100, 4, memo), assert.fail('rolled back')))).toThrow();
+    expect(rows(db)).toBe(3);
     expect(memo.rows).toBe(4);
-    expect(rows(db)).toBe(4);
+    // Stale high at the cap: recounted, and admitted.
+    expect(claimWireNonceIn(watched, nonce(5), 200, 100, 4, memo)).toBe(true);
+    expect(memo.rows).toBe(4);
+    // A restart remembers nothing: it counts, and the store is full.
+    expect(claimWireNonceIn(watched, nonce(6), 200, 100, 4, {})).toBe('full');
+    expect(claimWireNonceIn(watched, nonce(6), 200, 100, 4, memo)).toBe('full');
   });
 
   it('two claims of one nonce in one moment: the first is admitted, the second refused', () => {
     // A store is reached one claim at a time (a Durable Object's single thread, the SQLite host's
     // actor), each in its own transaction, so "the same moment" is two claims at one clock reading.
     const { sql } = store();
-    const answers = [claimWireNonceIn(sql, nonce(1), 200, 100), claimWireNonceIn(sql, nonce(1), 200, 100)];
-    expect(answers).toEqual([true, false]);
+    expect([claimWireNonceIn(sql, nonce(1), 200, 100), claimWireNonceIn(sql, nonce(1), 200, 100)]).toEqual([true, false]);
   });
 
   it('refuses a nonce or a time that is not one before writing anything', () => {
@@ -142,24 +181,61 @@ describe('claimWireNonceIn', () => {
 });
 
 describe('carryWireNoncesIn', () => {
-  it('carries every live legacy row into the ledger, drops the legacy tables, and leaves no gap', () => {
-    const { db, sql } = store(LEGACY_DDL);
-    db.prepare(`INSERT INTO _substrat_wire_nonces (nonce, until_s) VALUES (?, ?), (?, ?), (?, ?)`).run(nonce(1), 99, nonce(2), 100, nonce(3), 250);
-    db.prepare(`INSERT INTO _substrat_wire_nonce_count (slot, live) VALUES ('live', 3)`).run();
-    db.exec(WIRE_NONCE_DDL);
+  /** A store from before the ledger, holding nonce(1) expired at 100 and nonce(2), nonce(3) live. */
+  const legacy = () => {
+    const s = store(LEGACY_DDL);
+    s.db.prepare(`INSERT INTO _substrat_wire_nonces (nonce, until_s) VALUES (?, ?), (?, ?), (?, ?)`).run(nonce(1), 99, nonce(2), 100, nonce(3), 250);
+    s.db.prepare(`INSERT INTO _substrat_wire_nonce_count (slot, live) VALUES ('live', 3)`).run();
+    s.db.exec(WIRE_NONCE_DDL);
+    return s;
+  };
+
+  it('carries every live legacy row, leaves the legacy tables as they were, and leaves no gap', () => {
+    const { db, sql } = legacy();
     const memo: WireNonceMemo = { rows: 7 };
-    // Expired at 100: nonce(1). Its claim is refused for being late, with or without its row.
     expect(carryWireNoncesIn(sql, 100, memo)).toBe(2);
-    expect(tables(db)).toEqual([WIRE_NONCE_LEDGER]);
     expect(memo).toEqual({ carried: true });
-    // Spent before the carry, refused after it, at its last second too.
+    expect(tables(db)).toEqual(['_substrat_wire_nonce_count', WIRE_NONCE_LEDGER, '_substrat_wire_nonces']);
+    expect(Number((db.prepare('SELECT COUNT(*) AS n FROM _substrat_wire_nonces').get() as { n: number }).n)).toBe(3);
+    // Spent before the carry, refused after it, at its last second too; the expired one is late.
     expect(claimWireNonceIn(sql, nonce(2), 100, 100)).toBe(false);
     expect(claimWireNonceIn(sql, nonce(3), 250, 120)).toBe(false);
     expect(claimWireNonceIn(sql, nonce(1), 99, 100)).toBe(false);
     expect(claimWireNonceIn(sql, nonce(4), 250, 120)).toBe(true);
   });
 
-  it('with nothing to carry, reads the schema once per memo and writes nothing', () => {
+  it('interrupted half way, it rolls back whole, and run again it carries everything; once carried, it writes nothing', () => {
+    const { db, sql } = legacy();
+    const crashing: SwitchSql = {
+      all: (q, ...p) => {
+        const out = sql.all(q, ...p);
+        if (/^INSERT INTO _substrat_wire_nonce_ledger/.test(q)) throw new Error('the object stopped');
+        return out;
+      },
+      run: sql.run,
+    };
+    const memo: WireNonceMemo = {};
+    expect(() => inTransaction(db)(() => carryWireNoncesIn(crashing, 100, memo))).toThrow('the object stopped');
+    expect(rows(db)).toBe(0);
+    expect(memo.carried).toBeUndefined();
+    // A row of the legacy store already in the ledger (a carry an earlier start committed) is kept as it is.
+    db.prepare(`INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) VALUES (?, ?)`).run(250, nonce(3));
+    expect(inTransaction(db)(() => carryWireNoncesIn(sql, 100, memo))).toBe(1);
+    expect(ledger(db)).toEqual([`100:${nonce(2)}`, `250:${nonce(3)}`]);
+    // The next start carries again and finds nothing new.
+    expect(inTransaction(db)(() => carryWireNoncesIn(sql, 100, {}))).toBe(0);
+  });
+
+  it('a start after a version from before the ledger ran again carries the nonces that version spent', () => {
+    const { db, sql } = legacy();
+    carryWireNoncesIn(sql, 100, {});
+    // The older version, running again for a while, spends nonce(5) in its own table.
+    db.prepare(`INSERT INTO _substrat_wire_nonces (nonce, until_s) VALUES (?, ?)`).run(nonce(5), 260);
+    expect(carryWireNoncesIn(sql, 110, {})).toBe(1);
+    expect(claimWireNonceIn(sql, nonce(5), 260, 110)).toBe(false);
+  });
+
+  it('with no legacy table, answers null, reads the schema once per memo, and writes nothing', () => {
     const { sql, writes } = store();
     const reads: string[] = [];
     const watched: SwitchSql = { all: (q, ...p) => (reads.push(q), sql.all(q, ...p)), run: sql.run };
@@ -171,27 +247,15 @@ describe('carryWireNoncesIn', () => {
   });
 
   it('a claim that fails rolls its carry back and forgets it, so the next claim carries again', () => {
-    const { db, sql } = store(LEGACY_DDL);
-    db.prepare(`INSERT INTO _substrat_wire_nonces (nonce, until_s) VALUES (?, ?)`).run(nonce(1), 200);
-    const transaction = <T>(fn: () => T): T => {
-      db.exec('BEGIN');
-      try {
-        const out = fn();
-        db.exec('COMMIT');
-        return out;
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
-    };
+    const { db, sql } = legacy();
     const build = () => db.exec(WIRE_NONCE_DDL);
     const memo: WireNonceMemo = {};
     // Not a nonce: refused inside the transaction, after the carry ran.
-    expect(() => claimCarryingWireNonceIn(sql, transaction, build, 'not a nonce', 200, 100, memo)).toThrow(TypeError);
+    expect(() => claimCarryingWireNonceIn(sql, inTransaction(db), build, 'not a nonce', 200, 100, memo)).toThrow(TypeError);
     expect(memo).toEqual({});
-    expect(tables(db)).toContain('_substrat_wire_nonces');
-    expect(claimCarryingWireNonceIn(sql, transaction, build, nonce(1), 200, 100, memo)).toBe(false);
-    expect(claimCarryingWireNonceIn(sql, transaction, build, nonce(2), 200, 100, memo)).toBe(true);
+    expect(rows(db)).toBe(0);
+    expect(claimCarryingWireNonceIn(sql, inTransaction(db), build, nonce(2), 100, 100, memo)).toBe(false);
+    expect(claimCarryingWireNonceIn(sql, inTransaction(db), build, nonce(4), 200, 100, memo)).toBe(true);
   });
 
   it('every name the store has had is one a dump leaves out', () => {

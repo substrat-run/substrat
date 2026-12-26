@@ -137,7 +137,7 @@ describe('a signed platform call to the issuer (K-58)', () => {
     expect(await issuer.claimWireNonce(nonce, until)).toBe(false);
   });
 
-  it('carries a store from before the ledger into it on the first claim, with no gap (#5385)', async () => {
+  it('carries a store from before the ledger into it on the first claim, with no gap, and leaves it in place (#5385)', async () => {
     const issuer = issuerOf(ulid());
     const until = Math.floor(Date.now() / 1000) + 60;
     const old = `${'C'.repeat(21)}A`;
@@ -154,7 +154,7 @@ describe('a signed platform call to the issuer (K-58)', () => {
     const tables = await runInDurableObject(issuer, (_i, state) =>
       state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '_substrat_wire_%' ESCAPE '\\'`).toArray().map((r) => r['name']),
     );
-    expect(tables).toEqual([WIRE_NONCE_LEDGER]);
+    expect(tables.sort()).toEqual(['_substrat_wire_nonce_count', WIRE_NONCE_LEDGER, '_substrat_wire_nonces']);
   });
 
   /** The budget (#5385): one claim writes one row, to the ledger, counted by the cursor's `rowsWritten`. */
@@ -169,7 +169,7 @@ describe('a signed platform call to the issuer (K-58)', () => {
         const cursors: { table: string; cursor: { rowsWritten: number } }[] = [];
         sql.exec = ((query: string, ...bindings: unknown[]) => {
           const cursor = exec(query, ...bindings);
-          cursors.push({ table: /^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(query)?.[1] ?? query.trim().slice(0, 40), cursor });
+          cursors.push({ table: /^\s*(?:INSERT\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(query)?.[1] ?? query.trim().slice(0, 40), cursor });
           return cursor;
         }) as typeof sql.exec;
         try {

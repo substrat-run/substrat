@@ -120,7 +120,7 @@ describe('the wire nonce store in the scope object (RFC wire-signing §4)', () =
     expect(answers.sort()).toEqual([false, true]);
   });
 
-  it('a store from before the ledger is carried into it when the object starts, with no gap', async () => {
+  it('a store from before the ledger is carried into it when the object starts, with no gap, and left in place', async () => {
     const s = await newScope();
     const kept = nonce();
     const old = nonce();
@@ -140,7 +140,7 @@ describe('the wire nonce store in the scope object (RFC wire-signing §4)', () =
     const tables = await runInDurableObject(raw(s), (_o, state) =>
       state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '_substrat_wire_%' ESCAPE '\\' ORDER BY name`).toArray().map((r) => r['name']),
     );
-    expect(tables).toEqual([WIRE_NONCE_LEDGER]);
+    expect(tables).toEqual(['_substrat_wire_nonce_count', WIRE_NONCE_LEDGER, '_substrat_wire_nonces']);
   });
 
   /**
@@ -164,7 +164,7 @@ describe('the wire nonce store in the scope object (RFC wire-signing §4)', () =
         const cursors: { table: string; cursor: { rowsWritten: number } }[] = [];
         sql.exec = ((query: string, ...bindings: unknown[]) => {
           const cursor = exec(query, ...bindings);
-          const table = /^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(query)?.[1] ?? query.trim().slice(0, 40);
+          const table = /^\s*(?:INSERT\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(query)?.[1] ?? query.trim().slice(0, 40);
           cursors.push({ table, cursor });
           return cursor;
         }) as typeof sql.exec;

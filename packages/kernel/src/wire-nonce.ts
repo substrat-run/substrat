@@ -55,7 +55,9 @@ export const WIRE_NONCE_DDL = `
 /**
  * The tables of the store before the ledger: the nonces keyed by the nonce alone, with an index on
  * `until_s`, and a one-row count. A store that still has them has its live rows carried into the
- * ledger, and the two dropped, by `carryWireNoncesIn`; no code writes them any more.
+ * ledger by `carryWireNoncesIn`; nothing in this version reads or writes them after that. They are
+ * left in place, so a version from before the ledger still finds its tables as it left them; dropping
+ * them is a later change of its own.
  */
 export const WIRE_NONCE_LEGACY_TABLE_NAMES = ['_substrat_wire_nonces', '_substrat_wire_nonce_count'] as const;
 
@@ -101,8 +103,8 @@ export const WIRE_NONCE_PURGE_BATCH = 64;
 /** The statements a claim writes with, whitespace aside: the only writes `isWireNonceWrite` admits. */
 const HELD_SQL = `SELECT 1 FROM ${WIRE_NONCE_LEDGER} WHERE until_s = ? AND nonce = ?`;
 const OLDEST_SQL = `SELECT until_s, nonce FROM ${WIRE_NONCE_LEDGER} ORDER BY until_s, nonce LIMIT 1`;
-const REUSE_SQL = `UPDATE ${WIRE_NONCE_LEDGER} SET until_s = ?, nonce = ? WHERE until_s = ? AND nonce = ? RETURNING nonce`;
-const INSERT_SQL = `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) VALUES (?, ?) RETURNING nonce`;
+const REUSE_SQL = `UPDATE OR IGNORE ${WIRE_NONCE_LEDGER} SET until_s = ?, nonce = ? WHERE until_s = ? AND nonce = ? RETURNING nonce`;
+const INSERT_SQL = `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING nonce`;
 const COUNT_SQL = `SELECT COUNT(*) AS n FROM ${WIRE_NONCE_LEDGER}`;
 const WRITES: ReadonlySet<string> = new Set([REUSE_SQL, INSERT_SQL]);
 
@@ -129,7 +131,8 @@ export type WireNonceClaim = true | false | 'full';
  *   `rows` that is too high costs a count and never refuses wrongly; one too low would lift the cap,
  *   so hand a memo only to the single writer of a store (a Durable Object), never to a store several
  *   processes open.
- * - `carried` is set once `carryWireNoncesIn` has found no legacy table to carry.
+ * - `carried` is set once `carryWireNoncesIn` has run, so an owner that carries before each claim
+ *   does it once per start.
  */
 export interface WireNonceMemo {
   rows?: number;
@@ -164,13 +167,18 @@ export function claimWireNonceIn(
     if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${name} is a non-negative whole number of seconds`);
   }
   if (nowSeconds > until) return false;
+  // The nonce already held is a replay. Asked first, and asked again by the write itself: the key
+  // `(until_s, nonce)` is unique, so a write of a held nonce changes nothing and answers no row, which
+  // is the same refusal. Neither path swallows a conflict as acceptance.
   if (sql.all(HELD_SQL, until, nonce).length > 0) return false;
   const oldest = sql.all(OLDEST_SQL)[0];
   if (oldest !== undefined && Number(oldest.until_s) < nowSeconds) {
-    if (sql.all(REUSE_SQL, until, nonce, Number(oldest.until_s), String(oldest.nonce)).length !== 1) {
-      throw new Error('the wire nonce store lost the row it was reusing');
-    }
-    return true;
+    const was = [Number(oldest.until_s), String(oldest.nonce)] as const;
+    if (sql.all(REUSE_SQL, until, nonce, ...was).length === 1) return true;
+    // No row rewritten. If the old row is still there, the new key was taken: the nonce is held, and
+    // that is a replay. If it is gone, another writer of the same file took it, which fails the claim.
+    if (sql.all(HELD_SQL, ...was).length > 0) return false;
+    throw new Error('the wire nonce store lost the row it was reusing');
   }
   const count = () => Number(sql.all(COUNT_SQL)[0]?.n ?? 0);
   let rows = memo?.rows ?? count();
@@ -178,48 +186,44 @@ export function claimWireNonceIn(
   if (rows >= cap && memo?.rows !== undefined) rows = count();
   if (memo) memo.rows = rows;
   if (rows >= cap) return 'full';
+  // Raised before the write and never lowered after it: a claim that fails, or whose transaction
+  // rolls back, leaves the count high, which costs one recount at the cap and never lifts it.
   if (memo) memo.rows = rows + 1;
-  if (sql.all(INSERT_SQL, until, nonce).length !== 1) throw new Error('the wire nonce store did not record the nonce');
-  return true;
+  return sql.all(INSERT_SQL, until, nonce).length === 1;
 }
 
 /**
  * Carry a store from before the ledger into it: every legacy row still live at `nowSeconds` goes into
- * the ledger, and the legacy tables are dropped. Run it in one transaction after `WIRE_NONCE_DDL`, so a
- * nonce is held by one table or the other at every moment and never by neither. A row whose `until` is
- * already past is not carried: a claim of it is refused for being late before any table is read.
+ * the ledger. Run it in one transaction after `WIRE_NONCE_DDL` and before the first claim, so a nonce
+ * spent before it is held by the ledger from the first claim on. A row whose `until` is already past is
+ * not carried: a claim of it is refused for being late before any table is read.
  *
- * Answers how many rows it carried, or `null` when there was nothing to carry (no legacy table), and
- * sets `memo.carried` then, so an owner that runs it before every claim reads the schema once. A carry
- * forgets `memo.rows`, since rows came in that no claim counted.
+ * The legacy tables are left as they are, and the carry runs again at every start, with no record of
+ * having run. That is deliberate. Again it copies only what the ledger does not hold, and once the
+ * legacy rows have expired it copies nothing and writes nothing (a read of the live range on their
+ * `until_s` index). A record would make a start after a version from before the ledger had run again
+ * skip the nonces that version spent; running again carries them.
+ *
+ * Answers how many rows it carried, or `null` when there is no legacy table. Sets `memo.carried`, so an
+ * owner that runs it before each claim does it once per start, and forgets `memo.rows` when it carried
+ * any, since rows came in that no claim counted.
  */
 export function carryWireNoncesIn(sql: SwitchSql, nowSeconds: number, memo?: WireNonceMemo): number | null {
   if (memo?.carried) return null;
   if (!Number.isSafeInteger(nowSeconds) || nowSeconds < 0) throw new TypeError('nowSeconds is a non-negative whole number of seconds');
-  const [legacy, legacyCount] = WIRE_NONCE_LEGACY_TABLE_NAMES;
-  const present = new Set(
-    sql
-      .all(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)`, legacy, legacyCount)
-      .map((r) => String(r.name)),
-  );
-  if (present.size === 0) {
-    if (memo) memo.carried = true;
-    return null;
-  }
-  let carried = 0;
-  if (present.has(legacy)) {
-    carried = sql.all(
-      `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) SELECT until_s, nonce FROM ${legacy} WHERE until_s >= ? ON CONFLICT DO NOTHING RETURNING nonce`,
-      nowSeconds,
-    ).length;
-    sql.run(`DROP TABLE ${legacy}`);
-  }
-  if (present.has(legacyCount)) sql.run(`DROP TABLE ${legacyCount}`);
+  const [legacy] = WIRE_NONCE_LEGACY_TABLE_NAMES;
+  const present = sql.all(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, legacy).length > 0;
+  const carried = present
+    ? sql.all(
+        `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) SELECT until_s, nonce FROM ${legacy} WHERE until_s >= ? ON CONFLICT DO NOTHING RETURNING nonce`,
+        nowSeconds,
+      ).length
+    : 0;
   if (memo) {
     memo.carried = true;
-    delete memo.rows;
+    if (carried > 0) delete memo.rows;
   }
-  return carried;
+  return present ? carried : null;
 }
 
 /**

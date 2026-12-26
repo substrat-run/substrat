@@ -980,8 +980,12 @@ or on a kernel from before it, asks on the shared credential as it did.
      the oldest row is the first in key order, so no second index is needed to find a row to reuse.
      The store first landed as two tables, the nonces keyed by the nonce with an index on `until_s`
      and a one-row count. A claim cost about 3.3 rows written, and #5385 replaced them: a scope that
-     has them has its live rows carried into the ledger, and the two dropped, in one transaction when
-     its object starts, before any claim (`carryWireNoncesIn`).
+     has them has its live rows carried into the ledger, in one transaction when its object starts and
+     before any claim (`carryWireNoncesIn`). The two are then neither read nor written, and are left in
+     place. A version from before the ledger finds them as it left them. Dropping them is a later change
+     of its own. The carry runs at every start and copies only what the ledger lacks: once the old rows
+     have expired, it writes nothing. A rollback to such a version starts from the nonces that version
+     knew, and a start after it carries what it spent.
    - **One claim, both adapters** (`claimWireNonceIn`, through each host's `claimWireNonceLocal`):
      in one transaction it answers `false` for a claim after `until` or a nonce already held. Otherwise
      it records the nonce by rewriting the oldest row if that row's `until` is past, or else by adding

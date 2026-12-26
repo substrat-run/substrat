@@ -20671,8 +20671,8 @@ export class SqliteScopeHost implements ScopeHost {
     db.pragma('journal_mode = WAL');
     execSqlStatements(db, KERNEL_DDL);
     this.ensureSpineColumns(db);
-    // #5385: a store from before the nonce ledger has its live rows carried into it and its old
-    // tables dropped, in one transaction, before any claim can run.
+    // #5385: a store from before the nonce ledger has its live rows carried into it, in one
+    // transaction, before any claim can run. Every start: it writes nothing once there is nothing new.
     db.transaction(() => carryWireNoncesIn(switchSqlOf(db), Math.floor(Date.parse(this.clock()) / 1000)))();
     const appliedMigrations = readAppliedMigrations(db);
     // #1335: the floor this scope's ids have to clear is the highest id already in
