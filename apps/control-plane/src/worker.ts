@@ -340,6 +340,7 @@ import {
   noteScopeDue,
   scopeDueOf,
   scopeScriptKey,
+  unreachedRowFate,
   type IntentDrainNet,
   type ScopeDueRef,
   type ScopeDueWalked,
@@ -820,11 +821,12 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
 
   /**
    * #3540: a due note for this scope, handed over by the pass that read it from the index and drained the
-   * scope itself (what an index-driven net's own drain would have noted), or a clear for a scope the
-   * directory no longer holds where the row said. Sent from this object's storage, as its own drains'
-   * notes are, so the two never disagree about what the index holds.
+   * scope itself (what an index-driven net's own drain would have noted), or a clear for a row no drain
+   * object would clear (its scope gone, archived or moved, its app no longer selected, the setting off).
+   * Sent from this object's storage, as its own drains' notes are, so the two never disagree about what
+   * the index holds.
    */
-  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null): Promise<'unchanged' | 'noted' | 'cleared' | 'unbound'> {
+  async forwardScopeDue(ref: ScopeDueRef, oldestAt: number | null): Promise<'unchanged' | 'noted' | 'cleared' | 'stale' | 'unbound'> {
     const index = tenantDueIndexFor(this.env);
     if (!index) return 'unbound';
     return noteScopeDue(this.ctx.storage, index, ref, oldestAt, { force: true });
@@ -5310,46 +5312,89 @@ export function intentDrainNetFor(env: Pick<Env, 'INTENT_DRAIN_NET' | 'TENANT_DU
 }
 
 /**
+ * #3540: the most rows one pass clears that no drain object will clear itself: a scope gone, archived or
+ * moved to another script, a scope of an app the setting no longer selects, or any row while the setting
+ * is off. Such rows are old and sort first, so left alone they would fill the capped read.
+ */
+export const INTENT_DRAIN_NET_CLEARS = 20;
+
+/** The drain object of one scope, for the index's rows the pass corrects or clears. */
+function intentDrainObjectFor(env: Env, t: string, s: string): Pick<PlatformDrainKickDO, 'forwardScopeDue'> | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(kickCoalescerName(t as TenantId, s as ScopeId))) as unknown as Pick<PlatformDrainKickDO, 'forwardScopeDue'>) : undefined;
+}
+
+/** Clear one row through its scope's drain object, which forgets the note too, so a later selection notes it afresh. */
+async function clearIntentDueRow(env: Env, row: { tenantId: string; scopeId: string; script: string }): Promise<boolean> {
+  const ref = { tenantId: row.tenantId, scopeId: row.scopeId, script: row.script };
+  const answered = await intentDrainObjectFor(env, row.tenantId, row.scopeId)?.forwardScopeDue(ref, null).catch(() => undefined);
+  return answered === 'cleared';
+}
+
+/**
+ * #3540: one pass's comparison of its walk with the index's overdue rows, read before the walk, and the
+ * `intent-drain-net` line. A row whose scope the walk drained is brought up to what that drain found, by
+ * the scope's drain object, as the drain an index-driven net asks for would bring it. A row whose scope the
+ * walk did not reach is cleared when the directory no longer holds the scope as active, holds it on
+ * another script than the row says, or holds it for an app the setting no longer selects: no drain object
+ * would clear any of those. At most `INTENT_DRAIN_NET_CLEARS` a pass. Nothing here drains or wakes a scope.
+ */
+async function compareIntentDrainNet(
+  env: Env,
+  admin: HostAdmin,
+  net: IntentDrainNet,
+  read: ScopeDueOverduePage,
+  walk: ReadonlyMap<string, ScopeDueWalked>,
+  holdFromMs: number,
+): Promise<void> {
+  const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk });
+  let forwarded = 0;
+  let gone = 0;
+  let deselected = 0;
+  let clearsHeld = 0;
+  for (const { ref, oldestAt } of cmp.forward) {
+    const answered = await intentDrainObjectFor(env, ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
+    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
+  }
+  for (const row of cmp.check) {
+    if (gone + deselected >= INTENT_DRAIN_NET_CLEARS) {
+      clearsHeld += 1;
+      continue;
+    }
+    const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
+    if (rec === 'unknown') continue;
+    const fate = unreachedRowFate(rec, row, net);
+    if (fate === 'keep') continue;
+    if (await clearIntentDueRow(env, row)) {
+      if (fate === 'deselected') deselected += 1;
+      else gone += 1;
+    }
+  }
+  console.log(JSON.stringify({ substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld }));
+}
+
+/**
+ * #3540: with the setting off (unset, or refused, as `on` is), the rows a setting left behind, cleared a few
+ * a pass, oldest first, so nothing it noted stays once it is gone. One capped read of the index a pass; a
+ * line only when it found rows.
+ */
+async function clearIntentDrainNetRows(env: Env, nowMs: number): Promise<void> {
+  const index = tenantDueIndexFor(env);
+  if (!index) return;
+  const page = await index.overdueScopes({ now: nowMs, overdueAfterMs: 0, limit: INTENT_DRAIN_NET_CLEARS });
+  if (page.scopes.length === 0) return;
+  let cleared = 0;
+  for (const row of page.scopes) if (await clearIntentDueRow(env, row)) cleared += 1;
+  console.log(JSON.stringify({ substrat: 'intent-drain-net', mode: 'off', rows: page.scopes.length, capped: page.capped, cleared }));
+}
+
+/**
  * #3540: after one drain by a scope's drain object, the note it asks the tenant due index for, sent from
  * that object's own storage (`noteScopeDue`): nothing when the index already holds it, which is every
  * scope that drains to empty and was empty before. Only for a scope of an app the setting selects. A note
  * the index did not answer is logged and not remembered, so the next drain sends it again; it never fails
  * the drain.
  */
-/**
- * #3540: one pass's comparison of its walk with the index's overdue rows, read before the walk, and the
- * `intent-drain-net` line. A row whose scope the walk drained is brought up to what that drain found, by
- * the scope's drain object, as the drain an index-driven net asks for would bring it; a row whose scope the
- * walk did not reach is dropped when the directory no longer holds the scope as active, or holds it on
- * another script than the row says. Nothing here drains or wakes a scope.
- */
-async function compareIntentDrainNet(
-  env: Env,
-  admin: HostAdmin,
-  read: ScopeDueOverduePage,
-  walk: ReadonlyMap<string, ScopeDueWalked>,
-  holdFromMs: number,
-): Promise<void> {
-  const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk });
-  const ns = env.PLATFORM_DRAIN_KICK;
-  const drainObject = (t: string, s: string) =>
-    ns ? (ns.get(ns.idFromName(kickCoalescerName(t as TenantId, s as ScopeId))) as unknown as Pick<PlatformDrainKickDO, 'forwardScopeDue'>) : undefined;
-  let forwarded = 0;
-  let gone = 0;
-  for (const { ref, oldestAt } of cmp.forward) {
-    const answered = await drainObject(ref.tenantId, ref.scopeId)?.forwardScopeDue(ref, oldestAt).catch(() => undefined);
-    if (answered === 'noted' || answered === 'cleared') forwarded += 1;
-  }
-  for (const row of cmp.check) {
-    const rec = await admin.getScopeRecord(SWEEP_ACTOR, row.tenantId as TenantId, row.scopeId as ScopeId).catch(() => 'unknown' as const);
-    if (rec === 'unknown' || (rec?.status === 'active' && scopeScriptKey(rec) === row.script)) continue;
-    const ref = { tenantId: row.tenantId, scopeId: row.scopeId, script: row.script };
-    const answered = await drainObject(row.tenantId, row.scopeId)?.forwardScopeDue(ref, null).catch(() => undefined);
-    if (answered === 'cleared') gone += 1;
-  }
-  console.log(JSON.stringify({ substrat: 'intent-drain-net', ...cmp.line, forwarded, gone }));
-}
-
 async function noteIntentDue(
   env: Env,
   storage: DurableObjectStorage,
@@ -7681,8 +7726,11 @@ export default {
       const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
       if (intentNetRead && intentNetWalk) {
-        await compareIntentDrainNet(env, host.admin, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS)
+        await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
+      } else if (intentNet.state === 'none') {
+        await clearIntentDrainNetRows(env, passStartedAt.getTime())
+          .catch((err: unknown) => console.error('intent drain net: clearing the rows of a setting now off failed', err));
       }
       if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not

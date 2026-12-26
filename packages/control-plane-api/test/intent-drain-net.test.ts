@@ -16,6 +16,7 @@ import {
   SCOPE_DUE_NOTED_KEY,
   scopeDueOf,
   scopeScriptKey,
+  unreachedRowFate,
   type PlatformRequestHandler,
   type ScopeDueIndex,
   type ScopeDueRef,
@@ -33,7 +34,8 @@ describe('INTENT_DRAIN_NET', () => {
     expect(intentDrainNetSelects(named, 'ticket0')).toBe(true);
     expect(intentDrainNetSelects(named, 'manyfold')).toBe(false);
     expect(intentDrainNetSelects(named, null)).toBe(false);
-    for (const bad of ['on:all', 'compare', 'all', 'compare:', 'compare:compare', 'off:all', 'compare:Not An App', 42]) {
+    // The switch's own words where the apps go are refused, as `VERTICAL_SWEEP_NET` refuses its own.
+    for (const bad of ['on:all', 'compare', 'all', 'compare:', 'compare:compare', 'compare:on', 'compare:off', 'compare:acme/todo, on', 'off:all', 'compare:Not An App', 42]) {
       expect(intentDrainNetOf(bad), String(bad)).toMatchObject({ state: 'refused' });
     }
     expect(intentDrainNetSelects(intentDrainNetOf('on:all'), 'ticket0')).toBe(false);
@@ -78,7 +80,7 @@ function journal() {
 }
 
 /** The drain object's storage and the index, counting every write either is asked for. */
-function world(opts?: { indexFails?: number }) {
+function world(opts?: { indexFails?: number; answer?: 'stale'; hang?: boolean }) {
   const kept = new Map<string, unknown>();
   const counts = { storageWrites: 0, indexCalls: 0 };
   const rows = new Map<string, { oldestAt: number; script: string }>();
@@ -97,12 +99,17 @@ function world(opts?: { indexFails?: number }) {
   const index: ScopeDueIndex = {
     noteScope: async (ref, _stamp, oldestAt) => {
       counts.indexCalls += 1;
+      if (opts?.hang) return new Promise<never>(() => {});
       if (fails > 0) {
         fails -= 1;
         throw new Error('the answer was lost');
       }
-      if (oldestAt === null) rows.delete(ref.scopeId);
-      else rows.set(ref.scopeId, { oldestAt, script: ref.script });
+      if (opts?.answer === 'stale') return 'stale';
+      if (oldestAt === null) {
+        rows.delete(ref.scopeId);
+        return 'cleared';
+      }
+      rows.set(ref.scopeId, { oldestAt, script: ref.script });
       return 'kept';
     },
   };
@@ -189,6 +196,35 @@ describe('the drain object’s note', () => {
     const calls = w.counts.indexCalls;
     expect(await noteScopeDue(w.store, w.index, { ...r, script: 'serve-b|v1' }, at, { force: true })).toBe('noted');
     expect(w.counts.indexCalls).toBe(calls + 1);
+  });
+
+  it('forgets a note a later stamp holds the row against, and counts an index that does not answer in time as lost', async () => {
+    const r = ref();
+    const at = Date.parse('2026-12-26T08:00:00.000Z');
+    const stale = world({ answer: 'stale' });
+    stale.kept.set(SCOPE_DUE_NOTED_KEY, { oldestAt: at - 60_000, script: r.script });
+    expect(await noteScopeDue(stale.store, stale.index, r, at)).toBe('stale');
+    // Nothing remembered, so the next drain sends the note again.
+    expect(stale.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
+    const hung = world({ hang: true });
+    await expect(noteScopeDue(hung.store, hung.index, r, at, { timeoutMs: 5 })).rejects.toThrow('did not answer within 5 ms');
+    expect(hung.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
+  });
+});
+
+describe('a row the walk did not reach', () => {
+  it('is cleared when its scope is gone, not active or moved, or of an app no longer selected, and kept otherwise', () => {
+    const net = intentDrainNetOf('compare:acme/crm');
+    const row = { script: 'serve-a|v1' };
+    const scope = { status: 'active', vertical: 'acme/crm', servingRef: 'serve-a', verticalVersionId: 'v1' };
+    expect(unreachedRowFate(scope, row, net)).toBe('keep');
+    expect(unreachedRowFate(null, row, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, status: 'archived' }, row, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, status: 'suspended' }, row, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, servingRef: 'serve-b' }, row, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, verticalVersionId: 'v2' }, row, net)).toBe('gone');
+    expect(unreachedRowFate({ ...scope, vertical: 'acme/other' }, row, net)).toBe('deselected');
+    expect(unreachedRowFate(scope, row, intentDrainNetOf(undefined))).toBe('deselected');
   });
 });
 

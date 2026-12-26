@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost, TENANT_DUE_INDEX_NAME, type TenantDueIndexDo } from '@substrat-run/adapter-cloudflare';
-import { platformActorId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { scopeScriptKey } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -9,8 +10,8 @@ import { warmControlPlane } from './do-warmup.js';
 /**
  * K-69 (#3540), `INTENT_DRAIN_NET=compare`, through the worker's real `scheduled` handler against the real
  * directory and the real tenant due index: the walk drains what it drains with the setting off, the index
- * is read beside it, and a row whose scope the directory does not hold is dropped by the reader instead of
- * standing for ever. The directory and the index persist across this pool's files, so each case reads only
+ * is read beside it, and a row no drain object will clear (its scope gone, archived or moved, its app no
+ * longer selected, or the setting off) is dropped by the reader instead of standing for ever. The directory and the index persist across this pool's files, so each case reads only
  * its own rows and the newest pass row.
  */
 describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
@@ -32,13 +33,15 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     const log = vi.spyOn(console, 'log');
     await worker.scheduled({} as ScheduledController, env as never);
     const off = (await newestPass()).platformRequests;
-    expect(lines(log)).toEqual([]);
+    expect(lines(log).filter((l) => l.mode === 'compare')).toEqual([]);
     await worker.scheduled({} as ScheduledController, compare as never);
     const compared = (await newestPass()).platformRequests;
     // Who the walk reached is the setting's to leave alone: the same scopes, reached and unreached alike.
     expect({ scopes: compared?.scopes, unreachable: compared?.unreachable, skipped: compared?.skipped })
       .toEqual({ scopes: off?.scopes, unreachable: off?.unreachable, skipped: off?.skipped });
-    expect(lines(log)).toEqual([expect.objectContaining({ mode: 'compare', capped: false, missed: expect.any(Number), forwarded: expect.any(Number), gone: expect.any(Number) })]);
+    expect(lines(log).filter((l) => l.mode === 'compare')).toEqual([
+      expect.objectContaining({ mode: 'compare', capped: false, missed: expect.any(Number), forwarded: expect.any(Number), gone: expect.any(Number) }),
+    ]);
   });
 
   it('drops a row whose scope the directory does not hold, through that scope’s drain object', async () => {
@@ -51,5 +54,42 @@ describe('INTENT_DRAIN_NET=compare in the scheduled pass', () => {
     expect(await mine()).toBe(false);
     expect(lines(log)[0]).toMatchObject({ gone: expect.any(Number) });
     expect((lines(log)[0]!.gone as number) >= 1).toBe(true);
+  });
+
+  it('drops the row of an archived scope, of a moved one and of an app no longer selected, and with the setting off any row left', async () => {
+    const host = hostOf();
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `net-${t.toLowerCase()}`, name: 'Net' });
+    const provision = async () => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'acme/crm' });
+      await host.admin.activateScope(staff, t, s);
+      return { s, script: scopeScriptKey((await host.admin.getScopeRecord(staff, t, s))!) };
+    };
+    const archived = await provision();
+    await host.admin.archiveScope(staff, t, archived.s);
+    const moved = await provision();
+    const deselected = await provision();
+    const old = Date.now() - 3 * 60 * 60_000;
+    await index().noteScope({ tenantId: t, scopeId: archived.s, script: archived.script }, Date.now(), old);
+    await index().noteScope({ tenantId: t, scopeId: moved.s, script: `${moved.script}-before-the-move` }, Date.now(), old);
+    await index().noteScope({ tenantId: t, scopeId: deselected.s, script: deselected.script }, Date.now(), old);
+    const held = async () => {
+      const rows = (await index().overdueScopes({ now: Date.now(), overdueAfterMs: 0 })).scopes;
+      return [archived.s, moved.s, deselected.s].filter((s) => rows.some((r) => r.scopeId === s));
+    };
+    expect(await held()).toEqual([archived.s, moved.s, deselected.s]);
+    // The setting selects another app: none of the three is walked, and each row goes.
+    const log = vi.spyOn(console, 'log');
+    await worker.scheduled({} as ScheduledController, { ...env, INTENT_DRAIN_NET: 'compare:acme/other' } as never);
+    expect(await held()).toEqual([]);
+    const line = lines(log).find((l) => l.mode === 'compare')!;
+    expect((line.gone as number) >= 2 && (line.deselected as number) >= 1).toBe(true);
+    // Off: a row a setting left is cleared all the same, a few a pass.
+    await index().noteScope({ tenantId: t, scopeId: deselected.s, script: deselected.script }, Date.now(), old);
+    log.mockClear();
+    await worker.scheduled({} as ScheduledController, env as never);
+    expect(await held()).toEqual([]);
+    expect(lines(log)).toEqual([expect.objectContaining({ mode: 'off', cleared: expect.any(Number) })]);
   });
 });

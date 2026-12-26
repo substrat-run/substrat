@@ -18,6 +18,9 @@ import { appsNamed } from './app-selection.js';
 
 export const INTENT_DRAIN_NET_SETTING = 'INTENT_DRAIN_NET';
 
+/** The switch's own values, never read as an app's name. */
+const INTENT_DRAIN_NET_VALUES: ReadonlySet<string> = new Set(['compare', 'on', 'off']);
+
 export type IntentDrainNet =
   | { state: 'none' }
   | { state: 'selected'; mode: 'compare'; apps: ReadonlySet<string> | 'all' }
@@ -34,8 +37,9 @@ export function intentDrainNetOf(setting: unknown): IntentDrainNet {
   if (mode === 'on') return { state: 'refused', reason: '`on` is not built yet: only `compare` is, which changes nothing about who is visited' };
   if (mode !== 'compare') return refused;
   const apps = appsNamed(setting.slice(colon + 1));
-  // A mode written where the apps go would read as an app of that name.
-  if (apps.state !== 'selected' || (apps.apps !== 'all' && [...apps.apps].some((app) => app === 'compare' || app === 'off'))) return refused;
+  // The switch's own value written where the apps go would read as an app of that name: refused, as
+  // `VERTICAL_SWEEP_NET` refuses its own (#5402).
+  if (apps.state !== 'selected' || (apps.apps !== 'all' && [...apps.apps].some((app) => INTENT_DRAIN_NET_VALUES.has(app)))) return refused;
   return { state: 'selected', mode: 'compare', apps: apps.apps };
 }
 
@@ -50,6 +54,22 @@ export function intentDrainNetSelects(net: IntentDrainNet, vertical: string | nu
  */
 export function scopeScriptKey(scope: { servingRef?: string | null; verticalVersionId?: string | null }): string {
   return `${scope.servingRef ?? ''}|${scope.verticalVersionId ?? ''}`;
+}
+
+/**
+ * What the pass's reader does with a row whose scope its walk did not reach, from the scope's directory
+ * record: `gone` when the directory holds no such scope, holds it as anything but active (archived,
+ * suspended, deleted) or on another script than the row says; `deselected` when it is there, on that
+ * script, for an app the setting no longer selects; else `keep`. No drain object clears the first two
+ * kinds, since none drains such a scope for this setting, so the reader clears them.
+ */
+export function unreachedRowFate(
+  rec: { status: string; vertical?: string | null; servingRef?: string | null; verticalVersionId?: string | null } | null | undefined,
+  row: { script: string },
+  net: IntentDrainNet,
+): 'keep' | 'gone' | 'deselected' {
+  if (!rec || rec.status !== 'active' || scopeScriptKey(rec) !== row.script) return 'gone';
+  return intentDrainNetSelects(net, rec.vertical) ? 'keep' : 'deselected';
 }
 
 /** What the index is to hold for one scope after one drain. */
@@ -79,10 +99,16 @@ export interface ScopeDueRef {
   script: string;
 }
 
-/** The index's side of a note: `null` removes the scope's row. */
+/**
+ * The index's side of a note: `null` removes the scope's row. `stale`: the row carries a later stamp
+ * than this note, which wins.
+ */
 export interface ScopeDueIndex {
-  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null): Promise<unknown>;
+  noteScope(ref: ScopeDueRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'>;
 }
+
+/** How long a note waits for the index's answer before it counts as lost, and is sent again on the next drain. */
+export const SCOPE_DUE_NOTE_TIMEOUT_MS = 10_000;
 
 /** The drain object's own storage, where it remembers the note the index last took. */
 export interface ScopeDueStore {
@@ -104,23 +130,36 @@ const chains = new WeakMap<object, Promise<unknown>>();
 /**
  * Note one scope's due time in the index, from its drain object. Nothing is sent when the index already
  * holds what is asked, so a scope that drains to empty, as a healthy one does, writes nothing anywhere.
- * What was sent is remembered only after the index answered: a lost answer throws, and the next drain
- * sends the note again. One drain object's notes are sent one at a time, in the order they were asked.
- * `force` sends it whatever is remembered: the pass's reader does, having read a row that differs.
+ * What was sent is remembered only after the index answered that it took it (`kept` or `cleared`): a lost
+ * answer, or none within `timeoutMs`, throws, and the next drain sends the note again. An answer that a
+ * later note holds the row (`stale`, after a clock step back) forgets what was remembered, for the same
+ * reason. One drain object's notes are sent one at a time, in the order they were asked. `force` sends it
+ * whatever is remembered: the pass's reader does, having read a row that differs.
  */
 export function noteScopeDue(
   store: ScopeDueStore,
   index: ScopeDueIndex,
   ref: ScopeDueRef,
   oldestAt: number | null,
-  opts?: { now?: () => number; force?: boolean },
-): Promise<'unchanged' | 'noted' | 'cleared'> {
+  opts?: { now?: () => number; force?: boolean; timeoutMs?: number },
+): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> {
   const now = opts?.now ?? Date.now;
-  const run = async (): Promise<'unchanged' | 'noted' | 'cleared'> => {
+  const timeoutMs = opts?.timeoutMs ?? SCOPE_DUE_NOTE_TIMEOUT_MS;
+  const run = async (): Promise<'unchanged' | 'noted' | 'cleared' | 'stale'> => {
     const kept = await store.get<Noted>(SCOPE_DUE_NOTED_KEY);
     const same = oldestAt === null ? kept === undefined : kept?.oldestAt === oldestAt && kept.script === ref.script;
     if (same && opts?.force !== true) return 'unchanged';
-    await index.noteScope(ref, now(), oldestAt);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answer = await Promise.race([
+      index.noteScope(ref, now(), oldestAt),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`the index did not answer within ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (answer === 'stale') {
+      await store.delete(SCOPE_DUE_NOTED_KEY);
+      return 'stale';
+    }
     if (oldestAt === null) {
       await store.delete(SCOPE_DUE_NOTED_KEY);
       return 'cleared';

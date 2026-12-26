@@ -78,7 +78,7 @@ describe('the tenant due index (K-69 safety net)', () => {
     await expect(() => index.noteConnection({ ...ref('c-x'), provider: '' }, 1, NOW)).rejects.toThrow(/not a connection due note/);
   });
 
-  it("keeps each scope's oldest pending intent apart from the rest: oldest first, capped and saying so, the newest stamp, a clear removes the row", async () => {
+  it("keeps each scope's oldest pending intent apart from the rest: oldest first, capped and saying so, the newest stamp for a note and a clear alike, a clear removes the row", async () => {
     const index = freshIndex();
     const ref = (n: number) => ({ tenantId: 't-scope', scopeId: `s-${n}`, script: 'serve-a|v1' });
     for (const [n, h] of [3, 1.5, 4, 0.5].entries()) await index.noteScope(ref(n), 1, NOW - h * HOUR);
@@ -95,7 +95,10 @@ describe('the tenant due index (K-69 safety net)', () => {
     expect(await index.noteScope(ref(2), 5, NOW - 2 * HOUR)).toBe('kept');
     expect(await index.noteScope(ref(2), 4, NOW - 9 * HOUR)).toBe('stale');
     expect(await index.noteScope(ref(0), 2, null)).toBe('cleared');
-    expect(await index.noteScope(ref(0), 3, null)).toBe('stale');
+    // A clear sent again, after an answer was lost, finds no row: still cleared.
+    expect(await index.noteScope(ref(0), 3, null)).toBe('cleared');
+    // A late clear loses to a newer note as a late note does: the newer row stays.
+    expect(await index.noteScope(ref(2), 4, null)).toBe('stale');
     expect(await index.overdueScopes({ now: NOW })).toEqual({
       scopes: [
         { scopeId: 's-2', tenantId: 't-scope', script: 'serve-a|v1', oldestAt: NOW - 2 * HOUR },

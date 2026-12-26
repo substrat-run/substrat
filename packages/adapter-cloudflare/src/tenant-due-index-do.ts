@@ -238,8 +238,10 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
         throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt })}`.slice(0, 500));
       }
       if (oldestAt === null) {
-        const gone = this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp).rowsWritten;
-        return gone > 0 ? 'cleared' : 'stale';
+        this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp);
+        // No row left is cleared, whether this removed it or an earlier clear did; a row left is a later note's.
+        const left = this.ctx.storage.sql.exec(`SELECT 1 FROM scope_due WHERE scope_id = ?`, scopeId).toArray().length;
+        return left === 0 ? 'cleared' : 'stale';
       }
       const changed = this.ctx.storage.sql.exec(
         `INSERT INTO scope_due (scope_id, tenant_id, script, oldest_at, stamp) VALUES (?, ?, ?, ?, ?)
