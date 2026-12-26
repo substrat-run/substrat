@@ -11990,6 +11990,9 @@ function scopeClass(
       const byKey = (m: ReadonlyMap<string, unknown>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       // The guard triggers' versions are the kernel's own format: a kernel that builds them differently names them differently.
       const guards = [...plans.state.values()].map((p) => entityStateGuardVersion(p)).sort();
+      // `storageId` binds the stamp to its storage. A facet inherits its supervisor's id unless `get()` is
+      // given one, so this relies on ONE scope facet per supervisor: if a supervisor ever holds two, pass
+      // an id of its own to `get()` or put the facet's name into `storageId`.
       const fp = await migrationDigest(
         proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', storageId: this.ctx.id.toString(), steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search), guards.map((g) => [g, 0] as const)] }),
       );

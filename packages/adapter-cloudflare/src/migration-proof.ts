@@ -13,8 +13,8 @@
  * catalogue read. Anything that differs runs the whole pass, exactly as before:
  * - a changed, added or removed migration, or a different set of modules or plans, changes the digest;
  * - a migration journaled since (a half-applied pass, an older script that migrated) moves the head;
- * - a restore or a copy carries its own stamp, which describes its own journal; a load into a scope
- *   and a retry delete the stamp;
+ * - no dump carries the stamp, and one copied into another storage names another object, so it never
+ *   holds there; a load and a retry delete it;
  * - a script rolled back or forward serves another version, which is in the digest;
  * - anything this does not see (DDL outside a migration, a catalogue edited by hand) is found by the
  *   hour's age limit, which runs the full pass once an hour.
