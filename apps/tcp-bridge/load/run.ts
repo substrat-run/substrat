@@ -23,6 +23,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { judge, readScope, type RoundFigures } from './rounds.js';
 import { Client, pct } from './client.js';
 import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
 import { cores, memoryState, sample, timeWaitCount, type Sample } from './probe.js';
@@ -621,6 +622,7 @@ async function readers(): Promise<void> {
   record({ step: 0, bridgeRssMB: r1(base.rssMB), backendRssMB: r1(sample(world.backend.pid).rssMB) });
 
   const rounds = opt.rounds as number;
+  const figures: RoundFigures[] = [];
   for (let round = 1; round <= rounds; round++) {
     const stuck: Client[] = [];
     let failed = 0;
@@ -687,13 +689,20 @@ async function readers(): Promise<void> {
       noopP50ms: Math.round(pct(lat, 50)),
       noopP95ms: Math.round(pct(lat, 95)),
     });
-    record({ round, afterWave: { kernel: kernelNet(), bridgeRegions: regions(node.pid) } });
+    const wave = readScope(node.pid);
+    record({ round, afterWave: { kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: wave ?? 'unreadable' } });
     await closeAll(stuck, 1000);
     await sleep(20_000);
     // What stays after everything is closed: memory the process keeps, not memory in use. A level is acceptable across rounds, a rise is not.
-    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open, kernel: kernelNet(), bridgeRegions: regions(node.pid) } });
+    const closed = readScope(node.pid);
+    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
+    figures.push({ round, wave, closed });
   }
   await closeAll(healthy);
+  // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.
+  const problems = judge(figures);
+  record({ verdict: problems.length === 0 ? 'pass' : 'fail', problems });
+  if (problems.length > 0) process.exitCode = 1;
 }
 
 const scenarios: Record<string, () => Promise<void>> = { idle, active, rate, takeover, limits, cycles, readers };

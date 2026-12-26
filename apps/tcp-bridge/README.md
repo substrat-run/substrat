@@ -56,29 +56,38 @@ root alone: whoever can write that file controls the node's whole firewall. The 
 
 ## Memory rounds on a node
 
-The load tool (`load/run.ts`) starts its own bridge, so a run on a node measures that node's
-memory and CPU, not a laptop's. Run it on a node of the planned size, with nothing else on it, as
-a user other than the bridge's, and never against a running bridge.
+The load tool (`load/run.ts`) starts its own bridge, so a run on a node measures that node's memory
+and CPU, not a laptop's. Run it on a node of the planned size (Linux, cgroup v2, kernel 5.19 or later
+for `memory.peak`) with nothing else on it, never against a running bridge, and with the bridge in a
+**scope that carries the unit's own `MemoryMax`**, so the limit that is judged is the limit that holds:
 
 ```sh
 pnpm --filter @substrat-run/tcp-bridge build
 cd apps/tcp-bridge
-tsx load/run.ts readers --n 1000 --budget 32 --msg 1024 --hold 30 --rounds 8 > rounds.jsonl
-systemctl show tcp-bridge -p MemoryPeak    # or read memory.peak in the unit's cgroup, if the bridge ran as a unit
+ulimit -n 20000                                   # this shell only; the run opens about a thousand sockets
+LOAD_BRIDGE_WRAP="systemd-run --scope --quiet -p MemoryMax=768M --" \
+  pnpm exec tsx load/run.ts readers --n 1000 --budget 32 --msg 1024 --hold 30 --rounds 8 > rounds.jsonl
 ```
 
+(`systemd-run --scope` needs root, or `--user` with memory delegated to the user.) Put the unit's
+`MemoryMax` in place of `768M` if it differs. The tool reads the **scope's** `memory.peak`,
+`memory.current`, `memory.max` and `memory.stat` (`anon`, `sock`, `kernel`) after each wave and after
+each close, and prints a last line, `{"verdict":"pass"|"fail","problems":[…]}`, with a nonzero exit on
+a fail. It fails, rather than passes, when it cannot read the scope, when the scope has no
+`MemoryMax`, or when fewer than eight rounds ran.
+
 `readers` opens signed-in clients that never read, so the node holds buffered output for each of
-them until the budget closes the slowest. Each round prints one JSON line after the wave (`afterWave`)
-and one after everything is closed and 20 seconds have passed (`afterClose`), each with the bridge's
-resident size, the kernel's socket memory and the process's memory regions.
+them until the budget closes the slowest. Each round prints a line after the wave (the readers open)
+and one after everything is closed and 20 seconds have passed, each with the bridge's resident size,
+the kernel's socket memory, the process's memory regions and the scope's figures.
 
-What to read:
+**Pass** (`load/rounds.ts`, held by `test/rounds.test.ts`, which also shows it failing):
 
-- `afterClose.bridgeRssMB` per round. The allocator keeps memory after a close, so a level is expected;
-  what matters is whether it rises from round 4 to round 8.
-- `kernel` socket memory per round, which should fall back after a close.
-- `memory.peak` of the unit (or the highest `afterWave` resident size) against `MemoryMax`.
+- `memory.peak` stays at or under **85 % of `MemoryMax`**: room for what the node also needs;
+- the settled anonymous memory (`anon`, after the close) does **not rise by more than 2 % of
+  `MemoryMax`** (15 MB at 768 M) from round 4 to round 8. The allocator keeps memory after a close, so a
+  level is expected and a high level is the peak rule's to judge; only a rise is a leak. The size is
+  because about 5 MB between rounds was seen with 100 readers, so 15 MB over four rounds is noise, while
+  a leak of 16 KB a reader is 16 MB a round at 1,000.
 
-**Pass:** `memory.peak` stays under `MemoryMax` with margin, and `afterClose.bridgeRssMB` does not
-rise from round 4 to round 8. A rise, or a peak close to the cap, means the cap on connections
-does not hold on that node and must not be raised.
+Do not run this with a thousand readers on a shared development machine.
