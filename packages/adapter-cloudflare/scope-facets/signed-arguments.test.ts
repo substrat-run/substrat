@@ -184,7 +184,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/members/role': () => none.changeScopeRoleBoundedPlatform(t as never, s as never, ulid() as never, ulid() as never, 'admin', 'member'),
       '/internal/members/remove': () => none.revokeScopeRolesBoundedPlatform(t as never, s as never, ulid() as never, ulid() as never),
       '/internal/role-seats/take-back': () => none.revokeScopeRolePlatform(s as never, ulid() as never, 'admin'),
-      '/internal/system-switch': () => none.systemSwitchLocal(s, 'm1', 'off', { tenantHeld: true, fence: 'f1', tenantId: t }),
+      '/internal/system-switch': () => none.systemSwitchLocal(s, 'm1' as never, 'off', { tenantHeld: true, fence: 'f1', tenantId: t }),
       '/internal/system-grants': () => none.systemGrantsStatusLocal(s),
       '/internal/peer-grants': () => none.peerGrantsStatusLocal(s),
     };

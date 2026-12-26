@@ -315,7 +315,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     expect((await host.withPlatformProof(removal).revokeScopeRolesBoundedPlatform(t, s, caller, holder)).revoked).toEqual([]);
 
     // The schedule switch: module, direction, tenant-held flag and fence are the signed ones; its status reads are held too.
-    const mod = MODULES[0]!.id as never;
+    const mod = MODULES[0]!.manifest.id as never;
     const fence = 'f-1';
     const flip = await signed(t, s, post('/internal/system-switch', { scopeId: s, moduleId: mod, to: 'off', tenantHeld: false, fence, tenantId: t }));
     await expect(host.withPlatformProof(null).systemSwitchLocal(s, mod, 'off', { tenantHeld: false, fence, tenantId: t })).rejects.toThrow(FOR_NOW);
