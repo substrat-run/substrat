@@ -127,7 +127,7 @@ async function raceA(
         if (done) return;
         done = true;
         const [id, stamp, { loaded: _named, ...carried }, opts] = args;
-        tombstone = await facet.wipeCarried(...(released ? ([id, stamp, carried, opts] as const) : args)).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
+        tombstone = await facet.wipeCarried(id, stamp, released ? carried : args[2], opts).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
       };
       await between(aSeals);
       await aSeals();
