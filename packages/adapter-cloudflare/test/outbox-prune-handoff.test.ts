@@ -7,7 +7,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PLATFORM_LAKE_PRUNE_HANDOFF_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneHour, outboxPruneHourStart, ulid, type OutboxPruneHandOffAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
+import { LOAD_STAMP_KEY, OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, dumpMetaValue, outboxPruneHour, outboxPruneHourStart, ulid, type OutboxPruneHandOffAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
 import {
   OUTBOX_PRUNE_ALARM_KEY,
   OUTBOX_PRUNE_HANDOFF_KEY,
@@ -28,6 +28,12 @@ const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const tenant = tenantId.parse(ulid());
 const owner = principalId.parse(ulid());
 
+const suspend = async (s: ScopeId): Promise<void> => {
+  await (scopeDo(s) as unknown as { setLifecycle(next: unknown, tenant?: unknown): Promise<unknown> }).setLifecycle(
+    { scope: 'suspended', tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope: 99, tenant: 0 } },
+    tenant,
+  );
+};
 interface HandOffScope {
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
   takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<OutboxPruneHandOffAnswer>;
@@ -162,6 +168,35 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
         executors = [MAIL, { deliveryId: 'executor:sms', eventType: 'b.sent' }];
       }],
     ]));
+
+  // #3540 (c), condition 5: `on` reaches no scope that was restored, moved away, or is not active, each its own case.
+  it('deletes nothing once a restore loaded the store again, and holds no hand-over after it', () =>
+    deletesNothingAfter([
+      ['a restore', async (s) => {
+        await host.restoreScopeLocal(s, await host.exportScopeLocal(s));
+        expect(await handOffOf(s)).toBeUndefined();
+      }],
+    ]));
+
+  it('deletes nothing while the scope is suspended, and refuses it a hand-over', async () => {
+    await deletesNothingAfter([['suspended', suspend]]);
+    const s = await freshScope();
+    await plant(s);
+    await suspend(s);
+    expect(await take(s)).toMatchObject({ handedOver: false, reason: expect.stringMatching(/scope not active/) });
+    expect(await handOffOf(s)).toBeUndefined();
+  });
+
+  // The copy refuses the call outright, as it refuses every write: the pass reads a failed call, keeps the
+  // scope behind for the day, and its landing is a load, which holds no hand-over (the restore case above).
+  it('takes no hand-over in a copy carried away to another store', async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    const stamp = dumpMetaValue(await host.exportScopeLocal(s), LOAD_STAMP_KEY);
+    expect(await host.wipeCarriedLocal(s, stamp, { to: 'elsewhere', at: '2026-10-10T00:00:00.000Z' })).toBe(true);
+    await expect(() => take(s)).rejects.toThrow(/carried to another script/);
+    expect(await handOffOf(s)).toBeUndefined();
+  });
 
   it("grants no lease past an hour after its next prune hour, whatever the pass asks, and refuses while its alarm is overdue, saying how late", async () => {
     executors = [MAIL];
