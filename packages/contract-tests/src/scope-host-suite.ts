@@ -6197,6 +6197,28 @@ export function scopeHostContractSuite(
         expect(await host.admin.listSweepRuns(staff, { unit })).toHaveLength(2);
       });
 
+      it('writes nothing for an entry that repeats its unit\'s newest row inside its window, on both hosts (SWEEP_REPEAT)', async () => {
+        // Relative to the real clock: the host prunes rows older than its retention against Date.now().
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const sched = `${s1}:${ulid()}/nightly`;
+        const failed = (error: string, min: number) =>
+          host.admin.recordSweepRun({ kind: 'schedule', unit: sched, outcome: 'failed', tenantId: t1, scopeId: s1, operation: 'acme/nightly', error, at: at(min) });
+        await failed('handler threw', 0);
+        await failed('handler threw', 1); // the same failure inside fifteen minutes: held
+        await failed('handler threw again', 2); // a changed error: written at once
+        await failed('handler threw again', 17); // its window is over: written
+        expect((await host.admin.listSweepRuns(staff, { unit: sched })).map((r) => r.at)).toEqual([at(17), at(2), at(0)]);
+
+        const conn = ulid();
+        const ok = (min: number, mayRepeat: boolean) =>
+          host.admin.recordSweepRun({ kind: 'connector', unit: conn, outcome: 'ok', tenantId: t1, connectionId: conn, at: at(min), ...(mayRepeat ? { mayRepeat } : {}) });
+        await ok(0, true); // nothing to repeat yet: written
+        await ok(15, true); // marked, the same, inside the hour: held
+        await ok(30, false); // unmarked: always written
+        expect((await host.admin.listSweepRuns(staff, { unit: conn })).map((r) => r.at)).toEqual([at(30), at(0)]);
+      });
+
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
         const unit = ulid();
         await host.admin.recordSweepRun({

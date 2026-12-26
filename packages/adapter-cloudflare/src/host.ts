@@ -14743,6 +14743,7 @@ export class CloudflareScopeHost implements ScopeHost {
           observed_at: entry.observedAt ?? null,
           platform_requests: entry.platformRequests == null ? null : JSON.stringify(entry.platformRequests),
           at: entry.at ?? new Date().toISOString(),
+          ...(entry.mayRepeat === true ? { may_repeat: true } : {}),
         });
       },
       listSweepRuns: async (actor, filter?: SweepRunFilter): Promise<SweepRunEntry[]> => {

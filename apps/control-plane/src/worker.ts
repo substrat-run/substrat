@@ -1339,7 +1339,11 @@ async function runCrossVerticalPass(env: Env, producer: { tenantId: TenantId; sc
     {
       actor: SWEEP_ACTOR,
       crossVertical,
-      recordSweepRun: (e) => recorded.push(host.admin.recordSweepRun(e).catch(() => undefined)),
+      recordSweepRun: (e) => {
+        const write = host.admin.recordSweepRun(e).catch(() => undefined);
+        recorded.push(write);
+        return write;
+      },
     },
     producer,
   );
@@ -7561,13 +7565,16 @@ function connectorSweepOptionsFor(
  * A rejected write is settled like any other; the recorders log their own. `settle` also waits
  * for writes tracked while it waits.
  */
-export function pendingWrites(): { track(write: Promise<unknown>): void; settle(): Promise<void> } {
+export function pendingWrites(): { track<T>(write: Promise<T>): Promise<T>; settle(): Promise<void> } {
   const pending = new Set<Promise<unknown>>();
   return {
+    // Hands the write back, so a caller that must order something after it (a connector sweep closes
+    // its attempt after the outcome row, #3324) can await it; others ignore it.
     track(write) {
       pending.add(write);
       const done = () => void pending.delete(write);
       void write.then(done, done);
+      return write;
     },
     async settle() {
       while (pending.size > 0) await Promise.allSettled([...pending]);

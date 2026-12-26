@@ -662,6 +662,7 @@ import {
   assertRowOffset,
   type TelemetryPruneReport,
   OPS_FAILURE_RETENTION_DAYS,
+  SWEEP_REPEAT,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
   sweepRunsIntentHasKind,
@@ -18278,7 +18279,27 @@ export class SqliteScopeHost implements ScopeHost {
         // #1748: the row and its finding in ONE transaction. A replayed drain the unique index
         // ignores observes nothing, which is right only because the first arrival's observation
         // committed with it, or did not commit at all.
+        // Bounded here, not trusted from the sweep: one runaway provider body
+        // must not become a runaway directory row (the #559 rule).
+        const error = entry.error == null ? null : entry.error.slice(0, 2000);
         this.directory.transaction(() => {
+          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what its unit's
+          // newest row says, inside its rule's window, writes nothing.
+          const repeat = {
+            kind: entry.kind,
+            outcome: entry.outcome,
+            error,
+            scopeId: entry.scopeId ?? null,
+            version: entry.version ?? null,
+            ...(entry.mayRepeat === true ? { mayRepeat: true } : {}),
+            at,
+          };
+          if (SWEEP_REPEAT.ruleOf(repeat)) {
+            const newest = this.directory
+              .prepare('SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1')
+              .get(entry.kind, entry.unit) as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
+            if (SWEEP_REPEAT.held(repeat, newest)) return;
+          }
           const { changes } = this.directory
             .prepare(
               `INSERT OR IGNORE INTO _substrat_sweep_runs
@@ -18297,9 +18318,7 @@ export class SqliteScopeHost implements ScopeHost {
               entry.version ?? null,
               entry.operation ?? null,
               entry.connectionId ?? null,
-              // Bounded here, not trusted from the sweep: one runaway provider body
-              // must not become a runaway directory row (the #559 rule).
-              entry.error == null ? null : entry.error.slice(0, 2000),
+              error,
               entry.elapsedMs ?? null,
               entry.requestId ?? null,
               entry.eventType ?? null,
