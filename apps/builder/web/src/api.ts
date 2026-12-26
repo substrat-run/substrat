@@ -159,8 +159,8 @@ export class ApiError extends Error {
  * What a failed response says: the problem's `detail`. A 500 carries none (nobody reviewed the
  * throw), and the sentence shown for it has always been `internal error`, so that stays.
  */
-export function refusalSentence(res: Response, body: { detail?: string } | null): string {
-	return body?.detail ?? (res.status === 500 ? 'internal error' : `HTTP ${res.status}`);
+export function refusalSentence(res: Response, body: object | null): string {
+	return (body as { detail?: string } | null)?.detail ?? (res.status === 500 ? 'internal error' : `HTTP ${res.status}`);
 }
 
 async function j<T>(res: Response): Promise<T> {
