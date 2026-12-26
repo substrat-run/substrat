@@ -228,6 +228,8 @@ export interface ServeOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** The control plane the model relay signs in to (`--cp`); else SUBSTRAT_CP_URL, the current environment. */
+  cp?: string;
   /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
   anyOutbound?: boolean;
   /**
@@ -571,8 +573,9 @@ export function localPlatform(deps: LocalPlatformDeps) {
     if (!response.ok) {
       let detail = text;
       try {
-        const problem = JSON.parse(text) as { detail?: unknown; error?: unknown };
-        detail = String(problem.detail ?? problem.error ?? text);
+        const problem = JSON.parse(text) as { detail?: unknown };
+        // A 500 names no reason: `internal error`, as it has always read.
+        detail = String(problem.detail ?? (response.status === 500 ? 'internal error' : text));
       } catch {
         // not a problem document; the body is the detail
       }
@@ -1118,17 +1121,22 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
       served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), usedWith, ...(peopleMaster ? { peopleMaster } : {}), ...(anyOutbound ? {} : { outbound }) });
     }
+    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
+    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      served.map((s) => ({
+        slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret,
+        ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}),
+        ...(s.contracts.offers ? { offers: s.contracts.offers } : {}),
+      })),
       {
         node: LOCAL_NODE,
+        bindings: bindings.to,
         issuer,
         holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on',
         ...(options.recordPeers === true ? { record: peerCallRecorder(join(data, 'peer-recordings'), (line) => process.stdout.write(`${line}\n`)) } : {}),
       },
     );
-    const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
-    for (const note of bindings.notes) process.stdout.write(`${note}\n`);
 
     // Wrangler builds with the project's own bins on PATH, as a push does.
     process.env.PATH = wranglerEnv(project).PATH;

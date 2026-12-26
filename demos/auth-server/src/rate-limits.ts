@@ -317,6 +317,46 @@ export const CLIENT_AUTH_PATHS = ['/oauth2/token', '/oauth2/introspect', '/oauth
 export const SHARED_WORKER_ADDRESS = '2a06:98c0:3600::103';
 export const CLIENT_AUTH_RULE: LimitRule = { window: 10, max: 100 };
 
+/**
+ * The person exchange (#3360) has a limit of its own per (client, person), apart from its client's
+ * count. The client there is a master app acting for each person who reached its MCP endpoint, so
+ * each person's exchanges get a limit of their own. `personExchangeLimit` checks the pair BEFORE
+ * the client is authenticated and counts it only AFTER, so a caller that cannot authenticate as
+ * the client spends nothing of the person's; that client check is then left out of the client's
+ * count (`uncountedForClient`). A refused credential still counts by address, as any other does.
+ *
+ * Kept in the same exact store as the client count: the object that runs Better Auth is one per
+ * issuer, so the count is the issuer's, not an isolate's. It lives in that object's memory, so a
+ * deploy or an eviction of the object starts every count afresh; that is accepted, since the limit
+ * is a load limit and a restart is rare beside its window. The window is long enough, and the
+ * limit high enough, for one person to reach every app of a large register at once. Requests in
+ * flight together can pass it by as many as are in flight, as with the client count.
+ */
+export const PERSON_EXCHANGE_RULE: LimitRule = { window: 60, max: 300 };
+
+/** The person exchange's limit over `store`: `over` checks without counting, `count` counts one. */
+export function personExchangeLimit(store: ExactStore): {
+  over(clientId: string, sub: string): number | null;
+  count(clientId: string, sub: string): Promise<void>;
+} {
+  const key = (clientId: string, sub: string) => `person-exchange|${clientId}|${sub}`;
+  return {
+    over: (clientId, sub) => (store.over(key(clientId, sub), PERSON_EXCHANGE_RULE) ? PERSON_EXCHANGE_RULE.window : null),
+    count: async (clientId, sub) => {
+      await store.consume(key(clientId, sub), PERSON_EXCHANGE_RULE);
+    },
+  };
+}
+
+/** Requests the issuer built itself for a person exchange's client check. Only code here can add one. */
+const uncounted = new WeakSet<object>();
+
+/** Mark a client check the issuer builds for a person exchange, so the client's count leaves it out. */
+export function uncountedForClient(request: Request): Request {
+  uncounted.add(request);
+  return request;
+}
+
 /** The client a request names and whether it presented a credential, read from a copy. */
 async function claimedClient(request: Request): Promise<{ clientId: string | null; credential: boolean }> {
   let clientId: string | null = null;
@@ -400,6 +440,8 @@ export function limitClientAuth(
 ): (request: Request) => Promise<Response> {
   const rule = CLIENT_AUTH_RULE;
   return async (arriving) => {
+    // Read off the request as it arrived: a copy made below is not the one the issuer marked.
+    const personCheck = uncounted.has(arriving);
     const request = asWorkerIfRelayed(arriving, limits.clientIpHeader);
     const path = new URL(request.url).pathname;
     const which = CLIENT_AUTH_PATHS.find((p) => path === `${basePath}${p}`);
@@ -407,12 +449,14 @@ export function limitClientAuth(
     const { clientId, credential } = await claimedClient(request);
     const address = callerAddress(request.headers.get(limits.clientIpHeader));
     const addressKey = address ? `address|${address}|${which}` : null;
-    const clientKey = clientId && credential ? `client|${clientId}|${which}` : null;
+    // A person exchange's client check is held to its person's own limit (`personExchangeLimit`).
+    const clientKey = clientId && credential && !personCheck ? `client|${clientId}|${which}` : null;
     if (clientKey && limits.exact.over(clientKey, rule)) return tooMany(rule.window);
     if (addressKey && limits.exact.over(addressKey, rule)) return tooMany(rule.window);
     const response = await handler(request);
-    if (clientKey && !(await refusedClient(response))) await limits.exact.consume(clientKey, rule);
-    else if (addressKey) await limits.exact.consume(addressKey, rule);
+    const refused = await refusedClient(response);
+    if (clientKey && !refused) await limits.exact.consume(clientKey, rule);
+    else if (addressKey && (refused || !personCheck)) await limits.exact.consume(addressKey, rule);
     return response;
   };
 }

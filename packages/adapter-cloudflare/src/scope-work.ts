@@ -66,7 +66,7 @@ import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
  */
 export const SCOPE_WORK_ORIGINS = {
   operation: ['invoke', 'readTogether', 'processRunStatus', 'appProcessRunStatus'],
-  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
+  request: ['admission', 'claimWireNonce', 'storeProofRedeemReply', 'storeProofConfirmReply', 'sourceReadRedeemReply', 'sourceReadSettleReply', 'sourceUploadRedeemReply', 'sourceUploadSettleReply', 'resolveProjectedIdentity', 'freshnessProbe', 'freshnessByAlarm', 'servesTenant', 'seatsTenant'],
   purge: ['runPurgeSweep'],
   live: ['fetch', 'alarm', 'webSocketMessage', 'webSocketClose', 'webSocketError'],
   migration: ['migrate', 'retryMigrations', 'migrationAttemptsOnInstance', 'migrationFailure', 'appliedMigrations', 'appliedMigrationsIfHeld'],
@@ -76,23 +76,25 @@ export const SCOPE_WORK_ORIGINS = {
     'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
-    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
+    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'claimExecutorAttempt', 'releaseExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
     'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
   'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],
-  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump'],
+  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'endDumpCapturePlatform'],
   load: [
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
     'discardKeptCopy', 'wipeCarried', 'loadMarker', 'markCopy', 'clearCopyMark', 'isCopy', 'isCleanRoomCopy',
     'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild',
+    'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
+    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform',
   ],
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [
     'enqueueSweepRuns', 'sweepFenceFacts', 'orphanAttachmentsReply', 'orphanSweepLicenceReply', 'jobRunStartOrJoin',
     'jobRunById', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim', 'jobRunMiss',
-    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobPassEgress',
+    'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass', 'jobPassOpen', 'jobPassList', 'jobLivePasses', 'jobPassEgress',
     'scheduleLastRun', 'claimScheduleRun', 'releaseScheduleRun', 'recordScheduleRun',
     'systemScheduleState', 'switchSystemSchedules', 'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin',
     'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
@@ -100,7 +102,7 @@ export const SCOPE_WORK_ORIGINS = {
   permissions: [
     'writeTuple', 'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
     'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld', 'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor',
-    'revokeTuple', 'revokeTupleAndAuditIntent', 'setPermissionSource', 'applyProjection', 'applyProjectionReply',
+    'revokeTuple', 'revokeTupleAndAuditIntent', 'writeConnectionKey', 'revokeConnectionKey', 'convergeConnectionEntityKeys', 'setPermissionSource', 'applyProjection', 'applyProjectionReply',
     'applyJudgedProjectionReply', 'canAssignFor', 'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor',
     'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',
     'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere', 'reservationHere', 'reservedAmong',
@@ -117,7 +119,7 @@ export const SCOPE_WORK_ORIGINS = {
     'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
     'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
     'attachmentTextBackfillStart', 'attachmentTextBackfillBatch', 'attachmentTextRecheckPage', 'attachmentTextRequeueUnsupported', 'capabilityAttachmentList', 'capabilityAttachmentOpen',
-    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite',
+    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform',
   ],
   erasure: ['redactSubject', 'readSubject'],
   observe: [

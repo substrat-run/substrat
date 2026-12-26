@@ -5,6 +5,8 @@ import { heldVersion } from '@substrat-run/contract-tests';
 import { isPrimaryScope, ulid } from '@substrat-run/kernel';
 import todoPackage from '../../../demos/todo/package.json' with { type: 'json' };
 import notesPackage from '../../../demos/notes/package.json' with { type: 'json' };
+import todoModel from '../../../demos/todo/model.json' with { type: 'json' };
+import notesModel from '../../../demos/notes/model.json' with { type: 'json' };
 import router, { type Env } from '../../../apps/router/src/worker.js';
 import {
   createPeerCallResolver,
@@ -18,8 +20,9 @@ import { CloudflareScopeHost } from './test-host.js';
 import { warmDurableObject } from './do-warmup.js';
 
 /**
- * K-72's peer row on a LEGITIMATE pair: the two in-repo verticals that declare peer calls to each
- * other, `todo` and `notes` (each calls the other, read from its own package.json's `substrat.dependencies`), pushed,
+ * K-72's peer row on a LEGITIMATE pair: the two in-repo verticals that call each other, `todo` and
+ * `notes`: Notes calls Todo by name (its package.json's `substrat.dependencies`), and Todo calls Notes
+ * by the contract it uses, through the binding of its install that lists it (D-89), pushed,
  * served and installed in ONE tenant through the host's admin calls a push and an install make —
  * no row is written by hand — as live primary installs with no residency pin.
  *
@@ -47,11 +50,15 @@ import { warmDurableObject } from './do-warmup.js';
 
 type Slug = 'todo' | 'notes';
 /** What each app calls, folded from its package.json as a push folds it (D-89: both write `substrat.dependencies`). */
-const callsOf = (substrat: { dependencies?: unknown }): string[] => (foldDependencies(substrat).calls ?? []) as string[];
+const callsOf = (substrat: object): string[] => (foldDependencies(substrat as { dependencies?: unknown }).calls ?? []) as string[];
 const declared: Record<Slug, { calls: string[] }> = {
   todo: { calls: callsOf(todoPackage.substrat) },
   notes: { calls: callsOf(notesPackage.substrat) },
 };
+/** The one contract Todo uses, which Notes offers: the name Todo's calls to Notes carry. */
+const [notepad] = Object.keys(todoModel.uses) as [string];
+/** What each direction names as its target: the contract one way, the app the other. */
+const target: Record<Slug, string> = { todo: notepad, notes: 'todo' };
 
 const directory = () => env.ROUTES_CONTROL_PLANE.get(env.ROUTES_CONTROL_PLANE.idFromName('control-plane')) as unknown as {
   settleRouteReadModel(): Promise<void>;
@@ -93,6 +100,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
         migrationDigest: 'g', deploymentRef: `${slug}-${id.toLowerCase()}`,
         manifestJson: JSON.stringify({
           version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', calls: declared[slug].calls,
+          ...(slug === 'notes' ? { model: { offers: notesModel.offers } } : {}),
           registry: { permissions: [], roles: [], entityGrants: [] }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
         }),
       }));
@@ -123,6 +131,8 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
       await host.admin.setHostnameStatus(staff, hostname, 'active');
       installs[slug] = { scope, version, hostname };
     }
+    // The binding Todo's install uses the contract through: made by the install, as the dashboard makes it.
+    await host.admin.setPeerBinding(staff, tenant, installs.todo.scope, 'notes', installs.notes.scope, [notepad]);
     const record = (slug: Slug) => host.admin.getScopeRecord(staff, tenant, installs[slug].scope);
     for (const slug of ['todo', 'notes'] as const) {
       const r = await record(slug);
@@ -157,7 +167,8 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
       // `apps/vertical-egress` `peerCall`: the caller is these five fields and nothing else.
       callers[slug] = { vertical: policy['slug'], tenantId: policy['tenant'], scopeId: policy['scope'], calls: policy['calls'] ?? null, depth: policy['depth'] ?? 0 } as PeerCaller;
     }
-    expect(declared.todo.calls).toContain('notes');
+    expect(declared.todo.calls).not.toContain('notes');
+    expect(Object.keys(notesModel.offers)).toContain(notepad);
     expect(declared.notes.calls).toContain('todo');
 
     // One manual clock for the router's memory, its `compare` lines and the judge.
@@ -166,7 +177,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
     vi.setSystemTime(start);
 
     const other: Record<Slug, Slug> = { todo: 'notes', notes: 'todo' };
-    type Served = 'dispatch' | 'not_found' | 'forbidden';
+    type Served = 'dispatch' | 'not_found' | 'forbidden' | 'conflict';
     /** One peer call from `from`, over the memory one isolate keeps (warm) or a fresh one (cold). */
     const warm = new RouteMemoryCache();
     const call = async (from: Slug, cache: 'warm' | 'cold'): Promise<{ served: Served; line: PeerReadModelComparison }> => {
@@ -174,12 +185,14 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
       const to = other[from];
       const decision = await createPeerCallResolver(env.ROUTES_CONTROL_PLANE, {
         kv: env.TEST_ROUTES, cache: cache === 'warm' ? warm : new RouteMemoryCache(), mode: 'compare',
-      })(callers[from], to);
+      })(callers[from], target[from]);
       let served: Served;
       if (decision.outcome === 'dispatch') {
         served = 'dispatch';
         // The target the directory chose, and its own parameters one hop deeper.
         expect(decision).toMatchObject({ scopeId: installs[to].scope, vertical: to, deploymentRef: serving[to], calls: declared[to].calls, depth: 1 });
+        // By contract, the members the target's running version offers come with it.
+        if (from === 'todo') expect(decision).toMatchObject({ operations: { add: 'notes/add-note' } });
       } else {
         served = decision.outcome === 'refused' ? decision.code as Served : 'dispatch';
       }
@@ -227,10 +240,20 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
       { at: 202, cache: 'cold', ...both('dispatch', 'agree', 'kv') },
       { at: 243, cache: 'warm', ...both('dispatch', 'agree', 'kv') }, // memory filled until 423 s
       { at: 300, change: 'revoked: notes uninstalled (its install archived)', run: () => host.admin.archiveScope(staff, tenant, installs.notes.scope) },
-      { at: 301, cache: 'warm', todo: { served: 'not_found', outcome: 'mismatch', path: 'memory' }, notes: { served: 'forbidden', outcome: 'mismatch', path: 'memory' } },
-      { at: 302, cache: 'cold', todo: { served: 'not_found', outcome: 'agree', path: 'kv' }, notes: { served: 'forbidden', outcome: 'agree', path: 'kv' } },
-      { at: 424, cache: 'warm', todo: { served: 'not_found', outcome: 'agree', path: 'kv' }, notes: { served: 'forbidden', outcome: 'agree', path: 'kv' } },
-      { at: 450, change: 'restored: notes unarchived', run: () => host.admin.unarchiveScope(staff, tenant, installs.notes.scope) },
+      // todo → notes: the install its binding names is unavailable (by contract, a bound call never falls back). notes → todo: the caller is not live.
+      { at: 301, cache: 'warm', todo: { served: 'conflict', outcome: 'mismatch', path: 'memory' }, notes: { served: 'forbidden', outcome: 'mismatch', path: 'memory' } },
+      { at: 302, cache: 'cold', todo: { served: 'conflict', outcome: 'agree', path: 'kv' }, notes: { served: 'forbidden', outcome: 'agree', path: 'kv' } },
+      { at: 424, cache: 'warm', todo: { served: 'conflict', outcome: 'agree', path: 'kv' }, notes: { served: 'forbidden', outcome: 'agree', path: 'kv' } },
+      {
+        at: 450,
+        // Archiving the install Todo's binding names invalidated the binding, and unarchiving does not
+        // restore it: the tenant binds again, as the refusal asks.
+        change: 'restored: notes unarchived, and Todo bound to it again',
+        run: async () => {
+          await host.admin.unarchiveScope(staff, tenant, installs.notes.scope);
+          await host.admin.setPeerBinding(staff, tenant, installs.todo.scope, 'notes', installs.notes.scope, [notepad]);
+        },
+      },
       { at: 451, cache: 'warm', ...both('dispatch', 'miss', 'kv') },
       { at: 452, cache: 'cold', ...both('dispatch', 'agree', 'kv') },
       { at: 485, cache: 'warm', ...both('dispatch', 'agree', 'kv') }, // memory filled until 665 s
@@ -259,7 +282,7 @@ describe('K-72 peer parity on todo ↔ notes, both installed in one tenant', () 
 
     const evidence = peerReadEvidence(peerComparisonsIn(lines));
     const labels = new Map(
-      (['todo', 'notes'] as const).map((s) => [`${tenant}/${installs[s].scope}/${s}/${other[s]}`, `${s} → ${other[s]}`] as const),
+      (['todo', 'notes'] as const).map((s) => [`${tenant}/${installs[s].scope}/${s}/${target[s]}`, `${s} → ${target[s]}`] as const),
     );
     const report = renderPeerReadEvidence(evidence, labels);
     console.info(report);

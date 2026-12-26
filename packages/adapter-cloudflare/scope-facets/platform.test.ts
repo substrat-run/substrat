@@ -41,6 +41,7 @@ import { BROKER_GUARD_CLEARED_BY, localServeStandalone, type ScopeSupervisorEnv 
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
+import type { Walked } from './fixture/walk.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import {
   PLATFORM_APP,
@@ -62,6 +63,7 @@ interface Reach {
 }
 interface PlatformStub {
   reach(): Promise<Reach>;
+  walk(): Promise<{ walked: Walked; handleNames: string[]; handleCalls: Record<string, string> }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   wakeNow(): Promise<boolean>;
   backdate(binId: string, days: number): Promise<boolean>;
@@ -214,6 +216,35 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
     });
   });
 
+  it("an app's facet holds no binding of the platform", async () => {
+    const { s } = await pinnedScope();
+    const { walked, handleNames, handleCalls } = await stub(s).walk();
+    // The walk went everywhere it should have, and ended: from the facet, its context, the globals and the handle.
+    expect(walked.capped).toBe(false);
+    expect(walked.perRoot.self).toBeGreaterThan(100);
+    expect(walked.perRoot.ctx).toBeGreaterThan(10);
+    expect(walked.perRoot.globalThis).toBeGreaterThan(100);
+    expect(walked.perRoot.handle).toBeGreaterThan(0);
+    // Besides the facet's own class, which serves its own scope and no other, nothing reached is a scope
+    // namespace or carries a scope's call methods.
+    expect({ namespaces: walked.namespaces, calls: walked.calls }).toEqual({ namespaces: [], calls: ['self', 'self.constructor.prototype'] });
+    // The one way out of the isolate is the handle the call carries, and the isolate exports its own class alone.
+    expect(walked.stubs).toEqual([{ path: 'handle', kind: 'RpcStub' }]);
+    expect({ ambientEnvKeys: walked.ambientEnvKeys, exportKeys: walked.exportKeys, exportHits: walked.exportHits }).toEqual({
+      ambientEnvKeys: [],
+      exportKeys: ['ScopeFacet'],
+      exportHits: [],
+    });
+    expect(walked.fetched).toEqual({
+      'https://example.com/': expect.stringMatching(/not permitted to access the internet/),
+      'http://localhost/': expect.stringMatching(/not permitted to access the internet/),
+      'http://127.0.0.1:8787/': expect.stringMatching(/not permitted to access the internet/),
+      'https://control-plane.facets.test/': expect.stringMatching(/not permitted to access the internet/),
+    });
+    for (const [name, answer] of Object.entries(handleCalls)) expect(answer, name).not.toBe('answered');
+    expect(handleNames).toEqual(['constructor', 'dup']);
+  });
+
   it('the K-69 kick leaves from the supervisor, for this scope, with the secret the facet never saw', async () => {
     const { t, s } = await pinnedScope();
     await invoke(t, s, 'facets/touch', { noteId: 'second' });
@@ -323,6 +354,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'exportDump',
       'exportDumpPage',
       'exportDumpChanges',
+      'exportDumpPagePlatform',
+      'exportDumpChangesPlatform',
       'exportDumpStamped',
       'estimateDump',
       'endDumpCapture',
@@ -354,10 +387,19 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'migrationBookmarks',
       'migrationBookmarksIfHeld',
       'loadMarker',
+      'loadMarkerPlatform',
+      'keptCopyPlatform',
+      // A watermark's move: it brings nothing in.
+      'importCursorMovePlatform',
+      'migrationBookmarksIfHeldPlatform',
+      'endDumpCapturePlatform',
       // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
       'downloadLinkResolveReply',
       'uploadLinkInspectReply',
       'attachmentRedeemUploadLinkReply',
+      // A source upload's proof spent and its session moved on (#4315): new work here, not older state.
+      'sourceUploadRedeemReply',
+      'sourceUploadSettleReply',
     ]);
     const shaped = SCOPE_RPC_METHODS.filter((m) => SHAPE.test(m));
     expect(shaped.filter((m) => BROKER_GUARD_CLEARED_BY.has(m) === BRINGS_NOTHING_IN.has(m))).toEqual([]);

@@ -13,6 +13,7 @@ import {
 import {
   permissionKey,
   connectionBindRequest,
+  connectionEntityBindRequest,
   connectionBindResult,
   connectionUnbindRequest,
   connectionUnbindResult,
@@ -30,7 +31,9 @@ import {
   type ConnectionReach,
   type ConnectionBindingsResult,
   type ConnectionSyncResult,
+  type ConnectionBindRequest,
   type ConnectionBindResult,
+  type EntityRef,
   type ConnectionCheckoutRequest,
   type ConnectionCheckoutResult,
   type ConnectionUnbindResult,
@@ -43,6 +46,7 @@ import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client'
 import { ConnectionRelayError, connectionReachOfScope, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 import { connectionBindingOptions } from './connection-binding-options.js';
 import { auditedChange } from './audited-change.js';
+import { sharedWithScope } from './connection-shares.js';
 
 /**
  * The binding relays (#2732): `/internal/connections/bind` and `/internal/connections/unbind`, how a
@@ -118,7 +122,7 @@ export async function heldScopeBinding(
  * go through (#3530 step 6): an install's are the tenant's and its own; the scope of a named
  * environment given connections of its own has its own alone. Every other scope is refused.
  */
-async function effectScope(
+export async function effectScope(
   host: ScopeHost,
   actor: PlatformActorId,
   input: { tenantId: Scope['tenantId']; scopeId: Scope['id'] },
@@ -132,21 +136,27 @@ async function effectScope(
   return { ...scope, vertical: scope.vertical, reach };
 }
 
-/** The scope, its own connection and the provider's binder, or the refusal. All both relays need. */
+/**
+ * The scope, the connection it may bind and the provider's binder, or the refusal. All both relays
+ * need. The connection is the scope's own, or (#4823, D-99) a live connection of the tenant whose
+ * share list names the scope, for an install alone: an environment never reaches the tenant's
+ * (#3530). Any other answers as an id that does not exist, so a scope learns nothing of the rest.
+ */
 async function ownConnection(
   host: ScopeHost,
   actor: PlatformActorId,
   input: { tenantId: Scope['tenantId']; scopeId: Scope['id']; connectionId: Connection['id'] },
   options: ConnectionBindingRelayOptions,
-): Promise<{ scope: Scope; connection: Connection; binder: ConnectionBinder }> {
+): Promise<{ scope: Scope; connection: Connection; binder: ConnectionBinder; shared: boolean }> {
   const scope = await effectScope(host, actor, input, options);
-  const connection = (
-    await host.admin.listConnections(actor, { tenantId: input.tenantId, vertical: scope.vertical, ownerScopeId: input.scopeId })
-  ).find((c) => c.id === input.connectionId);
+  const candidate = (await host.admin.listConnections(actor, { tenantId: input.tenantId, vertical: scope.vertical })).find((c) => c.id === input.connectionId);
+  const own = candidate?.ownerScopeId === input.scopeId;
+  const shared = !own && !!candidate && scope.reach === 'all' && (await sharedWithScope(host, candidate, scope.id));
+  const connection = own || shared ? candidate : undefined;
   if (!connection) throw new ConnectionRelayError('unknown connection', 404);
   const binder = binderOf(options.landings, connection);
   if (!binder) throw new ConnectionRelayError(`no scope binding registered for provider '${connection.provider}'`, 501);
-  return { scope, connection, binder };
+  return { scope, connection, binder, shared };
 }
 
 const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -167,8 +177,30 @@ export async function relayConnectionBind(
   body: unknown,
   options: ConnectionBindingRelayOptions,
 ): Promise<ConnectionBindResult> {
-  const input = parsed(connectionBindRequest, body, 'connection bind');
-  const { scope, connection, binder } = await ownConnection(host, actor, input, options);
+  return bindOn(host, actor, parsed(connectionBindRequest, body, 'connection bind'), options);
+}
+
+/**
+ * `/internal/connections/bind-entity` (#4857): the bind, with the landing key granted on ONE entity of
+ * the scope. A route of its own, so a control plane from before it answers 404 rather than stripping the
+ * entity and binding the whole scope. The entity's existence is not checked.
+ */
+export async function relayConnectionEntityBind(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  body: unknown,
+  options: ConnectionBindingRelayOptions,
+): Promise<ConnectionBindResult> {
+  return bindOn(host, actor, parsed(connectionEntityBindRequest, body, 'connection entity bind'), options);
+}
+
+async function bindOn(
+  host: ScopeHost,
+  actor: PlatformActorId,
+  input: Omit<ConnectionBindRequest, 'entity'> & { entity?: EntityRef },
+  options: ConnectionBindingRelayOptions,
+): Promise<ConnectionBindResult> {
+  const { scope, connection, binder, shared } = await ownConnection(host, actor, input, options);
   if (scope.status !== 'active') throw new ConnectionRelayError(`scope ${scope.id} is ${scope.status}, not active`, 409);
   const declared = await onRequestLandingFor(host.admin, actor, options.landings.read, scope, connection.provider);
   if ('refused' in declared) throw new ConnectionRelayError(declared.refused, 409);
@@ -186,7 +218,17 @@ export async function relayConnectionBind(
   } catch (err) {
     throw new ConnectionRelayError(said(err), 422);
   }
-  const target = { ...bindingOptions, tenantId: scope.tenantId, scopeId: scope.id, vertical: connection.vertical, operation: landing.operation, permission: landing.permission };
+  const target = {
+    ...bindingOptions,
+    tenantId: scope.tenantId,
+    scopeId: scope.id,
+    vertical: connection.vertical,
+    operation: landing.operation,
+    permission: landing.permission,
+    // #4857: a binder's own preflight asks for the key on the whole scope. A bind on one entity grants it
+    // there itself, below, so it has answered that preflight for the target it asked for.
+    ...(input.entity ? { grantPreflighted: true } : {}),
+  };
   const refused = (err: unknown) => new ConnectionRelayError(`the ${connection.provider} connector refused the binding: ${said(err)}`, 422);
   const node = { tenantId: scope.tenantId, scopeId: scope.id };
 
@@ -210,11 +252,22 @@ export async function relayConnectionBind(
       throw refused(err);
     }
   }
+  // #4857: held means held on the target asked for — the scope, or the one entity named. Held on
+  // another, the grant below moves it there.
+  const keyTarget = (e: { entityType: string; entityId: string } | undefined) => (e ? `${e.entityType}:${e.entityId}` : '');
   const held = await host.connectionGrantsInScope(scope.tenantId, scope.id);
-  const granted = !held.some((g) => g.connectionId === connection.id && g.permission === landing.permission);
+  const granted = !held.some(
+    (g) => g.connectionId === connection.id && g.permission === landing.permission && keyTarget(g.entity) === keyTarget(input.entity),
+  );
   if (granted) {
     try {
-      await host.admin.grantToConnection(actor, { connectionId: connection.id, permission: landing.permission, node, grantedBy: actor });
+      await host.admin.grantToConnection(actor, {
+        connectionId: connection.id,
+        permission: landing.permission,
+        node,
+        ...(input.entity ? { entity: input.entity } : {}),
+        grantedBy: actor,
+      });
     } catch (err) {
       if (binder.bindBeforeGrant && !current) await binder.unbind?.(host, connection, scope.id);
       throw new ConnectionRelayError(`the landing key '${landing.permission}' cannot be granted to this connection: ${said(err)}`, 409);
@@ -236,6 +289,14 @@ export async function relayConnectionBind(
       }
       throw refused(err);
     }
+  }
+  // #4823: a share taken back while this bind ran ends here too, rather than leaving a binding the
+  // removal already passed over: the key and the binding go again, and the scope is answered as if
+  // the connection were unknown.
+  if (shared && !(await sharedWithScope(host, connection, scope.id))) {
+    await revokeHere(host, actor, { connectionId: connection.id, permission: landing.permission, node, revokedBy: input.boundBy });
+    await binder.unbind?.(host, connection, scope.id);
+    throw new ConnectionRelayError('unknown connection', 404);
   }
   await host.admin.recordConnectionBindingChange(actor, {
     phase: 'applied',
@@ -269,6 +330,10 @@ export async function relayConnectionBind(
  * connector keeps for it, and the tenant's connections bound to the scope are listed too: their
  * sweep record spans every scope they land in, so their `lastSyncedAt` and `lastError` are `null`,
  * and the health — kept per binding — is what says how this one fares.
+ *
+ * Asked with `connections: true` (#4828), it also answers the scope's own live connections, bound
+ * or not: id, provider, label, when it was made and whether it is bound. Never the tenant's or
+ * another scope's, and never the secret.
  */
 export async function relayConnectionBindings(
   host: ScopeHost,
@@ -323,7 +388,42 @@ export async function relayConnectionBindings(
       }];
     }),
   );
-  return connectionBindingsResult.parse({ bindings: listed.flat() });
+  if (input.connections !== true) return connectionBindingsResult.parse({ bindings: listed.flat() });
+  // #4828: the scope's own live connections, bound or not, so an app can find a credential an
+  // earlier disconnect left and revoke it. Read fresh with the owner as the filter, whatever
+  // `health` widened the bindings to; five fields, never the secret or what was read from it.
+  const owned = await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, ownerScopeId: scope.id });
+  const ownConnections = await Promise.all(
+    owned.map(async (connection) => ({
+      connectionId: connection.id,
+      provider: connection.provider,
+      label: connection.label,
+      createdAt: connection.createdAt,
+      bound: ((await options.bindings(host, connection)) ?? []).some((b) => b.scopeId === scope.id),
+    })),
+  );
+  // #4823: the tenant's connections shared with this scope, an install's alone: label and status,
+  // never the secret and never the other scopes on the list.
+  const offered =
+    scope.reach === 'all'
+      ? (await host.admin.listConnections(actor, { tenantId: scope.tenantId, vertical: scope.vertical, ownerScopeId: null })).filter((c) => c.ownerScopeId === null)
+      : [];
+  const shared = (
+    await Promise.all(
+      offered.map(async (connection) =>
+        (await sharedWithScope(host, connection, scope.id))
+          ? [{
+              connectionId: connection.id,
+              provider: connection.provider,
+              label: connection.label,
+              status: connection.status,
+              bound: ((await options.bindings(host, connection)) ?? []).some((b) => b.scopeId === scope.id),
+            }]
+          : [],
+      ),
+    )
+  ).flat();
+  return connectionBindingsResult.parse({ bindings: listed.flat(), connections: ownConnections, shared });
 }
 
 /** What a provider's scope poll did for the binding it was handed. */

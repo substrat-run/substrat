@@ -1,4 +1,4 @@
-import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
+import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, KEEPS_PLACE_HEADER, PLATFORM_SWITCHES_HEADER, platformSwitchesHeaderValue, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -98,7 +98,13 @@ export class SourceBuildInterrupted extends ControlPlaneError {
 }
 
 /** Private service transport. An absent binding fails closed; it never accepts local bundles. */
-export function sourceBuildService(service: { fetch(request: Request): Promise<Response> } | undefined, token: string | undefined): SourceBuildService {
+export function sourceBuildService(
+  service: { fetch(request: Request): Promise<Response> } | undefined,
+  token: string | undefined,
+  // The control plane's own environment: which of the platform's switches are on is sent with every request,
+  // so the build service can refuse one it is not set for before it builds (PLATFORM_SWITCHES_HEADER).
+  switches?: Parameters<typeof platformSwitchesHeaderValue>[0],
+): SourceBuildService {
   const request = async (tenantId: string, path: string, init?: RequestInit, builtForScope?: string): Promise<Response> => {
     if (!service || !token) throw new ControlPlaneError(503, 'platform source builds are not configured');
     return service.fetch(new Request(`https://builder/internal/${path}`, {
@@ -107,6 +113,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
         ...Object.fromEntries(new Headers(init?.headers)),
         'x-service-token': token,
         'x-substrat-tenant': tenantId,
+        ...(switches ? { [PLATFORM_SWITCHES_HEADER]: platformSwitchesHeaderValue(switches) } : {}),
         ...(builtForScope ? { [BUILT_FOR_SCOPE_HEADER]: builtForScope } : {}),
       },
     }));
@@ -122,6 +129,14 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     // A 404 is a builder from before this route, which may hold the workspace all the same: a failure to repeat.
     const problem = await response.json().catch(() => null) as { detail?: string } | null;
     throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the workspace');
+  };
+  /** A tenant's own studio workspace (#4379): listed, or deleted once the builder finds the tenant reaped. */
+  const tenantWorkspace = async (method: 'GET' | 'DELETE', tenantId: string): Promise<Response> => {
+    const response = await request(tenantId, 'tenant-workspace', { method, signal: AbortSignal.timeout(30_000) });
+    if (response.ok) return response;
+    // A 404 is a builder from before this route, which holds the workspace all the same: a failure to repeat.
+    const problem = await response.json().catch(() => null) as { detail?: string } | null;
+    throw new ControlPlaneError(response.status >= 500 || response.status === 404 ? 502 : response.status, problem?.detail ?? 'the build service did not answer for the tenant\u2019s workspace');
   };
   const reached = async (tenantId: string, sent: Promise<Response>): Promise<Response> => {
     try {
@@ -254,6 +269,17 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
       assertIdle: (tenantId, scopeId) => workspace('GET', tenantId, scopeId),
       remove: (tenantId, scopeId) => workspace('DELETE', tenantId, scopeId),
     },
+    // Nothing was ever built through a service this control plane was not given, so it keeps no workspace.
+    ...(service && token
+      ? {
+          tenantWorkspace: {
+            contents: async (tenantId: string) => (await tenantWorkspace('GET', tenantId)).json(),
+            remove: async (tenantId: string) => {
+              await tenantWorkspace('DELETE', tenantId);
+            },
+          },
+        }
+      : {}),
     async changes(tenantId, slug) {
       const response = await request(tenantId, `changes?slug=${encodeURIComponent(slug)}`);
       if (!response.ok) {

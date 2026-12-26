@@ -1,6 +1,6 @@
 import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
-import { connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
@@ -9,6 +9,7 @@ import { WOOCOMMERCE_CONNECTION_GRANTS } from '@substrat-run/connector-woocommer
 import { SHOPIFY_CONNECTION_GRANTS, ShopifyMock } from '@substrat-run/connector-shopify';
 import { ICS_CONNECTION_GRANTS } from '@substrat-run/connector-ics';
 import { STRIPE_CALLBACK_ROUTE, STRIPE_CONNECTION_GRANTS } from '@substrat-run/connector-stripe';
+import { serveBolagsverketCall } from '@substrat-run/connector-bolagsverket';
 import {
   CONNECTORS,
   connectionBindersFor,
@@ -144,6 +145,34 @@ describe('connector registry', () => {
     // A deployment that configures no Scrive base sends its secrets nowhere, and an override moves the host.
     expect(CONNECTORS.find((c) => c.provider === 'scrive')!.credentialHosts({}, {})).toEqual({ clientSecret: { hosts: [] }, tokenSecret: { hosts: [] } });
     expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
+  });
+
+  it('admits the ordinary paths of every declared binding, and refuses a path whose normal form leaves a bound path (D-81)', () => {
+    const env = { SCRIVE_BASE_URL: 'https://scrive.com' };
+    const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com', url: 'webcal://p01-caldav.icloud.com/published/2/MTIzNDU2Nzg5MDEyMzQ1Ng' };
+    // Where a binding names no path, the shapes a connector's own calls take: the root, a resource
+    // with an id and a file name, and the address a calendar connection reads.
+    const anyPath = ['/', '/v1/customers/01JZ0000000000000000000001/items.json', new URL(secret.url.replace(/^webcal:/, 'https:')).pathname];
+    let judged = 0;
+    for (const c of CONNECTORS) {
+      for (const [field, binding] of Object.entries(c.credentialHosts(env, secret))) {
+        for (const hostname of binding.hosts) {
+          const method = binding.methods?.[0] ?? 'GET';
+          for (const pathname of binding.paths ?? anyPath) {
+            const at = `${c.provider}.${field}: ${method} ${hostname}${pathname}`;
+            expect(credentialBindingAdmits(binding, { hostname, method, pathname }), at).toBe(true);
+            if (binding.paths) {
+              const base = pathname.replace(/\/$/, '');
+              for (const leaves of [`${base}/..%2F..%2Fx`, `${base}/..;/..;/x`, `${base}/%252e%252e/%252e%252e/x`]) {
+                expect(credentialBindingAdmits(binding, { hostname, method, pathname: leaves }), `${at} → ${leaves}`).toBe(false);
+              }
+            }
+            judged++;
+          }
+        }
+      }
+    }
+    expect(judged).toBeGreaterThan(10);
   });
 
   it("shows where a connection's credential may be sent, read for the row's own store, and that it is enforced (#3640)", async () => {
@@ -839,6 +868,232 @@ describe('a Bolagsverket dispatch, in process over the call contract (#3377)', (
     await inspector.unbindScope!(host, row, S);
     expect(await inspector.bindings!(host, row)).toEqual([]);
     expect([...records.keys()]).toEqual([`bolagsverket:binding:${S}`]);
+  });
+});
+
+/**
+ * D-73's Bolagsverket pilot (#3377): the real lookup on the connector's own script, placed there by
+ * `CONNECTOR_DISPATCH_HOP` or timed against this process by `CONNECTOR_HOP_TIMING`, both set in no
+ * environment. The script is served in memory behind a stand-in for the router's `callScript`, so what
+ * is held is the control plane's half: what it sends, what it lands, and what a missing or older
+ * script reads as. The transport is the workerd suite's.
+ */
+describe("Bolagsverket's lookup on its own script, D-73's TEST pilot (#3377)", () => {
+  const T = tenantId.parse(ulid());
+  const S = scopeId.parse(ulid());
+  const C = connectionId.parse(ulid());
+  const OPERATION = 'crm/record-organisation-lookup';
+  const PERMISSION = 'organisation:record';
+  const ORGNR = '5560000001';
+  const SECRET = { clientId: 'client', clientSecret: 'client-secret-value' };
+  // TEST's switches today: the probes on the script, nothing else.
+  const TEST_TODAY = {
+    BOLAGSVERKET_ENV: 'test',
+    BOLAGSVERKET_TOKEN_URL: 'https://token.invalid/oauth2/token',
+    BOLAGSVERKET_API_BASE: 'https://api.invalid/v1',
+    REMOTE_CONNECTORS: 'bolagsverket',
+  };
+  const FOUND = {
+    organisationer: [
+      {
+        organisationsidentitet: { identitetsbeteckning: ORGNR, typ: { kod: 'ORGNR', klartext: 'Organisationsnummer' } },
+        organisationsnamn: { organisationsnamnLista: [{ namn: 'Exempelbolaget AB', organisationsnamntyp: { kod: 'FORETAGSNAMN', klartext: 'Företagsnamn' } }] },
+        juridiskForm: { kod: '49', klartext: 'Övriga aktiebolag' },
+        organisationsform: { kod: 'AB', klartext: 'Aktiebolag' },
+        organisationsdatum: { registreringsdatum: '1999-04-01' },
+        avregistreradOrganisation: null,
+        pagandeAvvecklingsEllerOmstruktureringsforfarande: null,
+      },
+    ],
+  };
+  const event = () => ({
+    id: ulid(),
+    type: 'bolagsverket.organisation-lookup-requested',
+    schemaVersion: 1,
+    occurredAt: '2026-11-18T09:00:00.000Z',
+    tenantId: T,
+    scopeId: S,
+    actor: ulid(),
+    entity: { entityType: 'customer', entityId: 'cust-1' },
+    piiClass: 'none',
+    payload: { requestId: 'req-1', organisationNumber: ORGNR },
+  });
+
+  /** Bolagsverket as one side sees it: a token, then the register's answer; every request recorded. */
+  const provider = (token = 200) => {
+    const calls: string[] = [];
+    const fetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith('/oauth2/token')) {
+        return token === 200
+          ? Response.json({ access_token: 'placeholder-token', token_type: 'Bearer', expires_in: 3600, scope: 'vardefulla-datamangder:read' })
+          : Response.json({ error: 'invalid_client' }, { status: token });
+      }
+      return Response.json(FOUND);
+    };
+    return { calls, fetch };
+  };
+
+  type Script = 'served' | 503 | 404 | 'throws';
+  function world(opts: { script?: Script; token?: number; land?: () => never } = {}) {
+    const here = provider(opts.token);
+    const there = provider(opts.token);
+    const sent: { target: unknown; body: Record<string, unknown> }[] = [];
+    const landed: { connection: string; scope: string; operation: string; input: Record<string, unknown> }[] = [];
+    const uses: { ok: boolean }[] = [];
+    const lines: string[] = [];
+    const CONNECTOR_CALLS = {
+      callScript: async (target: unknown, body: unknown) => {
+        sent.push({ target, body: body as Record<string, unknown> });
+        const script = opts.script ?? 'served';
+        if (script === 'throws') throw new Error('no route to the router');
+        if (script !== 'served') return { status: script, body: { error: 'not served' } };
+        return serveBolagsverketCall(CONNECTOR_CALL_PATH, 'POST', body, there.fetch);
+      },
+    };
+    const binding = { scopeId: S, tenantId: T, vertical: 'todo', operation: OPERATION, permission: PERMISSION, boundAt: '2026-11-18T08:00:00.000Z' };
+    const ctx = {
+      tenantId: T,
+      scopeId: S,
+      vertical: 'todo',
+      admin: {
+        getConnectorState: async (id: string, key: string) => (id === C && key === `bolagsverket:binding:${S}` ? binding : undefined),
+        recordConnectionUse: async (id: string, use: { ok: boolean }) => void (id === C && uses.push(use)),
+      },
+      connection: async (p: string) => ({ id: C, tenantId: T, vertical: 'todo', provider: p, expiresAt: null, secret: SECRET, fetch: here.fetch, grants: async () => [PERMISSION] }),
+    };
+    const host = {
+      getConnectorScope: async (connection: string, scope: string) => ({
+        invoke: async (operation: string, input: Record<string, unknown>) => {
+          opts.land?.();
+          landed.push({ connection, scope, operation, input });
+        },
+      }),
+    } as unknown as ScopeHost;
+    const run = async (switches: Record<string, string>) => {
+      const log = vi.spyOn(console, 'log').mockImplementation((line: unknown) => void lines.push(String(line)));
+      try {
+        await CONNECTORS.find((c) => c.provider === 'bolagsverket')!.dispatch!({ ...TEST_TODAY, ...switches, CONNECTOR_CALLS } as never, host)(ctx as never, event() as never);
+      } finally {
+        log.mockRestore();
+      }
+    };
+    const timing = () => lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l['connector'] === 'connector-hop-timing');
+    return { here, there, sent, landed, uses, lines, timing, run };
+  }
+
+  const PLACED = { CONNECTOR_DISPATCH_HOP: 'bolagsverket' };
+  const TIMED = { CONNECTOR_HOP_TIMING: 'bolagsverket' };
+
+  it.each([
+    ["TEST's switches today", {}],
+    ['the hop switch without REMOTE_CONNECTORS', { ...PLACED, REMOTE_CONNECTORS: '' }],
+  ])('runs the lookup in this process under %s, and calls no script', async (_, switches) => {
+    const w = world();
+    await w.run(switches);
+    expect(w.sent).toEqual([]);
+    expect(w.here.calls).toHaveLength(2);
+    expect(w.landed).toEqual([expect.objectContaining({ operation: OPERATION, input: expect.objectContaining({ outcome: 'found' }) })]);
+    expect(w.timing()).toEqual([]);
+  });
+
+  it('places the lookup on the script with nothing opened and the binding carried, lands its answer as the connection, and records its uses', async () => {
+    const w = world();
+    await w.run(PLACED);
+    expect(w.here.calls).toEqual([]);
+    expect(w.there.calls).toEqual([TEST_TODAY.BOLAGSVERKET_TOKEN_URL, `${TEST_TODAY.BOLAGSVERKET_API_BASE}/organisationer`]);
+    expect(w.sent).toEqual([
+      {
+        target: expect.objectContaining({ script: 'substrat-connector-bolagsverket', tenantId: T }),
+        body: expect.objectContaining({
+          role: 'dispatch',
+          opened: { cells: [], attachments: [] },
+          credentialBinding: { clientSecret: expect.objectContaining({ hosts: ['token.invalid'] }) },
+        }),
+      },
+    ]);
+    expect(w.landed).toEqual([
+      { connection: C, scope: S, operation: OPERATION, input: expect.objectContaining({ connectionId: C, outcome: 'found', result: expect.objectContaining({ exists: true, orgnr: ORGNR }) }) },
+    ]);
+    expect(w.uses).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
+  });
+
+  it("lands a refused client's outcome from the script's failed answer, then hands the drain the provider's terminal refusal", async () => {
+    const w = world({ token: 401 });
+    const err = await w.run(PLACED).then(() => null, (e: unknown) => e);
+    expect(w.landed).toEqual([expect.objectContaining({ input: expect.objectContaining({ outcome: 'refused' }) })]);
+    expect(err).toMatchObject({ name: 'ConnectorCallFailed', status: 401 });
+    expect(isTerminalDispatchFailure(err)).toBe(true);
+    expect(attributeFailure(err)).toEqual({ origin: 'provider', code: null, permission: null });
+  });
+
+  it("hands the drain a landing the scope refused as the platform's refusal", async () => {
+    const w = world({
+      land: () => {
+        throw new PermissionDenied('permission denied: organisation:record');
+      },
+    });
+    const err = await w.run(PLACED).then(() => null, (e: unknown) => e);
+    expect(isTerminalDispatchFailure(err)).toBe(true);
+    expect(attributeFailure(err)).toEqual({ origin: 'platform', code: 'permission_denied', permission: 'organisation:record' });
+  });
+
+  it.each([
+    ['a script not deployed', 503 as const, /\(missing, HTTP 503\)/],
+    ['a script deployed before the lookup', 404 as const, /\(outdated, HTTP 404\)/],
+    ['a router that cannot be reached', 'throws' as const, /\(unreachable\)/],
+  ])('fails a placed lookup visibly on %s, landing nothing and never running it here instead', async (_, script, outcome) => {
+    const w = world({ script });
+    await expect(w.run(PLACED)).rejects.toThrow(outcome);
+    expect(w.here.calls).toEqual([]);
+    expect(w.landed).toEqual([]);
+  });
+
+  it('times the same lookup both ways, lands it once, and logs durations and outcomes, never the number, the credential or the answer', async () => {
+    const w = world();
+    await w.run(TIMED);
+    expect(w.here.calls).toHaveLength(2);
+    expect(w.there.calls).toHaveLength(2);
+    expect(w.landed).toHaveLength(1);
+    const [line, ...more] = w.timing();
+    expect(more).toEqual([]);
+    expect(line).toEqual({
+      connector: 'connector-hop-timing',
+      provider: 'bolagsverket',
+      role: 'dispatch',
+      answeredBy: 'in-process',
+      order: expect.stringMatching(/^(script|in-process)-first$/),
+      inProcess: { outcome: 'ok', totalMs: expect.any(Number), providerMs: expect.any(Number), providerCalls: 2, landings: 1 },
+      script: { outcome: 'ok', httpStatus: 200, totalMs: expect.any(Number), providerMs: expect.any(Number), providerCalls: 2, landings: 1 },
+      hopMs: expect.any(Number),
+      agree: true,
+    });
+    for (const leak of [ORGNR, SECRET.clientSecret, SECRET.clientId, 'Exempelbolaget', 'req-1', 'cust-1']) expect(w.lines.join('\n')).not.toContain(leak);
+  });
+
+  it.each([
+    ['missing', 503 as const],
+    ['outdated', 404 as const],
+  ])('names a %s script in the timing line, while this process still lands the lookup', async (outcome, script) => {
+    const w = world({ script });
+    await w.run(TIMED);
+    expect(w.timing()).toEqual([expect.objectContaining({ script: { outcome, httpStatus: script, totalMs: expect.any(Number) }, hopMs: null, agree: null })]);
+    expect(w.landed).toEqual([expect.objectContaining({ input: expect.objectContaining({ outcome: 'found' }) })]);
+  });
+
+  it('times a placed lookup with the script landing, and the refused verdict agreeing both ways', async () => {
+    const w = world({ token: 401 });
+    await expect(w.run({ ...PLACED, ...TIMED })).rejects.toMatchObject({ status: 401 });
+    expect(w.landed).toHaveLength(1);
+    expect(w.timing()).toEqual([
+      expect.objectContaining({
+        answeredBy: 'script',
+        inProcess: expect.objectContaining({ outcome: 'failed', refused: true, status: 401, origin: 'provider', landings: 1 }),
+        script: expect.objectContaining({ outcome: 'failed', refused: true, status: 401, landings: 1 }),
+        agree: true,
+      }),
+    ]);
   });
 });
 

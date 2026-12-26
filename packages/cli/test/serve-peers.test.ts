@@ -106,11 +106,53 @@ describe('localPeerRouter', () => {
     expect(sent).toHaveLength(0);
   });
 
+  it('resolves a call naming a contract through the run\'s binding, and maps its member to the offered operation (D-89)', async () => {
+    const CONTRACT = '@acme/notepad@1';
+    const notes: LocalVertical = { ...NOTES, offers: { [CONTRACT]: { operations: { list: { operation: 'notes/list-notes', input: {}, output: {} } } } } };
+    const host: LocalVertical = { ...TODO, calls: [] };
+    const sent: Sent[] = [];
+    const routerWith = (bindings?: Map<string, { vertical: string; contracts: string[] }[]>) => {
+      const router = localPeerRouter([notes, host], {
+        node,
+        log: () => {},
+        ...(bindings ? { bindings } : {}),
+        fetch: (async (input: string, init?: RequestInit) => {
+          sent.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? '{}')) });
+          return Response.json({ result: [] });
+        }) as typeof fetch,
+      });
+      return (body: unknown) =>
+        router.outboundFor('todo')(new Request(PEER_CALL_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    };
+    const unbound = await routerWith()({ contract: CONTRACT, operation: 'list' });
+    expect(unbound.status).toBe(404);
+    expect(((await unbound.json()) as { error: string }).error).toContain(`use of ${CONTRACT} is bound to no install`);
+
+    const call = routerWith(new Map([['notes', [{ vertical: 'todo', contracts: [CONTRACT] }]]]));
+    expect((await call({ contract: CONTRACT, operation: 'list' })).status).toBe(200);
+    expect(sent.map((s) => [s.url, s.body.operation])).toEqual([['http://notes.local/internal/vertical-invoke', 'notes/list-notes']]);
+    const unoffered = await call({ contract: CONTRACT, operation: 'constructor' });
+    expect(unoffered.status).toBe(404);
+    expect(((await unoffered.json()) as { error: string }).error).toContain(`offers no member 'constructor' of ${CONTRACT}`);
+    expect(sent).toHaveLength(1);
+    // Two served apps bound for it: no call picks one (the directory's rule, `contractBindingFor`).
+    const two = routerWith(new Map([['notes', [{ vertical: 'todo', contracts: [CONTRACT] }]], ['notes-two', [{ vertical: 'todo', contracts: [CONTRACT] }]]]));
+    const ambiguous = await two({ contract: CONTRACT, operation: 'list' });
+    expect(ambiguous.status).toBe(409);
+    expect(((await ambiguous.json()) as { error: string }).error).toContain("bound to 'notes' and 'notes-two'");
+    expect(sent).toHaveLength(1);
+  });
+
   it("relays the target door's refusal with its status and words, and a door that is down as unavailable", async () => {
-    const refusing = world(() => Response.json({ error: "vertical 'notes' may not invoke 'todo/add-item'" }, { status: 403 }));
+    const refusing = world(() => Response.json({ detail: "vertical 'notes' may not invoke 'todo/add-item'" }, { status: 403 }));
     const res = await refusing.call('notes', { vertical: 'todo', operation: 'todo/add-item' });
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ error: "vertical 'notes' may not invoke 'todo/add-item'" });
+    expect(await res.json()).toMatchObject({ detail: "vertical 'notes' may not invoke 'todo/add-item'" });
+    // A 500 that names no reason reads `internal error`; the deprecated `error` twin alone says nothing.
+    const bare = world(() => Response.json({ code: 'internal' }, { status: 500 }));
+    expect(await (await bare.call('notes', { vertical: 'todo', operation: 'todo/add-item' })).json()).toMatchObject({ detail: 'internal error' });
+    const twin = world(() => Response.json({ error: 'only the twin' }, { status: 422 }));
+    expect(await (await twin.call('notes', { vertical: 'todo', operation: 'todo/add-item' })).json()).toMatchObject({ detail: 'the call was refused (422)' });
 
     const down = world(() => Promise.reject(new Error('ECONNREFUSED')));
     const gone = await down.call('notes', { vertical: 'todo', operation: 'todo/list' });

@@ -1,14 +1,14 @@
 import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
+import { SupportWidget } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
-import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
+import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type SkippedSafetyCopy } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
@@ -248,8 +248,6 @@ export function App() {
   );
   const [membersCursor, setMembersCursor] = useState<string | null>(null);
   const [membersLoadingMore, setMembersLoadingMore] = useState(false);
-  const [catalogReq, setCatalogReq] = useState<RequestState<CatalogEntry[]>>(requestLoading);
-  const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
   const [promoting, setPromoting] = useState(false);
   const [route, setRoute] = useState<Route>(parsePath);
   const [dark, setDark] = useState(() => {
@@ -266,7 +264,7 @@ export function App() {
   const [paletteModels, setPaletteModels] = useState<PaletteContext['models']>({});
   const [notifs, setNotifs] = useState(false);
   const [unread, setUnread] = useState(DEV_MOCK);
-  const [toast, setToast] = useState<{ status: 'success' | 'danger'; title: string; detail?: string }>();
+  const [toast, setToast] = useState<{ status: 'success' | 'warning' | 'danger'; title: string; detail?: string }>();
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
@@ -329,6 +327,46 @@ export function App() {
   const currentTeamId = me && !needsOnboarding(me) ? me.currentTeamId : null;
   // The team's own apps. `goLive` runs before `me` is set, so there is a team to ask from here on.
   const deploymentsLive = useLive(currentTeamId ? reads.listDeployments({}) : undefined);
+  // The catalog follows what is pushed to it (#4454): a vertical published elsewhere shows within half a minute.
+  const catalogLive = useLive(currentTeamId ? reads.listCatalog() : undefined);
+  // The apps and the members are live reads too (#4454): each is asked again every half minute while the tab is
+  // visible, and when it is looked at again. The first page of each is what the lists below walk from; the
+  // pages "Load more" appended go when a fresh first page comes in, as they did when a write reloaded it.
+  const appsAnswered = useRef(false);
+  const appsLive = useLive(currentTeamId && !DEV_MOCK ? reads.listApps({}) : undefined);
+  const membersLive = useLive(currentTeamId && !DEV_MOCK ? reads.listMembers({}) : undefined);
+  // Only an answer that has not been applied yet: a flip to `refreshing` hands back the held one, which a
+  // write's direct read may already have passed.
+  const appliedApps = useRef<unknown>(undefined);
+  const appliedMembers = useRef<unknown>(undefined);
+  useEffect(() => {
+    if (appsLive.status === 'ready') {
+      if (appliedApps.current === appsLive.data) return;
+      appliedApps.current = appsLive.data;
+      setApps(appsLive.data.entries);
+      setAppsCursor(appsLive.data.nextCursor);
+      setAppsError(null);
+      setAppsLoading(false);
+      appsAnswered.current = true;
+    } else if ((appsLive.status === 'refused' || appsLive.status === 'failed') && !appsAnswered.current) {
+      // A refresh that failed leaves the list there was; only a first read with no answer is an error.
+      setAppsError({ error: appsLive.error });
+      setAppsLoading(false);
+    }
+  }, [appsLive]);
+  useEffect(() => {
+    if (membersLive.status === 'ready') {
+      if (appliedMembers.current === membersLive.data) return;
+      appliedMembers.current = membersLive.data;
+      setMembersReq(requestOk(membersLive.data.entries));
+      setMembersCursor(membersLive.data.nextCursor);
+    } else if (membersLive.status === 'refused' || membersLive.status === 'failed') {
+      // Keeps the roster shown when there was one (#3244).
+      setMembersReq(settleFailure<Member[]>(membersLive.error));
+    }
+  }, [membersLive]);
+  const catalogReq = useMemo<RequestState<CatalogEntry[]>>(() => requestOf(catalogLive), [catalogLive]);
+  const catalog = useMemo(() => valueOr(catalogReq, NO_CATALOG), [catalogReq]);
   const deploymentsReq = useMemo<RequestState<Deployment[]>>(() => requestOf(deploymentsLive), [deploymentsLive]);
   const deployments = useMemo(() => valueOr(deploymentsReq, NO_DEPLOYMENTS), [deploymentsReq]);
   const teamClient = useCallback(() => {
@@ -382,12 +420,16 @@ export function App() {
   }, [aiOffered, currentTeamId]);
 
   // Refresh = back to the FIRST page (the newest window); "Load more" appends below.
-  const reloadApps = useCallback(async () => {
+  const reloadApps = useCallback(async (afterWrite = true) => {
     if (DEV_MOCK || !currentTeamId) return;
     const page = await teamApi(currentTeamId).listApps({});
     setApps(page.entries);
     setAppsCursor(page.nextCursor);
     setAppsError(null);
+    appsAnswered.current = true;
+    // A live read asked before the write that brought us here may still be on its way, holding what the
+    // write changed: the store drops it and asks again. The install poll is not a write.
+    if (afterWrite) refreshLive();
   }, [currentTeamId]);
 
   const appsMoreRef = useRef(false);
@@ -431,12 +473,11 @@ export function App() {
       }
       // `?loading=1` pins every list in flight, so each view's skeleton is previewable.
       const pinned = new URLSearchParams(window.location.search).get('loading') === '1';
-      goLive(pinned ? { listDeployments: () => new Promise(() => {}) } : mockTeam);
+      goLive(pinned ? { listDeployments: () => new Promise(() => {}), listCatalog: () => new Promise(() => {}), fleetHealth: () => new Promise(() => {}), appMetrics: () => new Promise(() => {}) } : mockTeam);
       setMe(MOCK_ME);
       if (pinned) return;
       setApps(MOCK_APPS);
       setMembersReq(requestOk(MOCK_MEMBERS));
-      setCatalogReq(requestOk(MOCK_CATALOG));
       return;
     }
     let live = true;
@@ -520,25 +561,7 @@ export function App() {
       setMe(m);
       // A teamless login (onboarding) has nothing to load yet — skip the fetches.
       if (m && !needsOnboarding(m)) {
-        // Three independent reads beside the live one, each settling its own list (#3244): one slow read no
-        // longer holds the others, and a failed one is that list's error, not its empty page.
-        const team = teamApi(m.currentTeamId);
-        const isLive = () => live;
-        void team.listApps({}).then(
-          (a) => {
-            if (!live) return;
-            setApps(a.entries);
-            setAppsCursor(a.nextCursor);
-            setAppsLoading(false);
-          },
-          (error) => {
-            if (!live) return;
-            setAppsError({ error });
-            setAppsLoading(false);
-          },
-        );
-        void settleInto(setMembersReq, readMembers(team, setMembersCursor), isLive);
-        void settleInto(setCatalogReq, team.listCatalog(), isLive);
+        // The team's lists are live reads (#4454), asked for as soon as `currentTeamId` is known.
         return;
       }
       setAppsLoading(false);
@@ -585,7 +608,10 @@ export function App() {
   // is event-driven (create/retry/resume all reload explicitly).
   useEffect(() => {
     if (DEV_MOCK || !apps.some((a) => a.status === 'provisioning')) return;
-    const t = setInterval(() => void reloadApps().catch(() => {}), 5000);
+    const t = setInterval(() => {
+      // A hidden tab asks for nothing (#4454); coming back to it asks at once, through the live read.
+      if (document.visibilityState === 'visible') void reloadApps(false).catch(() => {});
+    }, 5000);
     return () => clearInterval(t);
   }, [apps, reloadApps]);
 
@@ -630,14 +656,14 @@ export function App() {
   const [dataKept, setDataKept] = useState<{ app: AppRow; why: string } | null>(null);
   const deletingRef = useRef(false);
   const deleteApp = useCallback(
-    async (app: AppRow) => {
+    async (app: AppRow, opts?: { exportOffered: boolean }): Promise<'export-first' | undefined> => {
       // Guard the double-click: ignore a second delete while one is already in flight.
       if (deletingRef.current) return;
       deletingRef.current = true;
       try {
         if (DEV_MOCK) setApps((a) => a.filter((x) => x.id !== app.id));
         else {
-          const { dataKept: why } = await teamClient().removeApp({ id: app.id });
+          const { dataKept: why } = await teamClient().removeApp({ id: app.id, ...(opts?.exportOffered ? { exportOffered: 'true' as const } : {}) });
           await reloadApps();
           if (why !== undefined) {
             go('/apps');
@@ -648,6 +674,8 @@ export function App() {
         go('/apps');
         setToast({ status: 'success', title: `${app.name} deleted`, detail: 'Its hostname is offline; audit history is retained.' });
       } catch (e) {
+        // D-84: the server found a plugin the page did not know was one; the dialog then asks for the export.
+        if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) return 'export-first';
         // Already gone (e.g. a slipped double-submit) is the state we wanted, not an error.
         if (isApiError(e) && e.status === 404) {
           await reloadApps();
@@ -747,6 +775,9 @@ export function App() {
     async (slug: string, versionId: string, channel: 'prod') => {
       if (promoting) return;
       setPromoting(true);
+      // K-79: the installs the promote took no safety copy of, named in the toast.
+      let skipped: SkippedSafetyCopy[] = [];
+      let notMoved: SkippedSafetyCopy[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -766,7 +797,9 @@ export function App() {
               return promoteReviewOf(r);
             },
             promote: async (acknowledge) => {
-              await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
+              const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
+              skipped = answer?.safetyCopiesSkipped ?? [];
+              notMoved = answer?.installsNotMoved ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -786,9 +819,9 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast({ status: 'success', title: `Promoted to ${channel}`, detail: `${slug} now serves ${channel} from this version.` });
+        setToast(promotedToast(slug, channel, skipped, notMoved));
       } catch (e) {
-        setToast({ status: 'danger', title: 'Promotion failed', detail: e instanceof Error ? e.message : String(e) });
+        setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
         setPromoting(false);
       }
@@ -901,17 +934,8 @@ export function App() {
     // Never rejects (its callers follow a write): a failed read keeps the roster shown, or
     // is the page's error when there was none — never an empty roster (#3244).
     await settleInto(setMembersReq, readMembers(teamApi(currentTeamId), setMembersCursor), () => true);
+    refreshLive(); // see `reloadApps`: a live read asked before the write must not land over this one
   }, [currentTeamId]);
-
-  // Keep the dashboard live without a manual browser reload: refetch when the tab
-  // regains focus, plus a 30s poll while it stays visible (the provisioning poll
-  // above stays — 5s is the right cadence for an install in flight). Catalog rides
-  // along so a freshly pushed vertical version shows up too.
-  const refreshAll = useCallback(async () => {
-    if (DEV_MOCK || !currentTeamId) return;
-    await Promise.all([reloadApps(), reloadMembers(), settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true)]);
-  }, [reloadApps, reloadMembers, currentTeamId]);
-  useAutoRefresh(refreshAll, { enabled: !DEV_MOCK && me != null && !needsOnboarding(me) && !inviteBlock });
 
   const membersMoreRef = useRef(false);
   const loadMoreMembers = useCallback(async () => {
@@ -1033,8 +1057,7 @@ export function App() {
   }, [reloadMembers]);
   const retryCatalog = useCallback(() => {
     if (!currentTeamId) return;
-    setCatalogReq(requestLoading());
-    void settleInto(setCatalogReq, teamApi(currentTeamId).listCatalog(), () => true);
+    refreshLive();
   }, [currentTeamId]);
   // The apps list as a request, for the views that take one. It stays the array + flag
   // App.tsx has always walked (paged, polled), with its first-read error beside it.
@@ -1222,7 +1245,7 @@ export function App() {
           onTab={(t) => go(appPagePath(openApp.app_scope_id, t, route.env))}
           environment={route.env ?? null}
           onEnvironment={(env) => go(appPagePath(openApp.app_scope_id, env === 'prod' && route.tab === 'data/logs' ? 'data' : (route.tab ?? 'overview'), env))}
-          onDeleted={() => void deleteApp(openApp)}
+          onDeleted={(opts) => deleteApp(openApp, opts)}
           authServers={authServers}
           teamApps={apps.map((a) => a.app_scope_id)}
           canRestore={isTeamAdmin}

@@ -89,12 +89,23 @@ import {
   mcpEndpointPath,
   mcpResourceOf,
   errorCodeOf,
+  SOURCE_READ_PROOF_PREFIX,
+  SOURCE_UPLOAD_PROOF_PREFIX,
   WAIT_DEFAULT_SECONDS,
   WAIT_MAX_SECONDS,
 } from '@substrat-run/contracts';
 import { externalInput, externalResult } from './wire.js';
 import { globalFetch, PermissionDenied, type FetchLike, type PersonScopeOptions, type ScopeStub } from '@substrat-run/kernel';
-import { appsCall, appsSearch, MCP_APPS_CALL_TOOL, MCP_APPS_SEARCH_TOOL, MCP_APPS_TOOL_NAMES, type McpAppRoute, type McpAppsLine } from './mcp-apps.js';
+import {
+  appsCall,
+  appsSearch,
+  MCP_APPS_CALL_TOOL,
+  MCP_APPS_LINE_CALLS_MAX,
+  MCP_APPS_SEARCH_TOOL,
+  MCP_APPS_TOOL_NAMES,
+  type McpAppRoute,
+  type McpAppsLine,
+} from './mcp-apps.js';
 import { fieldCoverageArmed, INVOCATION_RECORD_KEY, invocationStampOf, requestIdOf, type InvocationRecord } from './invocation-log.js';
 import { classifyError, messageOf, problemResponse } from './errors.js';
 import { observeOutputFields, outputWalkOf, type OutputWalk } from './field-coverage.js';
@@ -711,6 +722,9 @@ const rpcError = (id: Id, code: number, message: string, data?: unknown) => ({
  * that says why, with the rest still beside it: the operation has already run, and a
  * mutation's answer is how the agent learns what it did.
  */
+/** A read or upload proof's secret (`SOURCE_READ_PROOF_SHAPE`, `SOURCE_UPLOAD_PROOF_PREFIX`) anywhere in a tool's answer. */
+const READ_PROOF_IN_TEXT = new RegExp(`(?:${SOURCE_READ_PROOF_PREFIX}|${SOURCE_UPLOAD_PROOF_PREFIX})[A-Za-z0-9_-]{43}`);
+
 function toolResult(
   result: unknown,
   select: { walk: OutputWalk | undefined; fields: readonly string[] } | undefined,
@@ -721,6 +735,22 @@ function toolResult(
   const value = select ? project(external, select.walk, select.fields) : external;
   const lifted: LiftedImages = images ? liftImages(value, images.fields, images.budget) : { images: [], rest: value };
   const text = { type: 'text', text: JSON.stringify(lifted.rest ?? null) };
+  // #4315 §4.2: a read proof is for the app's own worker to redeem, never for an agent's context.
+  // A delegated call mints none; this holds the person's OWN token used by an agent, which the
+  // scope cannot tell from the person: the answer is withheld whole, and the proof expires unspent.
+  if (READ_PROOF_IN_TEXT.test(text.text)) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            'The operation ran, but its answer carries a proof for reading or uploading a file at the customer\'s storage, ' +
+            'which is never handed to an agent, so the answer is withheld. The operation should be declared `mcp: false`.',
+        },
+      ],
+      isError: true,
+    };
+  }
   if (lifted.refusal !== undefined) {
     const why = `The operation ran, but its images could not be sent: ${lifted.refusal}. The rest of its answer follows.`;
     return { content: [{ type: 'text', text: why }, text], isError: true };
@@ -1584,12 +1614,23 @@ export function mountMcp(
         // and the issuer would refuse it, so a delegated caller is not offered the tools at all.
         if (apps !== undefined && ceiling === undefined) {
           let routes: Promise<readonly McpAppRoute[]> | undefined;
+          const tokens = new Map<string, Promise<string>>();
           invocation.apps = {
             // Read once per request, however many calls a batch makes.
             routes: () => (routes ??= Promise.resolve(apps.routes(c))),
-            token: (resource) => apps.token(c, resource),
+            // One token per app for the whole request, a refusal included: a batch asks the issuer
+            // once per app, never once per call. Held for this request only.
+            token: (resource) => {
+              let token = tokens.get(resource);
+              if (token === undefined) {
+                token = Promise.resolve().then(() => apps.token(c, resource));
+                tokens.set(resource, token);
+              }
+              return token;
+            },
             fetch: apps.fetch ?? globalFetch,
             protocolVersion: APPS_LINE_VERSION,
+            reach: { left: MCP_APPS_LINE_CALLS_MAX },
           };
         }
         for (const msg of messages) {

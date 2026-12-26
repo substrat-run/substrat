@@ -46,6 +46,7 @@ function vertical(dir: string, build = 'node build.mjs'): string {
     JSON.stringify({ name: '@acme/board', version: '1.0.0', type: 'module', substrat: { slug: 'board', permissions: 'perms.mjs', runtimeNeeds: { entry: 'src/worker.ts', build } } }),
   );
   writeFileSync(join(dir, 'perms.mjs'), 'export const permissions = { modules: [], roles: [] };\n');
+  writeFileSync(join(dir, 'pnpm-lock.yaml'), ''); // `--check` judges the source a push sends (#4433)
   writeFileSync(join(dir, 'build.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync('built.txt', 'ok');\n");
   mkdirSync(join(dir, 'src'), { recursive: true });
   writeFileSync(join(dir, 'src', 'worker.ts'), 'export default { fetch: () => new Response("ok") };\n');

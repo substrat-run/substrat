@@ -60,6 +60,9 @@
  * subpath (`@substrat-run/model-view/bump`), so a host importing it pulls in none of the renderer.
  */
 import { oneSchemaShape } from '@substrat-run/contracts';
+import { pluginWidening } from './plugin-widening.js';
+
+export { pluginWidening, type PluginWideningChange } from './plugin-widening.js';
 import {
   operationsTableProblem,
   operationsUnknownFor,
@@ -70,7 +73,7 @@ import {
 
 export type Level = 'patch' | 'minor' | 'major';
 export type Bump = 'none' | Level;
-export type Artifact = 'model' | 'openapi' | 'permissions' | 'asyncapi';
+export type Artifact = 'model' | 'openapi' | 'permissions' | 'asyncapi' | 'manifest';
 
 export interface Change {
   readonly level: Level;
@@ -541,7 +544,7 @@ function parseJson(text: string | null, what: string): Record<string, unknown> |
  * The artifact appearing or disappearing, judged before its contents: a vertical gaining its
  * first `openapi.json` adds a surface (minor), one losing it removes one (major).
  */
-function presence(artifact: Artifact, base: unknown, head: unknown, out: Change[]): boolean {
+function presence(artifact: Exclude<Artifact, 'manifest'>, base: unknown, head: unknown, out: Change[]): boolean {
   if (base === null && head === null) return true;
   const file = { model: 'model.json', openapi: 'openapi.json', permissions: 'PERMISSIONS.md', asyncapi: 'asyncapi.json' }[artifact];
   if (base === null) {
@@ -770,7 +773,7 @@ function classifyEntity(push: Push, path: string, b: Record<string, unknown>, h:
 }
 
 const LIFECYCLE_KEYS = new Set(['field', 'initial', 'states']);
-const STATE_KEYS = new Set(['on', 'allow', 'terminal']);
+const STATE_KEYS = new Set(['on', 'onEvent', 'allow', 'terminal']);
 
 function classifyLifecycle(push: Push, path: string, b: Record<string, unknown>, h: Record<string, unknown>): void {
   if (b.field !== h.field) push('major', `${path}.field`, `state field changed from ${String(b.field)} to ${String(h.field)}`);
@@ -787,6 +790,14 @@ function classifyLifecycle(push: Push, path: string, b: Record<string, unknown>,
         added: (op) => push('minor', `${at}.on.${op}`, 'transition added'),
         both: (op, bt, ht) => {
           if (bt !== ht) push('major', `${at}.on.${op}`, `now leads to ${String(ht)} instead of ${String(bt)}`);
+        },
+      });
+      // #3824: an edge a registered consumer performs ranks as an operation's edge does.
+      keyed(recordOf(bS.onEvent), recordOf(hS.onEvent), {
+        removed: (ev) => push('major', `${at}.onEvent.${ev}`, 'event transition removed'),
+        added: (ev) => push('minor', `${at}.onEvent.${ev}`, 'event transition added'),
+        both: (ev, bt, ht) => {
+          if (bt !== ht) push('major', `${at}.onEvent.${ev}`, `now leads to ${String(ht)} instead of ${String(bt)}`);
         },
       });
       const allow = setDiff(bS.allow, hS.allow);
@@ -1662,6 +1673,12 @@ export interface Artifacts {
    * judged. Left out on ONE side only, it is judged as absent there.
    */
   readonly asyncapi?: string | null;
+  /**
+   * The version's stored deploy manifest, as JSON text (D-84, #3615). Optional: only a host ranking
+   * a listed promote holds it, and a side that leaves it out is not judged. With both, a plugin that
+   * widens what its install review showed ({@link pluginWidening}) is ranked major.
+   */
+  readonly manifest?: string | null;
 }
 
 export function classify(base: Artifacts, head: Artifacts): Classification {
@@ -1672,6 +1689,7 @@ export function classify(base: Artifacts, head: Artifacts): Classification {
     ...(base.asyncapi === undefined && head.asyncapi === undefined
       ? []
       : classifyAsyncApi(base.asyncapi ?? null, head.asyncapi ?? null).changes),
+    ...pluginWidening(base.manifest, head.manifest),
   ];
   return classification(changes);
 }

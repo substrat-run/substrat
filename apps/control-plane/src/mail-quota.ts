@@ -32,6 +32,7 @@ const HOUR_MS = 60 * 60_000;
 const HOURS_KEY = 'hours';
 const ALERTED_KEY = 'alerted';
 const ATTEMPTS_KEY = 'attempts';
+const WINDOW_KEY = 'window';
 
 /**
  * One object for the deployment: mails taken per hour, a day back and no further. An object of its own
@@ -74,6 +75,26 @@ export class MailQuotaDO extends DurableObject {
     if (made.length >= line) return false;
     await this.ctx.storage.put(ATTEMPTS_KEY, [...made, now]);
     return true;
+  }
+
+  /**
+   * #4315 §4.14: counts one call unless `line` were counted in the current fixed window of `windowMs`.
+   * For a line in the thousands, where `attempt`'s list of times would be read and written whole on
+   * every call. A window starts on a multiple of `windowMs`, so up to twice the line can pass across
+   * its edge: a cap on a walk, not a meter. A `line` of null counts the call whatever is used.
+   */
+  async countInWindow(line: number | null, windowMs: number, now: number = Date.now()): Promise<boolean> {
+    const window = Math.floor(now / windowMs);
+    const used = await this.usedInWindow(windowMs, now);
+    if (line !== null && used >= line) return false;
+    await this.ctx.storage.put(WINDOW_KEY, { window, used: used + 1 });
+    return true;
+  }
+
+  /** #4315 §4.14: what `countInWindow` has counted in the current window, counting nothing. */
+  async usedInWindow(windowMs: number, now: number = Date.now()): Promise<number> {
+    const held = await this.ctx.storage.get<{ window: number; used: number }>(WINDOW_KEY);
+    return held?.window === Math.floor(now / windowMs) ? held.used : 0;
   }
 
   async #hours(): Promise<Record<string, number>> {

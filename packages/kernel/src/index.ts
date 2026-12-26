@@ -257,6 +257,13 @@ export {
   scopeScriptCopyOf,
   type ScopeScriptCopyRow,
 } from './scope-copy-ledger.js';
+export {
+  SCRIPT_HOLDS_INDEX_DDL,
+  scriptHoldsIn,
+  type ScriptHoldScope,
+  type ScriptHolds,
+  type ScriptHoldsSql,
+} from './script-holds.js';
 export { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, deadlineFetch, type DeadlineOptions } from './deadline-fetch.js';
 export {
   VERIFIED_STREAM_CHUNK_MAX_BYTES,
@@ -388,6 +395,8 @@ export {
   parentlessScopeRefusal,
   provisionedParent,
   provisionedScopeType,
+  ROLE_NOT_ON_SCOPE_TYPE,
+  roleNotOnScopeType,
   SCOPE_TYPE_META_KEY,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
@@ -439,6 +448,38 @@ export {
 // #3139: download links — the table, the refusal reason, and the lookup both adapters redeem through.
 export { DOWNLOAD_LINK_DDL, DOWNLOAD_LINK_GONE, resolveDownloadLink } from './download-link.js';
 // #2996 (K-64): the store proof's table, its mint and its redemption, for both adapters.
+export {
+  SOURCE_READ_DDL,
+  SOURCE_PROCESS_PER_PERSON_PER_HOUR,
+  SOURCE_PROCESS_PER_PERSON_PER_MINUTE,
+  SOURCE_READS_PER_PERSON_PER_HOUR,
+  SOURCE_READS_PER_PERSON_PER_MINUTE,
+  listSourceReads,
+  mintSourceRead,
+  redeemSourceRead,
+  settleSourceRead,
+  sourceReadRefused,
+  type SourceReadAuditRow,
+  type SourceReadMintInput,
+  type SourceReadPolicy,
+  type SourceReadRedeemDeps,
+  type SourceReadVerbDeps,
+} from './source-read.js';
+// #4315: presigned uploads — the session, its proofs, redemption and settlement, for both adapters.
+export {
+  SOURCE_UPLOAD_DDL,
+  continueSourceUpload,
+  mintSourceUpload,
+  redeemSourceUpload,
+  settleSourceUpload,
+  sourceUploadRefused,
+  sourceWriteTypeAdmitted,
+  type SourceUploadMintInput,
+  type SourceUploadRedeemDeps,
+  type SourceUploadRedeemExpect,
+  type SourceUploadVerbDeps,
+  type SourceWritePolicy,
+} from './source-upload.js';
 export { STORE_PROOF_DDL, appStoreProofMinter, confirmStoreProof, isAppStoreProofMinter, mintStoreProof, redeemStoreProof, type StoreProofVerbDeps } from './store-proof.js';
 export type {
   AttachmentVerbDeps,
@@ -618,7 +659,9 @@ export {
   ATTACHMENT_SEARCH_SQL,
   ATTACHMENT_SEARCH_TOO_MANY_OWNERS,
   ATTACHMENT_TEXT_BACKFILL_BATCH,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   ATTACHMENT_TEXT_BACKFILL_JOB,
+  ATTACHMENT_TEXT_BACKFILL_WALK,
   ATTACHMENT_TEXT_DDL,
   ATTACHMENT_TEXT_JOB,
   ATTACHMENT_TEXT_MODULE,
@@ -627,12 +670,14 @@ export {
   attachmentExtractorSetKey,
   attachmentRecordOfRow,
   attachmentTextBackfillJob,
+  attachmentTextCensus,
   attachmentTextJob,
   attachmentTextRecheckJob,
   enqueueAttachmentText,
   kernelJobFor,
   queueAttachmentTextBackfill,
   readAttachmentText,
+  readAttachmentTextPage,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
@@ -640,10 +685,14 @@ export {
   searchAttachments,
   startAttachmentTextBackfill,
   startAttachmentTextRecheck,
+  takeAttachmentTextPage,
 } from './attachment-text.js';
 export type {
   AttachmentRowShape,
   AttachmentTextBackfillBatch,
+  AttachmentTextCarryPage,
+  AttachmentTextCarryRow,
+  AttachmentTextCensus,
   AttachmentTextRecheckPage,
   KernelJobHandlers,
   UnsupportedAttachment,
@@ -857,6 +906,21 @@ export {
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
+export {
+  REQUIREMENTS_OF_QUERY,
+  allRequirementsQuery,
+  anyRequirementQuery,
+  assertHeldForMark,
+  contextFence,
+  entityOfRef,
+  fencedRootsOf,
+  fencedRowsPredicate,
+  registerContextFence,
+  releaseKeySql,
+  requireKeySql,
+  requirementsAbove,
+} from './entity-requirement.js';
+export type { ContextFence, ContextFenceSource, Requirement, RequirementReader } from './entity-requirement.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
@@ -1055,7 +1119,7 @@ export {
 } from './wire-nonce.js';
 export { ALLOWANCE_PAUSE_REASON, allowancePauseWriteRefusal, backgroundPauseRefusal, isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, pausedSql, pausedUntilAt, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, unknownScopeRefusal, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';
-export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, type DirectoryDumpRows, type KernelColumnsOf } from './spine-restore.js';
+export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, HELD_CONNECTION_REVOCATIONS_SQL, reapplyConnectionRevocations, type DirectoryDumpRows, type HeldConnectionRevocation, type KernelColumnsOf } from './spine-restore.js';
 // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
 export {
   SCOPE_ADMIN_LOG_TABLE,
@@ -1230,6 +1294,8 @@ export {
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
+  deploymentPlatformHostOf,
+  type DeploymentPlatformHost,
   wireAuthAccessTarget,
   WIRE_AUTH_FILTER_TEXT_MAX,
   writeDeploymentWireAuth,
@@ -1271,7 +1337,19 @@ export {
   type StoreDriverRolloutState,
   type StoreDriverRolloutTarget,
   type StoreDriverState,
+  STORE_SCRIPT_QUIET_DAYS,
+  storeScriptQuietIn,
+  noteStoreScriptQuietIn,
+  clearStoreScriptQuietIn,
+  type StoreScriptQuietRecord,
 } from './store-driver-releases.js';
+export {
+  STORE_APP_HOLD_TRIES,
+  STORE_APP_HOLD_TTL_MS,
+  STORE_APP_HOLD_WAIT_MS,
+  storeAppHoldKey,
+  withStoreAppHold,
+} from './store-app-hold.js';
 export type { SplitManifest } from './version-migrations.js';
 export {
   OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS,
@@ -1306,6 +1384,7 @@ export {
 export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
+  readStudioAdmittedScopes,
   type StudioAdmissionRecord,
 } from './studio-admission-record.js';
 export {
@@ -1378,6 +1457,10 @@ export {
   environmentPeerPairIn,
   environmentPeerRecordingIn,
   environmentPeerResolutionIn,
+  scopeContractBindingsIn,
+  environmentScopesOfAppsIn,
+  ENVIRONMENT_CONTRACT_BINDINGS_WAIT,
+  environmentScopesBoundFromIn,
   namedEnvironmentScopeIn,
   environmentPreviewOfScopeIn,
   environmentPinRefusal,
@@ -1546,6 +1629,7 @@ export {
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
   JOB_PASS_OPEN_SQL,
+  JOB_RUN_LIVE_PASSES_SQL,
   JOB_PASS_STAMP_SQL,
   JOB_PASS_CLOSE_SQL,
   JOB_PASS_LIST_SQL,
@@ -1590,6 +1674,11 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  jobKeySeats,
+  startThenRun,
+  JOB_THEN_PAYLOAD_INVALID,
+  JOB_THEN_JOINED,
+  type ThenOutcome,
   assertProcessReplay,
   processDelegationOf,
   startedUnderOf,
@@ -1718,12 +1807,16 @@ export {
   isSnapshotReapDue,
   isTenantReapDue,
   reapTenantThroughScopes,
+  REAP_CONNECTIONS_PER_UNIT,
+  reapConnectionsLeftRefusal,
   retentionCutoff,
   retentionReapDueAt,
   snapshotReapDueAt,
   tenantReapDueAt,
 } from './owned-reaps.js';
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
+// #4315 (§5.8): work done as a connection just before it ends; both adapters run the hook through it.
+export { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, type BeforeConnectionsEnd, type ConnectionsEnding } from './connections-ending.js';
 // The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
 export { releaseScopeHostnames } from './release-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
@@ -2014,6 +2107,7 @@ export {
 export {
   VERTICAL_OWNERS_BACKFILL,
   VERTICAL_OWNERS_DDL,
+  assertScriptNamesFree,
   closeVerticalOwnerRow,
   listVerticalOwnerRows,
   openVerticalOwnerRow,

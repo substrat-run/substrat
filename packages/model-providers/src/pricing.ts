@@ -32,6 +32,7 @@ import { addDecimal, listUsdOfUnits, mulDecimal, mulDivDecimal, type ModelUsageU
 import { RATE_CARD } from './rate-card.generated.js';
 import { UNIT_RATE_CARD } from './unit-rate-card.generated.js';
 import { parseModelSpec } from './spec.js';
+import { DECISION_BYTES_PER_TOKEN, decisionModelFor, type DecisionModel } from './decision-models.js';
 
 export interface RateTier {
 	/**
@@ -71,7 +72,10 @@ export interface StepTokens {
 	readonly cacheWriteTokens?: number;
 }
 
-/** The card entry for a `provider:model`, by longest id prefix; null = unpriced. */
+/**
+ * The card entry for a `provider:model`, by longest id prefix; null = unpriced. A decision model
+ * (#4821), which no generated card lists, prices from its own table: input only, output free.
+ */
 export function rateFor(model: string): ModelRate | null {
 	if (model.indexOf(':') === -1) return null;
 	const { provider, modelId } = parseModelSpec(model);
@@ -80,7 +84,20 @@ export function rateFor(model: string): ModelRate | null {
 		if (rate.provider !== provider || !modelId.startsWith(rate.idPrefix)) continue;
 		if (!best || rate.idPrefix.length > best.idPrefix.length) best = rate;
 	}
-	return best;
+	if (best) return best;
+	const decision = decisionModelFor(model);
+	return decision ? decisionRate(decision) : null;
+}
+
+function decisionRate(m: DecisionModel): ModelRate {
+	return {
+		provider: m.provider,
+		idPrefix: m.modelId,
+		label: m.label,
+		contextTokens: m.contextTokens,
+		tiers: [{ upToInputTokens: null, inputPer1M: m.inputPer1M, outputPer1M: '0', cacheReadPer1M: null, cacheWritePer1M: null }],
+		sources: m.sources,
+	};
 }
 
 /** An integer token count as an exact millions decimal (12_345 → '0.012345'). */
@@ -170,9 +187,15 @@ export function unitRateFor(model: string): UnitRate | null {
  * The list rate of `unit` on `model`, in USD per 10^12 units: (USD per 1M seconds) × 1M ÷ (bytes
  * per second). What a unit line carries beside its price, so that a sum of lines is priced from
  * their summed quantity (#4724). null when the card has no row for the model, or its row counts
- * another unit.
+ * another unit. `request-byte` is a decision model's (#4821): its input rate per 1M tokens × 1M ÷
+ * `DECISION_BYTES_PER_TOKEN`.
  */
 export function listRateOfUnits(model: string, unit: ModelUsageUnit): string | null {
+	if (unit === 'request-byte') {
+		// A decision model's input rate at the stated basis: (USD per 1M tokens) × 1M ÷ (bytes per token).
+		const decision = decisionModelFor(model);
+		return decision ? mulDivDecimal(decision.inputPer1M, '1000000', DECISION_BYTES_PER_TOKEN) : null;
+	}
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
 	return mulDivDecimal(rate.perMillionAudioSeconds, '1000000', rate.bytesPerSecond);

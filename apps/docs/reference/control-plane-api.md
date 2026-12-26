@@ -135,7 +135,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `audited` field: its `operationId`, the `outcome` the operation stands at (`pending` until
   it has one), and `superseded` on an `unknown` a real outcome beat. Each page is resolved
   with one batched read of its own operations through an index on the operation id. The
-  console shows the same reading. The failure digest leaves out an `unknown` whose operation
+  console shows the same reading. `?vertical=<app>` narrows the log to one app's rows: a scope's
+  lifecycle rows carry its app, so `?vertical=<app>&action=provisionScope` answers what was
+  installed of the app and when (K-68). The failure digest leaves out an `unknown` whose operation
   has since recorded one real outcome.
   The answer's `fromRevoked` is about the instance's own owner seat only. `false` means `from`
   held none there; if `from` holds the owner role at the tenant level, that grant is untouched
@@ -160,6 +162,29 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `/connection-grants`): the integrations hub. A credential is *verified against the
   provider* when it is connected rather than merely stored, `/credential` says which one is
   loaded without revealing it, and `/activity` reads what the connection actually did.
+  `GET /tenants/:t/connections/:id/shares` lists the scopes one of the tenant's connections is
+  shared with (D-99, #4823); `PUT …/shares/:scopeId` with `{ sharedBy }` shares it, refused unless
+  `sharedBy` is the person who made the connection, and `DELETE …/shares/:scopeId` ends that scope's
+  use at once. Tenant-callable: the dashboard checks the person's right first and names them.
+- **An app's machine client** — `POST /tenants/:t/scopes/:s/machine-client` converges the app's
+  machine client at its team auth-server on what the running version declares in
+  `substrat.issuerScopes` (registered, re-scoped, or removed when it declares none), and `DELETE`
+  removes it at the auth-server its body names (`{ issuerScopeId }`, for an Identity change or a
+  delete) (#3134). The converge names no scopes and no issuer: those come from the registry and the
+  platform's record of the install. The answer never carries the client's secret, which goes to the
+  app's own `/internal/configure` alone. Suspending an app pauses its machine client, and
+  unsuspending resumes the same one.
+- **Staff reads** — `GET /tenants/:t/scopes/:s/staff-reads/:name` (staff only) runs a read the app
+  declares it serves to staff (`staffReads` on its platform surface) for one scope (#4737). The
+  name is lower-case letters, digits and hyphens, GET only, with a bounded number of query
+  parameters. The scope is checked against its tenant first, and the read leaves two access rows
+  naming the staff member, one before the app is asked and one with the outcome.
+- **Named environments** — an app's own builder may set a named environment's settings, peer pairs
+  and recordings (`PUT`/`DELETE /verticals/:slug/environments/:name/settings/:key`, `…/peer-pairs/…`,
+  `…/peer-recordings/…`, `…/connector-recordings/:provider`), as staff may (#4482). Making a peer
+  pairing is refused unless the control plane's `ENVIRONMENT_PAIRED_PEER_CALLS` switch is on, which
+  no environment sets, and choosing recorded connections needs `ENVIRONMENT_RECORDED_CONNECTIONS`,
+  on in the test environment only; taking either away is never refused.
 - **Copies and erasure** — `/directory/backups` and `/directory/restore` for the directory
   itself, `/scopes/:s/backups` and `/snapshots` for a scope. A scope backup is stored as
   entries: its pages, and the writes caught while it was taken. `POST
@@ -293,6 +318,24 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   line for a model call that ran in no tenant's scope, so no intent could carry it to the drain.
   The body is validated as a model-usage record; a tenant the directory does not hold answers
   `404`, and a non-staff caller `403`. The studio's turns reach a team's usage through this door.
+- **Erasing one person from the builder studio** — `POST /builder-erasures` (staff client:
+  `eraseBuilderSender({ subject, apply, agentsAfter })`) names a person by their subject at the
+  studio's issuer. It reaches the two places the studio keeps their words: the studio's record
+  (their messages) and each team agent's copy of a chat (their history entries, and a chat title
+  cut automatically from their first message). Without `apply` it is a dry run: it counts all of
+  these per project, and what nobody can be named for (`unattributed`: messages, history entries
+  and titles written before the studio recorded a sender), and changes nothing. With
+  `apply: true` it erases a bounded share at a time and answers `more: true` while some may be
+  left — record messages past the run's bounds, a team agent mid-turn (`agents.busy`, which
+  refuses until its turn ends), one that did not answer (`agents.failed`), or agents not yet
+  visited (`agentsNext`, passed back as `agentsAfter`). Run it again until it answers `false`. It
+  is repeatable and safe to stop at any point. An erased history entry keeps its place with its
+  words replaced; an automatic title goes back to `New chat`, and a title a person typed stays.
+  The answers written to them, the turn summaries and the usage ledger stay. Every call, the dry
+  run included, writes one `eraseBuilderSender` row on the admin log with the run's counts, and
+  each erasing call leaves a `studio.sender-erased` event in the studio scope naming the run and
+  the staff actor: neither names the person. Staff-only; any other caller gets `403`, and a
+  control plane with no builder `501`.
 - **Source build records** — `GET /builder-builds/:tenantId/:buildId` (staff client:
   `getBuilderBuild(tenantId, buildId)`) returns the retained record of one hosted source build:
   its outcome, the steps it reached, each command's exit code, duration and output, and what
@@ -300,6 +343,41 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   (`/builder-turns`). Staff-only, because a record carries what the tenant's build printed, so
   any other caller gets `403`; `501` when the host has no source-build service; `404` for a build
   with no retained record. Keep its contents out of tenant-facing instructions.
+- **A reaped tenant's studio workspace** — `GET /tenants/:tenantId/studio-workspace` (staff or
+  service) is the dry run of the removal: what the builder would delete once the tenant is reaped,
+  read and nothing else. The builder deletes the workspace only for a tenant the control plane says
+  is reaped, never while it can still be restored (#4379). `501` on a control plane with no build
+  service.
+- **Studio record backfill** — `POST /builder-studio/removed-projects/backfill` runs one page of
+  the one-off backfill of builder-studio projects removed before a removal marked them for the
+  30-day purge of their conversation record. Body `{ "dryRun"?: boolean, "cursor"?: string,
+  "limit"?: 1–20 }`, a dry run unless `dryRun` is `false`. A project is listed as `removed` only
+  when no studio workspace of its team lists it any more, the team's own and each scope's an app
+  let people build for, every one answering; one that cannot be read is listed as `unreadable`
+  and never marked. A run marks the removed ones as removed now, so their 30 days count from the
+  run, and a second run adds nothing. Pass the answer's `nextCursor` as the next `cursor` until it
+  is `null`. The answer names projects and teams by id, with counts, including those found marked
+  `already`, and each page writes a `backfillStudioRemovedProjects` row to the admin log naming the
+  removed and the `already` ids. A run (not a dry run) first writes a row with `answered: false`
+  naming every project it sends to be judged (`askedIds`), before anything is marked, then the row
+  of the answer. A mark that fails is listed as unreadable and the page goes on, so the answer's row
+  names every mark the call made; a call whose answer is lost leaves the first row alone, which names
+  every project it may have marked. A retry does not find those again: a marked project is no longer
+  a candidate. If the first row cannot be written, the studio is not asked and nothing is marked.
+  Staff-only (`403` otherwise); `503` when the hosted studio binding or its token is missing; `501`
+  when the API was given no studio service or the host cannot write the row.
+  **The way back.** Before its 30 days are over, staff drop a project's removal mark with
+  `POST /builder-studio/removed-projects/:projectId/keep`. That deletes nothing and works for any
+  mark, the backfill's or a removal's. The answer is `{ projectId, dropped, tenantId }`. Each call
+  writes a `keepStudioRemovedProject` row before it asks (`answered: false`, naming the project), and
+  then the answer's row under the mark's team: a retry after a lost answer finds no mark, so the first
+  row is what names the drop. The project is then a
+  backfill candidate again. Independently, the daily purge asks again before it deletes: the agent
+  the mark names, the team's own, and every scope's with a studio admission on record, read from the
+  control plane at that moment. One that lists the project keeps it, and one that cannot answer
+  leaves it for the next day. A pass reads on past the projects it leaves, up to 1,000 due marks, so a
+  team whose scopes are refused holds up no other team; the pass logs how many it left
+  (`studio.record.purge-skipped`, `stuck`).
 - **Source builder versions** — `GET /source-builds/toolchain` returns `{ cli, contracts }`, the
   `@substrat-run/cli` and `@substrat-run/contracts` versions the hosted builder builds with. A
   source build applies those versions' decisions (the compatibility date, the platform entry, the

@@ -5,7 +5,7 @@
  * handler so the Worker is valid. The contract tests drive everything through
  * the exported bindings via `CloudflareScopeHost` — see the contract-*.test.ts files.
  */
-import { platformActorId } from '@substrat-run/contracts';
+import { platformActorId, type SweepRunsPayload } from '@substrat-run/contracts';
 import {
   runCrossVerticalFrom,
   runPlatformSweep,
@@ -15,6 +15,9 @@ import {
   type PlatformSweepReport,
   type ScheduleRegistration,
   type ScheduleRunReport,
+  type ExecutorDrainReport,
+  type FreshnessReport,
+  type FreshnessRegistration,
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
@@ -617,6 +620,18 @@ export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
  * host the suite registers (`cadenceDueHost(e.CADENCE_DUE_SCOPE)`) reaches this class.
  */
 export const FIRST_DUE_GRACE_MS = 60_000;
+/**
+ * K-69: the first-due script's own settings that a test changes without a push, read on every call by
+ * the scope and by its net sweeper alike: `firstDue` (`SUBSTRAT_EXECUTOR_FIRST_DUE`, `alarm` unless a test
+ * sets `null` to unbind it) and `version` (`SUBSTRAT_VERSION_ID`, as a promote moves it).
+ */
+export const FIRST_DUE_SCRIPT = Symbol.for('substrat.test.first-due-script');
+export const firstDueScript = (): { firstDue?: string | null; version?: string | null } =>
+  ((globalThis as Record<symbol, { firstDue?: string | null; version?: string | null }>)[FIRST_DUE_SCRIPT] ??= {});
+const firstDueSwitch = (): string | undefined => {
+  const value = firstDueScript().firstDue;
+  return value === null ? undefined : (value ?? 'alarm');
+};
 const FirstDueBase = defineScopeDO([scheduleMod, dueMod], {}, { executorFirstAttemptGraceMs: FIRST_DUE_GRACE_MS });
 export class FirstDueScopeDO extends FirstDueBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }) {
@@ -625,7 +640,12 @@ export class FirstDueScopeDO extends FirstDueBase {
       CADENCE_DUE_SCOPE: env.FIRST_DUE_SCOPE,
       SUBSTRAT_PURGE_DUE: 'event',
       SUBSTRAT_CADENCE_DUE: 'alarm',
-      SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return firstDueSwitch();
+      },
+      get SUBSTRAT_VERSION_ID() {
+        return firstDueScript().version ?? undefined;
+      },
       SWEEPER: env.CADENCE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
       SUBSTRAT_VERTICAL: 'acme',
@@ -1227,6 +1247,10 @@ export class BackfillControlPlaneDO extends ControlPlaneDO {
   protected override directoryVerifyLimits() {
     return { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000 };
   }
+  /** The route read's wait for a tenant object, short so a fallback is seen at once; two comparisons at once. */
+  protected override routeReadLimits() {
+    return { timeoutMs: 200, comparesInFlight: 2 };
+  }
 }
 /** K-68 step 3e: the backfill directory above, with the registry deciding each flip (directory-cutover-authority.test.ts). */
 export class RegistryCutoverControlPlaneDO extends BackfillControlPlaneDO {
@@ -1313,6 +1337,8 @@ interface ScopeSweeperEnv {
  */
 export const ScopeSweeperDO = defineScopeSweeperDO<ScopeSweeperEnv>({
   intervalMs: 60_000,
+  // Wall-clock dependent otherwise: the idle-pass test asserts a pass with nothing due queues nothing.
+  schedulePulse: () => false,
   runJobs: true,
   startJobs: async () => {},
   jobStartIntervalMs: 24 * 60 * 60 * 1000,
@@ -1364,6 +1390,119 @@ export const TickSweeperDO = defineScopeSweeperDO<Record<string, never>>({
     };
   },
 });
+
+/**
+ * K-69: the sweeper's net (`SUBSTRAT_SWEEP_NET`, sweep-net.test.ts), over a FAKE host whose answers
+ * for each scope the suite sets, and which counts each visit (its lifecycle read, which every visit starts with). The switch is read from
+ * the same shared state on every pass, so one class serves off, `compare` and `on`. A net of a minute,
+ * so it is never aligned to the pulse window, and no pulse.
+ */
+export const SWEEP_NET_TEST = Symbol.for('substrat.test.sweep-net');
+export interface SweepNetAnswer {
+  drain?: ExecutorDrainReport;
+  schedules?: ScheduleRunReport;
+  freshness?: FreshnessReport;
+  held?: boolean;
+  /** The visit's schedule or freshness call throws. */
+  throws?: 'schedules' | 'freshness';
+}
+export interface SweepNetTestState {
+  mode: string | undefined;
+  /** The switches the net's proof rests on, as the script's env holds them. */
+  switches: { firstDue?: string; cadence?: string; purge?: string };
+  version: string | null;
+  answers: Record<string, SweepNetAnswer>;
+  visits: Record<string, number>;
+  /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
+  pulse?: boolean;
+  /** The sweep-run entries each scope's visits reported, in order. */
+  reported?: Record<string, SweepRunsPayload['entries']>;
+}
+export const sweepNetTest = (): SweepNetTestState =>
+  ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
+export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
+const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
+  intervalMs: 3_600_000,
+  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+  schedulePulse: () => sweepNetTest().pulse !== false,
+  versionId: () => sweepNetTest().version,
+  host: () => {
+    const state = sweepNetTest();
+    const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
+    return {
+      // Every visit starts here, a held scope's too.
+      lifecycleHeld: async (s) => {
+        state.visits[s] = (state.visits[s] ?? 0) + 1;
+        return answer(s).held === true;
+      },
+      drainDue: async (_t, s) => answer(s).drain ?? { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0, alarmOwned: true },
+      runDueJobs: async () => {
+        throw new Error('the net sweeper drives no jobs');
+      },
+      registeredSchedules: () => [{ moduleId: '@test/net', schedules: [{ operation: 'net/x' }] }] as unknown as ScheduleRegistration[],
+      runDueSchedules: async (_m, _t, s) => {
+        if (answer(s).throws === 'schedules') throw new Error('the scope did not answer');
+        return answer(s).schedules ?? { fired: 0, skipped: 1, failed: 0, errors: [], byAlarm: 1 };
+      },
+      registeredFreshness: () => [{ moduleId: '@test/net', freshness: [{ eventType: 'net.x', within: { hours: 1 } }] }] as unknown as FreshnessRegistration[],
+      checkFreshness: async (_m, _t, s) => {
+        if (answer(s).throws === 'freshness') throw new Error('the scope did not answer');
+        return answer(s).freshness ?? { checks: [], byAlarm: true };
+      },
+      enqueueSweepRuns: async (s, payload) => {
+        ((state.reported ??= {})[s] ??= []).push(...payload.entries);
+      },
+    };
+  },
+});
+export class NetSweeperDO extends NetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, {
+      ...env,
+      get SUBSTRAT_SWEEP_NET() {
+        return sweepNetTest().mode;
+      },
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return sweepNetTest().switches.firstDue;
+      },
+      get SUBSTRAT_CADENCE_DUE() {
+        return sweepNetTest().switches.cadence;
+      },
+      get SUBSTRAT_PURGE_DUE() {
+        return sweepNetTest().switches.purge;
+      },
+    });
+  }
+}
+
+/**
+ * K-69: the net over real scopes (`FirstDueScopeDO`, every kind of work on the scope's alarm), so the
+ * suite can lose, delay and repeat that alarm and see that the net still gets the work done. Its mode
+ * is the shared `FIRST_DUE_NET_MODE` slot (`on` unless a test sets it), read on every pass.
+ */
+export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
+const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
+  intervalMs: 3_600_000,
+  // Every pass in the pulse window, so whether a visit may start a net does not depend on the wall clock.
+  schedulePulse: () => true,
+  versionId: () => firstDueScript().version ?? null,
+  host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
+});
+export class FirstDueNetSweeperDO extends FirstDueNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return firstDueSwitch();
+      },
+      get SUBSTRAT_SWEEP_NET() {
+        return ((globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_MODE] as string | undefined) ?? 'on';
+      },
+    } as CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace });
+  }
+}
 
 // -- the cross-vertical kick's global bound (vertical-events.test.ts, #1705 PR 2) ----------
 
@@ -1424,8 +1563,12 @@ export const KickSlowDO = defineKickCoalescerDO<KickEnv>({
 export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
   windowMs: 60_000,
   passesFromAlarm: true,
-  // K-74: a kick asking for `waiting` leaves work behind until the log says `settled:<scope>`.
-  later: { waitsMs: [300_000, 900_000], of: (wants) => (wants?.has('waiting') ? ['waiting'] : null) },
+  // K-74: a kick asking for `waiting` leaves work behind until the log says `settled:<scope>`. D-90 (§5):
+  // its return keeps what the kick named (`named:*`), and a pass adds `named:kept` once the log says `keep:<scope>`.
+  later: {
+    waitsMs: [300_000, 900_000],
+    of: (wants) => (wants?.has('waiting') ? ['waiting', ...[...wants].filter((w) => w.startsWith('named:'))] : null),
+  },
   run: async (env, producer, wants) => {
     const log = kickLog(env) as unknown as { record(l: string): Promise<void>; lines(): Promise<string[]> };
     await log.record(`asked:${producer.scopeId}=${wants === null ? '*' : [...wants].sort().join(',')}`);
@@ -1434,7 +1577,8 @@ export const KickAlarmDO = defineKickCoalescerDO<KickEnv>({
     if (wants?.has('waiting')) {
       const lines = await log.lines();
       if (lines.includes(`throws:${producer.scopeId}`) && passes === 1) throw new Error('the pass failed');
-      return lines.includes(`settled:${producer.scopeId}`) ? { later: false } : {};
+      if (lines.includes(`settled:${producer.scopeId}`)) return { later: false };
+      return lines.includes(`keep:${producer.scopeId}`) ? { keep: ['named:kept'] } : {};
     }
     return { more: passes < 2 ? ['events'] : false };
   },
@@ -1784,21 +1928,29 @@ export const TenantDueNudgeBoundsDO = nudgeWorkDO(TENANT_DUE_NUDGE_BOUNDS_INDEX)
  * note and keeps its reply until `release`, as a slow reply does. `forget` drops a tenant's row, as an
  * index reset does.
  */
-export type TenantDueIndexFault = 'down' | 'once' | 'lost-reply' | 'hold';
+export type TenantDueIndexFault = 'down' | 'once' | 'lost-reply' | 'hold' | 'hold-before';
 export class TenantDueFaultyIndexDO extends defineTenantDueIndexDO<unknown>() {
   #held = new Map<string, () => void>();
-  override async note(tenantId: string, stamp: number, earliestAt: number | null) {
+  /** Every note this index took, as `<tenant>:<written|unchanged|stale>`, so a test can count the writes. */
+  #seen: string[] = [];
+  override async note(tenantId: string, stamp: number, earliestAt: number | null, unchangedSince?: number) {
     const fault = await this.ctx.storage.get<TenantDueIndexFault>(`fault:${tenantId}`);
     if (fault === 'down') throw new Error('the index is down');
-    if (fault === 'once' || fault === 'hold') await this.ctx.storage.delete(`fault:${tenantId}`);
+    if (fault === 'once' || fault === 'hold' || fault === 'hold-before') await this.ctx.storage.delete(`fault:${tenantId}`);
     if (fault === 'once') throw new Error('the index refused one note');
-    const noted = await super.note(tenantId, stamp, earliestAt);
+    // `hold-before`: the note arrives late, after notes sent behind it.
+    if (fault === 'hold-before') await new Promise<void>((resolve) => this.#held.set(tenantId, resolve));
+    const noted = await super.note(tenantId, stamp, earliestAt, unchangedSince);
+    this.#seen.push(`${tenantId}:${noted === 'kept' ? 'written' : noted}`);
     if (fault === 'lost-reply') throw new Error('the reply was lost after the write');
     if (fault === 'hold') await new Promise<void>((resolve) => this.#held.set(tenantId, resolve));
     return noted;
   }
   async isHeld(tenantId: string): Promise<boolean> {
     return this.#held.has(tenantId);
+  }
+  async seen(tenantId: string): Promise<string[]> {
+    return this.#seen.filter((l) => l.startsWith(`${tenantId}:`)).map((l) => l.slice(tenantId.length + 1));
   }
   async release(tenantId: string): Promise<void> {
     this.#held.get(tenantId)?.();
@@ -1831,3 +1983,33 @@ export const TenantDueNoteFirstWorkDO = defineTenantDueWorkDO<FaultyIndexEnv>({
   indexOrder: 'note-first',
   onIndexError: () => undefined,
 });
+
+/**
+ * Due-work rows whose runs the test holds (#unchanged-writes): a row whose unit starts `hold` waits in its
+ * run until the test releases it with an answer; any other row finishes. Each run is counted, so a row run
+ * twice shows. No index: only the rows and their settle are under test.
+ */
+const heldRuns = new Map<string, (answer: 'done' | 'retry' | { at: number }) => void>();
+const runCounts = new Map<string, number>();
+export class TenantDueHeldRunWorkDO extends defineTenantDueWorkDO<unknown>({
+  owned: () => true,
+  run: async (_env, tenant, row) => {
+    const key = `${tenant}:${row.unit}`;
+    runCounts.set(key, (runCounts.get(key) ?? 0) + 1);
+    if (!row.unit.startsWith('hold')) return 'done';
+    return new Promise((resolve) => heldRuns.set(key, resolve));
+  },
+  onError: () => undefined,
+}) {
+  async isRunning(tenant: string, unit: string): Promise<boolean> {
+    return heldRuns.has(`${tenant}:${unit}`);
+  }
+  async release(tenant: string, unit: string, answer: 'done' | 'retry' | { at: number }): Promise<void> {
+    const key = `${tenant}:${unit}`;
+    heldRuns.get(key)?.(answer);
+    heldRuns.delete(key);
+  }
+  async runs(tenant: string, unit: string): Promise<number> {
+    return runCounts.get(`${tenant}:${unit}`) ?? 0;
+  }
+}

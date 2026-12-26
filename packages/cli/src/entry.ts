@@ -28,7 +28,7 @@ import { deployedEntryOf } from '@substrat-run/boundary-lint';
 import { foldDependencies, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
 import { CannotRun } from './changeset.js';
 import { committedClientSource } from './client.js';
-import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, SUPERVISED_SCOPES } from './push.js';
+import { declaresSupervisedScopes, deployConfigIfAny, importBundledAsData, readDeclaredModel, SUPERVISED_SCOPES } from './push.js';
 import { firstDifference, type RevisionReader } from './surface.js';
 
 const MODEL_EMIT = '@substrat-run/model-emit';
@@ -49,6 +49,8 @@ export interface EntryDeclaration {
   door?: string;
   /** A module exporting `configureHost(host)`, called on every host the entry builds (#3524). */
   host?: string;
+  /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
+  mcpApps?: string;
   /** The key the vertical's service accounts are recorded under, roles from `SERVICE_ROLES` (#3524). */
   services?: string;
   /**
@@ -105,6 +107,21 @@ interface Pkg {
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
     client?: unknown;
   };
+}
+
+/**
+ * The contracts a vertical's `model.json` uses as the person (D-89 part C): the calls a kept refresh token
+ * is for. A `model.json` that cannot be read throws its own reason, so a refusal names that and not a
+ * missing dependency.
+ */
+function personContracts(dir: string): string[] {
+  let model: ReturnType<typeof readDeclaredModel>;
+  try {
+    model = readDeclaredModel(dir);
+  } catch (e) {
+    throw new CannotRun(`substrat.entry.refreshTokens: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return Object.entries(model?.uses ?? {}).filter(([, use]) => (use as { as?: string }).as === 'person').map(([contract]) => contract);
 }
 
 /** The part of the vertical's model-emit the CLI calls. Typed here, never imported. */
@@ -326,7 +343,7 @@ export async function emitEntry(
   // The vertical's own routes (#3523) and door options (#3524): modules the entry imports, so each
   // must hold the export the entry uses. What they are is the compiler's to judge; this refuses a
   // name that would fail at import.
-  const ownModule = async (field: 'routes' | 'door' | 'host', what: string, name: string, kind: 'function' | 'object') => {
+  const ownModule = async (field: 'routes' | 'door' | 'host' | 'mcpApps', what: string, name: string, kind: 'function' | 'object') => {
     const file = decl[field];
     if (file === undefined) return undefined;
     if (file === out) throw new CannotRun(`substrat.entry.${field} names the emitted entry itself; name the module of the app's own ${what}`);
@@ -339,6 +356,8 @@ export async function emitEntry(
   const routes = await ownModule('routes', 'routes', 'mountRoutes', 'function');
   const door = await ownModule('door', 'door options', 'DOOR', 'object');
   const host = await ownModule('host', 'host configuration', 'configureHost', 'function');
+  // #4532 (D-96 step 6): the master half of the MCP chain, the register of the person's other apps.
+  const mcpApps = await ownModule('mcpApps', 'register of the apps a person reaches over MCP', 'mcpAppRoutes', 'function');
 
   // The vertical's service accounts (#3524): one per role the provision module exports as
   // SERVICE_ROLES, each a role it defines, recorded under the declared key.
@@ -375,11 +394,11 @@ export async function emitEntry(
     const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       throw new CannotRun(
-        'substrat.entry.people takes its master from substrat.people, which declares none.\n' +
-          '  Remedy: declare substrat.people: { "master": "<slug>" }, the app this one takes its people from.',
+        'substrat.entry.people takes its master from the people of a substrat.dependencies entry, which none declares.\n' +
+          '  Remedy: add "people": {} to the substrat.dependencies entry naming the app this one takes its people from: [{ "app": "<slug>", "people": {} }].',
       );
     }
-    if (!calls.includes(master)) throw new CannotRun(`substrat.people takes its people from '${master}', which substrat.calls does not name; asking it is a peer call`);
+    if (!calls.includes(master)) throw new CannotRun(`substrat.dependencies takes its people from '${master}', which no entry names; asking it is a peer call`);
     if (typeof provision.rolesFromMaster !== 'function') {
       throw new CannotRun(`substrat.entry.people needs ${s.permissions} to export rolesFromMaster, the master's role keys mapped onto this app's own`);
     }
@@ -396,7 +415,7 @@ export async function emitEntry(
     };
   } else if (declaredPeople !== undefined) {
     throw new CannotRun(
-      "substrat.people takes this app's people from another app, but substrat.entry does not.\n" +
+      "a substrat.dependencies entry takes this app's people from another app, but substrat.entry does not.\n" +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
     );
   }
@@ -419,13 +438,13 @@ export async function emitEntry(
   const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
-      `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
-        `  Remedy: add '${unasked}' to substrat.calls, or drop 'peer' from that delegation's channels.`,
+      `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.dependencies does not name it: asking which client it is is a peer call.\n` +
+        `  Remedy: add { "app": "${unasked}" } to substrat.dependencies, or drop 'peer' from that delegation's channels.`,
     );
   }
   // #4532 (D-96): an app that owns its people takes a call made to its MCP endpoint for one of them from an
   // app its modules delegate to on the `mcp` channel (absent channels are `mcp` alone). The door asks that
-  // app which client it is, which is a peer call, so it must be in substrat.calls.
+  // app which client it is, which is a peer call, so it must be in substrat.dependencies.
   const onMcp = people !== undefined
     ? []
     : (provision.MODULES as { manifest?: { delegations?: { actor?: string; channels?: string[] }[] } }[])
@@ -435,14 +454,15 @@ export async function emitEntry(
   const mcpUnasked = onMcp.map((d) => d.actor!).find((actor) => !calls.includes(actor));
   if (mcpUnasked !== undefined) {
     throw new CannotRun(
-      `${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
-        `  Remedy: add '${mcpUnasked}' to substrat.calls, or drop 'mcp' from that delegation's channels.`,
+      `${s.permissions} delegates to '${mcpUnasked}' on the mcp channel, and substrat.dependencies does not name it: asking which client it is is a peer call.\n` +
+        `  Remedy: add { "app": "${mcpUnasked}" } to substrat.dependencies, or drop 'mcp' from that delegation's channels.`,
     );
   }
   if (decl.refreshTokens !== undefined) {
     if (decl.refreshTokens !== true) throw new CannotRun('substrat.entry.refreshTokens is true or absent');
-    if (calls.length === 0) {
-      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and substrat.calls names no app");
+    // D-89 part C: a contract the model uses as the person is called as them, through the install it is bound to.
+    if (calls.length === 0 && personContracts(dir).length === 0) {
+      throw new CannotRun("substrat.entry.refreshTokens keeps a session's token so a route can call another app as the person, and neither substrat.dependencies names an app nor model.json uses a contract as the person");
     }
   }
 
@@ -537,6 +557,7 @@ export async function emitEntry(
     ...(routes !== undefined ? { routes } : {}),
     ...(door !== undefined ? { door } : {}),
     ...(host !== undefined ? { host } : {}),
+    ...(mcpApps !== undefined ? { mcpApps } : {}),
     ...(decl.services !== undefined ? { services: decl.services } : {}),
     ...(people !== undefined ? { people } : {}),
     ...(delegated ? { delegations: true } : {}),
@@ -574,6 +595,7 @@ export async function emitEntry(
     // One that holds the door module's options as data imports no door module: the check below holds it.
     ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
+    ['mcpApps', mcpApps, "lists the person's other apps at an app's MCP endpoint"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
     ['people.profile', people?.profile, "keeps the platform's copy of a dependent's people's names"],
@@ -1177,21 +1199,52 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: Readonly<Record<string, string>> } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
+  // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder, one
+  // sentence for each switch that differs) refuses only the app that declares what that switch decides: supervised
+  // scopes and a supervised broker (SCOPE_FACETS), the routes facet (ROUTES_FACETS), the platform's host (PLATFORM_HOST).
+  // The operator's instruction is in the log line; the author is told it is not theirs to change.
+  const declared: ReadonlyArray<readonly [string, boolean]> = [
+    ['SCOPE_FACETS', Boolean(supervisedScopesRefusal(decl) || supervisedBrokerRefusal(decl))],
+    ['ROUTES_FACETS', Boolean(routesFacetRefusal(decl))],
+    ['PLATFORM_HOST', decl.platformHost !== undefined],
+  ];
+  for (const [name, declares] of declared) {
+    const sentence = options.platformSettings?.[name];
+    if (declares && sentence) {
+      return {
+        line: `entry: refused\n  ✗ the platform's own settings differ: ${sentence}`,
+        refusal:
+          "this platform's build service is not set up to build the form of release this app declares. That is a setting of the " +
+          'platform, and nothing in the app changes it: the platform\'s operator has to, and then the push can be made again.',
+      };
+    }
+  }
+  // RFC §6.4: the platform's own host as the main module rides a switch of its own (`platformHost`), as a
+  // push asks the plane for it apart from the routes facet. First, since such an entry declares the facets too.
+  if (!options.platformHost && decl.platformHost !== undefined) {
+    return {
+      line: 'entry: refused\n  ✗ substrat.entry.platformHost is true, and this build is not told the platform uploads it',
+      refusal:
+        "the release runs on the platform's own host, and this build is not told the platform uploads one. " +
+        "If the platform you push to does ship it, that is a setting of the platform's build service (PLATFORM_HOST), not a fault in the app: tell the platform's operator. " +
+        'If it does not ship it yet, remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
+    };
+  }
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
   // the plane it hands the release to uploads the facet with its loader (`scopeFacets`, the builder's
   // switch, off by default). Told so, it is judged like any declared entry (#3466).
   // #3466: the broker's facet rides the same switch, so a build not told the plane ships facets refuses it too.
-  // 25d A: the routes facet rides a switch of its own (`routesFacets`), which no build is told yet.
+  // 25d A: the routes facet rides a switch of its own (`routesFacets`, the builder's `ROUTES_FACETS`, set in no environment).
   const routesFacet = options.routesFacets ? null : routesFacetRefusal(decl);
   if (routesFacet) {
     return {
       line: 'entry: refused\n  ✗ substrat.entry.routesFacet is true, and this build is not told the platform ships it',
-      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} Remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
+      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} If the platform you push to does ship it, that is a setting of the platform's build service (ROUTES_FACETS), not a fault in the app: tell the platform's operator. If it does not ship it yet, remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
     };
   }
   const brokerSupervised = options.scopeFacets ? null : supervisedBrokerRefusal(decl);

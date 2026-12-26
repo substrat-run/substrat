@@ -38,6 +38,8 @@
 import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_DEPTH_MAX,
+  PEER_CLIENT_OPERATION,
+  contractBindingFor,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
   PLATFORM_SECRET_HEADER,
@@ -59,6 +61,7 @@ import {
   traceIdOf,
   namedScopeRefusedMessage,
   undeclaredCallMessage,
+  type EmittedAppContracts,
   type ErrorCode,
   type Problem,
   type ScopeId,
@@ -81,11 +84,18 @@ export interface LocalVertical {
   secret: string;
   /** What its fetches are held to: its declared outbound hosts. Absent, they leave unheld (`--any-outbound`). */
   outbound?: LocalOutbound;
+  /** D-89: the contracts its model offers, what a call naming one maps its member through. */
+  offers?: EmittedAppContracts['offers'];
 }
 
 export interface LocalPeerRouterDeps {
   /** The dev node every served entry answers from: the caller's tenant and scope, and the target's. */
   node: { tenantId: TenantId; scopeId: ScopeId };
+  /**
+   * D-89: the run's contract bindings by offering app (`localContractBindings(...).to`), which a call
+   * naming a contract is resolved through, as the directory resolves it through the caller's binding.
+   */
+  bindings?: ReadonlyMap<string, readonly { readonly vertical: string; readonly contracts: readonly string[] }[]>;
   /** The issuer the run signs in at: it stands in for the platform's, so a call to it is always sent. */
   issuer?: string;
   /** The transport to the targets and to the outside. Defaults to the runtime's `fetch`. */
@@ -162,29 +172,58 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
       return byCode('validation_failed', 'peer call refused: the body names a target app and an operation (#1706)');
     }
     const call = parsed.data;
+    // D-89: a contract stands for the served app this caller's use of it is bound to, and its member for
+    // the operation that app offers it through. A call by name is the router's `calls` gate's.
+    const contract = call.contract;
+    // The rule the directory applies (`contractBindingFor`), over this caller's rows of the run's bindings.
+    const pick = contract === undefined
+      ? null
+      : contractBindingFor(
+          [...(deps.bindings ?? [])].flatMap(([app, list]) =>
+            list.filter((b) => b.vertical === caller.slug).map((b) => ({ vertical: app, targetScopeId: deps.node.scopeId, contracts: b.contracts }))),
+          contract,
+        );
+    if (pick?.outcome === 'ambiguous') {
+      return byCode('conflict', `this install's use of ${contract} is bound to ${pick.bound.map((b) => `'${b.vertical}'`).join(' and ')} — a call cannot pick one; serve one app offering it`);
+    }
+    const named = pick === null ? call.vertical! : pick.outcome === 'bound' ? pick.vertical : undefined;
     const incoming = request.headers.get(TRACEPARENT_HEADER);
     // The dispatch the calling request sits in, one hop below it, or none for a request a person made.
     const within = dispatchOf(caller.slug, traceIdOf(incoming));
     const depth = within === undefined ? 0 : within.depth + 1;
     // The router's gates, in its order and its words (`createPeerCallResolver`).
     if (depth >= PEER_CALL_DEPTH_MAX) return byCode('forbidden', callDepthMessage(depth));
-    if (!callsDeclares(caller.calls, call.vertical)) return byCode('forbidden', undeclaredCallMessage(caller.slug, call.vertical));
-    if (call.vertical === caller.slug) return byCode('forbidden', `'${caller.slug}' cannot peer-call itself`);
-    const target = served.get(call.vertical);
+    if (named === undefined) {
+      return byCode(
+        'not_found',
+        `this install's use of ${contract} is bound to no install in this tenant — locally, serve an app offering it ` +
+          `beside this one: substrat serve --peer <its directory>`,
+      );
+    }
+    if (contract === undefined && !callsDeclares(caller.calls, named)) return byCode('forbidden', undeclaredCallMessage(caller.slug, named));
+    if (named === caller.slug) return byCode('forbidden', `'${caller.slug}' cannot peer-call itself`);
+    const target = served.get(named);
     if (!target) {
       return byCode(
         'not_found',
-        `app '${call.vertical}' is not installed in this tenant — locally, serve it beside this one: ` +
+        `app '${named}' is not installed in this tenant — locally, serve it beside this one: ` +
           `substrat serve --peer <its directory>`,
       );
     }
+    let operation = call.operation;
+    if (contract !== undefined && operation !== PEER_CLIENT_OPERATION) {
+      const offered = target.offers?.[contract]?.operations;
+      const mapped = offered !== undefined && Object.hasOwn(offered, operation) ? offered[operation]?.operation : undefined;
+      if (mapped === undefined) return byCode('not_found', `'${target.slug}' offers no member '${operation}' of ${contract}`);
+      operation = mapped;
+    }
     // D-96: each app served here has the one scope of this run, so a call may name that one alone.
     if (call.scopeId !== undefined && call.scopeId !== deps.node.scopeId) {
-      return byCode('not_found', namedScopeRefusedMessage(call.vertical));
+      return byCode('not_found', namedScopeRefusedMessage(named));
     }
     // D-96 (#3436): naming the install whose call it serves, of the app that made it, is a person question.
     // A call that itself carries a person's token is not resolved as serving, as the router has it.
-    const asks = call.onBehalf === undefined && within?.serving === call.vertical && call.scopeId === deps.node.scopeId;
+    const asks = call.onBehalf === undefined && within?.serving === named && call.scopeId === deps.node.scopeId;
     // D-90: a synchronous call made as the app reads, when the run holds it so.
     const held = deps.holdToQueries === true && call.onBehalf === undefined;
     const boundHost = call.onBehalf !== undefined && target.peopleMaster === caller.slug;
@@ -217,7 +256,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
           ...(asks ? { asks: 'person' } : {}),
           tenantId: deps.node.tenantId,
           scopeId: deps.node.scopeId,
-          operation: call.operation,
+          operation,
           ...(call.input === undefined ? {} : { input: call.input }),
           ...(call.idempotencyKey === undefined ? {} : { idempotencyKey: call.idempotencyKey }),
           // The person a call is made for, as a token only the target verifies; passed on unread.
@@ -230,10 +269,15 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     } finally {
       inFlight.delete(flight);
     }
-    const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { result?: unknown; detail?: unknown } | null;
     if (!response.ok) {
-      const detail = typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`;
-      log(`peer call ${caller.slug} → ${target.slug} ${call.operation}: ${response.status} ${detail}`);
+      const detail =
+        typeof body?.detail === 'string'
+          ? body.detail
+          : response.status === 500
+            ? 'internal error'
+            : `the call was refused (${response.status})`;
+      log(`peer call ${caller.slug} → ${target.slug} ${operation}: ${response.status} ${detail}`);
       return relayed(response.status, 'refused', detail);
     }
     const answer = peerCallResponse.safeParse(body);
@@ -242,7 +286,7 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     // D-83: a call made for a person is never answered from a recording, so it is never recorded; nor is
     // a person question (D-96), whose answer is what that person may read, though it carries no token.
     if (deps.record && call.onBehalf === undefined && !asks) {
-      deps.record({ caller: caller.slug, target: target.slug, operation: call.operation, ...(call.input === undefined ? {} : { input: call.input }), result });
+      deps.record({ caller: caller.slug, target: target.slug, operation, ...(call.input === undefined ? {} : { input: call.input }), result });
     }
     return Response.json({ result });
   };

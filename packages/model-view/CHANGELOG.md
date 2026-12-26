@@ -1,5 +1,138 @@
 # @substrat-run/model-view
 
+## 0.19.0
+
+### Minor Changes
+
+- 6fe27cc: A declared lifecycle edge may be performed by a registered event consumer: `onEvent` on a state, checked against the event types the module consumes (#3824)
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+
+## 0.18.7
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [7db3541]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/contracts@0.288.1
+
+## 0.18.6
+
+### Patch Changes
+
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
+## 0.18.5
+
+### Patch Changes
+
+- Updated dependencies [0d97032]
+  - @substrat-run/contracts@0.287.0
+
+## 0.18.4
+
+### Patch Changes
+
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+
+## 0.18.3
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/contracts@0.285.0
+
+## 0.18.2
+
+### Patch Changes
+
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/contracts@0.284.0
+
+## 0.18.1
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [79daa62]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+
+## 0.18.0
+
+### Minor Changes
+
+- 035cd88: A release of a listed plugin that grows what the install review shows is ranked major, so a promote within its major is refused and the admin sees the widening at the move to a new major (D-84, #3615; owner question Q5 stays open and this is its recommendation). `pluginWidening` compares the manifest fields the review is computed from (`INSTALL_REVIEW_SOURCES`, which `InstallReviewFacts` is held to by its type) rather than a list of its own, so a standing grant added to a connector, a dropped `credential: 'injected'`, a public read, a registry export or an issuer scope each count. `classify` takes the version's stored manifest beside the three artifacts (`Artifacts.manifest`); a caller that holds none ranks as before, and an app is judged when either side's model says `plugin: true`. A base version that recorded a manifest but no artifacts (pushed before they were kept, or while private) has its manifest compared with the head's on its own instead of not being judged at all; a base with neither is refused as not judgeable when the head is a plugin. A plugin that drops a declared `outbound` list (an empty one included) is ranked major too, since an undeclared list leaves egress unenforced; and a head with no readable manifest over a plugin base that recorded no artifacts is refused rather than passed.
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+
+## 0.17.20
+
+### Patch Changes
+
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
+## 0.17.19
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+
+## 0.17.18
+
+### Patch Changes
+
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+
 ## 0.17.17
 
 ### Patch Changes

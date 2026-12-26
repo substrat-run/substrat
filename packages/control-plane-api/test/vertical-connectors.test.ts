@@ -23,6 +23,7 @@ import {
   type ScopeId,
   type VerticalConnectorDeclaration,
   type ConnectionReach,
+  entityRef,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -402,6 +403,27 @@ describe('vertical-defined connectors — the platform side', () => {
     }
   });
 
+  it.each([true, false])('an unbind ends the open uploads of that scope first, while the binding is there, where uploads are on (#4315 §5.8: %s)', async (on) => {
+    await bind(a);
+    await bind(b);
+    const record = (sessionId: string, scope: ScopeId) => ({
+      sessionId, scopeId: scope, key: `docs/${sessionId}.pdf`, uploadId: `up-${sessionId}`, plan: { kind: 'multipart', partSize: 16 * 1024 * 1024, partCount: 2 },
+      size: 20 * 1024 * 1024, contentType: 'application/pdf', startedAt: NOW, expiresAt: '2026-06-16T12:00:00.000Z', aborts: 0,
+    });
+    await host.admin.putConnectorState(row.id, 'vc:upload:S1', record('S1', a));
+    await host.admin.putConnectorState(row.id, 'vc:upload:S2', record('S2', b));
+    const settled: { scopeId: string; outcome: unknown; bound: boolean }[] = [];
+    const settleSourceUpload: VerticalConnectorDeps['settleSourceUpload'] = async (at, body) => {
+      settled.push({ scopeId: at.scopeId, outcome: body.event.kind === 'ended' ? body.event.outcome : null, bound: (await host.admin.getConnectorState(row.id, verticalConnectorBindingKey(a))) !== null });
+    };
+    await verticalConnectorInspector({ ...deps(), ...(on ? { settleSourceUpload } : {}) }, PROVIDER, { tenantId: t, vertical: SLUG, scopeId: a }).unbindScope(host, row, a);
+    // This connector cannot take uploads, so no abort can be made: the upload is settled as left, before the binding goes.
+    expect(settled).toEqual(on ? [{ scopeId: a, outcome: 'source_disconnected', bound: true }] : []);
+    expect(await host.admin.getConnectorState(row.id, 'vc:upload:S1')).toEqual(on ? null : record('S1', a));
+    expect(await host.admin.getConnectorState(row.id, 'vc:upload:S2')).toEqual(record('S2', b)); // another scope's upload stays
+    expect(await host.admin.getConnectorState(row.id, verticalConnectorBindingKey(a))).toBeNull();
+  });
+
   it('answers not-bound for a scope the connection is not bound to, or whose connector sweeps nothing', async () => {
     const sync = verticalConnectorScopeSync(deps());
     expect(await sync(host, row, a)).toEqual({ outcome: 'not-bound', pending: false, errors: [] });
@@ -478,6 +500,12 @@ describe('vertical-defined connectors — the platform side', () => {
   it('binds only a connection holding the key, storing the options its connector normalised', async () => {
     const binder = verticalConnectorBinder(deps());
     const target = { tenantId: t, scopeId: b, vertical: SLUG, operation: 'docs/land', permission: LAND, folder: 'Inbox' };
+    await expect(binder.bind(host, row, target)).rejects.toThrow(/does not hold 'docs:land' on scope/);
+    // #4857: the key on one entity of the scope is not the key on the scope.
+    await host.admin.grantToConnection(staff, {
+      connectionId: row.id, permission: LAND, node: { tenantId: t, scopeId: b },
+      entity: entityRef.parse({ entityType: 'folder', entityId: 'inbox' }), grantedBy: staff,
+    });
     await expect(binder.bind(host, row, target)).rejects.toThrow(/does not hold 'docs:land' on scope/);
     await expect(binder.bind(host, row, { ...target, scopeId: a })).rejects.toThrow(/takes no binding options/);
     expect(calls).toEqual([]);

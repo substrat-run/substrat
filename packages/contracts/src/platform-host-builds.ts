@@ -46,6 +46,21 @@ export interface PlatformHostBuild {
 export const PLATFORM_HOST_BUILDS: readonly PlatformHostBuild[] = [
   // platform-host-builds: rows
   {"digest":"6583e317b9de396c2ec88562483b924fc85c78fee438cf843af36cf5e692c7fd","version":"0.287.0","state":"trusted"},
+  {"digest":"09e294dc5d91bedaa99d162a012e10682e9d2c8d0837077a76014d3631e54aae","version":"0.288.0","state":"trusted"},
+  {"digest":"5d2d3828a337d12d98f9e04ff0742ccc1106e5500a3a0fe645bd7fc456408826","version":"0.289.0","state":"trusted"},
+  {"digest":"5fa5967ea88d87f586ca3bde05f1b1cf2b8dddcea7400f3832d6f648d7b56405","version":"0.290.0","state":"trusted"},
+  {"digest":"35432b8403690c253ed4c747b9f6fb9e47b39b1562cea98dc12c0ffcbf578c8b","version":"0.291.0","state":"trusted"},
+  {"digest":"72409c86bfb53449f419cf1b31bec756dcde36e0cc8e6d53af72164dd870f1d4","version":"0.292.0","state":"trusted"},
+  {"digest":"87ba30133a09b7a34dc9f9e2c11aa50d3999846463acbf5841c031a0ab624674","version":"0.293.0","state":"trusted"},
+  {"digest":"7ee2487674e22a2688036db6751c5c57834ec4e3d6f0b7d2bf0476f8b7f64b0c","version":"0.294.0","state":"trusted"},
+  {"digest":"d6c5f38ac982d964b52773a779683775f1aa753eeb718576e840c9af5c3dd583","version":"0.295.0","state":"trusted"},
+  {"digest":"716aa3767fc3c6dbb26a69f5c106b757be649d1eb2869ac64dd592ce9ff6cf09","version":"0.295.1","state":"trusted"},
+  {"digest":"a0255370e9def5766800b96e4bce55ff1d1e96569b812d848a8f78cc940dfa7d","version":"0.296.0","state":"trusted"},
+  {"digest":"65b0d3a37a8b7a36b47e382cd41db9fccefcfa60fe02c16dc197519081f3ed00","version":"0.296.1","state":"trusted"},
+  {"digest":"5fd05400c8873f8ad342c6699b39fdeb35faba9bf63983d0942e6518ba192520","version":"0.297.0","state":"trusted"},
+  {"digest":"724c174bf1e23a023bede7e1681437858e2efd0b5714b3eb0c7571390cc38b39","version":"0.298.0","state":"trusted"},
+  {"digest":"d84851e890b174cc1f48f6a60826941198e0697c811722ab4eaae88516c9b9db","version":"0.299.0","state":"trusted"},
+  {"digest":"a26abae374bab111553c348c925f105a550e8c2314b3fdac13d5a00bc4d2fc11","version":"0.300.0","state":"trusted"},
   // platform-host-builds: end
 ];
 

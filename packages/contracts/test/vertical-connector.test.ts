@@ -234,6 +234,20 @@ describe('vertical-defined connectors', () => {
       expect(verticalConnectorDeclaration.safeParse({ ...DECL, credential: 'injected', injectsConnectionCalls: true, fields: [user, injected] }).success).toBe(true);
     });
 
+    it('refuses presign where the code holds no secret to sign with, and process where nothing is bound (#4315)', () => {
+      const presign = { scheme: 's3-sigv4', urlStyle: 'path' };
+      const held = password({ hosts: ['api.docbox.example'] });
+      const injected = { ...held, injectAs: { as: 'bearer' } };
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, presign, fields: [user, held] }).success).toBe(true);
+      for (const extra of [{ credential: 'injected', fields: [user, injected] }, { fields: [user, injected] }, { fields: [user] }]) {
+        const refused = verticalConnectorDeclaration.safeParse({ ...DECL, presign, ...extra });
+        expect(refused.error?.issues.map((i) => i.path.join('.'))).toEqual(['presign']);
+      }
+      const process = { tasks: ['extract-text'] };
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, binds: true, process }).success).toBe(true);
+      expect(verticalConnectorDeclaration.safeParse({ ...DECL, binds: false, process }).error?.issues[0]?.path).toEqual(['process']);
+    });
+
     it.each([
       ['the host', { hostname: 'api.docbox.example', method: 'post', pathname: '/oauth/token' }, true],
       ['a path under the prefix', { hostname: 'api.docbox.example', method: 'POST', pathname: '/oauth/token/x' }, true],
@@ -505,8 +519,14 @@ describe('an answer that lands (#3377)', () => {
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: `shop/${'a'.repeat(300)}`, input: null }] }).success).toBe(true);
     expect(connectorCallResponse.safeParse({ ...ok, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
     expect(connectorCallResponse.safeParse({ ...ok, holds: [{ key: 'k', expected: 1 }, { key: 'k', expected: 2 }] }).success).toBe(false);
-    // A failed answer lands nothing.
-    expect(connectorCallResponse.safeParse({ ok: false, refused: false, error: 'failed', uses: [], land: [landing] }).success).toBe(false);
+  });
+
+  // D-73's Bolagsverket pilot: a lookup on its script lands a refused credential's outcome, then fails, as it does in process.
+  it('carries what a failed dispatch landed before it failed, bounded as an answer\'s landings are', () => {
+    const failed = { ok: false, refused: true, error: 'token mint failed', uses: [], status: 401, origin: 'provider' };
+    expect(connectorCallResponse.safeParse({ ...failed, land: [landing] }).success).toBe(true);
+    expect(connectorCallResponse.safeParse({ ...failed, land: Array.from({ length: CONNECTOR_CALL_MAX_LANDINGS + 1 }, () => landing) }).success).toBe(false);
+    expect(connectorCallResponse.safeParse({ ...failed, land: [{ operation: 'no-slash', input: null }] }).success).toBe(false);
   });
 });
 

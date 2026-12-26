@@ -40,6 +40,9 @@ declare namespace Cloudflare {
     /** The CP-less scope-local sweep trigger (#461) — scope-sweeper.test.ts… */
     SCOPE_SWEEPER: DurableObjectNamespace;
     TICK_SWEEPER: DurableObjectNamespace;
+    /** K-69: the sweeper's net over a fake host (sweep-net.test.ts), and over the first-due scopes (cadence-due.test.ts). */
+    NET_SWEEPER: DurableObjectNamespace;
+    FIRST_DUE_NET_SWEEPER: DurableObjectNamespace;
     /** …and its own scope namespace (same ScopeDO class, no directory). */
     LOCAL_SWEEP_SCOPE: DurableObjectNamespace;
     /** #938: the live-read scope class, carrying only `liveMod` — live-reads.test.ts. */
@@ -86,6 +89,7 @@ declare namespace Cloudflare {
     /** …and K-69's order, the note before the arm, over an index the test makes fail (tenant-due-note-first.test.ts). */
     TENANT_DUE_FAULTY_INDEX: DurableObjectNamespace;
     TENANT_DUE_NOTE_FIRST_WORK: DurableObjectNamespace;
+    TENANT_DUE_HELD_RUN_WORK: DurableObjectNamespace;
     /** #2450 step 2: the background copy's job object (copy-job-do.test.ts). */
     COPY_JOB_TEST: DurableObjectNamespace;
     COPY_JOB_SHORT: DurableObjectNamespace;

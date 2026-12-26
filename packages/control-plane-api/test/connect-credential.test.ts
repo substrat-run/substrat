@@ -15,6 +15,7 @@ import {
   principalId,
   scopeId,
   tenantId,
+  verticalConnectorDeclaration,
   type ConnectCredentialRequest,
   type PlatformRequest,
 } from '@substrat-run/contracts';
@@ -313,6 +314,31 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     const id = await ask(request);
     expect(await openConnectCredentialForm(deps(over), ids(id))).toMatchObject({ kind: 'refused', refusal });
     expect((await intent(id)).status).toBe(status);
+  });
+
+  it('asks only for the signing secret on a connector its consent round connects that also takes a webhook (#5269)', async () => {
+    const id = await ask({ provider: 'acme.hub' });
+    const declaration = verticalConnectorDeclaration.parse({
+      provider: 'acme.hub',
+      label: 'Hub',
+      description: '',
+      fields: [
+        { key: 'accessToken', label: 'Access token', secret: true, sentTo: { hosts: ['api.hub.example'] }, injectAs: { as: 'bearer' } },
+        { key: 'signingSecret', label: 'Webhook secret', secret: true, sentTo: { hosts: [] } },
+        { key: 'org', label: 'Organisation', secret: false, optional: true },
+      ],
+      grants: [],
+      events: [],
+      sweeps: false,
+      binds: false,
+      dispatches: false,
+      credential: 'injected',
+      oauth: { authorizeUrl: 'https://hub.example/authorize', tokenUrl: 'https://hub.example/token', scopes: [], accessField: 'accessToken' },
+      webhook: { scheme: 'github', secretField: 'signingSecret' },
+    });
+    const form = await openConnectCredentialForm(deps({ declarationOf: async () => ({ declaration }) }), ids(id));
+    expect(form).toMatchObject({ kind: 'form', fields: [{ key: 'signingSecret' }] });
+    expect(form.kind === 'form' && form.fields).toHaveLength(1);
   });
 
   it('finds a request only in the scope that wrote it', async () => {

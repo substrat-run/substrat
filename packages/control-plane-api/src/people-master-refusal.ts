@@ -2,10 +2,10 @@
  * K-63: the people-master refusal, for a call the control plane places itself.
  *
  * The router refuses an install's peer call to its people master unless the tenant bound that master
- * as one (`peer_bindings.people`, `readPeerCallTarget`), behind `PEOPLE_MASTER_BINDING=enforce`. A call
- * a module queues (`ctx.requestPlatform` of a peer call) never reaches the router: the drain resolves
- * and places it. This is the same rule for that path, so the switch refuses the master on every path a
- * dependent reaches it by. The rule itself is the kernel's (`peopleMasterAppIn`, `peopleMasterUnbound`);
+ * as one (`peer_bindings.people`, `readPeerCallTarget`). A call a module queues (`ctx.requestPlatform`
+ * of a peer call) never reaches the router: the drain resolves and places it. This is the same rule for
+ * that path, so the master is refused on every path a dependent reaches it by, on every host the drain
+ * runs on. The rule itself is the kernel's (`peopleMasterAppIn`, `peopleMasterUnbound`);
  * this only reads what it needs through the admin surface.
  *
  * Judged only for a call that resolved to an install, as the router judges it. A named environment's

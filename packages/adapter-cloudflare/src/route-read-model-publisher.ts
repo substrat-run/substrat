@@ -28,6 +28,7 @@
 import { ROUTE_SCOPE_HOSTNAMES_MAX } from '@substrat-run/contracts';
 import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow, SCRIPT_SERVING_VERSION_SQL } from '@substrat-run/kernel';
 import {
+  assembleRouteRow,
   peerCallKeyPart,
   publicReadOf,
   ROUTE_READ_MODEL_VERSION,
@@ -39,7 +40,9 @@ import {
   type RouteEntry,
   type ServingPolicyEntry,
 } from './route-read-model.js';
+import type { RouteRowLike } from './route-resolver.js';
 import { readPeerCallTarget, type PeerCallTargetRow, type PeerCallTargetSource } from './peer-call-target.js';
+import { logInstallDiff } from './app-install-index.js';
 import {
   computeLoginTeamsEntry,
   loginOfEntryKey,
@@ -81,8 +84,13 @@ const PEOPLE_MASTER_SOURCE = 'people-master-binding';
 
 /** What the directory's own switches make of an entry. Each is the CONTROL PLANE's, never a router's. */
 export interface RouteReadModelRules {
-  /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
-  readonly peopleMaster?: boolean;
+  /**
+   * K-68 step 3f, `DIRECTORY_INSTALL_INDEX_WALKS=on`: the tenants with an active install of an app, or one
+   * being added, as the app's install index holds them (`AppInstallIndexDO.installTenants`). Set, a version
+   * or serving change of an app also re-evaluates those tenants (`INSTALL_INDEX_TRIGGERS`). Absent: the
+   * copy's walk alone, as before.
+   */
+  readonly installTenants?: (vertical: string) => Promise<string[]>;
 }
 
 const TABLES_DDL = [
@@ -165,8 +173,8 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
  * slug the pinned spellings read), its peer bindings, and its scopes' hostnames (residency). The
  * one input outside a tenant row is a legacy target's own version; its trigger finds the tenants
  * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds, with one
- * exception: under `PEOPLE_MASTER_BINDING=enforce` (K-63) the answer depends on the CALLER's people
- * master, read from the version its script runs, so a caller on its app's serving script has that
+ * exception: the answer depends on the CALLER's people master (K-63: a call to an unbound one is
+ * refused), read from the version its script runs, so a caller on its app's serving script has that
  * version as an input too, and a promote or an earlier major's write re-marks its tenant's answers
  * (`rrm_peer_verticals_serving_au`).
  */
@@ -323,6 +331,24 @@ const DELEGATION_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
     BEGIN ${verticalDelegationWork('NEW.slug')} END`],
 ];
 
+/**
+ * K-68 step 3f: the peer re-evaluation on a version or serving change reads the app's install index too. The
+ * triggers above walk the directory's copy of the app's installs inside the writing transaction; these queue
+ * the app (`i:<app>`), and the flush asks its index for the tenants (`installTenants`), compares them with the
+ * copy's, logging the difference as counts, and queues each tenant the index holds and the copy does not, as
+ * the copy's walk queued its own. While the copy is kept the index only adds. Installed only while
+ * `installTenants` is set, and dropped when it is not, so with the switch off nothing is queued.
+ */
+const INSTALL_RECHECK_PREFIX = 'i:';
+const installRecheck = (slug: string) => append(`SELECT '${INSTALL_RECHECK_PREFIX}' || ${slug}`);
+const INSTALL_INDEX_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_install_index_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${installRecheck('NEW.vertical_slug')} END`],
+  ['rrm_install_index_versions_au', `AFTER UPDATE OF manifest_json, deployment_ref ON vertical_versions
+    BEGIN ${installRecheck('NEW.vertical_slug')} END`],
+  ['rrm_install_index_verticals_au', `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals
+    BEGIN ${installRecheck('NEW.slug')} END`],
+];
+
 /** The receiving version's registry names the apps allowed to delegate on the peer channel. */
 const delegatedPeerKeys = seedPeerKeys(`
   WITH targets AS (
@@ -402,6 +428,7 @@ export const ROUTE_READ_MODEL_TRIGGERS = [
   ...SIGN_IN_TRIGGERS,
   ...LOGIN_TRIGGERS,
   ...SERVING_HOLD_TRIGGERS,
+  ...INSTALL_INDEX_TRIGGERS,
 ].map(([name]) => name);
 
 /** The route read, as the read model stores it: the same joins and gates as `READ_ROUTE_SQL`. */
@@ -656,6 +683,7 @@ export function peerCallEntryOf(
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     ...(row.oneOwner ? { one_owner: true as const } : {}),
     ...(row.boundHost ? { bound_host: true as const } : {}),
+    ...(row.operations !== undefined ? { operations: row.operations } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -798,6 +826,54 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
   });
 }
 
+/** A serving policy for a vertical the registry has no row of: every field null, as `READ_ROUTE_SQL`'s LEFT JOIN gives it. */
+const NO_SERVING_POLICY = servingPolicyEntryOf({ serving_ref: null, outbound_json: null, calls_json: null, scope_stores_json: null });
+
+/** `readRoute`'s row, every field present, as `READ_ROUTE_SQL` answers it. */
+export type RouteReadRow = Required<Omit<RouteRowLike, 'public_read_json'>> & { public_read_json: string | null };
+
+/**
+ * K-68 step 3f: the row the directory's `readRoute` answers, from a hostname's route read where its
+ * tenant's rows are (`readRouteSourceOfTenant`) and, from `sql`, the registry's rows: the bound version's
+ * fields and the vertical's serving policy. It is assembled as the router assembles a KV entry
+ * (`assembleRouteRow`), so the two cannot part. Unlike a KV entry, a residency-pinned route is answered:
+ * the miss read is where the router learns one. Null when the name does not route.
+ */
+export function routeReadRowOf(read: RouteSourceRead, sql: Sql): RouteReadRow | null {
+  const r = read.row;
+  if (!r) return null;
+  const id = r['vertical_version_id'];
+  const version = typeof id === 'string'
+    ? routeVersionOfRow(sql.exec(VERSION_POLICY_SQL, id).toArray()[0] as Record<string, unknown> | undefined)
+    : null;
+  // `routeEntryOf` keeps a pinned name out of KV; this read answers it, so the gate is lifted and the region put back.
+  const entry = routeEntryOfRead({ row: { ...r, region: null, jurisdiction: null, scope_has_pinned: 0 }, refused: null }, version);
+  if (!entry || 'refused' in entry) return null;
+  const d = entry.dispatch;
+  const serving = d.kind === 'serving' && d.vertical !== null
+    ? ((computeRouteReadModelEntry(sql, servingPolicyEntryKey(d.vertical)) as ServingPolicyEntry | null) ?? NO_SERVING_POLICY)
+    : null;
+  const row = assembleRouteRow(entry, serving);
+  if (!row) return null;
+  return {
+    tenant_id: row.tenant_id,
+    scope_id: row.scope_id,
+    vertical_slug: row.vertical_slug,
+    surface: row.surface,
+    region: r['region'] as Text,
+    deployment_ref: row.deployment_ref ?? null,
+    outbound_json: row.outbound_json ?? null,
+    calls_json: row.calls_json ?? null,
+    scope_stores_json: row.scope_stores_json ?? null,
+    public_read_json: row.public_read_json ?? null,
+    sign_in_issuer: row.sign_in_issuer ?? null,
+    sign_in_client_id: row.sign_in_client_id ?? null,
+    serving_held_until: row.serving_held_until ?? null,
+    primary: row.primary ?? true,
+    scope_hostnames: row.scope_hostnames ?? [],
+  };
+}
+
 /** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
 export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteReadModelRules = {}): Entry | null {
   if (key.startsWith('h:')) {
@@ -817,7 +893,6 @@ export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteRe
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
       publishWriteFacts: true,
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
-      ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
   }
   if (key.startsWith('v:')) {
@@ -917,30 +992,26 @@ export class RouteReadModelPublisher {
   }
 
   /**
-   * K-63: a published peer entry was computed under the people-binding position it was published at. When
-   * the position moved since (a deploy switched `PEOPLE_MASTER_BINDING`), every published or queued peer
-   * answer is computed again, so a router answering from KV refuses an unbound master as the directory
-   * does, and stops refusing once switched back. The first position recorded re-marks nothing unless it
-   * enforces: before it, no entry was computed under any rule. True when it re-marked.
+   * K-63: a published peer entry was computed under the people-binding position it was published at. The
+   * position is `enforce` and nothing else since the switch that chose it went: a directory that last
+   * recorded `off`, or none, computes every published or queued peer answer again, once, so a router
+   * answering from KV refuses an unbound master as the directory does. True when it re-marked.
    */
   applyPeopleMasterPosition(): boolean {
-    const want = this.rules.peopleMaster === true ? 'enforce' : 'off';
+    const want = 'enforce';
     const held = (this.sql.exec('SELECT after FROM route_read_model_cursor WHERE source = ?', PEOPLE_MASTER_SOURCE).toArray()[0] as
       | { after: string }
       | undefined)?.after;
     if (held === want) return false;
-    const remark = held !== undefined || want === 'enforce';
-    if (remark) {
-      this.sql.exec(append(
-        `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
-         UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
-      ));
-    }
+    this.sql.exec(append(
+      `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
+       UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
+    ));
     this.sql.exec(
       `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
       PEOPLE_MASTER_SOURCE, want,
     );
-    return remark;
+    return true;
   }
 
   /**
@@ -1023,6 +1094,14 @@ export class RouteReadModelPublisher {
     // D-88: no tenant was held before this trigger existed, so its arrival re-marks nothing.
     for (const [name, ddl] of SERVING_HOLD_TRIGGERS) {
       if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+    }
+    // K-68 step 3f: only while the index is read. A change made while they were absent was walked on the copy.
+    for (const [name, ddl] of INSTALL_INDEX_TRIGGERS) {
+      if (this.rules.installTenants) {
+        if (!present.has(name)) this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      } else if (present.has(name)) {
+        this.sql.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
     }
     return fresh;
   }
@@ -1173,9 +1252,35 @@ export class RouteReadModelPublisher {
     return true;
   }
 
+  /**
+   * K-68 step 3f: one app's re-check from its install index (`INSTALL_INDEX_TRIGGERS`). Every tenant the index
+   * holds and the copy's walk did not reach is queued for its delegations and its peer answers; the two sets
+   * are compared when the key is taken, both read then, and the difference logged as counts only. A key
+   * queued before the switch went off is dropped: the copy's walk ran for it.
+   */
+  private async recheckFromIndex(vertical: string): Promise<void> {
+    const fromIndex = this.rules.installTenants;
+    if (!fromIndex) return;
+    const index = new Set(await fromIndex(vertical));
+    const copy = new Set((this.sql.exec(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical = ? AND status = 'active'`, vertical).toArray() as
+      Array<{ tenant_id: string }>).map((r) => r.tenant_id));
+    const indexOnly = [...index].filter((t) => !copy.has(t));
+    logInstallDiff('peer re-check', { copyOnly: [...copy].filter((t) => !index.has(t)).length, indexOnly: indexOnly.length }, Date.now());
+    for (const tenantId of indexOnly) {
+      this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', `${DELEGATION_WORK_PREFIX}${tenantId}`);
+      this.sql.exec(peersOfTenantsIn('SELECT ? AS tenant_id'), tenantId, tenantId);
+    }
+  }
+
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     if (key.startsWith(DELEGATION_WORK_PREFIX)) {
       this.sql.exec(delegatedPeerKeys, key.slice(DELEGATION_WORK_PREFIX.length));
+      this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
+      return;
+    }
+    if (key.startsWith(INSTALL_RECHECK_PREFIX)) {
+      // An index that cannot be read throws, and the flush keeps the key for its retry.
+      await this.recheckFromIndex(key.slice(INSTALL_RECHECK_PREFIX.length));
       this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
       return;
     }

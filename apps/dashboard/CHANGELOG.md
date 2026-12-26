@@ -1,5 +1,300 @@
 # @substrat-run/dashboard
 
+## 0.59.2
+
+### Patch Changes
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [b85e9a8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [79e027d]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/control-plane-api@0.300.0
+  - @substrat-run/adapter-cloudflare@0.300.0
+  - @substrat-run/vertical-host@0.300.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/control-plane-client@0.29.0
+
+## 0.59.1
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [ef00fd1]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [7db3541]
+- Updated dependencies [d5989a4]
+- Updated dependencies [dd6af8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/vertical-host@0.299.0
+  - @substrat-run/control-plane-api@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/kernel@0.299.0
+
+## 0.59.0
+
+### Minor Changes
+
+- 7f3eedc: The promote's answer names each install it did not move onto the new version, and the toast after a promote says so, per install, with why.
+
+### Patch Changes
+
+- 6ab4155: A promote refused after the serve (an export break holding one install back) now names, in the failure toast, the installs it also left behind for a marked copy, in the words the success toast uses.
+- Updated dependencies [7f3eedc]
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [2d0d332]
+- Updated dependencies [ee7675a]
+- Updated dependencies [e918ab6]
+- Updated dependencies [6b7847f]
+- Updated dependencies [fd9b57b]
+- Updated dependencies [0021fa5]
+- Updated dependencies [8437631]
+- Updated dependencies [8be2e52]
+- Updated dependencies [2efcdae]
+- Updated dependencies [386f0db]
+  - @substrat-run/control-plane-api@0.298.0
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+  - @substrat-run/adapter-cloudflare@0.298.0
+  - @substrat-run/vertical-host@0.298.0
+
+## 0.58.0
+
+### Minor Changes
+
+- b2e82a1: The promote's answer names each install it took no safety copy of, and the toast after a promote says, per install, that it was not copied, why, and that the migration runs on it without a copy.
+
+### Patch Changes
+
+- 0d97032: A promote or rollback, a release into an earlier major and an environment serve to a version without the supervisor class (`SupervisedScopeDO`) are refused with 409 while installs of the app live in facets, are moving into or out of one, or cannot be read; the CLI and the dashboard's rollback say so.
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [204e577]
+- Updated dependencies [2aedd53]
+- Updated dependencies [b28e304]
+- Updated dependencies [d18281a]
+- Updated dependencies [b2e82a1]
+- Updated dependencies [6015091]
+- Updated dependencies [f6acc90]
+- Updated dependencies [288a688]
+- Updated dependencies [b469aac]
+- Updated dependencies [4e0ab0f]
+- Updated dependencies [cb3a91f]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/adapter-cloudflare@0.297.0
+  - @substrat-run/vertical-host@0.297.0
+  - @substrat-run/control-plane-api@0.297.0
+  - @substrat-run/contracts@0.287.0
+  - @substrat-run/vertical-auth@0.56.0
+
+## 0.57.23
+
+### Patch Changes
+
+- Updated dependencies [bc61446]
+- Updated dependencies [2bf8145]
+  - @substrat-run/adapter-cloudflare@0.296.0
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/control-plane-api@0.296.0
+  - @substrat-run/kernel@0.296.0
+  - @substrat-run/vertical-host@0.296.0
+
+## 0.57.22
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/adapter-cloudflare@0.295.0
+  - @substrat-run/contracts@0.285.0
+  - @substrat-run/kernel@0.295.0
+  - @substrat-run/vertical-host@0.295.0
+  - @substrat-run/control-plane-api@0.295.0
+
+## 0.57.21
+
+### Patch Changes
+
+- Updated dependencies [11aea32]
+  - @substrat-run/kernel@0.294.0
+  - @substrat-run/adapter-cloudflare@0.294.0
+  - @substrat-run/control-plane-api@0.294.0
+  - @substrat-run/vertical-host@0.294.0
+
+## 0.57.20
+
+### Patch Changes
+
+- a7d9f9d: A team's install catalog lists a plugin only where an install in the team could host it, with no setting: the `PLUGIN_CATALOG_HOST_FILTER` switch is removed (D-84).
+- 666646d: The tenant's door to choose read or read-write for a bound folder (#4315, source-item-presign.md §11 Q3 and Q4): `GET`/`PUT /tenants/:tenantId/connections/:id/bindings/:scopeId/mode` (`readSourceBindingMode`, `setSourceBindingMode`), served only where `SOURCE_ITEM_UPLOAD=on`. It writes the stored `vc:mode:<scopeId>` choice, refuses a provider that cannot upload (`source_presign_unsupported`), lets only the holder of a connection shared with the scope (D-99) allow uploads while anyone permitted may switch back to read, audits each change as a binding change with the new optional `mode` field and the person who asked (required), and on a switch back to read writes `read` first, then calls the `abortOpenUploads` seam. Contracts add `sourceBindingModeView` (with the folder uploads go to) and `sourceBindingModeChange`. The dashboard shows the choice on the connection's page, naming the folder and stating the overwrite window of a server without conditional writes, asks before switching back to read, changes it behind `dashboard:manage-integrations`, and reads a mode change in the audit log as that rather than as a bind.
+- b3bb51f: A host takes `beforeConnectionsEnd`, work done as a connection just before it ends: run before a revoke, before a team turns `deleting` and before a scope is archived, outside any transaction, bounded in time, and never able to stop the change. The control plane uses it, with uploads switched on, to abort the open uploads it started in a customer's storage (`endSourceUploads`), and an unbind does the same for its scope first. A team's delete and an archive run it only when the directory will admit them, and an archive runs it for each child archived with it too. An upload it could not abort is settled `source_disconnected` and left to the customer's lifecycle rule, and the expiry clean-up stops retrying an upload whose binding or scope stays gone after three alarms (`left` in its report). A switch of a folder to read now aborts its open uploads too, after `read` is written, keeping one the storage refused for the alarm to retry. Only the person who connected a team connection may let an app upload to it, whether it is shared with the app or bound there by an every-install landing; an app's own connection keeps the app's integrations key as the rule.
+- Updated dependencies [cafab59]
+- Updated dependencies [4f607f4]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [55f2c9c]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/adapter-cloudflare@0.293.0
+  - @substrat-run/contracts@0.284.0
+  - @substrat-run/vertical-host@0.293.0
+  - @substrat-run/control-plane-api@0.293.0
+
+## 0.57.19
+
+### Patch Changes
+
+- 45c1d9e: Moving an app to a newer major shows the install review of that major first, in the move's own dialog: the roles and keys it holds, the registry rows beyond roles, what the install grants its admin, the hosts, connectors, dependencies and contracts it declares, the apps it names and the facts that could not be read (D-84, #3614). The move binds what was reviewed: it sends the reviewed version and the review's digest, and the control plane refuses with `install_review_stale` when a release published since would be bound instead. An unreadable review allows no move, and the dashboard route requires the review itself. Deploy the control plane before the dashboard: an older control plane rejects the new `review` field.
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [de00898]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [770c5eb]
+- Updated dependencies [45c1d9e]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+  - @substrat-run/adapter-cloudflare@0.292.0
+  - @substrat-run/control-plane-api@0.292.0
+  - @substrat-run/vertical-host@0.292.0
+  - @substrat-run/control-plane-client@0.28.0
+
+## 0.57.18
+
+### Patch Changes
+
+- 4523e1f: A tenant's connection can be shared with named scopes of its app (#4823, D-99): `PUT /tenants/:tenantId/connections/:id/shares/:scopeId` (only by the person who connected it), `DELETE` to take a scope off, `GET …/shares` to read the list, and `shareConnectionScope`, `unshareConnectionScope` and `listConnectionShares` on the client. A scope on the list binds the connection through its own on-request landing with its own options, as it binds a connection of its own, and the bindings read with `connections: true` answers it under `shared`, label and status only. A scope off the list is answered as if the connection did not exist. Taking a scope off ends its use at once: its landing key and binding are taken back there, and what it landed stays. Each change is a `shareConnectionScope` audit row (`HostAdmin.recordConnectionShareChange`). Nothing is shared by default, and an every-install landing is unchanged.
+- e8a1f15: A schedule that was not due leaves no sweep-run row. A pass that ran nothing and failed nothing queued one `skipped` row per schedule per scope, and the directory stored each with its indexes. Only a run, a failure, a schedule switched off or held (now with its reason in the row), a bound connector with no sweeper and a freshness verdict that never landed are recorded now, plus one `skipped` schedule row about every ten minutes per scope so the dashboard still sees its sweeper (`schedulePulseDue`). The control plane drops a reason-less `skipped` schedule row from an older package, keeping that pulse. A scope's schedule-state row is written only when its time, status or call changed.
+- Updated dependencies [ed1a82f]
+- Updated dependencies [ad3e82a]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [8f77b0f]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+- Updated dependencies [c20c8fc]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/control-plane-api@0.291.0
+  - @substrat-run/vertical-host@0.291.0
+  - @substrat-run/kernel@0.291.0
+  - @substrat-run/adapter-cloudflare@0.291.0
+  - @substrat-run/control-plane-client@0.27.0
+
+## 0.57.17
+
+### Patch Changes
+
+- 6eb82da: An app's Settings tab lists the outside apps that may call its API for a person who signs in, edited by whoever may change the app's sign-in settings. The dashboard registers the app's API at its team auth-server beside its MCP endpoint, and delivers the list there, only when that auth-server says it enforces the list and the person's consent; an older one gets the MCP endpoint alone, and the list applies once it is updated. A configure through the control plane now answers what the instance says it enforces (`enforces`), and a configure with no entries only asks.
+- 04eb38b: Connecting a GitHub account now asks for your GitHub authorization, and needs admin rights on every repository the installation covers.
+- Updated dependencies [6eb82da]
+- Updated dependencies [37f61d0]
+- Updated dependencies [3725b80]
+- Updated dependencies [4609b97]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/control-plane-api@0.290.0
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/adapter-cloudflare@0.290.0
+  - @substrat-run/kernel@0.290.0
+  - @substrat-run/vertical-host@0.290.0
+
+## 0.57.16
+
+### Patch Changes
+
+- 35c59ca: With a named environment selected, Data → Schema shows the model of the version that environment runs, and Settings → Members lists the members of its own scope, instead of a notice that the section is not narrowed yet.
+- d85180d: The team's apps and members, the findings and the usage and billing pages stay current while the tab is visible, without a reload. A finished install, a new member and a new finding show by themselves; usage is asked for every ten minutes, findings every five, and an install in flight is no longer looked at while the tab is hidden.
+- 1e94498: The catalog, Domains, and the health, traffic and metrics on Overview, Apps, an app's header and Pulse stay current while the tab is visible, without a reload. A domain that finishes verifying shows as active by itself; telemetry is asked for every two minutes, and nothing is asked for while the tab is hidden.
+- b1c8e48: Uninstalling a plugin offers its data for export first, and the delete is refused (412, `plugin_export_not_offered`) without the admin's confirmation that it was offered (D-84, #3616).
+- Updated dependencies [39f9424]
+- Updated dependencies [bc0485f]
+- Updated dependencies [ab30afe]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [96d17b4]
+- Updated dependencies [e48b949]
+- Updated dependencies [0690cc7]
+- Updated dependencies [78e829d]
+- Updated dependencies [d161857]
+- Updated dependencies [7d1caf4]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/vertical-auth@0.55.0
+  - @substrat-run/control-plane-api@0.289.0
+  - @substrat-run/adapter-cloudflare@0.289.0
+  - @substrat-run/vertical-host@0.289.0
+  - @substrat-run/model-providers@0.9.0
+  - @substrat-run/kernel@0.289.0
+  - @substrat-run/control-plane-client@0.26.0
+
+## 0.57.15
+
+### Patch Changes
+
+- a62439e: Ask in the dashboard shows the query it ran: numbered reads with rows and time, to everyone with a seat in the team (#1749).
+- 6e21537: A named environment's Settings → Integrations lists the connections its own scope holds, read-only, and says whether its outside-effects choice lets it reach them (#3530, D-83). The team's connections are production's and are never listed there, nor an install's own. New team route: `GET /apps/{scopeId}/environments/{name}/connections`, for the team that owns the app.
+- defc3e5: An app's declared issuer scopes (`substrat.issuerScopes`) are now part of its permission surface. `substrat push` carries them in the registry the permission digest covers, and the control plane refuses a push whose declaration and registry copy disagree, so a version that adds or drops a scope cannot be promoted without the permission acknowledgement. The promote diff names each scope gained or lost, in `substrat promote`, the dashboard's promote dialog, Permissions tab and release ledger, and the console. A promote or rollback that moves the scopes settles the machine client of every install it moved in the same request, so a narrowing is taken from the client at once; the answer reports it as `machineClients`. An app that declares issuer scopes needs this CLI to push.
+- fd57ead: Two apps of one repository keep their own preview comment on a PR, the setup card asks which app it is about when the repository has several, and two setups of one team started together no longer pick the same workflow file (#2949).
+- Updated dependencies [376fbee]
+- Updated dependencies [924d807]
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [79ba2a1]
+- Updated dependencies [c63ea58]
+- Updated dependencies [49395ca]
+- Updated dependencies [defc3e5]
+- Updated dependencies [d61d865]
+- Updated dependencies [aa2728c]
+- Updated dependencies [8683815]
+- Updated dependencies [5f74a5a]
+- Updated dependencies [fd57ead]
+- Updated dependencies [e6f9aab]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/adapter-cloudflare@0.288.0
+  - @substrat-run/vertical-host@0.288.0
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/control-plane-api@0.288.0
+  - @substrat-run/model-providers@0.8.0
+  - @substrat-run/engine-protocol@0.18.0
+  - @substrat-run/control-plane-client@0.25.0
+
 ## 0.57.14
 
 ### Patch Changes

@@ -21,7 +21,9 @@ import { principalId, REQUEST_ID_HEADER, substratError, type EntityRef, type Pri
 import type { InvokeOptions, ScopeStub, ScopeStubOptions, SeedWorld, WorldBuilder } from '@substrat-run/kernel';
 import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
+import type { PeerTarget } from './peer-client.js';
 import { requestIdOf } from './invocation-log.js';
+import { platformCall, type RoutesPlatformEnv } from './routes-platform.js';
 
 export * from './routes-wire.js';
 import {
@@ -164,7 +166,7 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
         case 'storeCall':
           return door.storeCall(c, args[0] as Parameters<WorkerDoor<E>['storeCall']>[1]);
         case 'peerAs':
-          return door.peerAs(c, text(args[0], 'an app'), text(args[1], 'an operation'), args[2], args[3] as Parameters<WorkerDoor<E>['peerAs']>[4]);
+          return door.peerAs(c, peerTargetOf(args[0]), text(args[1], 'an operation'), args[2], args[3] as Parameters<WorkerDoor<E>['peerAs']>[4]);
         case 'service': {
           const service = await door.service(c, text(args[0], 'a service role'));
           return service === null ? null : service.principal;
@@ -189,6 +191,8 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
           }
           throw substratError('validation_failed', `routes door: no desk verb '${deskVerb}'`);
         }
+        case 'platform':
+          return platformCall(this.#env as RoutesPlatformEnv, this.#tenant, node.scopeId, args[0], args[1]);
         case 'grantDeclaredShape': {
           const grant = this.#options.grantDeclaredShape;
           if (grant === undefined) throw substratError('unavailable', 'routes door: this app declares no bootstrap shape a route may give');
@@ -274,6 +278,14 @@ export interface RoutesDoorCallsOptions<E extends object> {
 }
 
 /** A non-empty string the routes sent, or a refusal naming what it should have been. */
+/** An app's slug, or `{ contract }` naming a contract (D-89), as the routes side handed it over. */
+function peerTargetOf(value: unknown): PeerTarget {
+  if (typeof value === 'object' && value !== null && Object.keys(value).length === 1 && typeof (value as { contract?: unknown }).contract === 'string') {
+    return { contract: (value as { contract: string }).contract };
+  }
+  return text(value, 'an app or a contract');
+}
+
 function text(value: unknown, what: string): string {
   if (typeof value !== 'string' || value.length === 0) throw substratError('validation_failed', `routes door: ${what} is a non-empty string`);
   return value;

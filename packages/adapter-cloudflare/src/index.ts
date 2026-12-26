@@ -61,6 +61,7 @@ export {
   FacetMoveError,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
+  FACET_MOVE_CALL_HOLD_MS,
   SCOPE_FACET_MOVE_SWITCH,
   SCOPE_SUPERVISED_BINDING,
   type CopyAndSealAnswer,
@@ -68,6 +69,8 @@ export {
   type FacetMoveCheck,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveRequestAnswer,
+  type FacetMoveStopped,
   type FacetMoveWakeOptions,
   type FacetMoveSide,
   type ScopeClass,
@@ -209,6 +212,7 @@ export {
   APP_INSTALL_INDEX_BINDING,
   DIRECTORY_INSTALL_INDEX_SWITCH,
   DIRECTORY_INSTALL_INDEX_READS_SWITCH,
+  DIRECTORY_INSTALL_INDEX_WALKS_SWITCH,
   appInstallIndexNameOf,
   appInstallIndexStub,
   type InstallIndexComparison,
@@ -229,6 +233,7 @@ export {
   type KickCoalescerConfig,
   type KickCoalescerDo,
   type KickOutcome,
+  type KickPassOutcome,
   type KickProducer,
 } from './kick-coalescer-do.js';
 // K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep.

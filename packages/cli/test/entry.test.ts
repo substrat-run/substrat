@@ -15,7 +15,7 @@ import {
 import { CannotRun } from '../src/changeset.js';
 import { createHash } from 'node:crypto';
 import { PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
-import { formatPlatformHost, platformHostRelease } from '../src/platform-host.js';
+import { FIXED_GROUP, formatPlatformHost, platformHostRelease, raiseFixedGroupCommand } from '../src/platform-host.js';
 import { committedRevision, workingTree } from '../src/surface.js';
 
 /**
@@ -201,6 +201,33 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).host).toBe('./host.js');
   });
 
+  // #4532 (D-96 step 6): the master half of the MCP chain, the register a module of the app's own exports.
+  const declareMcpApps = (source: string) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.mcpApps = 'src/mcp-apps.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/mcp-apps.ts', source);
+  };
+
+  it('passes the MCP apps register to the emitter (#4532)', async () => {
+    declareMcpApps('export function mcpAppRoutes() { return []; }\n');
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).mcpApps).toBe('./mcp-apps.js');
+  });
+
+  it('refuses an MCP apps module exporting no mcpAppRoutes (#4532)', async () => {
+    declareMcpApps('export const routes = [];\n');
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(/substrat\.entry\.mcpApps names src\/mcp-apps\.ts, which exports no mcpAppRoutes function/);
+  });
+
+  it('refuses a pinned emitter that would drop the MCP apps register (#4532)', async () => {
+    declareMcpApps('export function mcpAppRoutes() { return []; }\n');
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no apps\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.mcpApps/);
+  });
+
   it.each([
     ['passes the record key, its roles exported as SERVICE_ROLES', "['member']", null],
     ['refuses a provision module exporting no SERVICE_ROLES', null, /export SERVICE_ROLES/],
@@ -222,8 +249,7 @@ describe('substrat entry (#3525)', () => {
   const declarePeople = (patch: (substrat: Record<string, any>) => void) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     delete pkg.substrat.entry.join;
-    pkg.substrat.calls = ['todo'];
-    pkg.substrat.people = { master: 'todo', ttlSeconds: 30 };
+    pkg.substrat.dependencies = [{ app: 'todo', people: { ttlSeconds: 30 } }];
     pkg.substrat.entry.people = { resolve: 'todo/resolve-person' };
     patch(pkg.substrat);
     write(root, 'package.json', JSON.stringify(pkg));
@@ -231,7 +257,7 @@ describe('substrat entry (#3525)', () => {
     pinEmitter(root, '9.9.9', RENDER_CONFIG);
   };
 
-  it("passes a dependent's master, ttl and resolve operation to the emitter, from substrat.people", async () => {
+  it("passes a dependent's master, ttl and resolve operation to the emitter, from substrat.dependencies", async () => {
     declarePeople(() => {});
     await emitEntry(root);
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).people).toEqual({
@@ -241,12 +267,28 @@ describe('substrat entry (#3525)', () => {
     });
   });
 
+  // The old spelling still reads as the dependency does: the same entry, whichever way the app wrote it.
+  it("passes the same master, ttl and resolve operation from the old spelling, substrat.calls and substrat.people", async () => {
+    declarePeople((s) => {
+      delete s.dependencies;
+      s.calls = ['todo'];
+      s.people = { master: 'todo', ttlSeconds: 30 };
+    });
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).people).toEqual({
+      master: 'todo',
+      resolve: 'todo/resolve-person',
+      ttlSeconds: 30,
+    });
+  });
+
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([
-    ['no substrat.people to take the master from', (s) => delete s.people, /takes its master from substrat\.people, which declares none/],
-    ['a master substrat.calls does not name', (s) => (s.calls = []), /from 'todo', which substrat\.calls does not name/],
+    ['no people to take the master from', (s) => (s.dependencies = [{ app: 'todo' }]), /takes its master from the people of a substrat\.dependencies entry, which none declares/],
+    // Only the old spelling can say it: a dependency's people are its app's, so that app is always called.
+    ['a master substrat.calls does not name (old spelling)', (s) => ((s.dependencies = undefined), (s.calls = []), (s.people = { master: 'todo' })), /from 'todo', which no entry names/],
     ['substrat.people with no entry.people', (s) => delete s.entry.people, /but substrat\.entry does not/],
     ['no resolve operation', (s) => (s.entry.people = {}), /names the master's resolve operation/],
-    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.people, delete s.entry.people, (s.calls = [])), /substrat\.calls names no app/],
+    ['refreshTokens with nothing to call', (s) => ((s.entry.refreshTokens = true), delete s.dependencies, delete s.entry.people), /neither substrat\.dependencies names an app nor model\.json uses a contract as the person/],
   ])('people (#3161): refuses %s', async (_label, patch, refusal) => {
     declarePeople(patch);
     await expect(emitEntry(root)).rejects.toThrow(refusal);
@@ -260,12 +302,12 @@ describe('substrat entry (#3525)', () => {
 
   // D-96: an app that owns its people takes a call made for one of them from an app it delegates to.
   it.each<[string, string[], string[], RegExp | true | undefined]>([
-    ['on the peer channel, in substrat.calls', ['peer'], ['notes'], true],
+    ['on the peer channel, in substrat.dependencies', ['peer'], ['notes'], true],
     ['on the mcp channel only', ['mcp'], ['notes'], undefined],
-    ['on the peer channel, not in substrat.calls', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.calls does not name it/],
+    ['on the peer channel, not in substrat.dependencies', ['peer'], [], /delegates to 'notes' on the peer channel, and substrat\.dependencies does not name it/],
   ])('a delegation %s (D-96)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = calls;
+    pkg.substrat.dependencies = calls.map((app) => ({ app }));
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], channels });
@@ -278,13 +320,13 @@ describe('substrat entry (#3525)', () => {
 
   // #4532: an app that owns its people takes an MCP call made for one of them from an app it delegates to on `mcp`.
   it.each<[string, string[] | undefined, string[], RegExp | true | undefined]>([
-    ['on the mcp channel, in substrat.calls', ['mcp'], ['notes'], true],
+    ['on the mcp channel, in substrat.dependencies', ['mcp'], ['notes'], true],
     ['naming no channel, which is mcp alone', undefined, ['notes'], true],
     ['on the peer channel only', ['peer'], ['notes'], undefined],
-    ['on the mcp channel, not in substrat.calls', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.calls does not name it/],
+    ['on the mcp channel, not in substrat.dependencies', ['mcp'], [], /delegates to 'notes' on the mcp channel, and substrat\.dependencies does not name it/],
   ])('a delegation %s hands the door mcpDelegations (#4532)', async (_label, channels, calls, expected) => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = calls;
+    pkg.substrat.dependencies = calls.map((app) => ({ app }));
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     const delegation = JSON.stringify({ actor: 'notes', permissions: ['desk:read'], ...(channels ? { channels } : {}) });
@@ -297,7 +339,7 @@ describe('substrat entry (#3525)', () => {
 
   it('refuses an emitter that does not render the mcp-channel delegations (#4532)', async () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    pkg.substrat.calls = ['notes'];
+    pkg.substrat.dependencies = [{ app: 'notes' }];
     write(root, 'package.json', JSON.stringify(pkg));
     const at = join(root, 'src/provision.ts');
     write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { delegations: [{ actor: 'notes', permissions: ['desk:read'], channels: ['mcp'] }] };\n`);
@@ -326,7 +368,7 @@ describe('substrat entry (#3525)', () => {
 
   it("passes a master's refreshTokens to the emitter", async () => {
     declarePeople((s) => {
-      delete s.people;
+      s.dependencies = [{ app: 'todo' }];
       delete s.entry.people;
       s.entry.refreshTokens = true;
     });
@@ -666,7 +708,7 @@ export const moreOperations = { 'desk/more': {} };\n`);
     await expect(platformHostRelease(root)).rejects.toThrow(/@substrat-run\/platform-host does not resolve[^]*Remedy: add/);
     const HOST = 'export default "the published host";\n';
     write(root, 'node_modules/@substrat-run/platform-host/package.json', JSON.stringify({
-      name: '@substrat-run/platform-host', version: '6.6.6', type: 'module', exports: { './platform-host.js': './dist/platform-host.js' },
+      name: '@substrat-run/platform-host', version: '6.6.6', dependencies: { '@substrat-run/contracts': '^6.6.0' }, type: 'module', exports: { './platform-host.js': './dist/platform-host.js' },
     }));
     write(root, 'node_modules/@substrat-run/platform-host/dist/platform-host.js', HOST);
     const host = await platformHostRelease(root);
@@ -674,8 +716,66 @@ export const moreOperations = { 'desk/more': {} };\n`);
     expect(JSON.parse(new TextDecoder().decode(host.modules[1]!.content))).toEqual((await emitEntry(root)).hostData);
     expect(host).toMatchObject({ digest: createHash('sha256').update(HOST).digest('hex'), state: 'unknown', version: '6.6.6' });
     expect(formatPlatformHost(host)).toMatch(/platform-host@6\.6\.6 \(sha256 [0-9a-f]{12}…\): a build this CLI does not know the platform published/);
+    // The group the remedy raises is the one the repository releases together.
+    expect([...FIXED_GROUP]).toEqual((JSON.parse(readFileSync(join(__dirname, '../../../.changeset/config.json'), 'utf8')) as { fixed: string[][] }).fixed[0]);
+    // The host's release against the app's own adapter: a newer patch or an older release passes, a newer minor or major is refused.
+    const adapter = (version: string) => write(root, 'node_modules/@substrat-run/adapter-cloudflare/package.json',
+      JSON.stringify({ name: '@substrat-run/adapter-cloudflare', version, type: 'module', exports: { '.': './index.js' } }));
+    write(root, 'node_modules/@substrat-run/adapter-cloudflare/index.js', 'export {};\n');
+    const appPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    write(root, 'package.json', JSON.stringify({ ...appPkg, dependencies: { ...appPkg.dependencies, '@substrat-run/kernel': '6.6.5', '@substrat-run/adapter-cloudflare': '6.6.5', '@substrat-run/platform-host': '6.6.6' } }));
+    adapter('6.6.5');
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    adapter('6.5.9');
+    // The remedy is the app's own package manager's, and raises every package of the fixed group the app declares.
+    const refusal = (command: string) => new RegExp(`is a newer minor or major than the app's @substrat-run/adapter-cloudflare@6\\.5\\.9[^]*\\\`${command}\\\``);
+    await expect(platformHostRelease(root)).rejects.toThrow(refusal('npm install @substrat-run/kernel@6\\.6\\.6 @substrat-run/adapter-cloudflare@6\\.6\\.6 @substrat-run/platform-host@6\\.6\\.6'));
+    write(root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
+    await expect(platformHostRelease(root)).rejects.toThrow(refusal('pnpm add @substrat-run/kernel@6\\.6\\.6 @substrat-run/adapter-cloudflare@6\\.6\\.6 @substrat-run/platform-host@6\\.6\\.6'));
+    // An app that declares contracts has it raised to the range the host it pins declares, so it is not left with two.
+    const declaring = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    write(root, 'package.json', JSON.stringify({ ...declaring, dependencies: { ...declaring.dependencies, '@substrat-run/contracts': '6.5.0' } }));
+    await expect(platformHostRelease(root)).rejects.toThrow(/pnpm add [^`]*@substrat-run\/platform-host@6\.6\.6 '@substrat-run\/contracts@\^6\.6\.0'/);
+    write(root, 'package.json', JSON.stringify(declaring));
+    rmSync(join(root, 'pnpm-lock.yaml'));
+    write(root, 'yarn.lock', '');
+    expect(raiseFixedGroupCommand(root, '6.6.6')).toBe('yarn add @substrat-run/kernel@6.6.6 @substrat-run/adapter-cloudflare@6.6.6 @substrat-run/platform-host@6.6.6');
+    rmSync(join(root, 'yarn.lock'));
+    adapter('5.9.9');
+    await expect(platformHostRelease(root)).rejects.toThrow(/is a newer minor or major than/);
+    adapter('6.7.0');
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    // Not judged: a prerelease of the adapter, and an app that declares the adapter as a workspace dependency.
+    adapter('6.6.6-beta.1');
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    adapter('5.9.9');
+    write(root, 'package.json', JSON.stringify({ ...appPkg, dependencies: { ...appPkg.dependencies, '@substrat-run/adapter-cloudflare': 'workspace:^' } }));
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    write(root, 'package.json', JSON.stringify(appPkg));
+    rmSync(join(root, 'node_modules/@substrat-run/adapter-cloudflare'), { recursive: true });
     write(root, 'src/worker.generated.ts', '// edited by hand\n');
     await expect(platformHostRelease(root)).rejects.toThrow(/is not what the app's declarations render[^]*run `substrat entry`/);
+  });
+
+  it('finds the lockfile of an app in a pnpm workspace at the workspace root, and never above it (#5339)', () => {
+    const pkg = JSON.stringify({ name: 'desk', dependencies: { '@substrat-run/kernel': '6.6.5', '@substrat-run/contracts': '6.5.0' } });
+    write(root, 'ws/pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write(root, 'ws/apps/desk/package.json', pkg);
+    const raise = () => raiseFixedGroupCommand(join(root, 'ws/apps/desk'), '6.6.6', '^6.6.0');
+    const group = "@substrat-run/kernel@6.6.6 @substrat-run/adapter-cloudflare@6.6.6 '@substrat-run/contracts@^6.6.0'";
+    // A lockfile above the workspace root belongs to something else: not picked up.
+    write(root, 'yarn.lock', '');
+    expect(raise()).toBe(`npm install ${group}`);
+    // The workspace root's lockfile is the app's.
+    write(root, 'ws/pnpm-lock.yaml', 'lockfileVersion: 9\n');
+    expect(raise()).toBe(`pnpm add ${group}`);
+    // The app's own, nearer lockfile wins.
+    write(root, 'ws/apps/desk/yarn.lock', '');
+    expect(raise()).toBe(`yarn add ${group}`);
+    // Contracts only when the app declares it and the host's range is known.
+    expect(raiseFixedGroupCommand(join(root, 'ws/apps/desk'), '6.6.6')).toBe('yarn add @substrat-run/kernel@6.6.6 @substrat-run/adapter-cloudflare@6.6.6');
+    write(root, 'ws/apps/desk/package.json', JSON.stringify({ name: 'desk', dependencies: { '@substrat-run/kernel': '6.6.5' } }));
+    expect(raiseFixedGroupCommand(join(root, 'ws/apps/desk'), '6.6.6', '^6.6.0')).toBe('yarn add @substrat-run/kernel@6.6.6 @substrat-run/adapter-cloudflare@6.6.6');
   });
 
   it.each<[string, (s: Record<string, any>) => void, RegExp]>([

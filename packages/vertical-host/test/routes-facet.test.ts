@@ -96,6 +96,8 @@ const routes = routesFacetApp((app, { door: routesDoor, stub, nodeFor }) => {
   });
   app.get('/api/r/settings', async (c) => c.json(await routesDoor.settings(c.env, nodeFor(c.req.raw))));
   app.get('/internal/r/whoami', (c) => c.json({ reached: 'the app' }));
+  app.get('/api/me', (c) => c.json({ reached: 'the app' }));
+  app.get('/api/auth/callback', (c) => c.json({ reached: 'the app' }));
 });
 
 const platform = new Hono<{ Bindings: object }>();
@@ -192,6 +194,25 @@ describe('an app\'s routes in a routes facet (25d A)', () => {
   it('never hand the control plane\'s calls to the app\'s routes', async () => {
     const res = await routed('/internal/r/whoami');
     // The platform's own routes answer it: here, none, so the platform's 404 and not the route's 200.
+    expect(res.status).toBe(404);
+    expect(res.headers.get('x-substrat-routes-unmatched')).toBeNull();
+  });
+
+  it.each([
+    '/%69nternal/r/whoami',
+    '/inter%6Eal/r/whoami',
+    '/inter%6eal/r/whoami',
+    '//internal/r/whoami',
+    '/INTERNAL/r/whoami',
+    '/api/m%65',
+    '/api/M%45',
+    '//api/me',
+    '/api/%61uth/callback',
+    '/api/%41uth/callback',
+    '/api//auth/callback',
+    '/api/m%E0%A4%A',
+  ])('judge %s in one normal form, and never hand it to the app\'s routes when the platform owns it', async (path) => {
+    const res = await routed(path);
     expect(res.status).toBe(404);
     expect(res.headers.get('x-substrat-routes-unmatched')).toBeNull();
   });

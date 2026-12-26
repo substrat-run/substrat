@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
-import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -22,6 +22,7 @@ import { teamPath, navigate, obsPath } from '../lib/router';
 import { DnsRecords } from './Domains';
 import { ReleaseComparisonCard, ReleasesCard, SchemaHistoryCard, useLedger, type ComparisonTarget } from './ReleaseCards';
 import { ReleaseNoticeCard } from './ReleaseNoticeCard';
+import type { AppMoveReview } from '../lib/api';
 import { AppPeers } from './AppPeers';
 import { AppEdges } from './AppEdges';
 import { AppSchedulesCard } from './AppSchedulesCard';
@@ -193,7 +194,7 @@ export function AppDetail({
   environment?: string | null;
   /** Show another environment: production is `prod`, and its address names none. */
   onEnvironment?: (name: string) => void;
-  onDeleted: () => void;
+  onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void;
   /** The team's active Auth Server apps — offered as issuers on the Settings Identity card. */
   authServers?: AppRow[];
   /** #2192: the team's app scope ids — where a related request in another app may be opened. */
@@ -399,6 +400,7 @@ function EnvironmentTab({
     return <EnvironmentSettings key={env.name} teamId={teamId} app={app} env={env} onProduction={onProduction} onSetting={(key, value, secret) => onSetting(env.name, key, value, secret)} />;
   }
   if (main === 'settings' && sub === 'integrations') return <EnvironmentConnections key={env.name} teamId={teamId} app={app} env={env} />;
+  if (main === 'settings' && sub === 'members') return <AppMembers key={env.scopeId} teamId={teamId} app={app} scopeId={env.scopeId} />;
   return <NotThisEnvironment name={env.name} what="Settings" onProduction={onProduction} />;
 }
 
@@ -1262,6 +1264,12 @@ export function Deployments({
   // No notice read (an older plane) → simply no notice.
   const notice = useLive(reads.getAppReleaseNotice({ scopeId })).data ?? null;
   const [moving, setMoving] = useState(false);
+  // A read of the move's review in flight: one at a time, and cancelling drops its answer.
+  const [readingReview, setReadingReview] = useState(false);
+  const reading = useRef(0);
+  const readSeq = useRef(0);
+  // D-84 (#3614): the install review of the newer major, shown again before the move (plugin-listing.md §6).
+  const [moveAsk, setMoveAsk] = useState<{ major: number; review: AppMoveReview | null; note?: string } | null>(null);
   // Held past the promote itself, until this tab's own list says what prod is now.
   const [promotingHere, setPromotingHere] = useState(false);
   const promoting = promotingApp || promotingHere;
@@ -1451,19 +1459,29 @@ export function Deployments({
 
   // K-65 (#3539 part 3): the team's move to the newer major. Its data is copied onto the new major's
   // script, a snapshot of it is kept on the old one, and only then does the app run the new major.
-  const doMoveMajor = async (major: number) => {
-    const ok = window.confirm(
-      `Move this app to major ${major}?\n\n` +
-        `Major ${major} may change what this app does. Its data is copied onto major ${major} and a snapshot of it as it ` +
-        'is now is kept for 30 days; only once the copy has landed does the app start running the new major. ' +
-        'There is no button to move back.',
-    );
-    if (!ok) return;
+  const askMoveMajor = async (major: number) => {
+    if (reading.current !== 0) return;
+    setNote(null);
+    const mine = ++readSeq.current;
+    reading.current = mine;
+    setReadingReview(true);
+    // A review that cannot be read is no reason to hide the move; the dialog says so.
+    const review = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((r) => r.review, () => null);
+    if (reading.current !== mine) return; // cancelled or superseded: an old answer opens nothing
+    reading.current = 0;
+    setReadingReview(false);
+    // The pair shown is the pair confirmed: if a newer major came out meanwhile, the review is of that one.
+    const shown = review?.major ?? major;
+    setMoveAsk({ major: shown, review, ...(shown !== major ? { note: `A newer major (${shown}) was published since you asked: its review is shown, not major ${major}'s.` } : {}) });
+  };
+  const closeMoveAsk = () => { reading.current = 0; setReadingReview(false); setMoveAsk(null); };
+  const doMoveMajor = async (major: number, review: AppMoveReview) => {
+    closeMoveAsk();
     setMoving(true);
     setNote(null);
     try {
       const r = await sendWithExportBreakAck(
-        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
+        (ackExportBreak) => act(() => teamApi(teamId).moveInstalledAppMajor({ scopeId: app.app_scope_id, major, review: { versionId: review.versionId, digest: review.digest }, ...(ackExportBreak ? { acknowledge: { exportBreak: true } } : {}) })),
         confirmExportBreak,
       );
       if (r === 'cancelled') {
@@ -1472,7 +1490,11 @@ export function Deployments({
       }
       setNote(r.alreadyOnMajor ? `Already on major ${r.major}.` : `Moved to major ${r.major}${r.version ? ` (${r.version})` : ''}. A snapshot of the data before the move is kept.`);
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setNote(message);
+      // A release published since the review was read: read it again and show it, never move on the old one.
+      const fresh = await teamApi(teamId).getAppMoveReview({ scopeId: app.app_scope_id }).then((x) => x.review, () => null);
+      if (fresh && fresh.digest !== review.digest) setMoveAsk({ major: fresh.major ?? major, review: fresh, note: 'A newer version was published since you last read this review. It is shown again below; nothing was moved.' });
     } finally {
       setMoving(false);
     }
@@ -1527,7 +1549,8 @@ export function Deployments({
           </div>
         )}
       </div>
-      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving} onMove={(major) => void doMoveMajor(major)} />
+      <ReleaseNoticeCard notice={notice} canMove={canManageApp} moving={moving || readingReview} onMove={(major) => void askMoveMajor(major)} />
+      <MoveReviewDialog ask={moveAsk} onCancel={closeMoveAsk} onConfirm={(major, review) => void doMoveMajor(major, review)} />
       {/* Directly under "Running": the last question before pressing Update, with the
           button that answers it in its own header. */}
       <ReleaseComparisonCard
@@ -1880,7 +1903,9 @@ function FieldCoverage({ teamId, app }: { teamId: string; app: AppRow }) {
  * (inline CSS + SVG, no script, nothing external), so it goes into a sandboxed iframe via
  * `srcdoc` — no network, no script execution, styled by its own light/dark palette.
  */
-function Model({ teamId, app }: { teamId: string; app: AppRow }) {
+function Model({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: under a named environment, the version THAT scope runs.
+  const scope = scopeId ?? app.app_scope_id;
   const [view, setView] = useState<AppModelView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -1892,13 +1917,13 @@ function Model({ teamId, app }: { teamId: string; app: AppRow }) {
     setView(null);
     setErr(null);
     api
-      .appModel(teamId, app.app_scope_id)
+      .appModel(teamId, scope)
       .then((v) => live && setView(v))
       .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
     return () => {
       live = false;
     };
-  }, [teamId, app.app_scope_id]);
+  }, [teamId, scope]);
 
   const running = view?.running;
   const html = useMemo(() => {
@@ -2719,6 +2744,18 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
  * the Previews tab). Import is a team owner's or admin's (#2573): a restore replaces
  * the app's permission state with the file's too.
  */
+/** Fetch the app export and hand it to the browser as a `.dump.json`; the dump says whether it is masked. */
+async function downloadAppExport(teamId: string, app: AppRow) {
+  const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
+  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  return dump;
+}
+
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -2734,13 +2771,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Export is not available in the preview.');
         return;
       }
-      const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
-      const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
-      a.click();
-      URL.revokeObjectURL(a.href);
+      const dump = await downloadAppExport(teamId, app);
       const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
       setNote(
         dump.masked
@@ -3854,7 +3885,8 @@ export function Data({ teamId, app, section, onSection, canRestore, environment 
           </div>
         )}
         {section === 'logs' && <TenantLogs key={environment.scopeId} teamId={teamId} scopeId={environment.scopeId} hours={24} nonce={0} />}
-        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
+        {section === 'schema' && <Model key={environment.scopeId} teamId={teamId} app={app} scopeId={environment.scopeId} />}
+        {section !== 'tables' && section !== 'dead-letter' && section !== 'logs' && section !== 'schema' && <NotThisEnvironment name={environment.name} what="This section" onProduction={environment.onProduction} />}
       </div>
     );
   }
@@ -3902,7 +3934,7 @@ const SETTINGS_SECTIONS = [
  * Permissions. Each section keeps its own URL (settings/environment …) so deep links
  * survive.
  */
-function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: () => void; authServers: AppRow[]; canManageApp: boolean }) {
+function Settings({ teamId, app, section, onSection, onDeleted, authServers, canManageApp }: { teamId: string; app: AppRow; section: string; onSection: (s: string) => void; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[]; canManageApp: boolean }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <Tabs tabs={SETTINGS_SECTIONS} value={section} onChange={onSection} />
@@ -4040,8 +4072,9 @@ export function AppTracing({ teamId, app }: { teamId: string; app: AppRow }) {
  * refusal is shown as it was given. Removal is destructive and typed to confirm; the owner of
  * record is moved by handing the owner seat over, not here.
  */
-export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
-  const scope = app.app_scope_id;
+export function AppMembers({ teamId, app, scopeId }: { teamId: string; app: AppRow; scopeId?: string }) {
+  // D-83: a named environment's members are read from its own scope; the route takes any scope of the team.
+  const scope = scopeId ?? app.app_scope_id;
   const mono = { fontFamily: 'var(--font-mono)', fontSize: 12.5 } as const;
   const [view, setView] = useState<AppMembersView | null | undefined>(undefined);
   const [unsupported, setUnsupported] = useState<string | null>(null);
@@ -4239,11 +4272,59 @@ export function AppMembers({ teamId, app }: { teamId: string; app: AppRow }) {
   );
 }
 
-function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: () => void; authServers: AppRow[] }) {
+/**
+ * D-84: whether the team's app list shows this app as a plugin of another (the fleet read's host link):
+ * `null` while the read is pending or has failed, which the dialog treats as a plugin it cannot rule out.
+ * `reload` asks again.
+ */
+function useIsPlugin(teamId: string, app: AppRow): { plugin: boolean | null; reload: () => void } {
+  const [plugin, setPlugin] = useState<boolean | null>(null);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    if (DEV_MOCK) { setPlugin(false); return; }
+    let live = true;
+    setPlugin(null);
+    api.fleetHealth(teamId).then(
+      (r) => live && setPlugin(r.rows.some((x) => x.scopeId === app.app_scope_id && x.hostScopeId !== null)),
+      () => live && setPlugin(null),
+    );
+    return () => { live = false; };
+  }, [teamId, app.app_scope_id, round]);
+  return { plugin, reload: () => setRound((n) => n + 1) };
+}
+
+function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: string; app: AppRow; onDeleted: (opts?: { exportOffered: boolean }) => Promise<'export-first' | undefined> | void; authServers: AppRow[] }) {
   const meta = verticalMeta(app.vertical_slug);
   const [name, setName] = useState(app.name);
   const [confirm, setConfirm] = useState('');
   const [open, setOpen] = useState(false);
+  // D-84 (plugin-listing.md §7): a plugin's data goes with its scope, so the dialog offers the export first and
+  // the delete carries that it was offered. The export taken, or the admin's own choice to go without it, is the offer.
+  const detected = useIsPlugin(teamId, app);
+  // The server's own refusal at the delete also makes it one, for a classification the page missed.
+  const [refusedAsPlugin, setRefusedAsPlugin] = useState(false);
+  // Not known yet, or not readable: the export is offered anyway, since an offer cannot hurt an ordinary app.
+  const plugin = refusedAsPlugin || detected.plugin !== false;
+  const [exported, setExported] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [withoutExport, setWithoutExport] = useState(false);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+  const exportFirst = async () => {
+    setExporting(true);
+    setExportErr(null);
+    try {
+      if (DEV_MOCK) setExported('Export is not available in the preview.');
+      else {
+        const dump = await downloadAppExport(teamId, app);
+        setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
+      }
+    } catch (e) {
+      setExportErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+  const exportOffered = !plugin || exported !== null || withoutExport;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 720 }}>
       <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -4255,6 +4336,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         <div><Button variant="secondary">Save</Button></div>
       </div>
       {app.vertical_slug !== 'auth-server' && <IdentityCard teamId={teamId} app={app} authServers={authServers} />}
+      {app.vertical_slug !== 'auth-server' && <OutsideAppsCard teamId={teamId} app={app} />}
       <div style={{ ...card, border: '1px solid var(--status-danger-fg)', padding: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--status-danger-fg)' }}>Danger zone</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -4269,9 +4351,12 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         title={`Delete ${app.name}?`}
         danger
         confirmLabel="Delete app"
-        onCancel={() => { setOpen(false); setConfirm(''); }}
-        confirmDisabled={confirm !== app.name}
-        onConfirm={onDeleted}
+        onCancel={() => { setOpen(false); setConfirm(''); setExported(null); setWithoutExport(false); setExportErr(null); }}
+        confirmDisabled={confirm !== app.name || !exportOffered}
+        onConfirm={async () => {
+          const refused = await onDeleted(plugin ? { exportOffered: true } : undefined);
+          if (refused === 'export-first') setRefusedAsPlugin(true);
+        }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
@@ -4283,6 +4368,17 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
               What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
             </div>
           </div>
+          {plugin && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              <div>{detected.plugin === true || refusedAsPlugin ? `${app.name} is a plugin. ` : 'Whether this app is a plugin could not be read; if it is, '}Its data is deleted with it, so export it first if you want to keep it.{detected.plugin === null && !refusedAsPlugin && <> <a href="#retry" onClick={(e) => { e.preventDefault(); detected.reload(); }}>Check again</a></>}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <Button variant="secondary" size="sm" onClick={exportFirst} disabled={exporting}>{exporting ? 'Exporting…' : exported ? 'Export again' : 'Export data'}</Button>
+                {exported && <span>{exported}</span>}
+              </div>
+              {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
+              {!exported && <Checkbox label="Delete without exporting its data" checked={withoutExport} onChange={setWithoutExport} style={{ fontSize: 12, color: 'var(--text-secondary)' }} />}
+            </div>
+          )}
           <Input label="Type the app name to confirm" placeholder={app.name} mono value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>
       </Dialog>
@@ -4466,8 +4562,176 @@ function IdentityCard({ teamId, app, authServers }: { teamId: string; app: AppRo
   );
 }
 
+/**
+ * The Outside apps card (Settings tab, #4395): which apps built outside Substrat may call this app's
+ * API as a signed-in person. Saved with the same right as the Identity card. One client id per line:
+ * the app's CIMD address, or the id an administrator registered at the auth-server. Each person is
+ * still asked before an app gets the API.
+ */
+export function OutsideAppsCard({ teamId, app }: { teamId: string; app: AppRow }) {
+  const [view, setView] = useState<OutsideClientsView | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (DEV_MOCK) {
+      setView({ clientIds: [], updatedAt: null });
+      return;
+    }
+    let live = true;
+    setView(null);
+    setErr(null);
+    teamApi(teamId)
+      .getAppOutsideClients({ scopeId: app.app_scope_id })
+      .then((v) => live && setView(v))
+      .catch((e) => live && setErr(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [teamId, app.app_scope_id]);
+
+  useEffect(() => {
+    if (view) setText(view.clientIds.join('\n'));
+  }, [view]);
+
+  if (err) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--status-danger-fg)' }}>Couldn’t load the outside apps — {err}</div>;
+  if (!view) return <div style={{ ...card, padding: 20, fontSize: 13, color: 'var(--text-tertiary)' }}>Loading outside apps…</div>;
+
+  const clientIds = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const removed = view.clientIds.filter((id) => !clientIds.includes(id));
+
+  const save = async () => {
+    setSaving(true);
+    setNote(null);
+    try {
+      const r = await teamApi(teamId).setAppOutsideClients({ scopeId: app.app_scope_id, clientIds });
+      setView({ clientIds: r.clientIds, updatedAt: r.updatedAt });
+      setNote(r.delivered ? 'Saved and applied at the auth server.' : r.note ?? 'Saved.');
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Outside apps</div>
+      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+        Apps built outside Substrat that may call this app’s API for a person who signs in. Each person is asked before an app gets access, and the app can do only what that person can. One client id per line: the app’s client metadata address (<span style={{ fontFamily: 'var(--font-mono)' }}>https://…/oauth-client.json</span>), or the id of a client registered at the auth server.
+      </div>
+      <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+        Client ids
+        <textarea
+          aria-label="Outside app client ids"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={Math.max(3, clientIds.length + 1)}
+          spellCheck={false}
+          placeholder="https://portal.example/oauth-client.json"
+          style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, padding: 8, borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-primary)', resize: 'vertical' }}
+        />
+      </label>
+      <div style={{ fontSize: 12, color: 'var(--text-tertiary)', lineHeight: 1.5 }}>
+        Removing an app stops it getting new access. A token it already holds keeps working until it expires.
+        {removed.length > 0 && <> {removed.length === 1 ? 'One app' : `${removed.length} apps`} will be removed when you save.</>}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        {note && <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</span>}
+        <div style={{ flex: 1 }} />
+        <Button onClick={save} disabled={saving}>
+          {saving ? 'Saving…' : 'Save outside apps'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function IconBox({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <span aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-secondary)' }}>{children}</span>
+  );
+}
+
+
+/**
+ * D-84 (#3614, plugin-listing.md §6): the move to a newer major shows the install review again, over
+ * the version it moves to. The app follows its publisher within a major, so this is the one place the
+ * team is shown what a release asks for. It lists what that major asks (the roles and keys it holds,
+ * what the install grants its admin, the hosts and connectors it declares, the apps it names); it
+ * does not say what changed since the major the app runs, which the plane's review does not carry.
+ */
+function MoveReviewDialog({
+  ask,
+  onCancel,
+  onConfirm,
+}: {
+  ask: { major: number; review: AppMoveReview | null; note?: string } | null;
+  onCancel: () => void;
+  onConfirm: (major: number, review: AppMoveReview) => void;
+}) {
+  const r = ask?.review ?? null;
+  const row = { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 12.5, lineHeight: 1.6 } as const;
+  const mono = { fontFamily: 'var(--font-mono)' } as const;
+  const list = (items: readonly string[]) => (items.length ? items.join(', ') : 'none');
+  const lines = (title: string, items: readonly string[]) => (
+    <div style={{ ...row, flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
+      <span>{title}: {items.length === 0 && 'none'}</span>
+      {items.map((x) => <span key={x} style={{ ...mono, paddingLeft: 12, overflowWrap: 'anywhere' }}>{x}</span>)}
+    </div>
+  );
+  return (
+    <Dialog
+      open={ask !== null}
+      title={`Move to major ${ask?.major ?? ''}?`}
+      confirmLabel="Move"
+      // Without the review of the version it would bind, there is no move: the move names that version and its digest.
+      confirmDisabled={r === null}
+      onCancel={onCancel}
+      onConfirm={() => ask && r && onConfirm(ask.major, r)}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, lineHeight: 1.6 }}>
+        {ask?.note && <div role="alert" style={{ color: 'var(--status-warning-fg)' }}>{ask.note}</div>}
+        <div>
+          Major {ask?.major} may change what this app does. Its data is copied onto major {ask?.major} and a snapshot of it as it is
+          now is kept for 30 days; only once the copy has landed does the app start running the new major. There is no button to
+          move back.
+        </div>
+        {r ? (
+          <div data-testid="move-review" style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+            <strong>What {r.version} asks of this team</strong>
+            {r.unreadable.length > 0 && (
+              <div role="alert" style={{ color: 'var(--status-danger-fg)' }}>
+                Could not be read, so not shown here: {r.unreadable.join(', ')}. That is not the same as declaring nothing.
+              </div>
+            )}
+            {r.permissionDefs.length > 0 && lines('Permissions declared', r.permissionDefs.map((d) => `${d.key} — ${d.description}${d.system ? ' (held by the system, never a person)' : ''}`))}
+            {r.roles.map((role) => (
+              <div key={role.key} style={row}>
+                <span>Role {role.key}:</span> <span style={mono}>{list(role.permissions)}</span>
+              </div>
+            ))}
+            {r.registry.map((part) => lines(`Permissions: ${part.name}`, part.rows))}
+            <div style={row}>Granted to the installing admin: <span style={mono}>{list(r.ownerGrants)}</span></div>
+            <div style={row}>Outbound hosts: <span style={mono}>{list(r.outbound)}</span></div>
+            {lines('Connectors', r.connectors)}
+            {r.publicReadMaxBytes !== null && <div style={row}>Public read, up to {r.publicReadMaxBytes} bytes</div>}
+            {lines('Apps it names', r.apps)}
+            {lines('Dependencies', r.dependencies)}
+            {r.contracts.map((part) => lines(`Contracts: ${part.name}`, part.rows))}
+            <div style={row}>
+              {r.migrations === null ? 'Its migrations are not available to show here.' : `${r.migrations} migration${r.migrations === 1 ? '' : 's'} in its stored set`}
+            </div>
+            <div style={{ color: 'var(--text-tertiary)' }}>The move is made on this review (digest {r.digest.slice(0, 12)}…) and is refused if what it shows changes before you press Move.</div>
+          </div>
+        ) : (
+          <div role="alert" style={{ color: 'var(--status-danger-fg)' }}>
+            The review of that major could not be read, so the app is not moved now. Try again in a moment.
+          </div>
+        )}
+      </div>
+    </Dialog>
   );
 }

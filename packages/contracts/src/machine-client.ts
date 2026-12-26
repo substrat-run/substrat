@@ -14,11 +14,13 @@ import { scopeId, tenantId } from './ids.js';
  *
  * This module is the vocabulary between the two ends: the control plane, which decides when,
  * and the team auth-server (`demos/auth-server`), which registers, converges and removes.
- * Two platform-gated routes on the issuer, each addressed by the issuer's OWN scope and
+ * Three platform-gated routes on the issuer, each addressed by the issuer's OWN scope and
  * refused unless that scope is the named tenant's instance:
  *
  *   - `POST   /internal/machine-client` — ensure the app's client: register it, or converge
  *     the one it has on the name and the scopes.
+ *   - `PATCH  /internal/machine-client` — pause the app's client while the app is suspended, or
+ *     resume it: {@link machineClientPause}.
  *   - `DELETE /internal/machine-client` — remove the app's client, and only that one.
  *
  * ## One client per app, found by the app's scope
@@ -122,6 +124,32 @@ export type MachineClientRemove = z.infer<typeof machineClientRemove>;
 /** What a remove did: the client it deleted, or null when the app had none recorded. */
 export const removedMachineClient = z.object({ removed: z.string().nullable() });
 export type RemovedMachineClient = z.infer<typeof removedMachineClient>;
+
+/**
+ * `PATCH /internal/machine-client` — pause the app's machine client while the app is suspended, or
+ * resume it when the app is unsuspended. Never a delete and never a new registration: the accounts
+ * the client provisioned through SCIM belong to its id, so a suspended app comes back as the same
+ * client, with the secret it already holds.
+ *
+ * Paused, the client is `disabled`: the token endpoint refuses it, and the machine APIs refuse every
+ * token it was issued, since they read the client's row on each request. Its stored access tokens are
+ * deleted. A `client_credentials` client has no person, so it holds no session and no refresh token.
+ * A signed access token issued before the pause that has not yet expired is accepted again after the
+ * resume, which gives the app nothing its own secret would not.
+ *
+ * The resume gives back what `disabled` was before the pause, so a client an operator had disabled
+ * stays disabled. Repeating either is a no-op, and a repeated pause keeps what the first one saved.
+ */
+export const machineClientPause = z.object({
+  ...issuerAddress,
+  appScopeId: scopeId,
+  paused: z.boolean(),
+});
+export type MachineClientPause = z.infer<typeof machineClientPause>;
+
+/** The client the pause or resume was for, or null when this issuer holds none for the app. */
+export const pausedMachineClient = z.object({ clientId: z.string().nullable() });
+export type PausedMachineClient = z.infer<typeof pausedMachineClient>;
 
 /**
  * The declared issuer scopes of a STORED manifest — `callsOfManifestJson`'s sibling. Empty

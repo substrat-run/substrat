@@ -66,7 +66,7 @@ export interface ClientOptions {
    *
    * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
-   * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
+   * use — problem+json's `detail` first, then an app's own `{ error }`, then `title` — and an app that
    * answers something else says so here rather than being guessed at.
    */
   errorMessage?: (body: unknown, response: Response) => string | undefined;
@@ -75,7 +75,7 @@ export interface ClientOptions {
 function defaultErrorMessage(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const b = body as Record<string, unknown>;
-  for (const key of ['error', 'detail', 'title', 'message']) {
+  for (const key of ['detail', 'error', 'title', 'message']) {
     if (typeof b[key] === 'string') return b[key] as string;
   }
   return undefined;
@@ -830,7 +830,7 @@ export interface Ticket0Client {
    *
    * `POST /conversations/{conversationId}/answers` — `ticket0/record-answer`
    */
-  recordAnswer(input: { conversationId: string; turnId: string; model: string; body: string; inputTokens: number; outputTokens: number; citedArticleIds: string[]; confidence?: number | null; outcome: "drafted" | "answered" | "escalated" | "failed"; error?: string; usage?: { attribution: { tenant: string; scope: string; vertical: string; version: string; operation: string }; model: string; provider: string; modelId: string; reported: boolean; inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteTokens: number; listUsd: string | null; at: string; elapsedMs: number; unit?: "audio-byte" | null; quantity?: number | null; listUsdPer1TUnits?: string | null } }): Promise<AiTurn>;
+  recordAnswer(input: { conversationId: string; turnId: string; model: string; body: string; inputTokens: number; outputTokens: number; citedArticleIds: string[]; confidence?: number | null; outcome: "drafted" | "answered" | "escalated" | "failed"; error?: string; usage?: { attribution: { tenant: string; scope: string; vertical: string; version: string; operation: string }; model: string; provider: string; modelId: string; reported: boolean; inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteTokens: number; listUsd: string | null; at: string; elapsedMs: number; unit?: "audio-byte" | "request-byte" | null; quantity?: number | null; listUsdPer1TUnits?: string | null } }): Promise<AiTurn>;
 
   /**
    * Record that the assistant could not act on a message

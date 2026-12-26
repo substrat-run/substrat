@@ -1,5 +1,246 @@
 # @substrat-run/vertical-host
 
+## 0.300.0
+
+### Patch Changes
+
+- b85e9a8: The routes that read one scope (`tables`, `tables/:table`, `query`, `history`, `migrations`, `database-size`, `bookmarks`, `effects`, `dead-letters`, `undrained-events`, `invocation`, `cause`, `facets`, `lifecycle-flow`, `operation-series`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+
+  A call to one of those routes keeps no replay record at the supervisor only when it is one of these reads: it changes nothing, so it is not spent once. Every other call, a GET that stamps a load or opens a capture included, is spent once. A GET that names no scope in its target is refused.
+
+  The statements of a staff read an app declares (`/internal/staff-read/:name`) are held to the platform's call of that route, like the reads above.
+
+- efec327: The routes the control plane calls that make several scope calls, run the app's own function or reach no scope method (the delivery broker's dead letter and queue and their moves, the owner seat's claim link and hand-over, a preview's recorded service accounts, a platform contract, a connector's invoke, a snapshot, a staff read, provision, environment seat, reconcile, the attachment sweep, a person's erasure, a scope's move into a facet with its withdrawal and rollback, a member's invitation, another app's events delivered, a scope's connector grants, the outbox prune, the delivery refill and a copy's carried service accounts) ask for the platform's verified caller when the signed platform switch is on. Off, which is the default, they answer as before. With the switch on and no platform keys, the app's log says so once. With the switch on, a nonce store that fails on one of these routes is answered as the store's fault (503, which the control plane resends) rather than as a refused caller; every other route is served as before.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+
+## 0.299.0
+
+### Minor Changes
+
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
+### Patch Changes
+
+- 9855f17: A path is judged in one normal form. A credential binding that names paths admits a path only if it stays inside them as written and once normalised (percent-decoding repeated to a fixed bound, a backslash read as a slash, `;` parameters stripped, dot segments resolved), each reading of the path compared with the same reading of the bound path; a bound path that does not settle admits only a path written the same way under it. A binding that names none is unchanged. The invocation log decodes a path to the same bound before it redacts, and leaves out the segments past one that does not settle. The normal form is `@substrat-run/contracts/path-normal-form`.
+- f6c8d5e: The routes that mark or clear a scope's copy mark, stamp or reopen drained events, re-drive an intent or a delivery, settle an intent, grant or revoke a connection's key, and move an import cursor (`mark-copy`, `clear-copy-mark`, `mark-drained`, `redrain-events`, `platform-requests/retry`, `executor-deliveries/retry`, `platform-requests/settle`, `connector-grant`, `connector-entity-grant`, `connector-revoke`, `import-cursor`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+- cefef8f: The routes that deliver a scope's lifecycle, revoke one entity grant or capability, move one member's role, remove one member, take back one seat, switch a schedule and read the two switch statuses (`lifecycle`, `entity-grants/revoke`, `capabilities/revoke`, `members/role`, `members/remove`, `role-seats/take-back`, `system-switch`, `system-grants`, `peer-grants`) are held by the supervisor like the other transfer routes. The platform's calls to these routes are held: with the signed relay on, each is admitted only for the arguments it was signed for.
+
+  With the switch off, a host from before the twin of a member door serves it by its plain method, as it did. A held call also carries no attribution beyond the one it was signed for.
+
+- f934e95: An app whose routes run in their facet is refused at build when its routes call the platform's relay, naming the helper and what to use, instead of failing at the first request. The helpers (`listBindings`, `mailInAddress`, `listConnectLinks` and the rest) now say what is missing when they have no platform address.
+  - @substrat-run/kernel@0.299.0
+
+## 0.298.0
+
+### Patch Changes
+
+- 6b7847f: The routes that wipe what a carry left behind, read and let go of a kept copy, discard a stage and end a capture (`wipe-carried`, `kept-copy`, `kept-copy/release`, `kept-copy/discard`, `stage/discard`, `capture/end`): the platform's calls to these routes are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for.
+- 0021fa5: The platform's calls to the transfer routes that carry a scope in pages (`export-page`, `export-changes`, `stage`, `stage-changes`, `restore-staged`, `load-marker`) are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for. The move between a scope and its facet is unchanged by this release.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
+## 0.297.0
+
+### Minor Changes
+
+- 2aedd53: An app on the generated entry can be the master of an MCP chain (#4532): `substrat.entry.mcpApps` names a module exporting `mcpAppRoutes(c)`, and the entry hands `/api/mcp` the person's other apps through `workerDoor`'s new `door.mcpApps(routes)`, which exchanges the person's own bearer at this MCP endpoint, from whichever MCP client holds it (vertical-auth's new `presentedMcpBearer`), at the install's issuer for a token for each app. An entry that declares no `mcpApps` is unchanged.
+- 4e0ab0f: `mountSourceUpload`: the five routes of a browser upload to the customer's storage (#4315), holding the open route's rules, and `ConnectionRequestError` keeps the platform's `source_*` reason and `Retry-After` (`problemReason`, `retryAfterSeconds`).
+
+### Patch Changes
+
+- 522c93d: A scope carried onto another script (a push to a preview, `scope bind`, adopt-serving, rebind) keeps its attachment text: the platform reads it from the source after the copy's last batch and takes it on the destination after the load (`/internal/attachment-text`), instead of the load queueing one extraction per attachment and leaving the text `pending` and out of search until a job driver has re-read every file. A row is trusted only for an attachment holding the same sha256; every other attachment is queued again, a source or destination without the route falls back to the old behaviour, and a store loaded or written meanwhile refuses the carry. Also fixes `carriesAttachmentText` being ignored by a load run in one transaction.
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
+- cb3a91f: `mountSourceUpload` checks the person before it reads the body and stops a body with no declared length at the cap; both source routes answer a platform that could not be reached as `503 unavailable` with fixed wording, not the raw error (#4315).
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [2aedd53]
+- Updated dependencies [6015091]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/contracts@0.287.0
+  - @substrat-run/vertical-auth@0.56.0
+
+## 0.296.1
+
+## 0.296.0
+
+### Patch Changes
+
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/kernel@0.296.0
+
+## 0.295.1
+
+## 0.295.0
+
+### Minor Changes
+
+- 127da4e: Uploads carry the delegation mark on both hosts, as reads do (#4315). Uploads to a customer's own storage (#4315): caps on starts per person (60 a minute, 1 000 an hour, in a scope) and per install (5 000 an hour, with one person's share across the install at 1 000), answered `rate_limited`, and the MCP mount withholds an answer carrying an upload proof as it does a read proof. The per-session ceiling is reserved when the proof is written, and complete has one, and it holds for the whole session. The typed-host sender for uploads is built whenever `SOURCE_ITEM_UPLOAD` is on. The switch `SOURCE_ITEM_UPLOAD` stays off.
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/contracts@0.285.0
+  - @substrat-run/kernel@0.295.0
+
+## 0.294.0
+
+### Patch Changes
+
+- Updated dependencies [11aea32]
+  - @substrat-run/kernel@0.294.0
+
+## 0.293.0
+
+### Minor Changes
+
+- 79a0e80: A peer call can name the contract it uses and one of its members instead of the app (`door.peerAs(c, { contract }, member, input)`): the directory resolves it through the install's binding for that contract and maps the member to the operation the bound install offers it through. The local broker, `devDelegate` and `substrat serve --peer` resolve it the same way. An entry may keep refresh tokens when its model uses a contract, with no app in `substrat.dependencies`.
+- 24578bc: The platform signs uploads to a connection's storage (#4315): a SigV4 signer in contracts, held to AWS's test vectors; the five storage calls an upload makes, made by the platform to the connection's typed host through `sendToTypedHost`, the one path the header check takes too; and `presign.signing`, which names the key's fields (`injectAs: { as: 'sigv4' }`) in place of upload code. A connector's `upload` hooks are refused. Behind `SOURCE_ITEM_UPLOAD`, set in no environment.
+
+### Patch Changes
+
+- Updated dependencies [cafab59]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/contracts@0.284.0
+
+## 0.292.0
+
+### Minor Changes
+
+- 1d32913: An app-defined connector may declare `oauth`: the platform runs its consent round (PKCE, one exact redirect address on the control plane, the connect state naming the person and the scope) and renews its token before injecting it, one renewal per connection at a time. Behind `APP_CONNECTOR_OAUTH`, set in no environment (#4806).
+- 8d3530d: Staff can call a read an app declares it serves to staff (#4737). An app names each one in `staffReads` on `mountPlatformSurface`. A read gets no `env` and no host, only the scope's read-only console (`sql`), so it cannot write through what it is handed. `sql` refuses what the console hides (`hiddenQueryRefusal`) and takes bound values (`scopeQueryParams`, on both hosts' `introspectScopeQuery`), so a value staff gave is never read as SQL. It is served at `GET /internal/staff-read/<name>` and listed at `GET /internal/staff-reads`. The control plane serves it at `GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Only staff may call it. The control plane checks that the scope belongs to the tenant, and asks only at that one route, so no other `/internal/*` route can be reached through it. It bounds the time to 30 s and the answer to 1 MiB, holds back any answer that contains the platform credential, and writes an `appStaffRead` access-log row naming the staff member before the app is asked, then a second row with the outcome (`VerticalClient.staffRead`, contracts' `staffReadName` and bounds).
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+
+## 0.291.0
+
+### Minor Changes
+
+- ed1a82f: An app-defined connector may declare a webhook (`webhook: { scheme: 'github' | 'slack-v0', secretField, handle }`): the platform verifies the provider's call with a secret the app's code never reads, bounds its size (and, for `slack-v0`, its age), answers a repeat it still remembers without running it (up to a day for `github`, ten minutes for `slack-v0`, the last 500 per connection, so a landing must be safe to repeat), answers the provider and only then hands the app the verified delivery, landing what it answers per scope. Behind `CONNECTOR_WEBHOOKS`, off in every environment (#4806, D-100).
+- ac5928e: Uploads straight to the customer's own storage, end to end, behind a switch that is off (#4315). A connector may declare `upload` beside `presign` (its provider's limits, whether it honours conditional writes, and one hook per S3 step: start, parts, status, complete, abort), carried as the new `upload` connector-call role. Host code moves an upload on with `uploadSourceItem`; the platform redeems each step's proof with the app's deployment, builds the key from the bound folder, refuses a folder connected read-only, judges every link it hands back with the headers the browser must send, resumes from what the storage says arrived, completes from ListParts with `If-None-Match: *` where the server takes it (and on a server without conditional writes plans every upload as parts, so nothing reaches the name before its last look), and lands the file through the binding's operation as `content: 'at-source'`. An upload the browser never finishes is aborted from its connection's own alarm; nothing the platform did not record is touched, and no finished file is ever deleted.
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/kernel@0.291.0
+
+## 0.290.0
+
+### Patch Changes
+
+- d837ebc: #4137: seating a role at a scope whose type does not declare it is refused with `reason: role_not_on_scope_type` (`ROLE_NOT_ON_SCOPE_TYPE`, `roleNotOnScopeType` in the kernel), on both hosts. `/internal/reconcile` answers name the version the deployment runs (`x-substrat-running-version`, from `SUBSTRAT_VERSION_ID`). A `provision-reconcile` intent refused for that reason by a deployment stating it runs the due version now ends on its first attempt instead of retrying a hundred times; its error quotes the app's refusal as one capped line. A refusal from a deployment on another version, or one that names none, is retried as before. A reconcile run from the tenant's alarm stops for the same reason instead of backing off. Any other refusal still retries. The failed intent records `{ outcome: 'cannot-reconcile', versionId, reason }`, so the scope does not ask again on that version; the next promote asks afresh.
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/kernel@0.290.0
+
+## 0.289.0
+
+### Minor Changes
+
+- 6d2532f: A connection's grant can name one entity of the scope instead of the whole scope (#4857): the connection holds the key on that entity and what lies beneath it, by the walk a person's narrowed grant takes, and is refused everywhere else in the scope. The entity's existence is not checked. A grant without an entity means what it did. The directory records a narrowed grant in a table of its own, which older code never reads, so a rollback cannot deliver it as a scope-wide grant, and a reconcile takes off a narrowed key no record holds any more. A scope binds its own connection on one entity through a route of its own, `/internal/connections/bind-entity` (`bindConnectionOnEntity`), which an older platform answers 404 with nothing granted; the scope-wide bind refuses an entity rather than dropping it. The checks before a bind, a sweep or a write-back no longer count a key on one entity as held on the scope.
+- 741077c: A `decide` reply that reports no token usage is no longer free: its line counts the request bytes sent (`unit: 'request-byte'`) and is priced as an estimate, as `transcribe` prices audio. `scriptedDecisionBinding` moves to `@substrat-run/vertical-host/model/testing`, so a production entry cannot wire it in.
+- 0690cc7: The MCP gateway reuses one token per app within a request and bounds how many calls to other apps one request may make (`MCP_APPS_LINE_CALLS_MAX`); `personTokenCache()` reuses a person's exchanged token for at most a minute (`PERSON_TOKEN_REUSE_SECONDS`).
+- af4c31f: Short-lived read links to one file kept at the customer's own storage (#4315), behind a switch that is off. An app declares `sourceReads` and mints a single-use proof in an operation with `ctx.sourceItems.mintRead`, recorded in a new `_substrat_source_reads` spine table on both hosts (kept 90 days). A connector may declare a `presign` role; host code asks with `presignSourceItem` and opens a file with `mountSourceItemOpen`. The platform redeems the proof with the app's deployment, checks the minter's key again, judges the item inside the bound folder and the link itself, and chooses the response headers from the file name. `fileSourceChange.content` gains `'at-source'`. `PERMISSIONS.md` shows an app's source reads.
+- ca17eeb: The header check for read links to a file kept at the customer's storage (#4315), behind the switch that is off. A connector's `presign` definition gains a required `sample` hook (the new `presign-sample` role) naming one file under the bound folder. The platform signs that file with test header values, reads one byte from the customer's server under the typed-host rule of D-98 with no redirect followed, and records on the connection whether the server honours the headers. It runs when a folder is bound, when the connection is tested (shown as "Files open in a browser"), and from a read whose pass is missing, older than 7 days or for an earlier address. A browser link is issued only after a pass.
+
+  The check is recorded per host a link names, so in virtual-hosted style each bucket's server is checked apart, and the check's values are made of its nonce.
+
+- ed557c0: Reading a file kept at the customer's storage on the app's server (#4315), behind the switch that is off. A connector may declare `process: { tasks, run }`: the app mints a proof with `audience: 'process'` and calls `processSourceItem`, and the platform runs the task as the connection and lands what it answers through the binding, once the item is judged inside the folder. Read links and `process` calls are capped per person (120 and 60 a minute, 600 and 300 an hour) and per install (6 000 and 3 000 an hour), answering `rate_limited`. A mint for a call another app or an agent makes for the person is refused, an MCP tool answer that carries a read proof is withheld from the agent, and a connector declaring `presign` without a secret to sign with, or `process` without a binding, is refused. The presign route refuses a proof minted for `process`.
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [96d17b4]
+- Updated dependencies [0690cc7]
+- Updated dependencies [78e829d]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/vertical-auth@0.55.0
+  - @substrat-run/model-providers@0.9.0
+  - @substrat-run/kernel@0.289.0
+
+## 0.288.0
+
+### Minor Changes
+
+- 924d807: #4395: an app that declares `substrat.client` serves the client its release holds at `GET /api/client.ts`, behind the sign-in `openapi.json` is behind, with an `ETag`. `docs.client` in `mountOperations`, `client` in `renderEntry`, and `substrat client --from <url> --out <file> [--check]` writes it without the app's source, reading the token from `SUBSTRAT_APP_TOKEN`.
+- d61d865: An app can use the machine client the platform delivers as `substrat:machine` through `machineTokens({ config })`: `token(audience)` gets a `client_credentials` token for one of the team auth-server's machine APIs (`machineAudiences(issuer).scim` or `.management`). The secret is sent only to the recorded issuer's own token endpoint, read from its discovery document, and never through a redirect. An audience on another origin is refused before anything is sent. A token is kept until a minute before it expires, and neither the secret nor a token is logged or quoted in an error. `machineIssuerStandIn({ scopes })` stands in for the issuer in local development and tests.
+- aa2728c: The model host asks decision models with `decide`: typed questions about a state, a probability per allowed answer, under the same guard, usage line and price as `run` (#4821). `scriptedDecisionBinding` answers from a script for tests, and model-providers knows Cloudflare's Clef models and their input-only price.
+- 58ae1d0: Staff can read who holds which role in an app's scope and take back one named seat (#3721): `substrat scope seats <scopeId>` lists each seat with the holder its role records (`unrecorded` for a role stored before holders were recorded), and `substrat scope unseat <scopeId> --principal <id> --role <key>` prints the role's seats and takes back the one named, in the app's own deployment. It never takes the owner of record's seat in the owner's role, nor their last seat; a seat in a role stored `holder: 'system'` is taken only with `--system-held`; each take-back is audited as a member change (`take-back`). New staff-only routes: `GET /tenants/:tenantId/scopes/:scopeId/role-seats` and `POST …/role-seats/take-back`; on the app, `/internal/role-seats` and `/internal/role-seats/take-back` (an app pushed before them answers that it must be pushed again). The refusal of a system-held role whose seat predates recorded holders now names the two commands.
+- cf532aa: A scope can list its own live connections, bound or not (#4828): `listOwnConnections({ controlPlaneUrl, tenantId, scopeId })` in `@substrat-run/vertical-host` answers each one's `connectionId`, `provider`, `label`, `createdAt` and whether it is `bound`, so an app can find a credential an earlier disconnect left and revoke it. It is the bindings read asked with `connections: true` (`ownConnectionSummary` in `@substrat-run/contracts`), on the same route and with the same refusals. It never answers the credential, a revoked connection, the tenant's connections or another scope's.
+
+### Patch Changes
+
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [aa2728c]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/model-providers@0.8.0
+
 ## 0.287.0
 
 ### Minor Changes

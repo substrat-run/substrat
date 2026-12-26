@@ -25,6 +25,7 @@ export { BIND_INVITE, BIND_MEMBER, BIND_SHAPE, bindMod } from './bind-module.js'
 export { capabilityAttachmentContractSuite } from './capability-attachment-suite.js';
 export { attachmentRefusalContractSuite } from './attachment-refusal-suite.js';
 export { systemAttachmentRemoveContractSuite } from './system-attachment-remove-suite.js';
+export { stubAttachmentsContractSuite } from './stub-attachments-suite.js';
 export {
   retentionMod,
   retentionModManifest,
@@ -111,6 +112,8 @@ export {
 } from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
+export { fenceMod, FENCE_MODULE_ID, FENCE_READ, FENCE_SECRET } from './fence-module.js';
+export { entityRequirementContractSuite } from './entity-requirement-suite.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';
 export { delegationCeilingMod, DELEGATION_CEILING_MODULE_ID } from './delegation-ceiling-module.js';
 export { asyncLogContractSuite, type AsyncLogFixture } from './async-log-suite.js';
@@ -141,6 +144,7 @@ export { unreadableScopeRowContractSuite } from './unreadable-scope-row-suite.js
 export { storedVerticalCopyContractSuite } from './stored-vertical-copy-suite.js';
 // connections.md §3.5.4: a vertical's mailed connect link — single-use, revocable, expiring.
 export { connectLinkContractSuite } from './connect-link-suite.js';
+export { connectionsEndingContractSuite, type ConnectionsEndingHostOptions } from './connections-ending-suite.js';
 export { causedByContractSuite, scopeCausedByContractSuite } from './caused-by-suite.js';
 export { causedByMod } from './caused-by-module.js';
 // #1184: the membership executor — accept, redelivery, rollback, and the authority bound.
@@ -161,6 +165,10 @@ export { supportGrantContractSuite, supportGrantExpirySuite, type SupportGrantCl
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
 export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';
+export { sourceReadContractSuite, type SourceReadFixture } from './source-read-suite.js';
+export { SR_PROVIDER, SR_READ, sourceReadMod } from './source-read-module.js';
+export { sourceUploadContractSuite, type SourceUploadFixture } from './source-upload-suite.js';
+export { SU_PROVIDER, SU_UPLOAD, sourceUploadMod } from './source-upload-module.js';
 export {
   SP_CALL,
   SP_OTHER,
@@ -179,6 +187,7 @@ export { schedulePlatformRequestsContractSuite } from './schedule-platform-reque
 export { jobRunContractSuite } from './job-run-suite.js';
 export { jobStartContractSuite } from './job-start-suite.js';
 export { platformContractSuite } from './platform-contract-suite.js';
+export { adminLogAppSuite } from './admin-log-app-suite.js';
 export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
 export { processContractSuite } from './process-suite.js';
 export {
@@ -189,7 +198,7 @@ export {
   processMod,
 } from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
-export { containerPassContractSuite } from './container-pass-suite.js';
+export { containerPassContractSuite, type ContainerPassFixture } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';
 export { systemSwitchContractSuite } from './system-switch-suite.js';
 export {

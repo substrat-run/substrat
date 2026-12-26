@@ -9,7 +9,8 @@
  * studio scope (studio.ts), and a turn writes into it as it runs:
  *
  *   - the message, as the user's side (`send-message`, written as the studio's
- *     recorder, which owns every project thread), then who sent it;
+ *     recorder, which owns every project thread), carrying its sender
+ *     (record-retention.ts), so an erasure of that person reaches it;
  *   - the model's prose as text parts, one part per uninterrupted run of text;
  *   - everything else the turn did — tool calls, files written, checks, gates,
  *     commits, phase, usage, a truncation, a repair prompt — as `host-event`s,
@@ -34,6 +35,7 @@ import type { BuildEvent, BuildEventOf } from '@substrat-run/builder-generator';
 import { formatEvent } from '@substrat-run/builder-generator';
 import type { AssistantStreamBody, AssistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 import { STUDIO_HOST, studioScope, type StudioEnv } from './studio.js';
+import { studioSenderOf } from './record-retention.js';
 import type {
 	BuilderRedGate,
 	BuilderToolStat,
@@ -283,8 +285,13 @@ export class TurnRecord {
 			const threadId =
 				turn.threadId ??
 				(await owner.invoke<{ id: string }>('assistant/create-thread', { title: clip(turn.title, 200) })).id;
+			const sender = turn.actor ? await studioSenderOf(turn.actor) : null;
 			const send = () =>
-				owner.invoke<{ firstSeq: number }>('assistant/send-message', { threadId, text: fitMessage(turn.message) });
+				owner.invoke<{ firstSeq: number }>('assistant/send-message', {
+					threadId,
+					text: fitMessage(turn.message),
+					...(sender ? { sender } : {}),
+				});
 			let sent: { firstSeq: number };
 			try {
 				sent = await send();
@@ -315,13 +322,8 @@ export class TurnRecord {
 			}
 			await host.invoke('assistant/acquire-run', { threadId, runId: turn.turnId, staleMs: LEASE_STALE_MS });
 			const record = new TurnRecord(env, threadId, turn, sent.firstSeq);
-			record.#push(
-				hostEvent('turn-context', `sent by ${turn.actor ?? 'an unknown session'} · ${turn.model}`, {
-					actor: turn.actor,
-					model: turn.model,
-					turnId: turn.turnId,
-				}),
-			);
+			// Who sent it is on the message (its sender), where an erasure of them reaches it, never here.
+			record.#push(hostEvent('turn-context', turn.model, { model: turn.model, turnId: turn.turnId }));
 			return record;
 		} catch (err) {
 			console.error(`record: could not open project ${turn.projectId} turn ${turn.turnId}: ${String(err)}`);

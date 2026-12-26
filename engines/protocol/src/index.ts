@@ -1986,6 +1986,20 @@ export interface ProtocolDetail {
   signature: ProtocolSignatureRow | null; // the primary (issuing) signature
   signatures: ProtocolSignatureRow[]; // all rows, primary + counter-signatures
   requests: ProtocolSignatureRequestRow[]; // the signature request set, if any
+  /**
+   * The pending requests whose signing step has not come (#4703): some other pending request
+   * sits in a lower step. A request with no order counts as step 1, as the connector sends it;
+   * when no request carries an order nobody waits. Derived on read, nothing stored.
+   */
+  waitingRequestIds: string[];
+}
+
+/** The pending requests still waiting for an earlier step — see {@link ProtocolDetail.waitingRequestIds}. */
+export function waitingRequestIdsOf(requests: ProtocolSignatureRequestRow[]): string[] {
+  if (requests.every((r) => r.sign_order === null)) return [];
+  const pending = requests.filter((r) => r.status === 'pending');
+  const first = Math.min(...pending.map((r) => r.sign_order ?? 1));
+  return pending.filter((r) => (r.sign_order ?? 1) > first).map((r) => r.id);
 }
 
 export function getProtocol(ctx: OperationContext, instanceId: string): ProtocolDetail {
@@ -1993,6 +2007,7 @@ export function getProtocol(ctx: OperationContext, instanceId: string): Protocol
   const template = getTemplateRow(ctx, instance.template_key, instance.template_version);
   const responses = getResponseRows(ctx, instance.id);
   const signatures = getSignatureRows(ctx, instance.id);
+  const requests = getRequestRows(ctx, instance.id);
   // The composite is parsed as a whole, by the schema `protocol/get` is declared
   // with: the rows were each parsed at their read, and this is what pins the
   // assembly — the projection a vertical's `output` names — to the same contract.
@@ -2008,7 +2023,8 @@ export function getProtocol(ctx: OperationContext, instanceId: string): Protocol
     latest: latestPerItem(responses),
     signature: signatures.find((s) => s.kind === 'primary') ?? null,
     signatures,
-    requests: getRequestRows(ctx, instance.id),
+    requests,
+    waitingRequestIds: waitingRequestIdsOf(requests),
   });
 }
 

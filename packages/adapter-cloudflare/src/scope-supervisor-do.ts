@@ -93,6 +93,7 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReadsSocket,
   type SupervisedReply,
+  noForwardedMethod,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
@@ -106,11 +107,17 @@ import {
   admitSignedPlatform,
   admitSignedRelay,
   PLATFORM_HELD_SCOPE_METHODS,
+  PLATFORM_ONLY_NAMES,
+  PLATFORM_READ_TWINS,
   supervisorPlatformKeys,
   supervisorRouterKeys,
 } from './supervisor-identity.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
+import { CallDoor } from './call-door.js';
+
+/** Listed methods the doors never serve: the doors themselves, and the hold on them, which is this object's own. */
+const NOT_SERVED_HERE: ReadonlySet<string> = new Set(['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']);
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
 export interface ScopeFacetCode {
@@ -308,6 +315,8 @@ const KEY_BROKER_GUARD = 'broker_guard';
  * The forwarded scope methods that bring in other data or older state, and so clear
  * `KEY_BROKER_GUARD`: a snapshot load (every RPC alias of it), a paged stage and its commit, a
  * load in pieces, a carry's wipe, a copy's mark set or cleared, a kept copy kept or let go, and a point-in-time rewind.
+ * `takeAttachmentTextPlatform` is deliberately not listed: it brings in derived search text for
+ * attachments of the same bytes, no rows and no deliveries, so there is nothing for the guard to vouch for.
  * A method a deployment adds through `options.forward` clears it too, whatever its name: the
  * platform cannot read what app code an added method runs, and it may wrap a data load. Exported
  * for the suite, which holds every forwarded scope method of this shape to being listed here or
@@ -322,11 +331,21 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'stageDumpChanges',
   'commitStagedDumpJudged',
   'commitStagedDumpChecked',
+  // The same calls under the names the older transfer routes use (held by the supervisor like the other transfer routes).
+  'stageDumpPagePlatform',
+  'stageDumpChangesPlatform',
+  'commitStagedDumpJudgedPlatform',
+  'commitStagedDumpCheckedPlatform',
+  'discardStagedDumpPlatform',
+  'wipeCarriedPlatform',
+  'releaseKeptCopyPlatform',
   'loadStagedStep',
   'discardStagedDump',
   'wipeCarried',
   'markCopy',
   'clearCopyMark',
+  'markCopyPlatform',
+  'clearCopyMarkPlatform',
   'releaseKeptCopy',
   'discardKeptCopy',
   'rewindToBookmark',
@@ -733,6 +752,8 @@ export function defineScopeSupervisorDO(
      * because a restart must wait for all of them (#3784 review).
      */
     #inFacet = 0;
+    /** The door the route's calls come through, and a rollback's hold on it (`holdCalls`). Memory only. */
+    readonly #door = new CallDoor();
     /** Why this object refuses every call (the forward fence), or null. */
     readonly #fenced: string | null;
     /** The isolate id the running facet was started under, or null before the first start. */
@@ -1028,11 +1049,13 @@ export function defineScopeSupervisorDO(
      * (`routedUnder`) answers that the scope moved, and nothing ran.
      */
     async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
-      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+      if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
-      const answer = await this.#forward(method, args, routedUnder);
-      return answer.moved ? { moved: true } : { served: answer.value };
+      return this.#door.through(async () => {
+        const answer = await this.#forward(method, args, routedUnder);
+        return answer.moved ? { moved: true } : { served: answer.value };
+      });
     }
 
     /**
@@ -1043,16 +1066,43 @@ export function defineScopeSupervisorDO(
      * never handed to the facet. Any other method ignores it.
      */
     async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<ServedCall> {
-      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+      if (!scopeOwn.has(method) || NOT_SERVED_HERE.has(method)) {
         throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
       }
-      const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
-      return answer.moved ? { moved: true } : { served: answer.value };
+      return this.#door.through(async () => {
+        const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
+        return answer.moved ? { moved: true } : { served: answer.value };
+      });
+    }
+
+    /**
+     * Track B, a rollback of a busy scope (`FACET_MOVE_CALL_HOLD_MS`): the facet is then the move's source,
+     * so the calls the route sends it (`serveCall`, `serveSigned`, which reach it here) are held at this
+     * door, as a move into the facet holds them at the object form's: the same hold (`CallDoor`), the
+     * same bound. Here, never in the facet, which never sees the route's calls before this door does.
+     * The move's own calls are made by name, past the door, so a hold never waits on itself.
+     */
+    async holdCalls(holdId: string, ms: number): Promise<{ held: boolean }> {
+      return this.#door.hold(holdId, ms);
+    }
+
+    /** End the hold `holdId` began (`holdCalls`), letting the calls it held run. */
+    async releaseCalls(holdId: string): Promise<{ released: boolean }> {
+      return this.#door.release(holdId);
     }
 
     async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      // A method the platform holds under a name of its own is not served by its plain name while the relay is on.
+      if (Object.hasOwn(PLATFORM_ONLY_NAMES, method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
+        throw substratError('forbidden', `scope supervisor: '${method}' is answered only through the control plane's signed call (${PLATFORM_ONLY_NAMES[method]})`);
+      }
+      // A read the platform holds is answered to its platform name alone while the relay is on: the plain
+      // name of it is not served, from any caller, so no call reaches it by that name instead.
+      if (Object.hasOwn(PLATFORM_READ_TWINS, method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
+        throw substratError('forbidden', `scope supervisor: '${method}' is answered only through the control plane's signed call (${PLATFORM_READ_TWINS[method]})`);
+      }
       if (PLATFORM_HELD_SCOPE_METHODS.has(method)) {
         // A held restore's dump travels once, in the proof's body (`SIGNED_DUMP_METHODS`): read back after
         // the proof is verified, or, with the switch off, as the arguments were trusted before.
@@ -1075,10 +1125,21 @@ export function defineScopeSupervisorDO(
       try {
         await this.#preArm();
         const platform = this.#platformCall(callTenantOf(method, args));
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+        try {
+          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+        } catch (err) {
+          // A held method this scope's code does not have yet: its code predates the held transfer
+          // routes. Refused for now and retryable, and never sent again under the plain method's name. The
+          // whole message must be the facet's own for this very method: a held method runs no app code that
+          // could throw it, and a longer message that merely contains it is another failure.
+          if (PLATFORM_HELD_SCOPE_METHODS.has(method) && err instanceof Error && err.message === noForwardedMethod(method)) {
+            throw substratError('unavailable', `scope supervisor: '${method}' is not served by this scope's code yet, which predates it; redeploy the app, then make the call again`);
+          }
+          throw err;
+        }
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
-        if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();
+        if ((method === 'wipeCarried' || method === 'wipeCarriedPlatform') && reply.value === true) this.#closeMoved();
         return reply;
       } finally {
         this.#inflight -= 1;

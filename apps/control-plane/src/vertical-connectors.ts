@@ -1,9 +1,10 @@
-import { isVerticalConnectorProvider, type PlatformActorId } from '@substrat-run/contracts';
+import { isVerticalConnectorProvider, parsePlatformBaseDomains, type PlatformActorId } from '@substrat-run/contracts';
 import {
   resolveVerticalConnectorTarget,
   sealCredentialCandidate,
   verticalConnectorBinder,
   verticalConnectorReadsOf,
+  type SourceHeaderCheckDeps,
   type VerticalConnectorDeps,
 } from '@substrat-run/control-plane-api';
 import type { ConnectionBinder } from '@substrat-run/kernel';
@@ -39,11 +40,26 @@ export interface ConnectorCallsBinding extends ConnectorScriptCallsBinding {
  *
  * A call carries the host its connection's customer typed in (D-98, #4846) only where
  * `CONNECTION_TYPED_HOSTS=on` (`typed-hosts.ts`).
+ *
+ * The header check of a connector that signs read links (#4315 §4.9) runs at bind and at a test only
+ * where `SOURCE_ITEM_PRESIGN=on`, which no environment sets: until then nothing it reads is asked. The
+ * calls of an upload the platform signs (#4315 §18) leave by the same sender (`sendToTypedHost`), so
+ * none is made without it, and the upload relay itself is behind `SOURCE_ITEM_UPLOAD=on`, which alone builds that sender.
  */
 export function verticalConnectorDepsFor(
-  env: { CONNECTOR_CALLS?: ConnectorCallsBinding; VERTICAL_CONNECTOR_FAILURE_FACTS?: string; CREDENTIAL_RESOLVER?: string; SECRET_BOX_KEY?: string; SECRET_BOX_KEY_ID?: string } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
+  env: {
+    CONNECTOR_CALLS?: ConnectorCallsBinding;
+    VERTICAL_CONNECTOR_FAILURE_FACTS?: string;
+    CREDENTIAL_RESOLVER?: string;
+    SECRET_BOX_KEY?: string;
+    SECRET_BOX_KEY_ID?: string;
+    SOURCE_ITEM_PRESIGN?: string;
+    SOURCE_ITEM_UPLOAD?: string;
+  } & Pick<TypedHostEnv, 'CONNECTION_TYPED_HOSTS' | 'SUBSTRAT_PLATFORM_DOMAINS'>,
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  /** #4315 (§5.8): where uploads are on, what an unbind settles the uploads it aborts first with (`sourceUploadEndingFor`). */
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): VerticalConnectorDeps {
   const reads = verticalConnectorReadsOf(host, actor);
   const typedHosts = typedHostsSentBy(env);
@@ -51,9 +67,14 @@ export function verticalConnectorDepsFor(
   return {
     host,
     actor,
+    ...uploads,
     ...(env.VERTICAL_CONNECTOR_FAILURE_FACTS === '1' ? { failureFacts: true } : {}),
     ...(box ? { sealCandidate: (candidate) => sealCredentialCandidate(box, candidate, new Date().toISOString()) } : {}),
     ...(typedHosts ? { typedHosts } : {}),
+    ...(env.SOURCE_ITEM_PRESIGN === 'on' ? { sourceHeaderCheck: sourceHeaderCheckFor(env) } : {}),
+    // The uploads' own gate is `SOURCE_ITEM_UPLOAD` alone (#4315 §18): the sender is built for either
+    // switch, and only `SOURCE_ITEM_PRESIGN` also runs the header check.
+    ...(env.SOURCE_ITEM_PRESIGN === 'on' || env.SOURCE_ITEM_UPLOAD === 'on' ? { typedHostSender: sourceHeaderCheckFor(env) } : {}),
     now: () => new Date().toISOString(),
     resolve: (input) => resolveVerticalConnectorTarget(reads, input),
     call: async (target, request) => {
@@ -73,6 +94,22 @@ export function verticalConnectorBinderFor(
   env: { CONNECTOR_CALLS?: ConnectorCallsBinding },
   host: CloudflareScopeHost,
   actor: PlatformActorId,
+  uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload'> = {},
 ): (connection: { provider: string }) => ConnectionBinder | undefined {
-  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor)) : undefined);
+  return (connection) => (isVerticalConnectorProvider(connection.provider) ? verticalConnectorBinder(verticalConnectorDepsFor(env, host, actor, uploads)) : undefined);
+}
+
+/**
+ * #4315 §4.9: what the header check runs on here. Its one request leaves through this worker's own
+ * `fetch`, which reaches public addresses only, after `runSourceHeaderCheck` held the link to the
+ * typed-host rule with the platform's domains named by this deployment.
+ */
+export function sourceHeaderCheckFor(env: Pick<TypedHostEnv, 'SUBSTRAT_PLATFORM_DOMAINS'>): Omit<SourceHeaderCheckDeps, 'host'> {
+  return {
+    fetch: (url, init) => fetch(url, init),
+    platformDomains: parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS),
+    now: () => Date.now(),
+    // The connector-fault counter: the connection and why, never the link.
+    linkRefused: (connection, why) => console.warn(JSON.stringify({ event: 'source-link-refused', connectionId: connection.id, provider: connection.provider, why })),
+  };
 }

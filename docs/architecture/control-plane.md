@@ -1051,6 +1051,22 @@ cannot be sharded. That argues for the marker, not against the DO.
 directory metadata and never tenant business data. The exposure being closed is the
 directory — adding logging must not be the moment that limit quietly widens.
 
+**A read an app serves to staff (#4737).** An app can declare reads that only staff use, by name
+(`staffReads` on `mountPlatformSurface`). Staff ask for one, for one scope, at
+`GET /tenants/:tenantId/scopes/:scopeId/staff-reads/:name`. Builder and tenant credentials
+cannot. The control plane checks the (tenant, scope) pair (K-3). It then asks the deployment at
+the one route that takes a name (`/internal/staff-read/<name>`), so a name cannot lead to any other
+`/internal/*` route. It sends the platform's credential and nothing of the staff member's. The call
+is limited to 30 s and the answer to 1 MiB. An answer that contains the platform's credential is
+held back. Before the deployment is asked, the read writes an `appStaffRead` row in this log, with
+the read's name, the app and the query (`outcome: asked`). If that row cannot be written, the app
+is not asked. A second row records the outcome: `answered` with the count, or `failed` with the
+status. The lake keeps the name, the app, the outcome and the status. The read itself is handed no
+`env` and no host, only the scope's read-only console (`introspectScopeQuery`), so nothing the
+platform hands it can write. The console's hidden-data refusal applies too (`hiddenQueryRefusal`),
+and a value staff gave is bound to a placeholder (`scopeQueryParams`, at most 100), never written
+into the statement.
+
 ### 4.7 The router and the hostname map (K-26)
 
 > **Target architecture — the target replaces two things here.** The router reads routes from an
@@ -1430,6 +1446,18 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   the tenant-level analogue of `reapScope` and is directory-side only — the per-scope byte-wipe
   runs above the kernel (a hosted scope's DO is CP-less), so the caller reaps every scope first,
   then clears the directory.
+- **Reaping a team revokes its connections.** In the reap's own unit, each live connection of the
+  team is revoked through the ordinary revoke's statements (row tombstoned, sealed credential and
+  connector state deleted, grant records tombstoned), the sealing keys of the team's connections are
+  deleted, and so are its connect links not yet spent. The reap's audit row names the connections
+  it revoked (`after.connectionsRevoked`, absent when there were none). A unit revokes at most `REAP_CONNECTIONS_PER_UNIT`; a
+  team with more is refused with the ones revoked committed, and the next reap goes on. A cut-over
+  tenant (K-68) is handed back first, and the dual-write carries the same removals to its object.
+  As a second line, the connector sweep sweeps no connection of a team that is not `active`, and
+  opening a connection answers none for such a team. A suspended team's connections are left as
+  they are, so it comes back with every one of them, and so does a team un-deleted before its reap.
+  Nothing refreshes a provider's token while the team is paused this way, so whether a provider's
+  grant still works after a long pause depends on how long that provider's refresh token lives.
 
 **Keep vs clear.** The line is the same one the §4.4 scope reap draws, lifted to the tenant:
 destroy the data (scope storage) and the PII/config (identities, tuples, roles, entitlements,
@@ -1696,6 +1724,17 @@ restore → keep serving), which is what turns this from a claim into a procedur
      `SESSION_SECRET` — none live in the directory, so a recovery into a fresh worker re-puts
      them (`scripts/secrets.mjs`). A restored directory in front of a worker missing
      `PLATFORM_SECRET` looks healthy and provisions nothing.
+   - **A connection revoked after the copy stays revoked** (#4828). The restore reads the
+     revocations the directory holds (`_substrat_connections.revoked_at`, the tombstone a revoke
+     keeps) before it drops anything, and applies each again once the copy has loaded, in the
+     same transaction and at the time of the revoke: the row is tombstoned, its sealed secret and
+     connector state deleted, its grant records tombstoned (`reapplyConnectionRevocations`). So a
+     copy older than a revoke never hands back the credential. What it cannot see is a revoke the
+     directory being restored over no longer holds: restoring into an empty directory, or over one
+     that was itself restored from an older copy, loses the revocations made after the copy, as it
+     loses every other write after it. A connection whose team the directory being restored over
+     holds as reaped also loses its sealing keys, as the reap deleted them, so a copy older than
+     the reap brings back none of the team's credentials.
    - **Sealed rows need their key.** Anything a deployment stored through a `SecretBox` (the
      `_substrat_connection_secrets` shape) restores as ciphertext, readable only with the same
      key that sealed it — so key rotation and directory restore have to be reasoned about

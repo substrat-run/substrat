@@ -26,7 +26,6 @@ import {
 	AiSdkGenerator,
 	historyMarker,
 	type BuildEvent,
-	type GeneratorTurn,
 	type VerticalGenerator,
 } from '@substrat-run/builder-generator';
 import {
@@ -94,9 +93,12 @@ import { restoreWork, snapshotDue, workIn } from './progress.js';
 import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js';
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
-import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
+import { markProjectRemoved, studioSenderOf } from './record-retention.js';
+import { eraseSenderInChat, plainHistory, senderInChat, type HistoryEntry } from './history-erasure.js';
+import { noteAgentForErasure, type AgentErasure } from './sender-erasure.js';
+import { deleteProject, deleteWorkspace, RemovalGate, workspaceContents, type ProjectHold } from './scope-workspace.js';
 import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
-import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { BUILDER_LOGIN_FIELD, KEEPS_PLACE_HEADER, PLATFORM_SWITCHES_HEADER, studioBuilderLogin, type StudioBuilderLogin, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -106,7 +108,7 @@ import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './b
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
 import { studioPlaneClient } from './teams.js';
-import { buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
+import { buildsPlatformHost, buildsRoutesFacets, buildsScopeFacets, studioDeclaresSupervisedScopes, switchesDisagree } from './scope-facets-switch.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
 
 const REPO = '/workspace';
@@ -141,6 +143,18 @@ interface Env extends ProviderSecrets, StudioAccessEnv {
 	 * switch so production can build a pilot's supervised release without changing every new app.
 	 */
 	STUDIO_SUPERVISED_SCOPES?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS`, builds a release whose routes run in their facet (RFC §6.4,
+	 * `entryVerdict`'s `routesFacets`). Set in no environment; turned on only with the control plane's
+	 * `ROUTES_FACETS` (`scope-facets-switch.ts`).
+	 */
+	ROUTES_FACETS?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS` and `ROUTES_FACETS`, builds a release that runs on the platform's own host
+	 * (`entryVerdict`'s `platformHost`). Set in no environment; turned on only with the control plane's
+	 * `PLATFORM_HOST`.
+	 */
+	PLATFORM_HOST?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -170,7 +184,8 @@ interface Registry {
 }
 
 interface ProjectState {
-	history: GeneratorTurn[];
+	/** Each user entry says whose it is (history-erasure.ts); only role and text leave the agent. */
+	history: HistoryEntry[];
 	turnNo: number;
 	/** Red-gate report carried into the next turn's context (H5) — unset while green. */
 	lastGateReport?: string;
@@ -257,7 +272,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				// A start lost while it kept its release leaves part of one, a scope builder's login in it (#4443).
 				// Before this start and not after it: a build that has ended may not throw, or it is built again.
 				if (build.attempts > 1) await dropRelease(this.ctx.storage, build.buildId);
-				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login });
+				const release = await this.#build(build.slug, build.request, build.buildId, { attempt: build.attempts, requeueOnWait: true, startBy: build.acceptedAt + startWindowMs(build), submitted: build.submitted, login: build.login }, undefined, false, build.planeSwitches);
 				// A failed build has recorded its own outcome; a built one keeps its release to hand over.
 				if (!release.ok) {
 					void this.#flushCheckRuns();
@@ -400,6 +415,13 @@ export class BuilderAgent extends DurableObject<Env> {
 		return {
 			repositories: this.env.ARTIFACTS,
 			destroySandbox: (entry) => this.#sandboxPair(entry).raw.destroy(),
+			// The record threads its chats point at; a project from before chats keeps its under its own id.
+			markRemoved: async (entry) => {
+				const keys = [...new Set([entry.id, ...(entry.chats?.map((c) => c.id) ?? [])])].map((id) => `record:${id}`);
+				// The first 500: the project's turn rows name every thread it wrote to, which the purge reads too.
+				const threads = [...(await this.ctx.storage.get<string>(keys)).values()].slice(0, 500);
+				await markProjectRemoved(this.env, { projectId: entry.id, tenantId: this.#tenant, agentId: this.ctx.id.toString(), threadIds: threads });
+			},
 			forget: async (entry) => {
 				await this.ctx.storage.delete(projectStorageKeys(entry.id, entry.chats?.map((c) => c.id)));
 				// Read again: a build of another vertical may have written its entry meanwhile.
@@ -407,6 +429,69 @@ export class BuilderAgent extends DurableObject<Env> {
 				if (next) await this.#save(next.registry);
 			},
 		};
+	}
+
+	/** Whether this agent has told the studio scope it holds attributed history, this isolate. */
+	#notedForErasure = false;
+
+	/**
+	 * #4379: tell the studio scope this agent holds history naming a sender, so an erasure finds it.
+	 * Best-effort, like the record: a turn never fails on it, and the next turn tries again.
+	 */
+	async #noteForErasure(): Promise<void> {
+		if (this.#notedForErasure) return;
+		// Best-effort, and never a turn's failure: an agent not noted is still reached through its team.
+		try {
+			await noteAgentForErasure(this.env, { agentId: this.ctx.id.toString(), tenantId: this.#tenant });
+			this.#notedForErasure = true;
+		} catch (err) {
+			console.error('studio.agent.note_failed', { tenantId: this.#tenant }, err);
+		}
+	}
+
+	/**
+	 * #4379: one sender's words in this agent's chats, counted or erased. An erasure waits for a turn
+	 * to end (409): the turn holds its chat's history and title and writes them back when it ends,
+	 * which would put the words back. A count reads only. Every chat is judged whole, and a repeat
+	 * erases nothing.
+	 */
+	async #senderErasure(req: Request): Promise<Response> {
+		const { sender, apply } = (await req.json().catch(() => ({}))) as { sender?: unknown; apply?: unknown };
+		if (typeof sender !== 'string' || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(sender)) return refuse(400, 'sender is required');
+		if (apply === true && this.#busy) return this.#refuseBusy();
+		const reg = await this.#registry();
+		const answer: AgentErasure = { projects: [], unattributedEntries: 0, unattributedTitles: 0 };
+		let registryChanged = false;
+		for (const [i, found] of reg.projects.entries()) {
+			const { entry } = withChats(found);
+			const chats: ChatEntry[] = [];
+			let entries = 0;
+			let titles = 0;
+			let entryChanged = false;
+			for (const chat of entry.chats!) {
+				const state = await this.#state(chat.id);
+				const seen = senderInChat(state.history, chat, sender);
+				answer.unattributedEntries += seen.unattributedEntries;
+				if (seen.unattributedTitle) answer.unattributedTitles += 1;
+				entries += seen.entries;
+				if (seen.title) titles += 1;
+				if (apply !== true) {
+					chats.push(chat);
+					continue;
+				}
+				const out = eraseSenderInChat(state.history, chat, sender);
+				if (out.erased.entries) await this.ctx.storage.put(`state:${chat.id}`, { ...state, history: out.history });
+				if (out.chat !== chat) entryChanged = true;
+				chats.push(out.chat);
+			}
+			if (entries || titles) answer.projects.push({ projectId: entry.id, entries, titles });
+			if (entryChanged) {
+				reg.projects[i] = { ...entry, chats };
+				registryChanged = true;
+			}
+		}
+		if (registryChanged) await this.#save(reg);
+		return json(200, answer);
 	}
 
 	get #busy(): boolean {
@@ -709,7 +794,7 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * operation on its project (#2795) — never behind the rest of the workspace. A submitted
 	 * snapshot is written to the build's sandbox before the wait, not held through it.
 	 */
-	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false): Promise<Response> {
+	async #build(slug: string, request: SourceBuildRequest, buildId: string, accepted?: { attempt: number; requeueOnWait: true; startBy: number; submitted?: { directory?: string }; login?: StudioBuilderLogin }, staged?: () => void, keepsPlace = false, planeSwitches?: string): Promise<Response> {
 		/**
 		 * Whether the source is a submitted snapshot rather than a pinned revision. An accepted build's
 		 * is not in `request`: it is kept in storage under the build's id (kept-source.ts).
@@ -825,6 +910,11 @@ export class BuilderAgent extends DurableObject<Env> {
 					request: { ...request, snapshot: undefined, revision },
 					// #3466: the builder's switch, read here, since the build container gets no env of the agent's.
 					...(buildsScopeFacets(this.env) ? { scopeFacets: true } : {}),
+					// RFC §6.4: and the routes facet's and the platform host's, each only beside the one before it.
+					...(buildsRoutesFacets(this.env) ? { routesFacets: true } : {}),
+					...(buildsPlatformHost(this.env) ? { platformHost: true } : {}),
+					// Where the control plane's switches and this builder's part company, for the entry check to say of an app that declares what they decide.
+					...(Object.keys(switchesDisagree(this.env, planeSwitches)).length > 0 ? { platformSettings: switchesDisagree(this.env, planeSwitches) } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
@@ -855,7 +945,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const asked = Date.now();
 				const collected = await this.#memoryTurns.take();
 				startedWork += Date.now() - asked;
-				const { form, dataLoss, startupHeapMB } = await collectRelease(async (path) => {
+				const { form, dataLoss, startupHeapMB, releaseBytes } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
 				}).finally(collected);
@@ -868,7 +958,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));
-				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, usage: { buildId, ms: Date.now() - startedWork } }));
+				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, releaseBytes, usage: { buildId, ms: Date.now() - startedWork } }));
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'built', completedAt: new Date().toISOString() });
 				if (accepted) {
 					// What an accepted build hands the control plane besides the release: where it is
@@ -1140,12 +1230,19 @@ export class BuilderAgent extends DurableObject<Env> {
 		this.#abort = new AbortController();
 		const signal = this.#abort.signal;
 		state.turnNo += 1;
-		if (chat.titleSource === 'auto' && state.history.length === 0) chat.title = titleFrom(message);
+		const actor = req.headers.get('x-substrat-actor');
+		// #4379: who typed it, as the record and this agent's history keep it, so erasing them reaches both.
+		const sender = actor ? await studioSenderOf(actor) : null;
+		if (sender) await this.#noteForErasure();
+		if (chat.titleSource === 'auto' && state.history.length === 0) {
+			chat.title = titleFrom(message);
+			if (sender) chat.titleSender = sender;
+			else delete chat.titleSender;
+		}
 		// The turn's identity for metering: the dedupe key that makes a replayed
 		// usage report record nothing (#646).
 		const turnId = ulid();
 		const turnStartedAt = Date.now();
-		const actor = req.headers.get('x-substrat-actor');
 		// The conversation record (record.ts), opened first thing in run(). Every
 		// event the browser is sent is also written there, so a turn nobody
 		// watched — or one that failed — can still be read back.
@@ -1262,7 +1359,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				// Same shape as the local server's handleTurn: pass → checks → capped
 				// repair loop (H5; the policy constants live in gates.ts so the hosts
 				// cannot drift). Repair prompts are recorded verbatim as user turns.
-				const transcript: GeneratorTurn[] = [];
+				const transcript: HistoryEntry[] = [];
 
 				let lastSnapshot = Date.now();
 				/** The tree as it stands, where the browser reads it and a lost container restores from. */
@@ -1300,7 +1397,7 @@ export class BuilderAgent extends DurableObject<Env> {
 						...(carriedReport ? { gateReport: carriedReport } : {}),
 						// Text-only history is lean by design; cap it so decade-long
 						// sessions do not grow the per-step bill without bound.
-						history: [...state.history.slice(-24), ...transcript],
+						history: plainHistory([...state.history.slice(-24), ...transcript]),
 						signal,
 					})) {
 						if (event.type === 'usage') {
@@ -1353,7 +1450,8 @@ export class BuilderAgent extends DurableObject<Env> {
 						if (marker) assistant += `${assistant ? '\n\n' : ''}${marker}`;
 					}
 					revoked.signal.throwIfAborted();
-					transcript.push({ role: 'user', text });
+					// The person's message names its sender; a continuation or repair prompt is the studio's.
+					transcript.push(text === message ? { role: 'user', text, ...(sender ? { sender } : {}) } : { role: 'user', text, studio: true });
 					if (assistant) transcript.push({ role: 'assistant', text: assistant });
 					record?.pass(Date.now() - passStarted);
 					await shareWork();
@@ -1510,10 +1608,18 @@ export class BuilderAgent extends DurableObject<Env> {
 				return refuse(503, 'the app could not say whether you may build here; nobody is let in until it does');
 			}
 		}
+		// The dry run of the removal below (#4379): what it would take, read and nothing else.
+		if (url.pathname === '/internal/workspace/contents' && req.method === 'GET') {
+			const accepted = await this.#accepted.first();
+			const running = this.#occupant
+				?? (accepted ? { what: `a build of ${accepted.slug}`, since: accepted.acceptedAt } : this.#removal.building ? { what: 'a build' } : null);
+			return json(200, { projects: workspaceContents((await this.#registry()).projects), running: running ? { what: running.what } : null });
+		}
 		// D-94: the scope this workspace was for is reaped. Refused while anything runs in it, so a turn
 		// or a build cannot write back what was just deleted; the reap is retried. A GET asks only
 		// whether anything does, before the reap has touched the scope's data. The worker addresses a
-		// scope's workspace only, never a tenant's own.
+		// scope's workspace, and a tenant's own once the control plane says the tenant is reaped (#4379,
+		// tenant-workspace.ts).
 		if (url.pathname === '/internal/workspace' && (req.method === 'GET' || req.method === 'DELETE')) {
 			// Asked first: nothing below waits before the workspace is claimed.
 			const accepted = await this.#accepted.first();
@@ -1543,7 +1649,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					const slot = this.#accepted.claimSlot(buildId);
 					if (!slot) return busyRefusal({ what: `${this.#accepted.tenantLimit} builds of this team` }, Date.now());
 					try {
-						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER));
+						return await this.#build(build.slug, build.request, buildId, undefined, staged, req.headers.has(KEEPS_PLACE_HEADER), req.headers.get(PLATFORM_SWITCHES_HEADER) ?? undefined);
 					} finally {
 						slot();
 					}
@@ -1583,7 +1689,8 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
 					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
-					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					const planeSwitches = req.headers.get(PLATFORM_SWITCHES_HEADER) ?? undefined;
+					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...(planeSwitches !== undefined ? { planeSwitches } : {}), ...build }, streamed);
 					// D-66: an id is accepted once, and a repeat is answered with the build it became.
 					if (!fresh) return json(202, { buildId });
 				} catch (error) {
@@ -1644,6 +1751,15 @@ export class BuilderAgent extends DurableObject<Env> {
 			const slug = url.searchParams.get('slug');
 			if (!slug) return refuse(400, 'slug is required');
 			return json(200, openChanges((await this.#registry()).projects, slug));
+		}
+		// #4379: count, or erase, one sender's words in this agent's chats — their history entries and
+		// the automatic titles cut from their messages. The worker's erasure pass only (sender-erasure.ts).
+		if (url.pathname === '/internal/sender-erasure' && req.method === 'POST') return this.#senderErasure(req);
+		// #4379: whether this agent still lists a project its removal marked. The retention purge asks
+		// first, so a removal that stopped before the entry went never purges a project still in use.
+		if (url.pathname === '/internal/project-listed' && req.method === 'GET') {
+			const id = url.searchParams.get('id');
+			return json(200, { listed: (await this.#registry()).projects.some((p) => p.id === id) });
 		}
 		// A vertical's project repository (#2953): read, or named by the dashboard's CI setup.
 		if (url.pathname === '/internal/project-repository' && req.method === 'GET' && url.searchParams.get('list') === '1') {
@@ -1872,7 +1988,8 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 			case 'GET /api/history': {
 				const { chat } = await this.#current();
-				return json(200, (await this.#state(chat.id)).history);
+				// Role and text: whose each message is stays in the agent (history-erasure.ts).
+				return json(200, plainHistory((await this.#state(chat.id)).history));
 			}
 			case 'GET /api/projects': {
 				const reg = await this.#registry();

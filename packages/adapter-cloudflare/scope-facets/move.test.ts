@@ -26,6 +26,7 @@ import {
   FacetMoveError,
   FacetMovePaused,
   SCOPE_CLASS_KEY,
+  SCOPE_TRANSITION_ISSUED_KEY,
   SCOPE_TRANSITION_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
@@ -37,6 +38,7 @@ import {
   type ScopeWorkState,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions, typedPermissions } from './fixture/module.js';
+import { batchStaged, bound, crashPoints, evictedAfter, lastPageStaged, loadStep, type MoveCall } from './move-sides.js';
 import { PLATFORM_CONTROL_PLANE_URL, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
@@ -483,18 +485,79 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
   });
 
-  it('runs no move withdrawn before its wake, and refuses a withdrawal while a move holds the scope', async () => {
+  // As after the app is taken out of the selection and served again: the supervisor class stays bound,
+  // `SUBSTRAT_SCOPE_FACET_MOVE` is gone. The way back must not need it (scope-facets.md §6).
+  const offHost = hostOver(e.OBJECT_SCOPE_OFF, e.SCOPE);
+  const offStub = (s: ScopeId) => e.OBJECT_SCOPE_OFF.get(e.OBJECT_SCOPE_OFF.idFromName(s));
+  const offNotes = (s: ScopeId) =>
+    runInDurableObject(offStub(s), (_i, state) => state.storage.sql.exec('SELECT id, n FROM fixture_notes ORDER BY id').toArray());
+  /** A scope moved on the switch-off class, `a` written before the move and again in the facet, `c` in the facet. */
+  const movedWithoutSwitch = async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await offHost.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    for (const noteId of ['a', 'b']) await invoke(offHost, t, s, 'facets/touch', { noteId });
+    expect(await offHost.requestFacetMoveLocal(s)).toEqual({ refused: 'switched-off' });
+    await offHost.moveScopeIntoFacetLocal(s);
+    for (const noteId of ['a', 'c']) await invoke(offHost, t, s, 'facets/touch', { noteId });
+    expect(await offHost.scopeClassLocal(s)).toBe('supervised');
+    return { t, s };
+  };
+  const notesWhole = [{ id: 'a', n: 2 }, { id: 'b', n: 1 }, { id: 'c', n: 1 }];
+
+  it('rolls a moved scope back on a script without the move switch, its rows whole', async () => {
+    const { t, s } = await movedWithoutSwitch();
+    expect(await offHost.rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
+    expect(await offHost.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
+    expect(await offNotes(s)).toEqual(notesWhole);
+  });
+
+  it("finishes a rollback stopped after the facet's seal on the scope's own wake, without the move switch", async () => {
+    const { t, s } = await movedWithoutSwitch();
+    const stub = offStub(s);
+    const object = stub as unknown as ReturnType<typeof objectStub>;
+    await runInDurableObject(stub, (_i, state) => state.storage.deleteAlarm());
+    const claimed = await object.claimScopeTransition(ulid(), 'object');
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    const { fence } = claimed;
+    await copyAndSeal({
+      scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE_OFF, s), toClass: 'object', fence,
+      onProgress: async (p) => void (await object.noteFacetRollback(fence, p)),
+    });
+    expect(await offHost.scopeClassLocal(s)).toBe('supervised');
+    // Its run is gone: the claim lapses, and the scope's own wake moves the route back.
+    await runInDurableObject(stub, async (_i, state) => {
+      const held = (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!;
+      await state.storage.put(SCOPE_TRANSITION_KEY, { ...held, until: Date.now() - 1 });
+    });
+    await runDurableObjectAlarm(stub);
+    await eventually(async () => expect(await offHost.scopeClassLocal(s)).toBe('object'));
+    expect(await offNotes(s)).toEqual(notesWhole);
+  });
+
+  it('runs no move withdrawn before its wake, a withdrawal beats a move under way before its seal, and a rollback under way refuses it', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
     const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0 };
+    const transition = () => runInDurableObject(stub, (_i, state) => state.storage.get<{ id: string; fence: number }>(SCOPE_TRANSITION_KEY));
+    // A rollback's claim (planted: this scope never moved), and a move's with nothing registered: neither is the withdrawal's to take.
+    await runInDurableObject(stub, (_i, state) => state.storage.put(SCOPE_TRANSITION_KEY, { id: 'a-rollback', to: 'object', until: Date.now() + 60_000, fence: 1 }));
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
+    await runInDurableObject(stub, (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+    const claim = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    expect(claim).toMatchObject({ claimed: true });
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
+    expect(await transition()).toMatchObject({ id: 'held-by-a-move' });
     // Written with no alarm, so no wake runs it before the withdrawal.
     await runInDurableObject(stub, (_i, state) => state.storage.put(FACET_MOVE_KEY, registered));
-    const claim = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
-    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
-    await objectStub(s).releaseScopeTransition('held-by-a-move');
-    expect(claim).toMatchObject({ claimed: true });
-
+    const again = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    // Before its seal, the move under way loses: its claim is taken with the next token.
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    expect(await transition()).toBeUndefined();
+    // The withdrawal itself issues that token (nothing was copied, so its cleanup claims nothing).
+    const issued = await runInDurableObject(stub, (_i, state) => state.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY));
+    expect('fence' in again && issued === again.fence + 1).toBe(true);
+    await objectStub(s).releaseScopeTransition('held-by-a-move');
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'object' });
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
     await runDurableObjectAlarm(stub);
@@ -516,7 +579,7 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       await state.storage.setAlarm(Date.now());
     });
     await runDurableObjectAlarm(stub);
-    expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: failed });
+    expect(await routed.facetMoveStateLocal(s)).toMatchObject({ class: 'object', registration: failed, progress: { phase: 'waiting', try: 2 } });
     const armed = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
     expect(armed).toBeGreaterThanOrEqual(triedAt + facetMoveBackoffMs(1));
     expect(await count(routed, t, s)).toBe(2);
@@ -573,15 +636,18 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       } catch (err) {
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
-        phases.push(progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging');
+        phases.push(
+          progress.text ? 'text' : progress.loaded ? 'loaded' : progress.loading ? 'loading' : progress.final ? 'drained' : progress.cursor === null ? 'paged' : 'paging',
+        );
         // Until the route moves, the scope reads whole where it is served.
         expect(await count(routed, t, s)).toBe(2);
       }
     }
-    // The load's steps (its first, its rows, its check, its last) pause in between too.
+    // The load's steps (its first, its rows, its check, its last) pause in between too, and so does the
+    // attachment text the move carries after the load (one page: the scope holds none).
     expect(phases.slice(0, 2)).toEqual(['paged', 'drained']);
-    expect(phases.slice(2, -1).every((p) => p === 'loading') && phases.length > 3).toBe(true);
-    expect(phases.at(-1)).toBe('loaded');
+    expect(phases.slice(2, -2).every((p) => p === 'loading') && phases.length > 4).toBe(true);
+    expect(phases.slice(-2)).toEqual(['loaded', 'text']);
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     expect(await count(routed, t, s)).toBe(2);
   });
@@ -625,31 +691,6 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
   // An eviction between any two steps of the last stage: the run stops there, holding no claim it can
   // renew and cleaning up nothing, and the next wake continues from what the run last recorded. Writes
   // land during the copy and between the two wakes, updates among them (which no row count sees).
-  const lastPageStaged = (c: MoveCall) =>
-    c.method === 'stageDumpPage' && (c.before as { value?: { next: string | null } } | undefined)?.value?.next === null;
-  const batchStaged = (final: boolean) => (c: MoveCall) =>
-    c.method === 'stageDumpChanges' && (c.before as { value?: { final: boolean } } | undefined)?.value?.final === final;
-  /** The `n`th step of the load in pieces, not its last. */
-  const loadStep = (n: number) => {
-    let seen = 0;
-    return (c: MoveCall) => c.method === 'loadStagedStep' && !(c.out as { done?: true }).done && ++seen === n;
-  };
-  const crashPoints: [string, (c: MoveCall) => boolean, boolean][] = [
-    ['after the last page is staged, before it is recorded', lastPageStaged, false],
-    ['after the last page is staged and recorded', lastPageStaged, true],
-    ['after a change batch that is not the last, before it is recorded', batchStaged(false), false],
-    ['after a change batch that is not the last, recorded', batchStaged(false), true],
-    ['after the final change batch, before it is recorded', batchStaged(true), false],
-    ['after the final change batch, recorded', batchStaged(true), true],
-    ['after the load begins, before it is recorded', loadStep(1), false],
-    ['after the load begins, recorded', loadStep(1), true],
-    ['after a piece of rows, before it is recorded', loadStep(2), false],
-    ['after a piece of rows, recorded', loadStep(2), true],
-    ['after the load commits, before it is recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, false],
-    ['after the load commits, recorded', (c) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true, true],
-    ["after the target takes the scope's unfinished work", (c) => c.method === 'takeScopeWorkState', false],
-    ['after the seal, before the route', (c) => c.method === 'wipeCarried' && c.out === true, false],
-  ];
   it.each(crashPoints)('loses, doubles and shows half of nothing when its wake is evicted %s', async (_label, step, recorded) => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
@@ -1617,71 +1658,3 @@ describe('the delivery broker and the lake writer follow a moved scope', () => {
     expect(await relay.exports.exportOne({ tenantId: t, scopeId: s, consumer: 'sibling', message })).toMatchObject({ outcome: 'unexported' });
   });
 });
-
-/** A side's methods bound to it, so a test can replace one and keep the rest. */
-const SIDE_METHODS: (keyof FacetMoveSide)[] = [
-  'exportDumpPage', 'exportDumpChanges', 'endDumpCapture', 'stageDumpPage', 'stageDumpChanges',
-  'loadStagedStep', 'discardStagedDump', 'wipeCarried', 'keptCopy', 'releaseKeptCopy',
-  'loadMarker', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'fixScopeTypeReply', 'fixScopeParentReply',
-  'noteFacetCopy', 'noteObjectCopy',
-];
-
-function bound(stub: FacetMoveSide): FacetMoveSide {
-  return Object.fromEntries(
-    SIDE_METHODS.map((n) => [n, (...args: unknown[]) => (stub[n] as (...a: unknown[]) => unknown)(...args)]),
-  ) as unknown as FacetMoveSide;
-}
-
-/** One call a move made, and what it answered. */
-interface MoveCall {
-  side: 'from' | 'to';
-  method: keyof FacetMoveSide;
-  out: unknown;
-  /** The other side's last answer: for a stage call, the export it stages. */
-  before?: unknown;
-}
-
-/**
- * A move's two sides as a run evicted right after one step sees them: the step reaches its object and
- * completes there, then the isolate is gone, so nothing after it runs, the run's own clean-up included.
- * `recorded`: the run lives on until it has recorded the boundary after the step, and is evicted there.
- */
-function evictedAfter(from: FacetMoveSide, to: FacetMoveSide, step: (call: MoveCall) => boolean, recorded: boolean) {
-  const state = { dead: false, armed: false, reached: false };
-  const evicted = () => {
-    state.dead = true;
-    state.reached = true;
-    return new Error('evicted');
-  };
-  const last: Partial<Record<'from' | 'to', unknown>> = {};
-  const wrap = (real: FacetMoveSide, side: 'from' | 'to') =>
-    Object.fromEntries(
-      SIDE_METHODS.map((method) => [
-        method,
-        async (...args: unknown[]) => {
-          if (state.dead) throw new Error('evicted');
-          const out = await (real[method] as (...a: unknown[]) => unknown)(...args);
-          const before = last[side === 'to' ? 'from' : 'to'];
-          last[side] = out;
-          if (!state.armed && step({ side, method, out, before })) {
-            state.armed = true;
-            if (!recorded) throw evicted();
-          }
-          return out;
-        },
-      ]),
-    ) as unknown as FacetMoveSide;
-  return {
-    state,
-    from: wrap(from, 'from'),
-    to: wrap(to, 'to'),
-    /** The wake's record of the copy, kept until the eviction. */
-    record(save: (p: FacetMoveCopyProgress) => unknown) {
-      return async (p: FacetMoveCopyProgress) => {
-        if (state.dead) throw new Error('evicted');
-        await save(p);
-        if (state.armed && recorded) throw evicted();
-      };
-    },
-  };
-}

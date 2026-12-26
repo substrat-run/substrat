@@ -196,6 +196,22 @@ other app's `test`. The call is served there as an environment, so it causes no 
 of its own. When the other app has no environment of that name, the call is refused rather than
 sent to production. Any other preview still makes no peer calls.
 
+When your app uses a contract another app offers, an environment is bound for it the way your
+installed app is, to that environment of the other app and never to its production. It is bound only
+for the contracts your installed app is bound for, and never takes more personal data, or acts for a
+person in more ways, than your installed app does. The binding reaches an environment when its scope is
+set up: when you add the environment, push to it, or run `substrat scope provision` on it. Add the
+environment to the app that uses the contract first, or provision the other app's environment again
+after you do. When you take a contract away from your installed app, narrow what it is bound for, or
+move it to a version that takes less, the other app's environments are set up again with it; if one
+still answers, run `substrat scope provision` on its scope.
+
+On the hosted platform this needs the platform to set up your team's apps on its own schedule, which
+is not yet switched on everywhere. Until it is, an environment is bound for no contract at all: calls,
+queued writes and events through a contract stay away from it, your installed app's bindings are
+unchanged, and adding or pushing to an environment of an app that takes part in a contract binding
+says that its contract bindings wait for that switch.
+
 An environment that you gave connections of its own sends mail through a mail connection it owns,
 and only from an address that connection covers. With no such connection, its mail is not sent.
 A connection the environment stores itself, such as a Scrive account, takes effect at once.
@@ -457,6 +473,12 @@ and **Follow production** stops delivering it: as with unsetting, the running ap
 until another delivery replaces it, which a serve does only for a key your app carries from production.
 A secret is shown as set or not set, with a field that replaces it and **Remove**, which stops
 delivering it.
+
+**Who may change them.** `substrat environment set`, `unset`, `pair`, `record` and
+`connector-recording` take a sign-in as a person (`substrat login`), and each change is recorded under
+your name. A push token, such as one kept in CI, is refused. They change only an environment built on
+an empty preview (`substrat preview create --tag test --empty --ttl none`): one whose preview was
+copied from production holds production's data, and is refused, as production itself is.
 
 **Removing one.** `substrat environment rm test` takes the name off and leaves the preview. An
 environment that serves from its own script keeps its name until you remove it with its data:

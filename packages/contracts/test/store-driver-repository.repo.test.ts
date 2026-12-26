@@ -11,13 +11,13 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 const PRIVATE_WORKSPACE_PACKAGES = [
   'apps/billing', 'apps/builder', 'apps/builder/web', 'apps/console', 'apps/control-plane', 'apps/dashboard', 'apps/dashboard/web',
-  'apps/docs', 'apps/router', 'apps/social-relay', 'apps/vertical-egress',
+  'apps/docs', 'apps/router', 'apps/social-relay', 'apps/tcp-bridge', 'apps/vertical-egress',
   'connectors/bolagsverket', 'connectors/ics', 'connectors/mail-in', 'connectors/microsoft365', 'connectors/woocommerce', 'connectors/shopify', 'connectors/stripe',
   'demos/auth-server', 'demos/auth-server/app', 'demos/manyfold', 'demos/manyfold/app',
   'demos/notes', 'demos/start', 'demos/ticket0', 'demos/ticket0/app',
   'demos/tock', 'demos/tock/app', 'demos/todo', 'demos/todo/app',
   'packages/adapter-email', 'packages/builder-generator', 'packages/builder-workspace', 'packages/console-data',
-  'packages/engine-test-kit', 'packages/portal-starter', 'packages/template-check', 'packages/ui',
+  'packages/engine-test-kit', 'packages/imap-server', 'packages/portal-starter', 'packages/template-check', 'packages/ui',
 ] as const;
 
 // Enumerate the package-root workspace globs from pnpm-workspace.yaml. The gitignored

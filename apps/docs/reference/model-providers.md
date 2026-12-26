@@ -109,6 +109,15 @@ usage shape per request — tier selection is all-or-nothing on a request's tota
 cache reads and writes bill at their own rates when the card has them — and returns a
 USD decimal string, or `null` for a model the card does not know. Unpriced, never guessed.
 
+**Decision models** ([#4821](https://github.com/substrat-run/substrat/issues/4821)) are in
+neither catalogue the card is generated from, so they are a hand-kept table,
+`DECISION_MODELS`, reviewed as a diff like the card. `decisionModelFor(spec)` names the row by
+its exact id: Cloudflare's Clef family, with the `model` selector its input carries, its
+context window and its input price. `rateFor` falls back to that table, so a decision call
+prices on the same path as any other: input tokens only, output free. A decision reply that
+reports no tokens is priced from the bytes of the request instead (`unit: 'request-byte'`), at
+`DECISION_BYTES_PER_TOKEN` (4) bytes a token, through `listRateOfUnits` and `listCostOfUnits`.
+
 **Margin is the caller's vocabulary.** The builder studio charges list × 1.2 for its own
 spend; the platform will charge list × (1 + its margin) for inference it provides
 ([#1054](https://github.com/substrat-run/substrat/issues/1054)). The metering module owns

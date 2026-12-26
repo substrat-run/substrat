@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { REAP_CONNECTIONS_PER_UNIT, recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
@@ -1604,6 +1604,27 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await directory.backfillScopeScriptCopy(t, world.scope, 'script-old', entry(t, 'backfillScopeCopy') as never)).toBe('reaping');
   });
 
+  it('a read by script name drains a tenant behind first, and refuses rather than answer from a copy that may lack a write (#5265)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const on = await flip(directory, t, 'on');
+    const read = () => directory.scriptHolds({ refs: ['script-held'], vertical: 'meridian', limit: 10 });
+    expect((await read()).scopes).toEqual([]);
+    // A scope served from the script, committed in the tenant's object only; the copy is marked behind.
+    const b = ulid();
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, t, NOW));
+    await tenantObject(t).tupleFirst(`tenant:${t}`, 'global', {
+      version: on.sinceVersion + 1, tenantId: t,
+      op: { kind: 'scope', op: { kind: 'provision', scopeId: b, record: scopeRecord('held'), createdAt: NOW, servingRef: 'script-held' } },
+    });
+    expect((await read()).scopes).toEqual([expect.objectContaining({ id: b, tenantId: t, servingRef: 'script-held' })]);
+    // More tenants behind than one read drains: refused, to be tried again.
+    await runInDurableObject(directory, (_i, state) => {
+      for (let i = 0; i < 11; i++) state.storage.sql.exec(`INSERT INTO directory_mirror_cutover_behind (tenant_id, since) VALUES (?, ?)`, ulid(), NOW);
+    });
+    await expect(() => read()).rejects.toThrow(/hold writes not yet applied here/);
+  });
+
   it('a route an earlier failed provision left is released when the retry is refused, so another tenant can provision that id (#4122)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
@@ -3075,7 +3096,9 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
 
     // One hold for every tenant the payer pays for, each where its row is; a repeat writes and audits nothing.
     for (let i = 0; i < 2; i++) {
-      expect(await directory.setServingHold(other, HELD, entry(other, 'setServingHold') as never)).toEqual({ payer: t, tenants: [t, other].sort() });
+      // A held team's scopes hold their background work too (#4280): only a change moves a lifecycle revision.
+      expect(await directory.setServingHold(other, HELD, entry(other, 'setServingHold') as never))
+        .toEqual({ payer: t, tenants: [t, other].sort(), changed: i === 0 ? [t, other].sort() : [] });
     }
     await same({ serving_held_until: HELD });
     expect(await rowIn(directory, other)).toMatchObject({ serving_held_until: HELD });
@@ -3096,7 +3119,8 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
 
     // Read from the object, not the copy.
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL, background_paused_until = NULL WHERE tenant_id = ?`, t));
-    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t)]).toEqual(['Renamed', HELD, HELD]);
+    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t), await directory.backgroundHoldOf(t)])
+      .toEqual(['Renamed', HELD, HELD, HELD]);
     await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'Renamed', serving_held_until = ?, background_paused_until = ? WHERE tenant_id = ?`, HELD, HELD, t));
 
     await directory.settleDirectoryMirror();
@@ -3146,8 +3170,21 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
   });
 
   it('a cut-over tenant is handed back to the directory before it is reaped, and one not handed back yet is refused', async () => {
-    const { directory, world } = await verified();
+    // Its connection's sealed secret and key beside the connector state the world seeds: the reap revokes it in both stores.
+    const { directory, world } = await verified((sql, w) => {
+      insertOf(sql, '_substrat_connection_secrets', { connection_id: w.connection, key_id: 'k', ciphertext: 'sealed', updated_at: NOW });
+      insertOf(sql, '_substrat_connection_keys', { connection_id: w.connection, key_id: 'kk', public_key: 'p', wrapped_key_id: 'w', wrapped_private: 'x', created_at: NOW });
+    });
     const t = world.t;
+    const connectionIn = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_i, state) => {
+        const sql = state.storage.sql;
+        const row = sql.exec('SELECT status, revoked_at FROM _substrat_connections WHERE id = ?', world.connection).toArray()[0] as { status: string; revoked_at: string | null };
+        const held = ['_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state']
+          .map((table) => (sql.exec(`SELECT COUNT(*) AS n FROM ${table} WHERE connection_id = ?`, world.connection).one() as { n: number }).n);
+        return { status: row.status, revoked: row.revoked_at !== null, held };
+      });
+    for (const stub of [directory, tenantObject(t)]) expect(await connectionIn(stub)).toMatchObject({ revoked: false, held: [1, 1, 1] });
     await flip(directory, t, 'on');
     // Only an active tenant is flipped on; its deletion is then written first in its own object.
     await directory.setTenantStatus(t, 'deleting', entry(t, 'setTenantStatus') as never);
@@ -3160,12 +3197,16 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       cutover.cutOver = flipOff;
     });
     expect(await rolesIn(directory, t)).toHaveLength(1);
-    expect(await directory.reapTenant(t, entry(t, 'reapTenant') as never)).toBe('deleting');
+    const reap = entry(t, 'reapTenant');
+    expect(await directory.reapTenant(t, reap as never)).toBe('deleting');
     await directory.settleDirectoryMirror();
     for (const stub of [directory, tenantObject(t)]) {
       expect(await rolesIn(stub, t)).toEqual([]);
       expect(await rowIn(stub, t)).toMatchObject({ status: 'reaped', deleting_at: null });
+      expect(await connectionIn(stub)).toEqual({ status: 'revoked', revoked: true, held: [0, 0, 0] });
     }
+    const audited = await runInDurableObject(directory, (_i, state) => state.storage.sql.exec('SELECT "after" FROM _substrat_admin_log WHERE id = ?', reap.id).one() as { after: string });
+    expect(JSON.parse(audited.after)).toEqual({ connectionsRevoked: [world.connection] });
     expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
   });
 });
@@ -3420,4 +3461,39 @@ describe('directory cut-over, the daily meter readings (K-68 step 3e)', () => {
     expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
     expect((await daysIn(directory, '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
   }, 30_000);
+});
+
+describe('a tenant reap revokes its connections a bounded number a unit', () => {
+  it('a team with more live connections than one unit revokes is reaped over two calls, each audited', async () => {
+    const directory = directoryOf();
+    const t = ulid();
+    // Planted in one batch: a page of the reap's size is not filled through the API.
+    const ids = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      insertOf(sql, 'tenants', { tenant_id: t, slug: `r-${t.toLowerCase()}`, name: 'R', status: 'deleting', created_at: NOW });
+      const planted = Array.from({ length: REAP_CONNECTIONS_PER_UNIT + 1 }, () => `conn-${ulid()}`).sort();
+      planted.forEach((id, i) => {
+        insertOf(sql, '_substrat_connections', { id, tenant_id: t, provider: `p${i}` });
+        insertOf(sql, '_substrat_connection_secrets', { connection_id: id, key_id: 'k', ciphertext: 'sealed', updated_at: NOW });
+      });
+      return planted;
+    });
+    const live = () => runInDurableObject(directory, (_i, state) =>
+      (state.storage.sql.exec('SELECT COUNT(*) AS n FROM _substrat_connections WHERE tenant_id = ? AND revoked_at IS NULL', t).one() as { n: number }).n);
+    const first = entry(t, 'reapTenant');
+    await expect(() => directory.reapTenant(t, first as never)).rejects.toThrow(/more remain: reap it again/);
+    expect(await live()).toBe(1);
+    const second = entry(t, 'reapTenant');
+    expect(await directory.reapTenant(t, second as never)).toBe('deleting');
+    expect(await live()).toBe(0);
+    const rows = await runInDurableObject(directory, (_i, state) => ({
+      secrets: (state.storage.sql.exec('SELECT COUNT(*) AS n FROM _substrat_connection_secrets').one() as { n: number }).n,
+      after: [first.id, second.id].map((id) => JSON.parse((state.storage.sql.exec('SELECT "after" FROM _substrat_admin_log WHERE id = ?', id).one() as { after: string }).after) as {
+        status?: string; connectionsRevoked: string[];
+      }),
+    }));
+    expect(rows.secrets).toBe(0);
+    expect(rows.after.map((a) => [a.status, a.connectionsRevoked.length])).toEqual([['deleting', REAP_CONNECTIONS_PER_UNIT], [undefined, 1]]);
+    expect(rows.after.flatMap((a) => a.connectionsRevoked).sort()).toEqual(ids);
+  });
 });

@@ -1,8 +1,9 @@
-import { useCallback, useState, type CSSProperties } from 'react';
-import { Button, Dialog, IconButton, Input, RequestError, RequestView, Select, Skeleton, SkeletonRegion, mapOk, useRequest, type RequestState } from '@substrat-run/ui/wa';
+import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { Button, Dialog, IconButton, Input, RequestError, RequestView, Select, Skeleton, SkeletonRegion, requestOk, useRequest, type RequestState } from '@substrat-run/ui/wa';
 import { teamApi, type AppRow, type DnsRecord, type DomainRow } from '../lib/api';
 import { ApiError } from '../lib/api.generated';
 import { DEV_MOCK } from '../lib/mock';
+import { act, refreshLive, reads, requestOf, useLive } from '../lib/live';
 import { Ic } from '../lib/icons';
 import { Page } from '../components/layout';
 import { card, CopyButton, MonoTag, PageTitle, Pill, type PillKind } from '../components/ui';
@@ -10,28 +11,6 @@ import { relativeTime } from '../lib/format';
 
 const COLS = '2.2fr 1.4fr 1.6fr 1fr 40px';
 const ROW_ICON = { width: 24, flexShrink: 0, '--wa-form-control-height': '24px', '--wa-form-control-padding-inline': '0', color: 'var(--text-tertiary)' } as CSSProperties;
-
-/** DEV_MOCK preview data — the real shape `GET /api/teams/:teamId/domains` returns, no backend. */
-const MOCK_DOMAINS: DomainRow[] = [
-  {
-    hostname: 'hr.acme.com', appScopeId: '01J1', app: 'Acme HR', surface: 'app',
-    status: 'active', statusNote: null, primary: true, createdAt: '2026-07-21T10:00:00Z',
-    validationRecords: [],
-  },
-  {
-    hostname: 'legal.acme.com', appScopeId: '01J2', app: 'Acme Legal', surface: 'app',
-    status: 'verifying', statusNote: null, primary: false, createdAt: new Date().toISOString(),
-    validationRecords: [
-      { type: 'hostname', name: 'legal.acme.com', value: 'cname.substrat.run', status: 'pending' },
-    ],
-  },
-  {
-    hostname: 'app.acme.io', appScopeId: '01J3', app: 'Acme Field Ops', surface: 'app',
-    status: 'failed', statusNote: 'DNS validation timed out — the CNAME does not resolve yet.',
-    primary: false, createdAt: '2026-07-18T09:00:00Z',
-    validationRecords: [{ type: 'hostname', name: 'app.acme.io', value: 'cname.substrat.run', status: 'pending' }],
-  },
-];
 
 // The plane owns the set (#2401): a status this page does not know is shown as the plane named it.
 // A Map, not an object literal: a status named like an Object.prototype key must not find one.
@@ -48,44 +27,42 @@ const STATUS = new Map<string, { kind: PillKind; label: string; pulse?: boolean 
  * than reading the list again); the route is what refuses.
  */
 export function Domains({ teamId, canManage }: { teamId: string; canManage: boolean }) {
-  // Non-null ⇒ older domains exist beyond the loaded page window ("Load more").
-  const [cursor, setCursor] = useState<string | null>(null);
+  // The first page is a live read (#4454): a domain being verified turns active without a reload. The pages
+  // "Load more" has walked are kept here and appended after it; a refresh of the first page leaves them.
+  // Non-null `more.cursor` ⇒ older domains exist beyond the loaded page window.
+  const first = useLive(reads.listDomains({}));
+  const [more, setMore] = useState<{ rows: DomainRow[]; cursor: string | null } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [removedInPreview, setRemoved] = useState<readonly string[]>([]);
   const [add, setAdd] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const cursor = more ? more.cursor : first.status === 'ready' ? first.data.nextCursor : null;
+  const domains = useMemo<RequestState<DomainRow[]>>(() => {
+    const read = requestOf(first);
+    if (read.state !== 'ok') return read;
+    const rows = [...read.value.entries, ...(more?.rows ?? [])];
+    return requestOk(rows.filter((r, i) => rows.findIndex((o) => o.hostname === r.hostname) === i && !removedInPreview.includes(r.hostname)));
+  }, [first, more, removedInPreview]);
 
-  // The list and the picker's apps are two reads (#3244): neither waits for the other, and
-  // a failed one is its own error — a rejected list read used to leave "Loading…" forever.
-  // Refresh = back to the first page (verify/remove change rows the loaded window shows).
-  const domainsReq = useRequest<DomainRow[]>(async () => {
-    if (DEV_MOCK) {
-      setCursor(null);
-      return MOCK_DOMAINS;
-    }
-    // The team the TAB is on, named in each request's URL (#2170), not the shared cookie's.
-    const page = await teamApi(teamId).listDomains({});
-    setCursor(page.nextCursor);
-    return page.entries;
-  }, [teamId]);
-  // The Add-domain picker wants every app — one max-size page covers it.
+  // The Add-domain picker wants every app — one max-size page covers it. A second read, not gated by the
+  // list and with an error of its own (#3244).
   const appsReq = useRequest<AppRow[]>(
     async () => (DEV_MOCK ? [] : (await teamApi(teamId).listApps({ limit: 200 })).entries),
     [teamId],
   );
-  const domains = domainsReq.state;
+  /** Back to the first page, asked for again: what a verify, a remove or an add changed is in it. */
   const load = async () => {
-    await domainsReq.reload();
+    setMore(null);
+    refreshLive();
   };
-  const setDomains = domainsReq.set;
 
   const loadMore = useCallback(async () => {
     if (DEV_MOCK || loadingMore || !cursor) return;
     setLoadingMore(true);
     try {
       const page = await teamApi(teamId).listDomains({ cursor });
-      setDomains(mapOk((prev) => [...prev, ...page.entries.filter((e) => !prev.some((p) => p.hostname === e.hostname))]));
-      setCursor(page.nextCursor);
+      setMore((m) => ({ rows: [...(m?.rows ?? []), ...page.entries], cursor: page.nextCursor }));
     } finally {
       setLoadingMore(false);
     }
@@ -97,35 +74,36 @@ export function Domains({ teamId, canManage }: { teamId: string; canManage: bool
       setBusy(hostname);
       setFailed(null);
       try {
-        if (canManage) await teamApi(teamId).verifyDomain({ hostname });
-        await load();
+        if (canManage) await act(() => teamApi(teamId).verifyDomain({ hostname }));
+        else refreshLive();
+        setMore(null);
       } catch (e) {
         setFailed(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(null);
       }
     },
-    [load, teamId, canManage],
+    [teamId, canManage],
   );
 
   const onRemove = useCallback(
     async (hostname: string) => {
       if (DEV_MOCK) {
-        setDomains(mapOk((ds) => ds.filter((d) => d.hostname !== hostname)));
+        setRemoved((r) => [...r, hostname]);
         return;
       }
       setBusy(hostname);
       setFailed(null);
       try {
-        await teamApi(teamId).removeDomain({ hostname });
-        await load();
+        await act(() => teamApi(teamId).removeDomain({ hostname }));
+        setMore(null);
       } catch (e) {
         setFailed(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(null);
       }
     },
-    [load, teamId],
+    [teamId],
   );
 
   return (

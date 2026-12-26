@@ -48,7 +48,7 @@ function namesModelKey(vars: Record<string, unknown>): boolean {
 export async function modelAccessFor(
   project: string,
   env: NodeJS.ProcessEnv,
-  options: { models?: boolean; tenant?: string },
+  options: { models?: boolean; tenant?: string; cp?: string },
   log: (line: string) => void,
 ): Promise<ModelRelay | undefined> {
   if (options.models === false) return undefined;
@@ -79,7 +79,7 @@ export async function serveModelAccessFor(
   project: string,
   worker: { vars: Record<string, unknown>; devVarsFile: string },
   env: NodeJS.ProcessEnv,
-  options: { models?: boolean; tenant?: string },
+  options: { models?: boolean; tenant?: string; cp?: string },
   log: (line: string) => void,
 ): Promise<ModelRelay | undefined> {
   if (options.models === false) return undefined;
@@ -104,13 +104,13 @@ export async function serveModelAccessFor(
 async function signedInModelRelay(
   substrat: { tenant?: unknown },
   env: NodeJS.ProcessEnv,
-  options: { tenant?: string },
+  options: { tenant?: string; cp?: string },
   log: (line: string) => void,
 ): Promise<ModelRelay | undefined> {
   let auth;
   try {
     const pinned = typeof substrat.tenant === 'string' ? substrat.tenant : undefined;
-    auth = resolveAuth({ tenant: options.tenant ?? env.SUBSTRAT_TENANT ?? pinned });
+    auth = resolveAuth({ ...(options.cp ? { cp: options.cp } : {}), tenant: options.tenant ?? env.SUBSTRAT_TENANT ?? pinned });
   } catch {
     log('models: not signed in — run `substrat login` to call Workers AI from this app');
     return undefined;

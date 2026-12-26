@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { SHARED_ISSUER_CONFIG_KEY, mcpResourceOf, scopeId } from '@substrat-run/contracts';
+import { OUTSIDE_API_ENFORCED, SHARED_ISSUER_CONFIG_KEY, apiResourceOf, mcpResourceOf, scopeId } from '@substrat-run/contracts';
+import { ControlPlaneError } from '../src/authority.js';
 import { ulid } from '@substrat-run/kernel';
 import {
   McpReconcileGate,
+  RECHECK_MS,
   isSharedIssuer,
   issuerFor,
   logUnsettled,
-  mcpResourcesFor,
+  appResourcesFor,
+  reconcileAwaitsIssuer,
   reconcileConverged,
   reconcileMcpResources,
   teamIssuers,
@@ -36,21 +39,33 @@ const row = (over: Partial<DashboardAppRow>): DashboardAppRow =>
   }) as DashboardAppRow;
 
 describe('the resources an app is', () => {
-  it('is one MCP endpoint per hostname it actively answers on, through the shared computation', () => {
+  it('is an MCP endpoint and an API per hostname it actively answers on, through the shared computations', () => {
     expect(
-      mcpResourcesFor([
+      appResourcesFor([
         { hostname: 'desk-acme.global.substrat.run', status: 'active' },
         { hostname: 'support.acme.example', status: 'active' },
         { hostname: 'pending.acme.example', status: 'pending' },
         { hostname: 'desk-acme.global.substrat.run', status: 'active' },
-      ]),
-    ).toEqual([mcpResourceOf('https://desk-acme.global.substrat.run'), mcpResourceOf('https://support.acme.example')]);
-    // The string itself — what the vertical publishes on that hostname.
+      ], { api: true }),
+    ).toEqual([
+      apiResourceOf('https://desk-acme.global.substrat.run'),
+      mcpResourceOf('https://desk-acme.global.substrat.run'),
+      apiResourceOf('https://support.acme.example'),
+      mcpResourceOf('https://support.acme.example'),
+    ]);
+    // The strings themselves — what the vertical publishes and admits on that hostname.
     expect(mcpResourceOf('https://support.acme.example')).toBe('https://support.acme.example/api/mcp');
+    expect(apiResourceOf('https://support.acme.example')).toBe('https://support.acme.example/api');
+  });
+
+  it('is the MCP endpoint alone for an issuer that does not enforce the outside-app gate (#4395)', () => {
+    expect(appResourcesFor([{ hostname: 'support.acme.example', status: 'active' }], { api: false })).toEqual([
+      mcpResourceOf('https://support.acme.example'),
+    ]);
   });
 
   it('is nothing for an app with no live hostname', () => {
-    expect(mcpResourcesFor([{ hostname: 'x.example', status: 'failed' }])).toEqual([]);
+    expect(appResourcesFor([{ hostname: 'x.example', status: 'failed' }], { api: true })).toEqual([]);
   });
 });
 
@@ -113,10 +128,25 @@ describe('the Apps list reconcile (existing installs)', () => {
     [authA.app_scope_id]: null,
     [authB.app_scope_id]: null,
   };
-  const DESK_RESOURCE = mcpResourceOf('https://desk-acme.global.substrat.run');
+  const DESK_RESOURCES = [apiResourceOf('https://desk-acme.global.substrat.run'), mcpResourceOf('https://desk-acme.global.substrat.run')];
+  const listed: Record<string, string[]> = { [desk.app_scope_id]: ['https://portal.example/oauth-client.json'] };
 
-  function harness(opts: { unreadable?: string; downIssuer?: string; apps?: DashboardAppRow[]; live?: Record<string, string[]> } = {}) {
+  /**
+   * Every team auth-server here answers the empty delivery as one that enforces the outside-app
+   * gate (#4395), unless `issuer` says it is an older release: one that names nothing, or one (or a
+   * control plane) that refuses the empty delivery with a 400. `asked` counts the questions.
+   */
+  function harness(
+    opts: {
+      unreadable?: string;
+      downIssuer?: string;
+      apps?: DashboardAppRow[];
+      live?: Record<string, string[]>;
+      issuer?: 'enforces' | 'names-nothing' | 'refuses-question' | 'unreachable-question';
+    } = {},
+  ) {
     const deliveries: Array<{ scopeId: string; key: string; value: string }> = [];
+    const state = { issuer: opts.issuer ?? 'enforces', asked: 0 };
     const live: Record<string, string[]> = opts.live ?? {
       [desk.app_scope_id]: ['desk-acme.global.substrat.run'],
       [builtin.app_scope_id]: ['crm-acme.global.substrat.run'],
@@ -129,15 +159,22 @@ describe('the Apps list reconcile (existing installs)', () => {
           if (id === opts.unreadable) throw new Error('forbidden: dashboard:read');
           return identities[id] ?? null;
         },
+        outsideClientsOf: async (id) => listed[id] ?? [],
         controlPlane: {
           listHostnames: async (id) => (live[id] ?? []).map((hostname) => ({ hostname, status: 'active' }) as never),
           configureInstance: async (sid, entries) => {
             if (sid === opts.downIssuer) throw new Error('issuer unreachable');
+            if (entries.length === 0) {
+              state.asked++;
+              if (state.issuer === 'refuses-question') throw new ControlPlaneError(400, 'entries: Too small');
+              if (state.issuer === 'unreachable-question') throw new ControlPlaneError(503, 'issuer unavailable');
+              return { enforces: state.issuer === 'enforces' ? [OUTSIDE_API_ENFORCED] : [] };
+            }
             for (const e of entries) deliveries.push({ scopeId: sid, ...e });
           },
         },
       });
-    return { run, deliveries };
+    return { run, deliveries, state };
   }
 
   it('registers an app at the issuer its identity names, and clears it at every other one', async () => {
@@ -147,19 +184,81 @@ describe('the Apps list reconcile (existing installs)', () => {
     expect(deliveries).toContainEqual({
       scopeId: authA.app_scope_id,
       key: `substrat:resources:${desk.app_scope_id}`,
-      value: JSON.stringify([DESK_RESOURCE]),
+      value: JSON.stringify(DESK_RESOURCES),
     });
     expect(deliveries).toContainEqual({ scopeId: authB.app_scope_id, key: `substrat:resources:${desk.app_scope_id}`, value: '' });
     expect(outcomes).toContainEqual({
       appScopeId: desk.app_scope_id,
       registeredAt: authA.app_scope_id,
-      resources: [DESK_RESOURCE],
+      resources: DESK_RESOURCES,
+      api: true,
       clearedAt: [authB.app_scope_id],
       failed: [],
       sharedIssuer: true,
       markerFailed: null,
     });
     expect(reconcileConverged(outcomes)).toBe(true);
+  });
+
+  it("delivers the team's list of outside apps with the registration, and clears it at every other issuer (#4395)", async () => {
+    const { run, deliveries } = harness();
+    await run();
+    const key = `substrat:outside-clients:${desk.app_scope_id}`;
+    // Order-free: the issuers are reached concurrently.
+    const forDesk = deliveries.filter((d) => d.key === key);
+    expect(forDesk).toHaveLength(2);
+    expect(forDesk).toEqual(
+      expect.arrayContaining([
+        { scopeId: authA.app_scope_id, key, value: JSON.stringify(listed[desk.app_scope_id]) },
+        { scopeId: authB.app_scope_id, key, value: '' },
+      ]),
+    );
+  });
+
+  /**
+   * The guard (#4395): an auth-server from before the consent check at `/token` would mint the API
+   * resource with no list or no consent. It is given the MCP resources alone, and the list stays in
+   * the dashboard; the pass converged, but it says it awaits the issuer, so its gate asks again.
+   */
+  it.each(['names-nothing', 'refuses-question'] as const)(
+    'gives an issuer that does not say it enforces the gate (%s) the MCP resources alone, and no list',
+    async (issuer) => {
+      const { run, deliveries } = harness({ issuer });
+      const outcomes = await run();
+      const toA = deliveries.filter((d) => d.scopeId === authA.app_scope_id && d.key.endsWith(desk.app_scope_id));
+      expect(toA).toEqual([
+        { scopeId: authA.app_scope_id, key: `substrat:resources:${desk.app_scope_id}`, value: JSON.stringify([mcpResourceOf('https://desk-acme.global.substrat.run')]) },
+      ]);
+      expect(outcomes).toContainEqual(expect.objectContaining({ appScopeId: desk.app_scope_id, registeredAt: authA.app_scope_id, api: false }));
+      expect(reconcileConverged(outcomes)).toBe(true);
+      expect(reconcileAwaitsIssuer(outcomes)).toBe(true);
+    },
+  );
+
+  it("delivers the API resource and the saved list on the first pass after the issuer's promote, with no save", async () => {
+    const h = harness({ issuer: 'names-nothing' });
+    await h.run();
+    h.deliveries.length = 0;
+    h.state.issuer = 'enforces';
+    const outcomes = await h.run();
+    expect(h.deliveries).toEqual(
+      expect.arrayContaining([
+        { scopeId: authA.app_scope_id, key: `substrat:resources:${desk.app_scope_id}`, value: JSON.stringify(DESK_RESOURCES) },
+        { scopeId: authA.app_scope_id, key: `substrat:outside-clients:${desk.app_scope_id}`, value: JSON.stringify(listed[desk.app_scope_id]) },
+      ]),
+    );
+    expect(reconcileAwaitsIssuer(outcomes)).toBe(false);
+  });
+
+  /** An issuer that could not be asked did not say no: an MCP-only set would take its API resource away. */
+  it('delivers nothing to an issuer that could not be asked, and is not converged', async () => {
+    const { run, deliveries } = harness({ issuer: 'unreachable-question' });
+    const outcomes = await run();
+    expect(deliveries.some((d) => d.scopeId === authA.app_scope_id && d.key.endsWith(desk.app_scope_id))).toBe(false);
+    expect(outcomes).toContainEqual(
+      expect.objectContaining({ appScopeId: desk.app_scope_id, registeredAt: null, failed: [{ issuerScopeId: authA.app_scope_id, reason: 'issuer unavailable' }] }),
+    );
+    expect(reconcileConverged(outcomes)).toBe(false);
   });
 
   /** One unreachable issuer must not stop the app converging at the one it signs in with. */
@@ -170,12 +269,13 @@ describe('the Apps list reconcile (existing installs)', () => {
     expect(deliveries).toContainEqual({
       scopeId: authA.app_scope_id,
       key: `substrat:resources:${desk.app_scope_id}`,
-      value: JSON.stringify([DESK_RESOURCE]),
+      value: JSON.stringify(DESK_RESOURCES),
     });
     expect(outcomes).toContainEqual({
       appScopeId: desk.app_scope_id,
       registeredAt: authA.app_scope_id,
-      resources: [DESK_RESOURCE],
+      resources: DESK_RESOURCES,
+      api: true,
       clearedAt: [],
       failed: [{ issuerScopeId: authB.app_scope_id, reason: 'issuer unreachable' }],
       sharedIssuer: true,
@@ -211,11 +311,12 @@ describe('the Apps list reconcile (existing installs)', () => {
       },
     });
     await run();
-    // Order-free: the two go out concurrently.
-    expect(deliveries).toHaveLength(2);
+    // Order-free: the two go out concurrently. (The question to the issuer delivers nothing.)
+    expect(deliveries).toHaveLength(3);
     expect(deliveries).toEqual(
       expect.arrayContaining([
-        { scopeId: unstored.app_scope_id, key: `substrat:resources:${bound.app_scope_id}`, value: JSON.stringify([DESK_RESOURCE]) },
+        { scopeId: unstored.app_scope_id, key: `substrat:resources:${bound.app_scope_id}`, value: JSON.stringify(DESK_RESOURCES) },
+        { scopeId: unstored.app_scope_id, key: `substrat:outside-clients:${bound.app_scope_id}`, value: '' },
         { scopeId: bound.app_scope_id, key: SHARED_ISSUER_CONFIG_KEY, value: 'true' },
       ]),
     );
@@ -310,6 +411,7 @@ describe('the Apps list reconcile (existing installs)', () => {
       apps: [external, builtin],
       isIssuer: () => false,
       issuerOf: async (id) => identities[id] ?? null,
+      outsideClientsOf: async () => [],
       controlPlane: {
         listHostnames: async () => {
           throw new Error('never asked');
@@ -340,6 +442,7 @@ describe('the Apps list reconcile (existing installs)', () => {
       apps: [unstored, bound],
       isIssuer: (a) => a.vertical_slug === 'auth-server',
       issuerOf: async (id) => identities[id] ?? null,
+      outsideClientsOf: async () => [],
       controlPlane: {
         listHostnames: async () => {
           throw new Error('control plane unreachable');
@@ -368,7 +471,7 @@ describe('the one shared-issuer classification (#1683)', () => {
 
 describe('what a pass left undone is logged', () => {
   const app = scopeId.parse(ulid());
-  const settled = { appScopeId: app, registeredAt: null, resources: [], clearedAt: [], failed: [], sharedIssuer: true, markerFailed: null };
+  const settled = { appScopeId: app, registeredAt: null, resources: [], api: null, clearedAt: [], failed: [], sharedIssuer: true, markerFailed: null };
 
   it('logs a marker-only failure — a security delivery that keeps failing must be visible', () => {
     const logged: string[] = [];
@@ -435,6 +538,23 @@ describe('the gate the Apps list runs the reconcile through', () => {
     expect(passes).toBe(2);
     expect(gate.run(team, async () => (passes++, true))).toBeNull();
     expect(passes).toBe(2);
+  });
+
+  it('runs a pass that awaits an issuer again once the recheck time has passed, and not before (#4395)', async () => {
+    let now = 0;
+    const gate = new McpReconcileGate({ recheckMs: 1_000, now: () => now });
+    let passes = 0;
+    await gate.run(team, async () => (passes++, 'recheck' as const));
+    now = 999;
+    expect(gate.run(team, async () => (passes++, true))).toBeNull();
+    now = 1_000;
+    await gate.run(team, async () => (passes++, true));
+    expect(passes).toBe(2);
+    expect(gate.run(team, async () => (passes++, true))).toBeNull();
+  });
+
+  it('asks again after ten minutes by default', () => {
+    expect(RECHECK_MS).toBe(600_000);
   });
 
   it('runs again after a pass that finished but left a delivery undone', async () => {

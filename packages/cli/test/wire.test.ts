@@ -5,7 +5,7 @@ import { ControlPlaneUsageError } from '@substrat-run/control-plane-client';
 import { HELD_SOURCE_UNRESOLVED, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST } from '@substrat-run/contracts';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
+import { bindSurfaceHostname, listVerticalHostnames, unbindHostname, verifyHostname } from '../src/hostnames.js';
 import { printInstalls } from '../src/installs.js';
 import { requestPublish, setListing } from '../src/listing.js';
 import { exchangeLoginCode } from '../src/login.js';
@@ -210,7 +210,10 @@ describe('hostnames', () => {
     ]);
   });
 
-  it('reads a refusal as "<status>: <error>", else the raw body', async () => {
+  it('reads a refusal as "<status>: <detail>", else the raw body', async () => {
+    plane(json({ title: 'Bad Request', status: 400, detail: 'a bare public suffix' }, 400));
+    await expect(verifyHostname(CP, HEADER, 'x')).rejects.toThrow('400: a bare public suffix');
+    // An older plane answers `error` alone.
     plane(json({ error: 'a bare public suffix' }, 400));
     await expect(verifyHostname(CP, HEADER, 'x')).rejects.toThrow('400: a bare public suffix');
     plane(new Response('upstream sad', { status: 502 }));
@@ -258,6 +261,50 @@ describe('versions and installs', () => {
       [`${CP}/hostnames?tenantId=${T}&limit=200`, { ...HEADER, ...JSON_TYPE }],
     ]);
     expect(out.join('\n')).toContain('crm.example');
+  });
+});
+
+describe('installs --active and hostnames bind --canonical (#4590)', () => {
+  const scope = (id: string, status: string) =>
+    ({ id, name: id, status, vertical: 'crm', forkedFrom: null, createdAt: '2026-01-01T00:00:00Z' });
+
+  it('--active leaves out an install that is not serving', async () => {
+    plane(page([scope('01AAA', 'active'), scope('01BBB', 'archived'), scope('01CCC', 'provisioning')]), page([]));
+    await printInstalls(CP, HEADER, T, 'crm', true, true);
+    expect(JSON.parse(out.join('')).map((r: { scopeId: string }) => r.scopeId)).toEqual(['01AAA']);
+  });
+
+  it('without it every install is listed', async () => {
+    plane(page([scope('01AAA', 'active'), scope('01BBB', 'archived')]), page([]));
+    await printInstalls(CP, HEADER, T, 'crm', true);
+    expect(JSON.parse(out.join('')).map((r: { scopeId: string }) => r.scopeId)).toEqual(['01BBB', '01AAA']);
+  });
+
+  it('a bind is an alias unless --canonical, and the first of a surface is canonical either way', async () => {
+    const own = { hostname: 'crm.example', scopeId: S, verticalSlug: 'crm', surface: 'app', status: 'active', canonical: true };
+    const bound = (canonical: boolean) =>
+      json({ hostname: 'shop.example', scopeId: S, surface: 'app', status: 'verifying', canonical });
+    plane(page([own]), bound(false), page([own]), bound(true), page([]), bound(true));
+    const base = { controlPlaneUrl: CP, header: HEADER, tenantId: T, slug: 'crm', surface: 'app', domain: 'shop.example' };
+    await bindSurfaceHostname(base);
+    await bindSurfaceHostname({ ...base, canonical: true });
+    await bindSurfaceHostname({ ...base, scope: S });
+    const posted = seen.filter((r) => r.method === 'POST').map((r) => JSON.parse(String(r.body)).canonical);
+    expect(posted).toEqual([false, true, true]);
+  });
+});
+
+describe('a platform hostname is derived from a platform hostname, not a custom domain (#4590)', () => {
+  it('after a custom domain became canonical, the mint still uses the platform base', async () => {
+    const row = (hostname: string, canonical: boolean, customHostnameId: string | null) =>
+      ({ hostname, scopeId: S, verticalSlug: 'crm', surface: 'app', status: 'active', canonical, customHostnameId });
+    plane(
+      page([row('shop.acme.test', true, 'ch1'), row('crm.apps.example', false, null)]),
+      json({ hostname: 'x', scopeId: S, surface: 'app', status: 'active', canonical: false }),
+    );
+    await bindSurfaceHostname({ controlPlaneUrl: CP, header: HEADER, tenantId: T, slug: 'crm', surface: 'admin' });
+    const bound = seen.filter((r) => r.method === 'POST').map((r) => JSON.parse(String(r.body)).hostname);
+    expect(bound).toEqual(['crm-admin.apps.example']);
   });
 });
 
@@ -369,12 +416,12 @@ describe('scope tools', () => {
     await expect(adoptScopeServing(base)).rejects.toThrow('adopt-serving refused: 500 Server Error');
   });
 
-  it('restore prints the loader’s detail beside the refusal', async () => {
+  it('restore prints the headline and the loader’s complaint, as the control plane sends them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wire-restore-'));
     const file = join(dir, 'backup.dump.json');
     writeFileSync(file, JSON.stringify({ tables: [] }));
-    plane(json({ error: 'unloadable dump', detail: 'table x has no DDL' }, 422));
-    await expect(restoreScope({ ...base, file })).rejects.toThrow('unloadable dump — table x has no DDL');
+    plane(json({ title: 'Unprocessable', status: 422, detail: 'table x has no DDL', error: 'restore failed — the backup could not be loaded' }, 422));
+    await expect(restoreScope({ ...base, file })).rejects.toThrow('restore failed — the backup could not be loaded — table x has no DDL');
     plane(new Response('nope', { status: 500, statusText: 'Server Error' }));
     await expect(restoreScope({ ...base, file })).rejects.toThrow('restore refused: 500 Server Error');
     plane(new Response(null, { status: 200 }));

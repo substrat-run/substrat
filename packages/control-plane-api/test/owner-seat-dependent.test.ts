@@ -59,7 +59,7 @@ it("names the app a dependent's people come from on its seat, and nothing on the
     return res.json();
   };
 
-  // K-63: no binding records Notes' master yet, which an enforcing directory refuses its calls for.
+  // K-63: no binding records Notes' master yet, which the directory refuses its calls for.
   // With one Todo the platform may bind it without asking; with two, the tenant chooses.
   expect(await seatOf(notes)).toEqual({ ...unclaimed, peopleFrom: 'todo', peopleChoice: 'unbound' });
   expect(await seatOf(todo)).toEqual(unclaimed);

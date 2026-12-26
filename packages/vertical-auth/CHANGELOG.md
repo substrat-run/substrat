@@ -1,5 +1,170 @@
 # @substrat-run/vertical-auth
 
+## 0.56.3
+
+### Patch Changes
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+
+## 0.56.2
+
+### Patch Changes
+
+- @substrat-run/kernel@0.299.0
+
+## 0.56.1
+
+### Patch Changes
+
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
+## 0.56.0
+
+### Minor Changes
+
+- 2aedd53: An app on the generated entry can be the master of an MCP chain (#4532): `substrat.entry.mcpApps` names a module exporting `mcpAppRoutes(c)`, and the entry hands `/api/mcp` the person's other apps through `workerDoor`'s new `door.mcpApps(routes)`, which exchanges the person's own bearer at this MCP endpoint, from whichever MCP client holds it (vertical-auth's new `presentedMcpBearer`), at the install's issuer for a token for each app. An entry that declares no `mcpApps` is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [6015091]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/contracts@0.287.0
+
+## 0.55.7
+
+### Patch Changes
+
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/kernel@0.296.0
+
+## 0.55.6
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/contracts@0.285.0
+  - @substrat-run/kernel@0.295.0
+
+## 0.55.5
+
+### Patch Changes
+
+- Updated dependencies [11aea32]
+  - @substrat-run/kernel@0.294.0
+
+## 0.55.4
+
+### Patch Changes
+
+- Updated dependencies [cafab59]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/contracts@0.284.0
+
+## 0.55.3
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+
+## 0.55.2
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/kernel@0.291.0
+
+## 0.55.1
+
+### Patch Changes
+
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/kernel@0.290.0
+
+## 0.55.0
+
+### Minor Changes
+
+- 39f9424: #4395: a vertical's API is an OAuth resource of its own, `apiResourceOf(origin)` (`https://<host>/api`). On a team auth-server a vertical admits a bearer whose `aud` is its own API resource on every route, and refuses one naming another app's, whoever it was issued to (`apiResourceOf` in `oidcAuthProvider`, passed by `oidcRpAuthProvider`). `OUTSIDE_CLIENTS_CONFIG_PREFIX` names the delivered list of outside apps a tenant lets reach its API.
+- 0690cc7: The MCP gateway reuses one token per app within a request and bounds how many calls to other apps one request may make (`MCP_APPS_LINE_CALLS_MAX`); `personTokenCache()` reuses a person's exchanged token for at most a minute (`PERSON_TOKEN_REUSE_SECONDS`).
+
+### Patch Changes
+
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [96d17b4]
+- Updated dependencies [78e829d]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/kernel@0.289.0
+
+## 0.54.1
+
+### Patch Changes
+
+- Updated dependencies [a62439e]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/kernel@0.288.0
+
 ## 0.54.0
 
 ### Minor Changes

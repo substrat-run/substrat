@@ -231,6 +231,14 @@ export const sourceDataLossCheck = z.discriminatedUnion('status', [
   }),
 ]);
 
+/**
+ * The most a hosted build's release may hold, as bytes summed over its parts (#2931). The builder refuses a larger one, and it
+ * decodes each release in memory several times over, so a release near it is the one a memory reset takes.
+ */
+export const RELEASE_BYTES_MAX = 24 * 1024 * 1024;
+/** The size from which the platform files a finding on a release, before the builder would refuse it: half of {@link RELEASE_BYTES_MAX}. */
+export const RELEASE_BYTES_WARN = RELEASE_BYTES_MAX / 2;
+
 export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
@@ -240,6 +248,8 @@ export const sourceBuildResult = z.object({
    * so a value that is no size is read as none and never refuses the release.
    */
   startupHeapMB: z.number().positive().optional().catch(undefined),
+  /** The release's bytes, summed over its parts (#2931). Feeds a staff finding only, so a value that is no size is read as none. */
+  releaseBytes: z.number().int().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -360,6 +370,7 @@ export interface BuiltSource {
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
   startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
+  releaseBytes?: z.infer<typeof sourceBuildResult>['releaseBytes'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
@@ -444,6 +455,54 @@ export const sourceBuilderToolchain = z.object({
   contracts: z.string().min(1),
 });
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
+
+/**
+ * The platform's own switches a build depends on, in the order each needs the one before it
+ * (scope-facets.md §9): the supervised scopes, the routes facet, the platform's own host. The control
+ * plane and the build service each hold them in their own environment, and a release is built by one
+ * and uploaded by the other, so they have to agree.
+ */
+export const PLATFORM_SWITCHES = ['SCOPE_FACETS', 'ROUTES_FACETS', 'PLATFORM_HOST'] as const;
+export type PlatformSwitch = (typeof PLATFORM_SWITCHES)[number];
+
+/**
+ * Sent by the control plane with every request to the build service: which of `PLATFORM_SWITCHES` are
+ * `on` in the control plane's own environment, comma-separated, empty when none is. The build service
+ * refuses a request whose switches it does not share before anything is built, naming the setting
+ * (`platformSwitchesDisagreement`). Absent, a control plane from before it, nothing is compared.
+ */
+export const PLATFORM_SWITCHES_HEADER = 'x-substrat-platform-switches';
+
+/** The header's value for an environment: the switches that are `on`, in `PLATFORM_SWITCHES` order. */
+export function platformSwitchesHeaderValue(env: Partial<Record<PlatformSwitch, string | undefined>>): string {
+  return PLATFORM_SWITCHES.filter((name) => env[name] === 'on').join(',');
+}
+
+/**
+ * Where the control plane's switches (the header's value) and the build service's own part company, one
+ * sentence for the platform's operator for each switch that does, none for one that agrees. `setOn` is
+ * what the build service has `on`, as it was set (a prerequisite is judged by its own switch, since an
+ * app that declares the form needs it declares the prerequisite too). A switch the control plane has
+ * off and the build service has on is a disagreement for the two the platform has set in no
+ * environment before (`ROUTES_FACETS`, `PLATFORM_HOST`), whose release would be refused at upload.
+ * `SCOPE_FACETS` is judged one way only: a build service has long been set for it beside a plane that
+ * is not, and a build of supervised scopes it ships is refused at upload by the plane all the same.
+ */
+export function platformSwitchDisagreements(
+  header: string,
+  setOn: Readonly<Record<PlatformSwitch, boolean>>,
+): Partial<Record<PlatformSwitch, string>> {
+  const plane = new Set(header.split(',').map((name) => name.trim()).filter((name) => name !== ''));
+  const found: Partial<Record<PlatformSwitch, string>> = {};
+  for (const name of PLATFORM_SWITCHES) {
+    if (plane.has(name) && !setOn[name]) {
+      found[name] = `${name} is on in the control plane and not in the build service: set it in both, or turn it off in both.`;
+    } else if (name !== 'SCOPE_FACETS' && setOn[name] && !plane.has(name)) {
+      found[name] = `${name} is on in the build service and not in the control plane: set it in both, or turn it off in both.`;
+    }
+  }
+  return found;
+}
 
 /**
  * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
@@ -572,6 +631,18 @@ export interface SourceBuildService {
     assertIdle(tenantId: string, scopeId: string): Promise<void>;
     /** Delete it, its source and chats included. */
     remove(tenantId: string, scopeId: string): Promise<void>;
+  };
+  /**
+   * #4379: a tenant's own studio workspace, which goes once the tenant is reaped. The builder asks the
+   * control plane itself whether the tenant is reaped and refuses any other, so a wrong or replayed
+   * call deletes nothing. Absent where the control plane was given no build service, which then keeps
+   * no workspace to delete.
+   */
+  tenantWorkspace?: {
+    /** The dry run: what a removal would take, read and nothing else. Any tenant. */
+    contents(tenantId: string): Promise<unknown>;
+    /** Delete it, its source and chats included. Throws while anything runs there, or the builder refuses or cannot be reached. */
+    remove(tenantId: string): Promise<void>;
   };
 }
 

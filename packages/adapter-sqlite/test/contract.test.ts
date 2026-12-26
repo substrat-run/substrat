@@ -14,6 +14,7 @@ import {
   unreadableScopeRowContractSuite,
   storedVerticalCopyContractSuite,
   connectLinkContractSuite,
+  connectionsEndingContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
@@ -28,6 +29,8 @@ import {
   directoryCrossingContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
+  sourceReadContractSuite,
+  sourceUploadContractSuite,
   STORE_PROOF_HOST,
   findingsAtomicContractSuite,
   capabilityAttachmentContractSuite,
@@ -38,7 +41,9 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   attachmentRefusalContractSuite,
+  entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
+  stubAttachmentsContractSuite,
   attachmentTextContractSuite,
   capabilityContractSuite,
   becomeMintContractSuite,
@@ -61,6 +66,7 @@ import {
   jobRunContractSuite,
   jobStartContractSuite,
   platformContractSuite,
+  adminLogAppSuite,
   processContractSuite,
   containerPassContractSuite,
   systemSwitchContractSuite,
@@ -298,6 +304,20 @@ connectLinkContractSuite(
   },
 );
 
+// #4315 (§5.8): a revoke, a team's delete and an app's archive first run the work done as the connection.
+connectionsEndingContractSuite('adapter-sqlite', async (options) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-connections-ending-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, permissions: SCOPE_TYPE_PERMISSIONS, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)), ...options });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #1748: findings — the tenant inbox, its lifecycle, rules and retention, on the directory.
 scopeStoreContractSuite('adapter-sqlite', async (scopeStores) => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-store-'));
@@ -320,6 +340,40 @@ storeProofContractSuite('adapter-sqlite', async (scopeStores) => {
     host,
     advance: (ms: number) => void clock.advance(ms),
     confirm: (scope, input) => host.storeProofConfirmLocal(scope, input),
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #4315: presigned source reads — the read proof a person's operation mints and the platform redeems.
+sourceReadContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-source-read-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read });
+  return {
+    host,
+    advance: (ms: number) => void clock.advance(ms),
+    redeem: (scope, input) => host.sourceReadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceReadSettleLocal(scope, input),
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// #4315: presigned uploads — the session a person's operation opens and the proofs the platform redeems.
+sourceUploadContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-source-upload-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read });
+  return {
+    host,
+    advance: (ms: number) => void clock.advance(ms),
+    redeem: (scope, input) => host.sourceUploadRedeemLocal(scope, input),
+    settle: (scope, input) => host.sourceUploadSettleLocal(scope, input),
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -900,8 +954,12 @@ uploadLinkReplayContractSuite('adapter-sqlite', orphanSweepFixture);
 
 // #113: an attachment refusal reaches the caller typed — the pure adapter's half of the parity.
 attachmentRefusalContractSuite('adapter-sqlite', attachmentHostFixture);
+// K-85 (#4855): a second key on part of a scope, on every read path, the attachment surface included.
+entityRequirementContractSuite('adapter-sqlite', attachmentHostFixture);
 // #3434: a module's system principal removes a file, gated by the write or remove key.
 systemAttachmentRemoveContractSuite('adapter-sqlite', attachmentHostFixture);
+// #3140: a person's files ride the stub they act through.
+stubAttachmentsContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // D-85 (#3752): a container-placed job's pass, run in-process against the same door.
 containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
@@ -914,6 +972,12 @@ containerPassContractSuite('adapter-sqlite', async (containerPasses) => {
   });
   return {
     host,
+    // #3823: straight to the scope's own file, as a scope from before its module's job holds it.
+    forgetJobSeats: async (tenant, scope, moduleId) => {
+      const db = new Database(join(dir, `${tenant}__${scope}.sqlite`));
+      db.prepare('DELETE FROM _substrat_tuples WHERE subject = ?').run(`system:${moduleId}`);
+      db.close();
+    },
     cleanup: async () => {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1747,6 +1811,19 @@ jobStartContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// K-68 3f: the admin log narrowed to one app, what was installed of it and when.
+adminLogAppSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-admin-log-app-'));
+  const host = new SqliteScopeHost({ dir });
   return {
     host,
     cleanup: async () => {

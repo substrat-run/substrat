@@ -1,5 +1,143 @@
 # @substrat-run/dashboard-web
 
+## 0.23.59
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/model-view@0.19.0
+
+## 0.23.58
+
+### Patch Changes
+
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
+## 0.23.57
+
+### Patch Changes
+
+- Updated dependencies [05a2858]
+- Updated dependencies [cb3a91f]
+- Updated dependencies [f308d84]
+- Updated dependencies [2b9a48b]
+- Updated dependencies [0d97032]
+- Updated dependencies [b28e304]
+  - @substrat-run/app-client@0.3.0
+  - @substrat-run/contracts@0.287.0
+
+## 0.23.56
+
+### Patch Changes
+
+- Updated dependencies [2bf8145]
+  - @substrat-run/contracts@0.286.0
+
+## 0.23.55
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/contracts@0.285.0
+
+## 0.23.54
+
+### Patch Changes
+
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/contracts@0.284.0
+
+## 0.23.53
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [86114f7]
+- Updated dependencies [79daa62]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+
+## 0.23.52
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [4523e1f]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/model-view@0.18.0
+
+## 0.23.51
+
+### Patch Changes
+
+- 6eb82da: An app's Settings tab lists the outside apps that may call its API for a person who signs in, edited by whoever may change the app's sign-in settings. The dashboard registers the app's API at its team auth-server beside its MCP endpoint, and delivers the list there, only when that auth-server says it enforces the list and the person's consent; an older one gets the MCP endpoint alone, and the list applies once it is updated. A configure through the control plane now answers what the instance says it enforces (`enforces`), and a configure with no entries only asks.
+- Updated dependencies [6eb82da]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+  - @substrat-run/contracts@0.281.0
+
+## 0.23.50
+
+### Patch Changes
+
+- 35c59ca: With a named environment selected, Data → Schema shows the model of the version that environment runs, and Settings → Members lists the members of its own scope, instead of a notice that the section is not narrowed yet.
+- d85180d: The team's apps and members, the findings and the usage and billing pages stay current while the tab is visible, without a reload. A finished install, a new member and a new finding show by themselves; usage is asked for every ten minutes, findings every five, and an install in flight is no longer looked at while the tab is hidden.
+- 1e94498: The catalog, Domains, and the health, traffic and metrics on Overview, Apps, an app's header and Pulse stay current while the tab is visible, without a reload. A domain that finishes verifying shows as active by itself; telemetry is asked for every two minutes, and nothing is asked for while the tab is hidden.
+- Updated dependencies [39f9424]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [2469f6a]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/elements@0.14.0
+
+## 0.23.49
+
+### Patch Changes
+
+- a62439e: Ask in the dashboard shows the query it ran: numbered reads with rows and time, to everyone with a seat in the team (#1749).
+- 6e21537: A named environment's Settings → Integrations lists the connections its own scope holds, read-only, and says whether its outside-effects choice lets it reach them (#3530, D-83). The team's connections are production's and are never listed there, nor an install's own. New team route: `GET /apps/{scopeId}/environments/{name}/connections`, for the team that owns the app.
+- fd57ead: Two apps of one repository keep their own preview comment on a PR, the setup card asks which app it is about when the repository has several, and two setups of one team started together no longer pick the same workflow file (#2949).
+- Updated dependencies [a62439e]
+- Updated dependencies [75a34a0]
+- Updated dependencies [48d6d6e]
+- Updated dependencies [b0c1535]
+- Updated dependencies [2b6d49c]
+- Updated dependencies [8ad8aa1]
+- Updated dependencies [defc3e5]
+- Updated dependencies [fd57ead]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [cf532aa]
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/elements@0.13.0
+
 ## 0.23.48
 
 ### Patch Changes

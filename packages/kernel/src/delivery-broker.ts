@@ -598,6 +598,15 @@ const LANE_HEAD = `(d.lane IS NULL OR NOT EXISTS (
 
 const UNKNOWN_DELIVERY_OUTCOME = 'delivery outcome unknown and repeat is unsafe';
 
+/**
+ * The messages some receiver is still owed: held (owed none yet, `held`), or pending somewhere. Each
+ * half by its own index, so the read is what is owed, never the settled history beside it. The halves
+ * never meet (a held message has no delivery), and `IN` counts a message pending at two receivers once.
+ */
+const OWED_MESSAGES = `(SELECT received_at FROM broker_messages WHERE held = 1
+          UNION ALL
+          SELECT received_at FROM broker_messages WHERE id IN (SELECT message_id FROM broker_deliveries WHERE state = 'pending'))`;
+
 /** How many settled messages one prune deletes; the rest go in the next. */
 const PRUNE_BATCH = 500;
 
@@ -694,7 +703,8 @@ export class BrokerStore {
     // went, is dropped, so its message is pruned as settled, or held as owed nothing. One statement per
     // open state, each over its partial index, so a store with none left reads no more than those.
     if (!this.policies.has(RETIRED_SHADOW_RECEIVER)) {
-      // Literal states: a partial index serves only a term that names its own.
+      // Literal states: a partial index serves only a term that names its own. What a dropped delivery
+      // was the last open one of is stamped held or settled by the schema's trigger.
       sql.run("DELETE FROM broker_deliveries WHERE state = 'pending' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
       sql.run("DELETE FROM broker_deliveries WHERE state = 'dead' AND receiver = ?", RETIRED_SHADOW_RECEIVER);
     }
@@ -714,38 +724,39 @@ export class BrokerStore {
           received_at: number;
           handoff_mode: string | null;
         }>(
-          `SELECT id, kind, type, ordering_key, tenant_id, received_at, handoff_mode FROM broker_messages m
-            WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)`,
+          `SELECT id, kind, type, ordering_key, tenant_id, received_at, handoff_mode FROM broker_messages WHERE held = 1`,
         );
         // A5: only the receivers its handoff's mode named, so a message handed off in shadow (by a scope
         // from before) never reaches one.
-        for (const m of held) this.owe(m.id, m.kind, m.type, m.ordering_key, m.tenant_id, m.received_at, receiversFor(m.handoff_mode, m.kind, m.type));
+        for (const m of held) {
+          const owed = this.owedTo(m.kind, m.type, receiversFor(m.handoff_mode, m.kind, m.type));
+          // Owed now: the schema's trigger clears `held` with the first delivery.
+          this.owe(m.id, owed, m.ordering_key, m.tenant_id, m.received_at);
+        }
       });
     }
   }
 
   /**
-   * The deliveries a new message is owed: one per receiver (of `only`, when given), due at `at`. A
-   * receiver that carries only some event types (`eventTypes`) is owed only an event of one of them.
-   * A receiver with `tenantLanes` orders each key within its tenant.
+   * The receivers a new message is owed: each this store has (of `only`, when given). A receiver that
+   * carries only some event types (`eventTypes`) is owed only an event of one of them. None: the
+   * message is held, and stored so (`held`); one owed a delivery is stored `held = 0`.
    */
-  private owe(
-    id: string,
-    kind: BrokerMessageKind,
-    type: string,
-    key: string | null,
-    tenantId: string,
-    at: number,
-    only?: readonly string[],
-  ): void {
+  private owedTo(kind: BrokerMessageKind, type: string, only?: readonly string[]): string[] {
     // D-90: an intent owed the broker's own peer delivery, at a broker built without it (a bundle whose
     // broker predates it, a harness that gives none), is owed the live receiver instead: the drain's.
     if (kind === 'intent' && only?.length === 1 && only[0] === PEER_RECEIVER && !this.policies.has(PEER_RECEIVER)) only = [LIVE_RECEIVER];
-    for (const receiver of this.policies.keys()) {
-      if (only && !only.includes(receiver)) continue;
-      if (this.explicit.has(receiver) && !only) continue;
+    return [...this.policies.keys()].filter((receiver) => {
+      if (only && !only.includes(receiver)) return false;
+      if (this.explicit.has(receiver) && !only) return false;
       const types = this.eventTypes.get(receiver);
-      if (types && (kind !== 'event' || !types.has(type))) continue;
+      return !types || (kind === 'event' && types.has(type));
+    });
+  }
+
+  /** One delivery per receiver `owedTo` named, due at `at`. A receiver with `tenantLanes` orders each key within its tenant. */
+  private owe(id: string, receivers: readonly string[], key: string | null, tenantId: string, at: number): void {
+    for (const receiver of receivers) {
       const lane = this.laneOf(receiver, key, tenantId);
       this.sql.run(
         `INSERT OR IGNORE INTO broker_deliveries (message_id, receiver, lane, state, next_at) VALUES (?, ?, ?, 'pending', ?)`,
@@ -778,14 +789,16 @@ export class BrokerStore {
       throw new Error(`BrokerStore: '${receiver}' is not a subscription a relayed event can be owed`);
     }
     if (this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0) return;
+    const owed = this.owedTo(m.kind, m.type, [receiver]);
     this.sql.run(
       `INSERT INTO broker_messages
          (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
-          expires_at, repeat_safe)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
+          expires_at, repeat_safe, held)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)`,
       m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, `${RELAYED_MODE_PREFIX}${receiver}`,
+      owed.length ? 0 : 1,
     );
-    this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, [receiver]);
+    this.owe(m.id, owed, m.key ?? null, m.tenantId, now);
   }
 
   /**
@@ -825,17 +838,19 @@ export class BrokerStore {
       for (const m of screenErasedSubjects(this.sql, messages)) {
         const known = this.sql.all('SELECT 1 FROM broker_messages WHERE id = ?', m.id).length > 0;
         if (!known) {
+          const owed = this.owedTo(m.kind, m.type, receiversFor(mode, m.kind, m.type));
           this.sql.run(
             `INSERT INTO broker_messages
                (id, kind, tenant_id, scope_id, type, body, committed_at, received_at, ordering_key, handoff_mode, trace_id, invocation_id,
-                expires_at, repeat_safe)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                expires_at, repeat_safe, held)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             m.id, m.kind, m.tenantId, m.scopeId, m.type, m.body, m.committedAt, now, m.key ?? null, mode,
             m.traceId ?? null, m.invocationId ?? null,
             typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : null,
             m.repeatSafe === undefined ? null : m.repeatSafe ? 1 : 0,
+            owed.length ? 0 : 1,
           );
-          this.owe(m.id, m.kind, m.type, m.key ?? null, m.tenantId, now, receiversFor(mode, m.kind, m.type));
+          this.owe(m.id, owed, m.key ?? null, m.tenantId, now);
           addBrokerCounts(this.sql, [{ tenantId: m.tenantId, scopeId: m.scopeId, channel: m.kind, receiver: '', outcome: 'received', n: 1 }], now);
         }
         this.sql.run(
@@ -1385,12 +1400,10 @@ export class BrokerStore {
          (SELECT MIN(MAX(d.next_at, COALESCE(r.blocked_until, 0)))
             FROM broker_deliveries d LEFT JOIN broker_receivers r ON r.receiver = d.receiver
            WHERE d.state = 'pending' AND d.receiver IN (SELECT value FROM json_each(?)) AND ${LANE_HEAD}${dueUnheld.sql}) AS due,
-         (SELECT MIN(last) FROM (SELECT MAX(settled_at) AS last FROM broker_deliveries
-            GROUP BY message_id HAVING SUM(state IN ${OPEN}) = 0)) AS settled,
+         (SELECT MIN(settled_at) FROM broker_messages WHERE settled_at IS NOT NULL) AS settled,
          (SELECT MIN(dead_at) FROM broker_deliveries WHERE state = 'dead') AS dead,
-         (SELECT MIN(received_at) FROM broker_messages m
-           WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)) AS held,
-         (SELECT MIN(m.expires_at) FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+         (SELECT MIN(received_at) FROM broker_messages WHERE held = 1) AS held,
+         (SELECT MIN(m.expires_at) FROM broker_deliveries d CROSS JOIN broker_messages m ON m.id = d.message_id
            WHERE d.state = 'pending' AND m.expires_at IS NOT NULL AND d.receiver IN (SELECT value FROM json_each(?))${ttlUnheld.sql}) AS ttl`,
       this.receivers,
       ...dueUnheld.params,
@@ -1446,9 +1459,10 @@ export class BrokerStore {
         "UPDATE broker_deliveries SET state = 'expired', settled_at = dead_at WHERE state = 'dead' AND dead_at <= ?",
         now - this.timing.deadLetterRetentionMs,
       );
+      // Each message is stamped settled by the schema's trigger as its last open delivery settles.
+      // Oldest settled first, by its own index: the read is what it deletes, whatever the history.
       const settled = this.sql.all<{ message_id: string }>(
-        `SELECT message_id FROM broker_deliveries GROUP BY message_id
-          HAVING SUM(state IN ${OPEN}) = 0 AND MAX(settled_at) <= ? LIMIT ?`,
+        `SELECT id AS message_id FROM broker_messages WHERE settled_at IS NOT NULL AND settled_at <= ? ORDER BY settled_at LIMIT ?`,
         now - this.timing.deliveredRetentionMs,
         PRUNE_BATCH,
       );
@@ -1475,7 +1489,7 @@ export class BrokerStore {
     const unheld = this.unheld('d.receiver', 'm.tenant_id');
     const expiring = this.sql.all<{ tenant_id: string; scope_id: string; kind: BrokerMessageKind; receiver: string; n: number }>(
       `SELECT m.tenant_id, m.scope_id, m.kind, d.receiver, COUNT(*) AS n
-         FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+         FROM broker_deliveries d CROSS JOIN broker_messages m ON m.id = d.message_id
         WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?${unheld.sql}
         GROUP BY m.tenant_id, m.scope_id, m.kind, d.receiver`,
       now,
@@ -1491,7 +1505,7 @@ export class BrokerStore {
       recordDeliveryEvents(
         this.sql,
         { step: 'dead-letter', outcome: 'dead', receiver: { column: 'd.receiver' }, attempts: { column: 'd.attempts' }, now },
-        `FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
+        `FROM broker_deliveries d CROSS JOIN broker_messages m ON m.id = d.message_id
           WHERE d.state = 'pending' AND d.attempt_started = 0 AND m.expires_at IS NOT NULL AND m.expires_at <= ?${unheld.sql}`,
         now,
         ...unheld.params,
@@ -1501,7 +1515,7 @@ export class BrokerStore {
     this.sql.run(
       `UPDATE broker_deliveries SET state = 'dead', next_at = NULL, dead_at = ?, last_error = ?, last_status = NULL
         WHERE state = 'pending' AND attempt_started = 0
-          AND message_id IN (SELECT id FROM broker_messages WHERE expires_at IS NOT NULL AND expires_at <= ?)${unheldRow.sql}`,
+          AND EXISTS (SELECT 1 FROM broker_messages m WHERE m.id = broker_deliveries.message_id AND m.expires_at IS NOT NULL AND m.expires_at <= ?)${unheldRow.sql}`,
       now,
       TTL_PASSED,
       now,
@@ -1512,7 +1526,7 @@ export class BrokerStore {
   /** Drop the held messages (no delivery row) past `heldRetentionMs`. */
   private pruneHeld(now: number): void {
     this.sql.run(
-      `DELETE FROM broker_messages WHERE received_at <= ?
+      `DELETE FROM broker_messages WHERE held = 1 AND received_at <= ?
          AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id)`,
       now - this.timing.heldRetentionMs,
     );
@@ -1542,12 +1556,10 @@ export class BrokerStore {
    */
   stats(): BrokerStats {
     const row = this.sql.all<{ depth: number; oldest: number | null; paused: number; dead: number }>(
-      `SELECT COUNT(*) AS depth, MIN(m.received_at) AS oldest,
+      `SELECT COUNT(*) AS depth, MIN(received_at) AS oldest,
               (SELECT COUNT(*) FROM broker_receivers WHERE open = 1) AS paused,
               (SELECT COUNT(*) FROM broker_deliveries WHERE state = 'dead') AS dead
-         FROM broker_messages m
-        WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)
-           OR EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id AND d.state = 'pending')`,
+         FROM ${OWED_MESSAGES}`,
     )[0];
     return {
       depth: Number(row?.depth ?? 0),
@@ -1571,10 +1583,14 @@ export class BrokerStore {
               SUM(CASE WHEN d.state = 'pending' AND d.attempts > 0 THEN 1 ELSE 0 END) AS retrying,
               SUM(CASE WHEN d.state = 'dead' AND d.dead_at > ? THEN 1 ELSE 0 END) AS dead,
               MIN(CASE WHEN d.state = 'pending' THEN m.received_at END) AS oldest
-         FROM broker_deliveries d JOIN broker_messages m ON m.id = d.message_id
-        WHERE d.state IN ${OPEN} AND (? IS NULL OR d.receiver = ?)
+         FROM (SELECT * FROM broker_deliveries WHERE state = 'pending' AND (? IS NULL OR receiver = ?)
+               UNION ALL
+               SELECT * FROM broker_deliveries WHERE state = 'dead' AND (? IS NULL OR receiver = ?)) d
+         CROSS JOIN broker_messages m ON m.id = d.message_id
         GROUP BY d.receiver`,
       now - this.timing.deadLetterRetentionMs,
+      only,
+      only,
       only,
       only,
     );
@@ -1603,7 +1619,7 @@ export class BrokerStore {
     });
 
     const held = this.sql.all<{ n: number }>(
-      'SELECT COUNT(*) AS n FROM broker_messages m WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)',
+      'SELECT COUNT(*) AS n FROM broker_messages WHERE held = 1',
     )[0];
 
     const rows = this.sql.all<DueRow & {
@@ -1683,9 +1699,7 @@ export class BrokerStore {
   /** How many messages it holds that some receiver is still owed (held, or pending somewhere). */
   pending(): number {
     const row = this.sql.all<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM broker_messages m
-        WHERE NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id)
-           OR EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = m.id AND d.state = 'pending')`,
+      `SELECT COUNT(*) AS n FROM ${OWED_MESSAGES}`,
     )[0];
     return Number(row?.n ?? 0);
   }

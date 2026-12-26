@@ -12,13 +12,14 @@ import { describe, expect, it } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import {
   childScopesContractSuite,
+  connectionsEndingContractSuite,
   SCOPE_TYPE_CLINIC_ROLE,
   SCOPE_TYPE_MODULES,
   SCOPE_TYPE_PERMISSIONS,
   SCOPE_TYPE_RECORD_ROLE,
   scopeTypesContractSuite,
 } from '@substrat-run/contract-tests';
-import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { ROLE_NOT_ON_SCOPE_TYPE, UNSAFE_allowAllChecker, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 
 const ownerRoles = [
@@ -33,6 +34,21 @@ scopeTypesContractSuite('adapter-cloudflare', async () => {
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
     checker: UNSAFE_allowAllChecker,
     permissions: SCOPE_TYPE_PERMISSIONS,
+  });
+  for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
+  return { host, cleanup: async () => host.close() };
+});
+
+// #4315 (§5.8): a revoke, a team's delete and an app's archive (its children with it) first run the work done
+// as the connection, in the worker and never inside the ControlPlaneDO's unit; a refused change runs none.
+connectionsEndingContractSuite('adapter-cloudflare', async (options) => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE_TYPES_SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
+    checker: UNSAFE_allowAllChecker,
+    permissions: SCOPE_TYPE_PERMISSIONS,
+    ...options,
   });
   for (const mod of SCOPE_TYPE_MODULES) host.registerModule(mod);
   return { host, cleanup: async () => host.close() };
@@ -112,8 +128,10 @@ describe('scope types through a CP-less provision (#2993 part 3)', () => {
     const s = scopeId.parse(ulid());
     await provision(s, 'record');
     await expect(hostFor().canAssign(t, s, owner, SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({ code: 'forbidden' });
+    // #4137: the door an app's provision hook seats through, its refusal said as itself.
     await expect(hostFor().assignScopeRole(s, principalId.parse(ulid()), SCOPE_TYPE_CLINIC_ROLE)).rejects.toMatchObject({
       code: 'forbidden',
+      extensions: { reason: ROLE_NOT_ON_SCOPE_TYPE },
     });
   });
 

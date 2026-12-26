@@ -261,15 +261,30 @@ later claim wrote, seal one, or move the route:
    finished first) is not loaded, and the next attempt finds the seal.
    The scope's type and parent (K-64) are store-local, so no dump carries them: the move fixes them on
    the empty target from the source's before its load.
-5. **Check** row counts per table (what a dump moves), the newest outbox id, and the scope's type
-   and parent, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
-   batch, and the move copies again; any other mismatch fails the move, the source untouched.
+   The scope's **attachment text** (#1575) is in no dump either, since it is extracted from bytes a
+   dump does not carry. A restore or a fork queues extraction again for every attachment its load brings
+   back (`reconcileAttachmentText`); a move's load does not (`carriesAttachmentText`), because a move is
+   the same scope beside the same bytes. After the load the move carries the text rows themselves, in
+   pages read after the final batch (`exportAttachmentTextPage`, `takeAttachmentTextPage`), each page a
+   boundary like a load step, the target held to the load from page to page. A text write on the source
+   moves its revision, so one after the read is a write after the batch (5, 6). Until this was built a
+   move's load queued a run per attachment, which the check refused, and an attempt that copied again
+   loaded over the `pending` rows the first left and passed, with no run behind them; the backfill's
+   second walk (`ATTACHMENT_TEXT_BACKFILL_WALK`) queues such a row again on a scope's next job pass.
+5. **Check** row counts per table (what a dump moves), the newest outbox id, the scope's type
+   and parent, and its attachment text per status with the bytes indexed, on both sides (`moveCheck`). A mismatch read at another revision than the final batch's is a write after the
+   batch, and the move copies again; any other mismatch fails the move, the source untouched. Two
+   things the check also compares move no revision: a mark as a copy, and the lifecycle the platform
+   delivered (D-88, `lifecycleKey`). The dump carries the lifecycle, but a delivery is bookkeeping, so one
+   after the final batch reaches no later batch: a difference in either copies again.
    Then the scope's unfinished work, which is in key-value storage and so in no dump: what the control
    plane last told it about delivery, its broker handoff's marks and next retry, and the wakes it armed
    (`takeScopeWorkState`). The target replaces whatever an earlier stay left it, and arms a wake. It
    goes before the seal, so a run that stops after the seal leaves a facet that knows what it owes.
 6. **Tombstone the source, fenced**, before anything routes: `wipeCarried` on the copy's load stamp
-   and the final batch's write revision, with a `to` naming the class (`scope-class:supervised`), never
+   and the final batch's write revision, and on the copy mark and the lifecycle the check read (so a
+   delivery between the check and the seal refuses it too, and the move copies again), with a `to`
+   naming the class (`scope-class:supervised`), never
    a script. A write that landed after the final batch moves the revision, the wipe is refused and
    the source keeps that write as a kept copy: its marker is released and the move starts again at 4,
    whose load replaces what the target holds. Nothing routes to the target until a wipe succeeds.
@@ -300,7 +315,31 @@ platform registers a move on one scope (`requestFacetMoveLocal`), which arms its
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
 in place and the supervisor's object as the target. A move that does not finish leaves the scope
 where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
-backoff. The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+backoff. The wake's transition claim is leased for the wake's own bound (`facetMoveWakeLeaseMs`: its budget,
+the longest call hold and one step, 90 s by default), not the fifteen minutes a rollback's single request may
+copy for: a wake reset in the middle of its copy (a deploy resets every object) never releases its claim, and
+until the lease lapses every later wake is refused it. A move's one point of no return is its seal, the fenced
+tombstone on the object form, and a withdrawal is decided against it in one step the seal's own write cannot
+interleave with. Before the seal the withdrawal wins, with the move under way or past its lease: it takes the
+move's claim with the next token, so that run's load, tombstone and route are refused, and the run writes its
+registration only while it still holds the claim and the registration it started from, checked in the write's
+own transaction, so it neither writes a withdrawn move back nor arms a retry. From the seal on a withdrawal is
+refused `sealed`: the move finishes, and a rollback is the way back. That holds while the sealed move is
+still registered; once it has finished, its registration is gone and a withdrawal answers
+`withdrawn: false` with the class `supervised`. Shown in local workerd
+(`move-wake-reset.test.ts`, `move-withdraw-seal.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
+its database size: the stage beside the loaded copy and its indexes) is refused when asked (`too-large`), and
+stopped by its wake if it grew past the limit since. A move that failed `FACET_MOVE_MAX_COPIED_TRIES` (3) tries
+that copied stops by itself. A try that failed before its first page (the facet did not answer, another
+transition held the scope) costs almost nothing, and is not counted. A stopped move (`stopped` on the
+registration: the reason, the scope's rows and size, and what a person can do) keeps the scope whole in its
+own object, with no copy left in the facet. No wake tries it again until a person asks again, which starts
+the count afresh, or withdraws it. A busy scope that never seals is the usual case: ask again in a quiet
+hour. The progress of a wave shows it as `stopped`. A script built on an older adapter that runs moves does not
+know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
+backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
+before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
@@ -317,11 +356,26 @@ script that ships the facet and binds the supervisor class beside the object for
 the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
 environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
-`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one not yet run
-(`withdrawFacetMove`, refused `in-flight` while a move or a rollback holds the scope's transition claim,
-since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
-request waits. Registering and rolling back are refused for an app the setting does not name, before the
-app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
+`requestFacetMove`), `GET` reads where it stands (the class, the registration, and for a move under way its
+`progress`: the phase, `waiting`, `copying`, `loading`, `checking` or `sealed`, whether a wake runs it now, a
+rollback holds the scope or it is between wakes, the try and the copy within it, the pages, change batches and
+load steps this copy did, when it last read the scope and when the scope last emitted an event; read from what
+the move and the scope keep anyway, so the read writes nothing and no step of the move writes more for it. No
+total is kept, and the load's steps leave no time. Module SQL can write without an event, so a recent event is a
+sign of writing and its silence no proof of quiet. A phase the reader does not know reads `unknown` and a
+progress of another shape is left out, since every rollback reads the state first), `POST …/facet-move/withdraw` withdraws one before its
+seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
+finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
+or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
+request waits. Only registering is refused for an app the setting does not name, before the app is asked;
+reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
+and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
+the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
+(a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
+rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
+re-pushed without it. A registration left on a scope is inert once the switch is gone, and a withdrawal
+clears it. A rollback first reads the scope's class: one its object still serves is not asked and leaves no
+admin-log row, and answers 409 `not-moved`, or `move-registered` while a registration is held.
 Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
 `rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
 the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
@@ -334,7 +388,7 @@ transition lease), since its copy runs inside the call and is as large as the mo
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
-`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. A rollback wave
+`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves; one moved already answers `withdrawn: false`), `rollback` rolls each moved scope back. A rollback wave
 reads each scope's class first and asks only those a facet serves: one its object still serves answers
 `not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
 neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
@@ -393,9 +447,41 @@ registration's copy progress across its pauses, and then fails: the scope stays 
 the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-move`) shows it `retrying`
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
-failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
-is withdrawn: nothing stops it for good. A scope never quiet for one load, check and seal does not move,
-and costs a full copy an hour while registered; that is a condition before the switch goes on anywhere.
+failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
+is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
+
+So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
+last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
+`FACET_MOVE_CALL_HOLD_MAX_MS`, 10 s). The door is the object form's `serveCall` and `serveSigned`, which
+every call the app's route sends passes (`servingScopeStub`): a call that arrives waits there, once, and is
+never refused for it. The hold counts only once the calls already inside have answered, and it ends at the
+seal, at any other end of the attempt, or at its bound, which the source keeps with a timer of its own, so a
+run that stops holding it (evicted, its request lost) delays no call longer. A held call then runs where the
+scope is served: on the source if it did not seal, and in the facet if it did, since the source's tombstone
+answers "moved" at the door before anything runs. While the hold lasts the copy does not pause at a
+boundary, since a pause would end it; that runs a wake past its budget by at most the bound. The hold is a
+way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
+that reaches the source past the door (a caller addressing the object form directly) or after the bound
+still makes the attempt copy again. A seal that outlasts the bound meets the released writes and copies
+again, and after three it gives up as above, the source whole and serving as before. A reset of the source's
+isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own
+move holds the same way. So does a rollback, whose source is the facet: the same hold and bound
+(`CallDoor`), on the supervisor's `serveCall` and `serveSigned`, which the route's calls to a moved scope
+pass (under a moved hint, and without one: the object form answers "moved" and the call is made at the
+supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
+made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
+the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
+held call then runs in the object form. Before this the way back held nothing, and in TEST a
+rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
+or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
+three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
+moved scope is made past the supervisor's door too (it reaches the object form's copy first). Shown in local
+workerd (`busy-move.test.ts`): a scope written through the route before every seal seals on its second
+attempt and does not without the hold; the bound; the run that holds evicted after every step of its last
+stage, its next wake finishing and a rollback after; and the source reset with a write held. And for the way
+back (`busy-rollback.test.ts`), through the host's own rollback, a write with a moved hint and one without:
+the second attempt seals, the route is back before the hold ends, and the held write runs once, in the object
+form; and a hold the rollback never releases lets a held write in no sooner than its bound.
 
 **A copy left in the facet.** A load lands in the facet before the check and the seal, so a move that
 stops after it (paused at `loaded` and withdrawn, given up, or failed on the platform's own path) left a
@@ -478,7 +564,8 @@ continued by the next run in its first attempt.
 **Not built.** What the last step and the check
 still do over a whole table: the last step reads each table that holds trash once, to build its purge
 index (a partial index, so it writes only the trashed rows), and the check counts each table's rows in
-one call on each side. A scope never quiet for one load, check and seal (above). And the cost of the
+one call on each side. A scope whose load, check and seal take longer than the call hold's bound and that is
+written within every one of them (above). And the cost of the
 record's read on every call, which a cache would have to bound without letting a route outlive a move.
 And a caller that addresses one class directly, as a release that runs the object form alone does, reads a
 whole load the other class has not yet routed to, either way.
@@ -1100,15 +1187,17 @@ line minted.
 
 A release of such an entry carries the facet as `substrat-routes-facet.txt`, only to a plane that lists
 `routes-facet` (`assertPlaneShipsRoutesFacet`). `substrat push --check` refuses it, and so does a
-platform build not told the plane ships it (`entryVerdict`'s `routesFacets`, which no build is told
-yet). The entry is generated, so every push holds it to what `renderEntry` renders from the
+platform build not told the plane ships it (`entryVerdict`'s `routesFacets`). The builder tells it so
+only where its own `ROUTES_FACETS` is on beside its `SCOPE_FACETS`, and that switch is set in no
+environment. The control plane judges the release again at upload behind its own switch of that name. The entry is generated, so every push holds it to what `renderEntry` renders from the
 declaration: an entry that imports the routes after all is a drifted entry, refused as one.
 
 Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's own declaration rendered
 with `routesFacet`, its routes facet as the CLI packages it. Todo's export route answers from the facet,
 through the door handle on the pinned node, with the same status and document as the entry that mounts
 it in the script; a request no route matched reaches the entry; an unrouted request and a forged
-assertion are refused as the entry refuses them. No app declares it yet. Where every scope runs as a
+assertion are refused as the entry refuses them. Tock declares it, with the platform's host, and is pushed
+nowhere (below). Where every scope runs as a
 facet too, the entry imports none of the provision module, the operations or the door module (below).
 
 **The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
@@ -1311,7 +1400,11 @@ lists `platform-host`. The uploader takes such a release behind its own switch (
 environment): `platformHostDecision` refuses one whose entry is not the host, that carries any script of its own
 beside it, whose data is missing or of another version, or whose scopes or routes are not in their facets, and
 names the build by its digest and what this deployment's table says of it. Read from the bundle, so every later
-upload gives the same answer, with nothing stored. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
+upload gives the same answer, with nothing stored. A platform build builds such a release only where the builder's
+`PLATFORM_HOST` is on beside its `ROUTES_FACETS` and `SCOPE_FACETS` (`entryVerdict`'s `platformHost`), and that
+switch is set in no environment either. A build told only that the plane ships the routes facet still refuses a
+release on the host. Nothing measures such a release's startup. `buildRelease` skips the measurement it makes of
+a pushed app, since the app's build is not what ships, and `lint:worker-startup` has no row for the host. Held as uploaded in workerd (`platform-host/test/uploaded.test.ts`):
 the published bytes behind the platform's entry and routes module, the data read, a routed request handed to the
 app's routes.
 
@@ -1325,4 +1418,72 @@ asks the directory whose scope it is, whether it is active and whether it is the
 confirmed caller alone. Held on workerd through the real exit, gate and fence
 (`apps/vertical-egress/test/gate-attest.workerd.test.ts`).
 
-Still to build: the first published build in the trusted table, then TEST.
+**An app that declares it: Tock.** `demos/tock` declares `scopes: "supervised"`, `routesFacet` and `platformHost`,
+so its entry imports none of its modules and its own routes (`src/entry-routes.ts`) are compiled against the
+facet's `RoutesEnv`, which holds the two handles and nothing else. Tock has no deploy workflow and is pushed nowhere,
+so the declaration changes no deployed app. `demos/tock/test/hosted.test.ts` holds it as the uploader ships it:
+the release the CLI's `buildRelease` makes, the push route's five decisions over it, `withPlatformEntry`, and
+workerd through Miniflare with the bindings an upload gives, including the attachment bucket the platform binds per
+installed tenant. In it, Tock's routes answer from their facet, a person signs in through the real round trip
+at the dev issuer and claims the owner seat reserved for their address, and a chunked upload streams through the
+host and the facet to Tock's route, which opens a run whose hash is the hash of the bytes sent. A session from one
+install is refused at another. A routes facet that fails to load gets the platform's `500` problem document,
+carrying none of the app's error text, while the door (`/api/auth/*`, `/api/me`) still answers. Before that suite,
+the routes module let the facet's throw out of the script, and the runtime answered with its own exception page.
+Live reads are not held there: Tock declares no live targets.
+
+**What the routes cannot call.** A routes facet's env holds the door handle and the live handle, and its network is
+none (the egress gate is off in every environment): there is no `CONTROL_PLANE_URL` in it, and a `fetch` is
+refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
+to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
+`listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
+mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
+a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
+missing. `substrat push` (and `substrat serve`) refuse such a routes facet at build, naming the helper, the file and line and what to
+use, when the app's own code names a helper whose route the bundle writes (a bundle that only carries the route, as a
+dynamic import of the whole package does, passes) (`routes-facet-calls.ts` in the CLI, read from the route paths the bundle writes, which a minifier keeps); the
+helpers say so themselves where they find no platform address. A call leaves that list when it has a way in the
+facet.
+
+The reads have one: `door.platform`, a group of calls on the door handle, answered in the script, which holds
+`CONTROL_PLANE_URL` and makes the one `fetch` the app's own worker would (`routes-platform.ts` in `vertical-host`,
+the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
+`requestCheckout`, `listConnectLinks` and `mailInAddress`: a fixed list, each with a strict schema, no path or URL
+to name, and arguments bounded to 64 KiB. The tenant is the handle's, pinned when the platform made it, and the
+scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
+platform takes the call from the caller the dispatch proves, as for an app's own worker, and an unproven one is
+refused: the bindings relay, the connect-link list, the checkout and the sync each refuse a call with neither a
+proven caller nor a credential, and the mail-in address reads only on a proven one. A host older than the verb
+answers that the call is not available, so the group is additive. The source calls (the upload steps, the open,
+the presign and the process) and the call that redeems a proof are not in it yet.
+What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
+upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
+and app. An active sibling scope of the same tenant and app is admitted for a proven caller, by the relay's existing
+policy; any other scope, another tenant's included, is refused (`apps/vertical-egress/test/relay-from-handle.workerd.test.ts`,
+which answers its scope lookup for a sibling, another app's scope, an inactive one and an unknown one). It does not show
+Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
+held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
+
+The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
+needed:
+
+- An app on the host, pushed. Tock declares it and runs as uploaded in local workerd only. Nothing pushes it, and
+  no fixture to push exists as `examples/supervised-broker` does for the broker.
+- The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
+  `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+  builder (`PLATFORM_SWITCHES_HEADER`), and the builder, when its own differ, refuses the build of an app that declares
+  what the differing switch decides, and no other: `SCOPE_FACETS` for supervised scopes and a supervised broker,
+  `ROUTES_FACETS` for the routes facet, `PLATFORM_HOST` for the platform's host. The operator's instruction is in
+  the build's log line, and the app's author is told it is the platform's setting and not theirs. Any other build
+  goes through as before, so a mistake in the settings stops no ordinary push. `SCOPE_FACETS` is compared one way
+  only (the control plane on, the builder off), since a builder has long been set for it beside a plane that is
+  not, and a supervised release it builds there is refused at upload by the plane all the same; the other two
+  are compared both ways, since they were set in no environment before. For a call out to carry the mark: the app named in the control plane's
+  `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
+  `GATED_FENCE=on`.
+- A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing
+  measures it, so Cloudflare's validation 10021 would be the first to say it is too much.

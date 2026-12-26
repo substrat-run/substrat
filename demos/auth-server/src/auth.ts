@@ -3,7 +3,7 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/a
 import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider';
 import { cimd } from '@better-auth/cimd';
-import { base64url } from 'jose';
+import { base64url, decodeJwt } from 'jose';
 import { jwt, signJWT } from 'better-auth/plugins/jwt';
 import { admin } from 'better-auth/plugins/admin';
 import { genericOAuth, type GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
@@ -42,6 +42,7 @@ import {
   type SignInLogger,
 } from './sign-in-log.js';
 import { log } from './log.js';
+import { apiResourceRefusal, listedApiResources, unconsentedApiResource, type OutsideApiGate } from './outside-clients.js';
 import { betterAuthRateLimit, limitClientAuth, type AuthRateLimits } from './rate-limits.js';
 
 /**
@@ -250,6 +251,12 @@ export interface AuthDeps {
    * hook below refuses every `client_credentials` request.
    */
   machineScopes?: readonly string[];
+  /**
+   * Which outside apps a vertical's tenant lets reach its API (#4395, `outside-clients.ts`), read
+   * per decision. Absent, no token is minted for any vertical's API resource: an issuer that
+   * cannot read the list must not mint what the list would refuse.
+   */
+  outsideApi?: OutsideApiGate;
 }
 
 /**
@@ -1254,9 +1261,11 @@ function betterAuthFor(deps: AuthDeps) {
         // answers past it for a client with one way in).
         const session = await getSessionFromCtx(ctx);
         if (!session) return narrowed;
+        const consentAsked = await askConsentForApi(ctx.context.adapter, deps.outsideApi, clientId, session.user.id, narrowed?.context.query ?? query);
+        const judged = consentAsked ? { context: { query: consentAsked } } : narrowed;
         const method = (session.session as Record<string, unknown>).signInProvider;
-        if (method !== 'invitation' && policyAdmits(policy, typeof method === 'string' ? method : null, session.user.email)) return narrowed;
-        return { context: { query: { ...(narrowed?.context.query ?? query), max_age: '0' } } };
+        if (method !== 'invitation' && policyAdmits(policy, typeof method === 'string' ? method : null, session.user.email)) return judged;
+        return { context: { query: { ...(judged?.context.query ?? query), max_age: '0' } } };
       }),
       /**
        * THE SIGN-IN LOG (`src/sign-in-log.ts`) — both ends of a federated round trip, and the
@@ -1282,7 +1291,10 @@ function betterAuthFor(deps: AuthDeps) {
        */
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path === '/oauth2/userinfo') return withoutPlaceholderEmail(ctx);
+        if (ctx.path === '/oauth2/authorize') return refuseUnlistedAtAuthorize(ctx, deps);
         if (ctx.path === '/oauth2/token') {
+          // Before `refuseEnded`, which takes off the field naming whom the grant was for.
+          await refuseUnlistedAtToken(ctx, deps.outsideApi);
           const answer = await refuseEnded(ctx, deps.ended);
           if (deps.recordToken) await recordTokenIssued(ctx, deps.recordToken);
           return answer;
@@ -1394,7 +1406,7 @@ function betterAuthFor(deps: AuthDeps) {
   return auth;
 }
 
-type TokenStore = Pick<DBAdapter, 'findOne' | 'updateMany' | 'deleteMany'>;
+type TokenStore = Pick<DBAdapter, 'findOne' | 'findMany' | 'updateMany' | 'deleteMany'>;
 type SignInStore = { adapter: TokenStore; internalAdapter: { deleteUserSessions(userId: string): Promise<void> } };
 
 /**
@@ -1450,6 +1462,178 @@ async function refreshTokenRow(adapter: TokenStore, userId: string, token: strin
 
 /** The field of a token response carrying whom it was issued for, from the plugin to `refuseEnded`. */
 const ISSUED_FOR = 'substrat_issued_for';
+
+/**
+ * The refusal a resource nobody registered gets from the plugin (`resolveResourcePolicy`), word for
+ * word. An outside app a tenant has not listed gets exactly this for the tenant's API, so it learns
+ * nothing it could not learn before the API was a resource at all.
+ */
+const notConfigured = (identifier: string) => ({
+  error: 'invalid_target',
+  error_description: `requested resource ${identifier} is not configured`,
+});
+
+/** A query or form parameter that may be repeated, as a list. */
+function paramList(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/**
+ * An outside app the tenant has not listed, asking `/authorize` for a vertical's API (#4395,
+ * `outside-clients.ts`), is refused before the person is asked anything.
+ *
+ * Judged AFTER the plugin, because only then is the request's `redirect_uri` known to be the
+ * client's own: every outcome that is not an error (the login page, the consent page, a code)
+ * comes after the plugin validated it, and after its own resource check. That outcome is
+ * replaced with the error redirect an unregistered resource gets, to the same address, in the same
+ * form (a redirect, or `{ redirect, url }` for a fetch). An outcome that is already an error is
+ * left as it is: nothing was granted and nobody was asked. A code the plugin wrote on the way is
+ * never delivered, and expires unspent.
+ */
+async function refuseUnlistedAtAuthorize(
+  ctx: {
+    query?: unknown;
+    context: { returned?: unknown; responseHeaders?: Headers | null };
+    redirect(url: string): unknown;
+  },
+  deps: Pick<AuthDeps, 'outsideApi' | 'baseURL'>,
+): Promise<{ redirect: true; url: string } | undefined> {
+  const query = (ctx.query ?? {}) as Record<string, unknown>;
+  const clientId = typeof query.client_id === 'string' ? query.client_id : undefined;
+  const refused = apiResourceRefusal(deps.outsideApi, { clientId, resources: paramList(query.resource), forPerson: true });
+  if (refused === undefined) return undefined;
+  const returned = ctx.context.returned as { redirect?: unknown; url?: unknown } | null | undefined;
+  const fetched = returned !== null && typeof returned === 'object' && !(returned instanceof Error) && returned.redirect === true && typeof returned.url === 'string';
+  const outcome = fetched ? (returned.url as string) : ctx.context.responseHeaders?.get('location');
+  const redirectUri = typeof query.redirect_uri === 'string' ? query.redirect_uri : undefined;
+  if (!outcome || !redirectUri) return undefined;
+  const reached = new URL(outcome, deps.baseURL);
+  if (reached.searchParams.has('error') || new URLSearchParams(reached.hash.slice(1)).has('error')) return undefined;
+  const { error, error_description } = notConfigured(refused);
+  const params = new URLSearchParams({ error, error_description });
+  if (typeof query.state === 'string' && query.state) params.append('state', query.state);
+  params.append('iss', issuerOf(deps.baseURL));
+  const target = new URL(redirectUri);
+  for (const [key, value] of params) target.searchParams.append(key, value);
+  const url = target.toString();
+  if (fetched) return { redirect: true, url };
+  throw ctx.redirect(url);
+}
+
+/** The issuer as the plugin publishes it: the configured URL without a query or fragment. */
+function issuerOf(baseURL: string): string {
+  const url = new URL(baseURL);
+  url.search = '';
+  url.hash = '';
+  return url.toString().replace(/\/$/, '');
+}
+
+/**
+ * A token for a vertical's API is minted only to an outside app its tenant lists, for a person,
+ * judged on the audience the grant ACTUALLY minted, whichever grant it was (#4395,
+ * `outside-clients.ts`). A code redeemed or a token refreshed after the app was taken off the list
+ * is refused, and so is a `client_credentials` grant, which names nobody.
+ *
+ * A listed app also needs the person's consent to the API, as they stored it (`consentedResources`).
+ * The plugin checks a redeemed code or a refresh against the resources it was issued for only when
+ * those name any, so a code or refresh token issued without the API could otherwise name it here and
+ * get it. A consent the person revoked, or answered again without the API, refuses the next refresh.
+ *
+ * The plugin has already written its rows. What this grant wrote goes: the refresh token it
+ * issued, and the one it was refreshed from, so presenting that again inside the reuse window
+ * replays nothing. The access token is a JWT, which is not stored, and is never delivered.
+ */
+async function refuseUnlistedAtToken(
+  ctx: { body?: unknown; context: SignInStore & { returned?: unknown } },
+  gate: OutsideApiGate | undefined,
+): Promise<void> {
+  const returned = ctx.context.returned as Record<string, unknown> | null | undefined;
+  if (!returned || returned instanceof Error || typeof returned.access_token !== 'string') return;
+  let payload: Record<string, unknown>;
+  try {
+    payload = decodeJwt(returned.access_token) as Record<string, unknown>;
+  } catch {
+    // An opaque access token carries no audience: no resource was asked for.
+    return;
+  }
+  const resources = paramList(payload.aud);
+  const party = typeof payload.azp === 'string' ? payload.azp : typeof payload.client_id === 'string' ? payload.client_id : undefined;
+  const userId = returned[ISSUED_FOR];
+  const unlisted = apiResourceRefusal(gate, { clientId: party, resources, forPerson: typeof userId === 'string' });
+  // Past the list, the person's own consent: `apiResourceRefusal` admits a listed grant only for a
+  // person, so `userId` and `party` are both present whenever a listed API resource is minted.
+  const unconsented =
+    unlisted === undefined && typeof userId === 'string' && party !== undefined && listedApiResources(gate, party, resources).length > 0
+      ? unconsentedApiResource(gate, party, resources, await consentedResources(ctx.context.adapter, party, userId))
+      : undefined;
+  const refused = unlisted ?? unconsented;
+  if (refused === undefined) return;
+  if (typeof userId === 'string') {
+    const { refresh_token: presented } = (ctx.body ?? {}) as { refresh_token?: unknown };
+    for (const token of [returned.refresh_token, presented]) {
+      const row = typeof token === 'string' ? await refreshTokenRow(ctx.context.adapter, userId, token) : null;
+      if (row) await endIssuedTokens(ctx.context.adapter, userId, row.id);
+    }
+  }
+    throw new APIError('BAD_REQUEST', unlisted !== undefined ? notConfigured(refused) : NOT_CONSENTED);
+}
+
+/**
+ * The plugin's own words for a resource the authorization did not cover (its code grant's), for a
+ * listed app minting a vertical's API the person has not consented to it having.
+ */
+const NOT_CONSENTED = { error: 'invalid_target', error_description: 'requested resource not authorized' } as const;
+
+/**
+ * Every resource the person's stored consents to `clientId` name. The plugin writes one row per
+ * consent reference (none is configured here, so one row) and REPLACES its resources each time the
+ * person answers a consent page, so a later consent without the API takes the API back out, and a
+ * deleted consent (`/oauth2/delete-consent`) names nothing.
+ */
+async function consentedResources(adapter: TokenStore, clientId: string, userId: string): Promise<string[]> {
+  const rows = await adapter.findMany<{ resources?: unknown }>({
+    model: 'oauthConsent',
+    where: [{ field: 'clientId', value: clientId }, { field: 'userId', value: userId }],
+  });
+  return rows.flatMap((row) => {
+    if (Array.isArray(row.resources)) return paramList(row.resources);
+    if (typeof row.resources !== 'string') return [];
+    try {
+      return paramList(JSON.parse(row.resources));
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * An `/authorize` request from a listed app for a vertical's API the person has not consented to it
+ * having, with `consent` added to its `prompt`; or undefined when it needs nothing added (#4395).
+ *
+ * The plugin already asks again when a requested resource is missing from the stored consent, but
+ * not for a client an administrator set to skip the consent screen: that one goes straight to a
+ * code, and `/token` would then refuse it every time (`refuseUnlistedAtToken`). With `consent` in
+ * the prompt the plugin shows the page for it too, writes the consent, and resumes into a code. A
+ * request that already says `consent` needs nothing, and one that says `none` may not show a page
+ * (the plugin's schema refuses `none` with anything else), so the code it gets is refused at
+ * `/token` instead.
+ */
+async function askConsentForApi<Q extends Record<string, unknown>>(
+  adapter: TokenStore,
+  gate: OutsideApiGate | undefined,
+  clientId: string,
+  userId: string,
+  query: Q | undefined,
+): Promise<Q | undefined> {
+  if (!query) return undefined;
+  const listed = listedApiResources(gate, clientId, paramList(query.resource));
+  if (listed.length === 0) return undefined;
+  const prompts = typeof query.prompt === 'string' ? query.prompt.split(' ').filter(Boolean) : [];
+  if (prompts.includes('none') || prompts.includes('consent')) return undefined;
+  if (unconsentedApiResource(gate, clientId, listed, await consentedResources(adapter, clientId, userId)) === undefined) return undefined;
+  return { ...query, prompt: [...prompts, 'consent'].join(' ') };
+}
 
 /**
  * A blocked person gets no token, by any grant of the plugin's token endpoint, which itself reads

@@ -285,6 +285,20 @@ describe('on: every call a client makes carries a call envelope beside the legac
     expect(claimsOf(r.sent[0]!).nonce).not.toBe(claimsOf(r.sent[1]!).nonce);
   });
 
+  it("a call the supervisor refuses as 'unavailable' is answered as it is, and the call made again is signed anew", async () => {
+    const sent: Request[] = [];
+    const refused = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(new Request(input, init));
+      return Response.json({ code: 'unavailable', detail: 'make the call again' }, { status: 503, headers: { 'content-type': 'application/problem+json' } });
+    }) as typeof globalThis.fetch;
+    const client = new VerticalClient({ fetch: signed(refused), platformSecret: SECRET });
+    await expect(client.deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(sent).toHaveLength(1); // nothing resends it on the wire's own: only the entry's fault is
+    await expect(client.deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(sent).toHaveLength(2);
+    expect(claimsOf(sent[0]!).nonce).not.toBe(claimsOf(sent[1]!).nonce);
+  });
+
   it('counts each call it signs, by deployment', async () => {
     const lines: string[] = [];
     const client = new VerticalClient({ fetch: signed(recorder().fetch, active.privateKey, (l) => lines.push(l)), platformSecret: SECRET });
@@ -333,11 +347,11 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'serviceAccounts', 'carryServiceAccounts', 'seedWorld', 'personas', 'reconcileInstance', 'seatEnvironment',
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
-      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
+      'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'ensureMachineClient', 'pauseMachineClient', 'removeMachineClient', 'deleteScope', 'erasePerson', 'personLogins',
       'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listRoleSeats', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
-    ...each([{ scopeId: S }], 'connectorGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
+    ...each([{ scopeId: S }], 'connectorGrant', 'connectorEntityGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
       'peerGrantsStatus', 'peerSwitch', 'wipeCarriedCopy', 'releaseKeptCopy', 'discardKeptCopy'),
     ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
       'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
@@ -360,11 +374,18 @@ describe('every call a client makes, resolved for a scope', () => {
     restoreScope: [T, S, []],
     exportScopePage: [S, null],
     exportScopeChanges: [S, X, 0],
+    exportAttachmentTextPage: [S, null],
+    takeAttachmentText: [S, [], { first: true, last: true }],
     undrainedEvents: [S, 5],
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],
     redrainEvents: [S, at],
     rollbackScopeFromFacet: [T, S],
+    sourceReadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsr_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, itemId: 'a.pdf' }],
+    sourceReadSettle: [{ scopeId: S, readId: X, outcome: 'issued', linkExpiresAt: at, size: 1 }],
+    sourceUploadRedeem: [{ tenantId: T, scopeId: S, proof: `sbsu_${'a'.repeat(43)}`, provider: 'acme.files', connectionId: X, sessionId: Y, step: 'status' }],
+    sourceUploadSettle: [{ scopeId: S, sessionId: Y, event: { kind: 'ended', outcome: 'aborted' } }],
+    staffRead: [{ tenantId: T, scopeId: S, name: 'agent-feedback', query: { since: '2026-12-01' } }],
   };
   /** The methods that send nothing of their own: each is reached through the ones above. */
   const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
@@ -738,8 +759,105 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(noStore.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'valid' })]);
   });
 
+  describe('the routes that ask for the platform’s verified caller, behind the entry, with the signed platform switch on', () => {
+    type Calls = string[];
+    function door(state: 'dual' | 'signed-only') {
+      const calls: Calls = [];
+      const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 });
+      const host = {
+        requestFacetMoveLocal: async (s: string) => (calls.push(`request ${s}`), { registered: registration(s) }),
+        facetMoveStateLocal: async (s: string) => (calls.push(`state ${s}`), { class: 'object', registration: null }),
+        withdrawFacetMoveLocal: async (s: string) => (calls.push(`withdraw ${s}`), { withdrawn: true, class: 'object' }),
+        rollbackScopeFromFacetLocal: async (s: string) => (calls.push(`rollback ${s}`), { class: 'object', attempt: 1, pages: 3, batches: 1 }),
+        importEventsLocal: async (_t: string, s: string) => (calls.push(`import ${s}`), { delivered: 0, deadLettered: 0, duplicates: 0, withheld: 0, cursor: null, stale: false, paused: null }),
+      } as unknown as VerticalScopeHost;
+      const app = new Hono<{ Bindings: Env }>();
+      mountPlatformSurface<Env>(app, { platformSecret: (e) => e['CALL_SECRET'], hostFor: () => host, roles: [], ownerRoleKey: 'admin' });
+      const env = { ...deploymentEnv(state), SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' };
+      const gate = withWireGate<Env>({ fetch: (request: Request, e: Env) => app.fetch(request, e) } as GatedWorker<Env>, {
+        routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e['ROUTER_SECRET'] }),
+        routerSecret: (e) => e['ROUTER_SECRET'],
+        platformSecret: (e) => e['CALL_SECRET'],
+        log: () => undefined,
+        nonceCache: () => ({ claim: () => true }),
+      });
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
+      return { fetch, calls };
+    }
+    const batch = { source: { vertical: 'peer-a', scopeId: S }, after: null, next: ulidFloor(1), events: [], withheld: [] };
+    const wave = async (c: VerticalClient) => {
+      await c.facetMoveState(S);
+      await c.requestFacetMove(S);
+      await c.withdrawFacetMove(S);
+      await c.requestFacetMove(S);
+      await c.rollbackScopeFromFacet(T, S);
+      await c.importEvents({ tenantId: T, scopeId: S, batch } as never);
+    };
+
+    it.each(['dual', 'signed-only'] as const)('%s: a move wave, a withdrawal, a rollback and an import, signed by the control plane’s own client, are served', async (state) => {
+      const d = door(state);
+      const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
+      await wave(client);
+      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `import ${S}`]);
+    });
+
+    it('a call that carries the shared value alone is refused at each of them, and reaches no host', async () => {
+      const d = door('dual');
+      const client = new VerticalClient({ fetch: d.fetch, platformSecret: SECRET });
+      for (const call of [
+        () => client.facetMoveState(S),
+        () => client.requestFacetMove(S),
+        () => client.withdrawFacetMove(S),
+        () => client.rollbackScopeFromFacet(T, S),
+        () => client.importEvents({ tenantId: T, scopeId: S, batch } as never),
+      ]) {
+        expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status), String(call)).toBe(403);
+      }
+      expect(d.calls).toEqual([]);
+    });
+  });
+
+  it('a route held to the platform’s verified caller answers a nonce store that fails as the store’s fault, resent once; any other route in dual is served as today', async () => {
+    const owner = principalId.parse('01JZ0000000000000000PRNCP1');
+    const provision = (c: VerticalClient) => c.provisionInstance({ tenantId: T, scopeId: S, owner, slug: 'acme', name: 'Acme' } as never);
+    const remove = (c: VerticalClient) => c.deleteScope({ tenantId: T, scopeId: S });
+    const down = () => {
+      throw new Error('no such table');
+    };
+    const run = async (switchOn: boolean, call: (c: VerticalClient) => Promise<unknown>, claims: (() => boolean)[]) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) }, () => ({ claim: () => claims.shift()!() }), 20);
+      const client = new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET });
+      const status = await call(client).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, outcomes: d.lines.map((l) => l.fault ?? l.outcome) };
+    };
+    // On a held route: one failure is resent and served once, with its caller recorded; a store that stays down is a 503.
+    expect(await run(true, provision, [down, () => true])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store', 'signed-accepted'] });
+    expect(await run(true, provision, [down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'] });
+    // No store at all, and a call that names no scope: neither can spend a nonce, so each is the version's fault, answered 503
+    // on a held route (never served unrecorded to meet the final 403), and still served as before off the list or with the switch off.
+    const noStore = async (switchOn: boolean, call: (c: VerticalClient) => Promise<unknown>) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) });
+      const status = await call(new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET })).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, faults: d.lines.map((l) => l.fault) };
+    };
+    expect(await noStore(true, provision)).toEqual({ status: 503, handed: 0, faults: ['no-nonce-store', 'no-nonce-store'] });
+    expect(await noStore(false, provision)).toEqual({ status: 200, handed: 1, faults: ['no-nonce-store'] });
+    const queue = (c: VerticalClient) => c.brokerQueue(T, {} as never, false);
+    const unscoped = async (switchOn: boolean) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) }, () => ({ claim: () => true }));
+      const status = await queue(new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET })).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, faults: d.lines.map((l) => l.fault) };
+    };
+    expect(await unscoped(true)).toEqual({ status: 503, handed: 0, faults: ['unscoped', 'unscoped'] });
+    expect(await unscoped(false)).toEqual({ status: 200, handed: 1, faults: ['unscoped'] });
+    // Not held: the switch off, or a route that asks for no caller, is served on its legacy credential as before.
+    expect(await run(false, provision, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });
+    expect(await run(true, remove, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });
+  });
+
   it.each([
     ['a connection grant, which names only its scope', (c: VerticalClient) => c.connectorGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never })],
+    ['a connection grant on one entity, which names only its scope', (c: VerticalClient) => c.connectorEntityGrant({ connectionId: X as never, scopeId: S, permission: 'a:b' as never, entity: { entityType: 'box', entityId: 'b1' } })],
     ['a copy’s stage, which names only its scope', (c: VerticalClient) => c.stageScopePage(S, 'stage-1', 0, [])],
     ['a snapshot, which names its source and its copy', (c: VerticalClient) => c.snapshotScope({ tenantId: T, sourceScopeId: S, newScopeId: Y as never })],
     ['a broker’s queue, which names only its tenant', (c: VerticalClient) => c.brokerQueue(T, {} as never, false)],

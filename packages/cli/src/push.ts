@@ -19,6 +19,8 @@ import {
   ATTACHMENT_BLOB_BINDING,
   buildPermissionRegistry,
   unkeyedScopeStoreOffences,
+  sourceReadDeclarationOffences,
+  sourceWriteDeclarationOffences,
   declaredOwnerGrants,
   delegationOffences,
   OWN_KEYS,
@@ -109,6 +111,7 @@ import {
   formatViolations,
   maskSource,
 } from '@substrat-run/boundary-lint';
+import { boundaryLintOlderNote, bundledBoundaryLintVersion, installedBoundaryLintVersion } from './lint-version.js';
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
@@ -687,6 +690,14 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
   // before anything uploads; the keys themselves were held to the modules when the surface loaded.
   const unkeyed = unkeyedScopeStoreOffences(readRuntimeNeeds(dir)?.scopeStores ?? [], mod.permissions.stores);
   if (unkeyed.length > 0) throw new Error(`${basename(resolve(dir))}: ${unkeyed.join('; ')}.`);
+  // #4315: which key reads a connector's items and which uploads to its storage. A provider declared
+  // twice, or a key no module declares, would leave the host refusing at registration or nobody able
+  // to be granted the door; refused here, before anything uploads.
+  const sourceOffences = [
+    ...sourceReadDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceReads ?? []), mod.permissions.modules),
+    ...sourceWriteDeclarationOffences(mod.permissions.modules.flatMap((m) => m.manifest.sourceWrites ?? []), mod.permissions.modules),
+  ];
+  if (sourceOffences.length > 0) throw new Error(`${basename(resolve(dir))}: ${sourceOffences.join('; ')}.`);
   // #2430: a key a module declares `holder: 'system'` in a role a person can hold, an entity grant
   // shape or an owner grant (a module's, or this package's `substrat.ownerGrants`, which an install
   // grants its owner), refused before anything uploads, in `lint:permissions`' own words. The
@@ -1005,8 +1016,8 @@ export async function checkPermissionSurface(
   });
   assertScopeTypesPushable(basename(resolve(dir)), { registry, modules, scopeStores: needs?.scopeStores });
   // The envSpec drift check (#1206) runs here too, so `--check` in CI refuses the drift a push
-  // would. It is not every push refusal: the lockfile one (#2959) reads a snapshot only a push
-  // collects. The duplicate-copy note is push-time chatter, not part of the check artifact.
+  // would. The lockfile one (#2959) reads a snapshot, so `--check` collects it in the CLI
+  // (`checkSourceSnapshot`). The duplicate-copy note is push-time chatter, not part of the check artifact.
   const envSpec = resolveDeclaredEnvSpec(derived, readVerticalMeta(dir).envSpec, () => {});
   return {
     registry,
@@ -1573,6 +1584,8 @@ export function assertLayerRules(
         'R5 (tables private) checked nothing this push',
     );
   }
+  const olderLint = boundaryLintOlderNote(installedBoundaryLintVersion(root), bundledBoundaryLintVersion());
+  if (olderLint) log(olderLint);
   const found = lint(root, config);
   // R10 (#1746) is reported, not refused: a worker that does not mount `invocationLog` first
   // deploys fine and simply writes nothing the dashboard's logs can attribute, which is a
@@ -2530,14 +2543,17 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
   // 25d A: and routes run in their facet only on a plane that says it loads them.
-  if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
+  if (declaresRoutesFacet(opts.dir)) {
+    await assertPlaneShipsRoutesFacet(opts);
+    // And without a call they cannot make (the relay has no way in a facet), refused here, before the upload.
+    const { assertRoutesFacetCalls } = await import('./scope-facet.js');
+    await assertRoutesFacetCalls(opts.dir);
+  }
   // RFC §6.4: and the platform's own host as the main module only on a plane that says it uploads one.
   if (declaresPlatformHost(opts.dir)) await assertPlaneShipsPlatformHost(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = await snapshotToSend(opts);
-  // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
-  // the workspace root, which is where a member's lockfile lives.
-  if (!snapshot.files.some((file) => file.path === 'pnpm-lock.yaml')) throw new Error(PNPM_LOCKFILE_REQUIRED);
+  assertPnpmLockfile(snapshot);
   return uploadSource(opts, {
     version: opts.version, name: opts.name, tenant: opts.tenant, snapshot, origin: pushOrigin(),
     allowFork: Boolean(opts.allowFork), allowUnservedUi: Boolean(opts.allowUnservedUi),
@@ -2966,6 +2982,23 @@ async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<Re
  * The upload limit is on what is sent: a tree over it is collected again with the files the builder
  * holds named by content, and refused only when the rest is over it still.
  */
+/**
+ * The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at the
+ * workspace root, which is where a member's lockfile lives. A push and `--check` (#4433) both ask.
+ */
+function assertPnpmLockfile(snapshot: SourceSnapshot): void {
+  if (!snapshot.files.some((file) => file.path === 'pnpm-lock.yaml')) throw new Error(PNPM_LOCKFILE_REQUIRED);
+}
+
+/**
+ * What `--check` judges of the source a push would send (#4433): the same snapshot, the same
+ * refusals, with no login and no network. Every file counts as held, so the size limit, which a
+ * push settles against the platform's builder, is not this check's to judge.
+ */
+export function checkSourceSnapshot(dir: string): void {
+  assertPnpmLockfile(collectSourceSnapshot(dir, { has: () => true }));
+}
+
 async function snapshotToSend(opts: Pick<PushOptions, 'dir' | 'controlPlaneUrl' | 'authHeader'>): Promise<SourceSnapshot> {
   try {
     return collectSourceSnapshot(opts.dir);

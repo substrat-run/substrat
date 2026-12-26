@@ -4,8 +4,10 @@ import {
   ConnectLinkRequestError,
   ConnectionRequestError,
   MailInAddressError,
+  bindConnectionOnEntity,
   listBindings,
   listConnectLinks,
+  listOwnConnections,
   mailInAddress,
   requestCheckout,
   syncConnections,
@@ -68,6 +70,18 @@ const calls: Call[] = [
     },
     error: ConnectionRequestError,
     run: (fetchImpl) => listBindings({ ...access, health: true, fetchImpl }),
+  },
+  {
+    name: 'listOwnConnections',
+    path: '/internal/connections/bindings',
+    body: { ...ids, connections: true },
+    answer: {
+      bindings: [],
+      connections: [{ connectionId: conn, provider: 'acme-files', label: 'Shared drive', createdAt: '2026-10-30T09:00:00.000Z', bound: false }],
+    },
+    result: { connections: [{ connectionId: conn, provider: 'acme-files', label: 'Shared drive', createdAt: '2026-10-30T09:00:00.000Z', bound: false }] },
+    error: ConnectionRequestError,
+    run: (fetchImpl) => listOwnConnections({ ...access, fetchImpl }),
   },
   {
     name: 'syncConnections',
@@ -150,5 +164,56 @@ describe("a worker's calls to the platform", () => {
 
     // A 2xx without the answer it promised is no success.
     await expect(run(answering(200, {}).fetchImpl)).rejects.toThrow();
+  });
+
+  // #4857: a bind on one entity has a route of its own, so a control plane from before it answers 404
+  // (Hono's plain-text page, no problem code) and has granted nothing; the platform's own 404 refusals
+  // carry a code. Only the first is read as "this platform cannot yet", and never as a bind.
+  describe('bindConnectionOnEntity', () => {
+    const bind = { ...ids, connectionId: conn, entity: { entityType: 'folder', entityId: 'inbox' }, boundBy: 'person-1' };
+    const notFound = (fetchImpl = (async () => new Response('404 Not Found', { status: 404, headers: { 'content-type': 'text/plain' } })) as typeof fetch) =>
+      refusal(bindConnectionOnEntity({ ...access, ...bind, fetchImpl }));
+
+    it('posts the bind to its own route', async () => {
+      const answer = { connectionId: conn, scopeId: ids.scopeId, options: {}, boundAt: '2026-11-15T11:00:00.000Z' };
+      const s = answering(200, answer);
+      expect(await bindConnectionOnEntity({ ...access, ...bind, fetchImpl: s.fetchImpl })).toEqual(answer);
+      expect(s.sent).toEqual([{ url: 'https://cp.example/internal/connections/bind-entity', headers: ['content-type'], body: bind }]);
+    });
+
+    it('reads a control plane that predates the route as nothing granted, and passes its own refusals through', async () => {
+      const old = await notFound();
+      expect(old).toBeInstanceOf(ConnectionRequestError);
+      expect(old).toMatchObject({ status: 404, message: expect.stringContaining('nothing was granted, and no scope-wide bind was made') });
+      const coded = await refusal(bindConnectionOnEntity({
+        ...access, ...bind,
+        fetchImpl: answering(404, { type: problemTypeFor('not_found'), title: 'Not found', status: 404, detail: 'unknown connection', code: 'not_found' }, PROBLEM_CONTENT_TYPE).fetchImpl,
+      }));
+      expect(coded).toMatchObject({ status: 404, problemCode: 'not_found', message: expect.stringContaining('unknown connection') });
+    });
+  });
+
+  describe('with no platform address', () => {
+    // What a routes facet hands the helpers: its env has no CONTROL_PLANE_URL, so the app's value is undefined.
+    const none = { ...ids, controlPlaneUrl: undefined as unknown as string };
+    const said = (call: () => Promise<unknown>) => call().then(() => null, (e: unknown) => e);
+
+    it.each([
+      ['listBindings', () => listBindings(none)],
+      ['mailInAddress', () => mailInAddress(none)],
+      ['listConnectLinks', () => listConnectLinks({ ...none, linkIds: [linkId] })],
+    ])('%s says what is missing, as an unavailable refusal, and sends nothing', async (_name, call) => {
+      const err = await said(call);
+      expect(err).toMatchObject({ code: 'unavailable', message: expect.stringContaining('CONTROL_PLANE_URL') });
+      expect(err).not.toBeInstanceOf(TypeError);
+    });
+
+    it('an app on its own worker answers as it always did: any string is used, an empty one included', async () => {
+      const seen: string[] = [];
+      const fetchImpl = (async (url: string) => (seen.push(url), new Response(JSON.stringify({ bindings: [] }), { status: 200 }))) as unknown as typeof fetch;
+      await listBindings({ ...ids, controlPlaneUrl: '', fetchImpl });
+      await listBindings({ ...ids, controlPlaneUrl: 'https://cp.example//', fetchImpl });
+      expect(seen).toEqual(['/internal/connections/bindings', 'https://cp.example/internal/connections/bindings']);
+    });
   });
 });

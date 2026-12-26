@@ -4,7 +4,7 @@ import app, { type Env } from '../src/routes.js';
 import type { AuthServerStub, ConfigEntry, InstanceMeta } from '../src/do-contract.js';
 import type { HealClaim, HealResult } from '../src/social-relay-heal.js';
 import type { SocialRelayRefusal } from '../src/social-relay.js';
-import { SOCIAL_RELAY_DELIVERY_STALE, SOCIAL_RELAY_SECRET_NEEDED, SOCIAL_RELAY_SECRET_STALE, SOCIAL_RELAY_SELF_PROVEN_HEADER } from '@substrat-run/contracts';
+import { OUTSIDE_API_ENFORCED, SOCIAL_RELAY_DELIVERY_STALE, SOCIAL_RELAY_SECRET_NEEDED, SOCIAL_RELAY_SECRET_STALE, SOCIAL_RELAY_SELF_PROVEN_HEADER } from '@substrat-run/contracts';
 
 /**
  * The platform + routing surface of the worker app (`src/routes.ts`), driven in node with a
@@ -107,6 +107,7 @@ function fakeAuth() {
           previewCalls.push({ doName, verb: 'ensure-machine', input });
           return previewAnswer.next as never;
         },
+        pauseMachineClient: async (input) => ({ ok: true, value: { clientId: input.appScopeId } }),
         removeMachineClient: async (input) => {
           previewCalls.push({ doName, verb: 'remove-machine', input });
           return previewAnswer.next as never;
@@ -202,6 +203,7 @@ it.each([
   ['POST', '/internal/preview-client', () => ({ tenantId: ulid(), scopeId: ulid(), parentScopeId: ulid(), parentRedirectUris: ['https://acme.test/callback'], previewScopeId: ulid(), redirectUri: 'https://acme.test/callback', postLogoutRedirectUri: 'https://acme.test/', clientName: 'Preview' })],
   ['DELETE', '/internal/preview-client', () => ({ tenantId: ulid(), scopeId: ulid(), previewScopeId: ulid() })],
   ['POST', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid(), clientName: 'Desk', scopes: ['read:users'] })],
+  ['PATCH', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid(), paused: true })],
   ['DELETE', '/internal/machine-client', () => ({ tenantId: ulid(), scopeId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), hostname: 'acme.test', clientName: 'Acme' })],
   ['PATCH', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid(), paused: true })],
@@ -315,7 +317,7 @@ describe('/internal/configure (vertical-auth-detach.md §2.2)', () => {
     const entries = [{ key: 'EMAIL_FROM', value: 'no-reply@acme.test' }];
     const res = await configure({ scopeId: scope, entries }, PLATFORM_SECRET);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ applied: 1 });
+    expect(await res.json()).toEqual({ applied: 1, enforces: [OUTSIDE_API_ENFORCED] });
     expect(auth.configured).toEqual([{ doName: scope, entries }]);
   });
 
@@ -328,9 +330,10 @@ describe('/internal/configure (vertical-auth-detach.md §2.2)', () => {
     }
   });
 
-  it('rejects empty entries as a 400 — a delivery with nothing to deliver is a caller bug', async () => {
+  it('answers an empty delivery with what it enforces and writes nothing (#4395)', async () => {
     const res = await configure({ scopeId: ulid(), entries: [] }, PLATFORM_SECRET);
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ applied: 0, enforces: [OUTSIDE_API_ENFORCED] });
     expect(auth.configured).toHaveLength(0);
   });
 });

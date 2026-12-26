@@ -145,6 +145,8 @@ export interface PromoteAcknowledge {
   entitlementChange?: boolean;
   /** K-79: release a version that changes the database without the safety copy taken before it. */
   withoutCopy?: boolean;
+  /** K-79: the installs a refused promote named as getting no safety copy; taken from a person's sign-in only. */
+  copySkipped?: string[];
   /**
    * #2333: the review these acknowledgements answer, as the migrations read returned it beside the
    * diff that was shown (`getVersionMigrations` → `review`). The control plane refuses one that no
@@ -169,11 +171,11 @@ export interface PromoteResult {
   /**
    * K-63: present when this version takes its people from a master and the promote bound an install
    * to it, or found one it may not bind. `bound`: the tenant's one live install of the master, bound
-   * (or a held binding recorded) as the install step would have. Where the control plane's
-   * `PEOPLE_BINDING_BACKFILL` is not on, the step writes nothing: it answers `dryRun: true` and
-   * `wouldBind` in place of `bound`. `choiceNeeded`: installs whose tenant
-   * must choose the master on the app's peers panel (several installs, none, or the bound one gone),
-   * whose calls to it an enforcing platform refuses until then. Narrowed as `storeBackfill` is.
+   * (or a held binding recorded) as the install step would have. A control plane from before the
+   * refusal lost its switch answered `dryRun: true` and `wouldBind` in place of `bound` where its
+   * `PEOPLE_BINDING_BACKFILL` was not on. `choiceNeeded`: installs whose tenant must choose the master
+   * on the app's peers panel (several installs, none, or the bound one gone), whose calls to it the
+   * platform refuses until then. Narrowed as `storeBackfill` is.
    */
   peopleBindings?: {
     bound?: { tenantId: string; scopeId: string; master: string; targetScopeId: string }[];
@@ -197,6 +199,20 @@ export interface PromoteResult {
     | { kind: 'backup'; scopeId: string; capturedAt: string; expiresAt: string }
     | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
   )[];
+  /**
+   * K-79: the installs this version migrates that were NOT copied, each with why: the script an install
+   * runs on serves a copy marked as carried away, which holds none of its data, so there was nothing to
+   * copy. The promote that serves its data again is the one that meets this, so it does not stop. The
+   * migration then runs on that install without a copy.
+   */
+  safetyCopiesSkipped?: { scopeId: string; reason: string }[];
+  /**
+   * The installs of a private app this promote did NOT move onto the new version, each with why: the
+   * script an install runs on serves a copy marked as carried away, which holds none of its data, so
+   * there was nothing to move. The version is served and every other install moved; the install stays
+   * on the version it had.
+   */
+  installsNotMoved?: { scopeId: string; reason: string }[];
   /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.

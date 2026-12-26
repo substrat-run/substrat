@@ -29,12 +29,24 @@ import {
   connectorCallResponse,
   connectorConnectionSweepResult,
   connectorSweepResult,
+  sourcePresignAnswer,
+  type ProviderUploadLimits,
+  type SourcePresignSigning,
+  sourcePresignSampleAnswer,
+  sourceProcessAnswer,
+  type SourcePresignAnswer,
+  type SourcePresignRequest,
+  type SourceProcessAnswer,
+  type SourceProcessRequest,
   verticalConnectorDeclarations,
   verticalConnectorProvider,
   CONNECTOR_CALL_MAX_USES,
   type ConnectionUseOutcomeWire,
   type ConnectorCallRequest,
+  type ConnectorOAuth,
   type ConnectorCallResponse,
+  type ConnectorWebhookDelivery,
+  type ConnectorWebhookScheme,
   type DomainEvent,
   type VerticalConnectorDeclaration,
   type VerticalConnectorField,
@@ -102,13 +114,116 @@ export interface ConnectorDefinition {
   /** One routed event. */
   dispatch?(ctx: ScopedConnectionContext, event: DomainEvent): Promise<void>;
   /**
+   * #4315: sign a short-lived read link for one item at the customer's own storage, for a person whose
+   * read the platform has already proven. Signing needs no network, so the hook is handed the
+   * connection, its credential and the scope, and nothing it could call. `resolved` is the bucket and
+   * the key the link reads; the platform refuses a link outside the binding's folder, or one that is
+   * not a plain read of exactly that key, before anyone sees it (`judgeSourceReadLink`).
+   */
+  presign?: SourcePresignDefinition;
+  /**
+   * #4315 §4.11: work on one item of a binding for the app's server: text for search, a thumbnail, a
+   * preview. The app's operation mints a proof with `audience: 'process'`, its host code calls
+   * `processSourceItem`, and the platform asks this hook for one of the declared `tasks`. It reads the
+   * item as a sweep does (`fetch`, the typed host admitted), and answers the item it read (`resolved`)
+   * and the inputs to land. It lands nothing itself: the platform lands `land` through the binding's
+   * operation, as the connection, once `resolved` is judged inside the binding's folder.
+   */
+  process?: SourceProcessDefinition;
+  /**
+   * #4315: uploads straight to the customer's storage (§5.1), each step made and signed by the platform
+   * as the connection after it redeemed a person's proof, with the key fields `presign.signing` names (§18).
+   * Declared beside `presign`, whose scheme the links follow: the platform plans within `limits`, builds
+   * every key itself, and judges every link and every resolution before anyone sees it. `conditionalCreate` says the provider honours
+   * `If-None-Match: *` on PutObject and CompleteMultipartUpload; `false` leaves a window, which the
+   * connection's page states.
+   */
+  upload?: SourceUploadDefinition;
+  /**
    * `'injected'`: the code holds no credential at all (Track D, #3476). Set by {@link injectedConnector},
    * which is how a connector says it; a push then refuses a secret field without `injectAs`.
    */
   credential?: 'injected';
   /** @deprecated Accepted and without effect: a field with `injectAs` is never handed to any hook. */
   injectsConnectionCalls?: true;
+  /**
+   * #4806: the platform runs this connector's consent round and refreshes its token, and injects the
+   * access token as `accessField` (`connector-oauth.ts` in contracts). Only on a connector that holds no
+   * credential ({@link injectedConnector}); the token never reaches any hook.
+   */
+  oauth?: ConnectorOAuth;
+  /**
+   * #4806: the provider calls back, and the platform verifies it. `scheme` is how the provider signs,
+   * `secretField` the credential field the signing secret is typed into: secret, required and sent
+   * nowhere (`sentTo: { hosts: [] }`). The platform reads that field, verifies the call, refuses a stale
+   * or repeated one and answers the provider; `handle` is then called with the verified delivery and
+   * every binding on the serving script, and answers what each scope lands, as `sweepConnection` does.
+   * Its code never sees the signing secret, and it writes no state (`ctx.state.put` refuses): the sweep
+   * stays the poll floor and keeps the cursors.
+   */
+  webhook?: ConnectorWebhookDefinition;
 }
+
+/** #4806: how a connector's provider calls back, declared (`scheme`, `secretField`) and run (`handle`). */
+export interface ConnectorWebhookDefinition {
+  scheme: ConnectorWebhookScheme;
+  secretField: string;
+  handle(ctx: ConnectionSweepContext, delivery: ConnectorWebhookDelivery): Promise<ConnectionSweepOutput | void>;
+}
+
+/** #4315: what a connector's `presign.sign` is handed: no `fetch`, no landing, no invoke. */
+export type SourcePresignContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope'>;
+
+/** #4315 §4.9: what a connector's `presign.sample` is handed: `fetch` to list the folder, and no landing, invoke or state. */
+export type SourcePresignSampleContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
+
+/** #4315: how a connector signs read links, declared (`scheme`, `urlStyle`) and run (`sign`). */
+export interface SourcePresignDefinition {
+  scheme: 's3-sigv4';
+  /** How the link names the bucket: in the path, or as the host's first label. The platform judges the link by it. */
+  urlStyle: 'path' | 'virtual-hosted';
+  /**
+   * #4315 §18: which credential fields are the scheme's key, for the platform's own signer. The key
+   * fields declare `injectAs: { as: 'sigv4' }`, so no hook is handed them. Today the platform signs
+   * uploads with it, and `upload` needs it; read links are still signed by `sign`.
+   */
+  signing?: SourcePresignSigning;
+  sign(ctx: SourcePresignContext, request: SourcePresignRequest): Promise<SourcePresignAnswer>;
+  /**
+   * The id of one file under the binding's root, or `null` when it holds none: the platform's header
+   * check (§4.9) signs it with its own values and reads one byte, to learn whether the customer's server
+   * honours the response headers a link binds. For S3, a `ListObjectsV2` of the root with `max-keys`
+   * small, skipping folder markers. Until it answers a file and the check passes, no browser link is
+   * issued for the connection.
+   */
+  sample(ctx: SourcePresignSampleContext): Promise<string | null>;
+}
+
+/** #4315 §4.11: what a connector's `process.run` is handed: `fetch` and the scope, and no landing, invoke or state. */
+export type SourceProcessContext = Pick<ScopedConnectionContext, 'connection' | 'secret' | 'scope' | 'fetch'>;
+
+/** #4315 §4.11: the tasks a connector's `process` role answers (declared), and the code that runs one. */
+export interface SourceProcessDefinition {
+  /** The task names the platform may ask for, such as `extract-text` or `thumbnail`. */
+  tasks: string[];
+  run(ctx: SourceProcessContext, request: SourceProcessRequest): Promise<SourceProcessAnswer>;
+}
+
+/**
+ * #4315 (`docs/rfc/source-item-presign.md` §11 Q2, §17): how a connector takes uploads to its provider.
+ * It is a declaration and no code: the platform signs every link and makes every provider call itself,
+ * as the connection, with the key fields `presign.signing` names, which declare `injectAs: { as: 'sigv4' }` and
+ * so reach no hook. A connector that would answer upload steps in its own code is refused: a forged or
+ * leaked write link would plant a file in the customer's storage, and only the platform's signer binds
+ * each link to one key, one method and one length.
+ */
+export interface SourceUploadDefinition {
+  limits: ProviderUploadLimits;
+  conditionalCreate: boolean;
+}
+
+/** The hooks an upload had before the platform signed it (§17); any of them on a definition is refused. */
+const UPLOAD_HOOKS = ['start', 'parts', 'status', 'complete', 'abort'] as const;
 
 /** What a connector that holds no credential is handed on a scoped call: the context without `secret`. */
 export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'secret'>;
@@ -124,12 +239,16 @@ export type InjectedScopedConnectionContext = Omit<ScopedConnectionContext, 'sec
  * its `secret` carries the fields that declare no `injectAs`.
  */
 export interface InjectedConnectorDefinition
-  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential'> {
+  extends Omit<ConnectorDefinition, 'probe' | 'bind' | 'sweep' | 'sweepConnection' | 'dispatch' | 'credential' | 'presign' | 'process' | 'webhook' | 'upload'> {
+  webhook?: Omit<ConnectorWebhookDefinition, 'handle'> & {
+    handle(ctx: Omit<ConnectionSweepContext, 'secret'>, delivery: ConnectorWebhookDelivery): Promise<ConnectionSweepOutput | void>;
+  };
   probe(ctx: Omit<ConnectionContext, 'secret'>): Promise<ConnectionProbeInput>;
   bind?(ctx: InjectedScopedConnectionContext, options: Record<string, unknown>): Promise<Record<string, unknown>>;
   sweep?(ctx: InjectedScopedConnectionContext): Promise<{ landed?: number; more?: boolean } | void>;
   sweepConnection?(ctx: Omit<ConnectionSweepContext, 'secret'>): Promise<ConnectionSweepOutput>;
   dispatch?(ctx: InjectedScopedConnectionContext, event: DomainEvent): Promise<void>;
+  process?: { tasks: string[]; run(ctx: Omit<SourceProcessContext, 'secret'>, request: SourceProcessRequest): Promise<SourceProcessAnswer> };
 }
 
 /** @deprecated {@link InjectedConnectorDefinition} says the same. */
@@ -147,15 +266,19 @@ function withoutSecret<T extends { readonly secret: unknown }>(ctx: T): Omit<T, 
  * `injectAs`.
  */
 export function injectedConnector(def: InjectedConnectorDefinition): ConnectorDefinition {
-  const { bind, sweep, sweepConnection, dispatch, ...rest } = def;
+  const { bind, sweep, sweepConnection, dispatch, process, webhook, ...rest } = def;
   return {
     ...rest,
+    ...(webhook
+      ? { webhook: { scheme: webhook.scheme, secretField: webhook.secretField, handle: (ctx: ConnectionSweepContext, delivery: ConnectorWebhookDelivery) => webhook.handle(withoutSecret(ctx), delivery) } }
+      : {}),
     credential: 'injected',
     probe: (ctx) => def.probe(withoutSecret(ctx)),
     ...(bind ? { bind: (ctx: ScopedConnectionContext, options: Record<string, unknown>) => bind.call(def, withoutSecret(ctx), options) } : {}),
     ...(sweep ? { sweep: (ctx: ScopedConnectionContext) => sweep.call(def, withoutSecret(ctx)) } : {}),
     ...(sweepConnection ? { sweepConnection: (ctx: ConnectionSweepContext) => sweepConnection.call(def, withoutSecret(ctx)) } : {}),
     ...(dispatch ? { dispatch: (ctx: ScopedConnectionContext, event: DomainEvent) => dispatch.call(def, withoutSecret(ctx), event) } : {}),
+    ...(process ? { process: { tasks: process.tasks, run: (ctx: SourceProcessContext, request: SourceProcessRequest) => process.run(withoutSecret(ctx), request) } } : {}),
   };
 }
 
@@ -192,6 +315,27 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
     if (!routed && def.dispatch) {
       throw new Error(`defineConnectors: ${provider} defines dispatch but routes no events to it`);
     }
+    if (def.webhook && typeof def.webhook.handle !== 'function') {
+      throw new Error(`defineConnectors: ${provider} declares a webhook but no handle for its deliveries`);
+    }
+    // #4315: a link is signed with the credential, so a connector that holds none cannot sign one.
+    if (def.presign && def.credential === 'injected') {
+      throw new Error(`defineConnectors: ${provider} holds no credential (injected), so it cannot sign read links`);
+    }
+    // #4315: an upload's links are signed by the presign scheme, and judged by its rules.
+    if (def.upload && !def.presign) {
+      throw new Error(`defineConnectors: ${provider} defines upload but no presign — its links are signed by the presign scheme`);
+    }
+    // #4315 §18: the platform signs uploads, with the presign scheme's key fields; a connector supplies no upload code.
+    const hooks = def.upload ? UPLOAD_HOOKS.filter((h) => h in (def.upload as object)) : [];
+    if (hooks.length > 0) {
+      throw new Error(
+        `defineConnectors: ${provider} defines upload code (${hooks.join(', ')}); an upload is signed by the platform, so name the key's fields in presign.signing and drop the code`,
+      );
+    }
+    if (def.upload && !def.presign?.signing) {
+      throw new Error(`defineConnectors: ${provider} defines upload, and presign names no signing key: the platform signs every upload with the key fields presign.signing names`);
+    }
   }
   const table = new Map(Object.entries(defs));
   return {
@@ -215,6 +359,16 @@ export function defineConnectors(defs: Record<string, ConnectorDefinition>): Ver
           // Present only when set, so a connector that holds its credential declares what it did before.
           ...(d.credential === 'injected' ? { credential: 'injected' as const } : {}),
           ...(d.injectsConnectionCalls ? { injectsConnectionCalls: true as const } : {}),
+          // #4315: present only when the connector signs read links.
+          ...(d.presign ? { presign: { scheme: d.presign.scheme, urlStyle: d.presign.urlStyle, ...(d.presign.signing ? { signing: d.presign.signing } : {}) } } : {}),
+          // #4806: present only when the platform connects it by OAuth.
+          ...(d.oauth ? { oauth: d.oauth } : {}),
+          // #4315 §4.11: present only when the connector processes items.
+          ...(d.process ? { process: { tasks: d.process.tasks } } : {}),
+          // #4315: present only when the connector answers uploads.
+          ...(d.upload ? { upload: { limits: d.upload.limits, conditionalCreate: d.upload.conditionalCreate } } : {}),
+          // #4806: present only when the provider calls back.
+          ...(d.webhook ? { webhook: { scheme: d.webhook.scheme, secretField: d.webhook.secretField } } : {}),
         })),
       );
     },
@@ -433,6 +587,66 @@ async function runRole(
   // #3377: a message sent as the connection, through the platform's email relay. A vertical sends
   // through the relay, and the platform asks a vertical-defined connector to send none.
   if (req.role === 'send') throw new ConnectorRefusal(`${req.provider}: a namespaced connector answers no send call`);
+  // #4315: one read link, signed with the credential. The hook is handed nothing it could call, and its
+  // answer is parsed here; the platform judges the link itself before anyone sees it.
+  if (req.role === 'presign') {
+    if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
+    const signed = await def.presign.sign(
+      { connection, secret, scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options } },
+      req.request,
+    );
+    return sourcePresignAnswer.parse(signed);
+  }
+  // #4315 §17: the platform makes every upload call itself; no connector code answers one.
+  if (req.role === 'upload') throw new ConnectorRefusal(`${req.provider}: an upload is signed and made by the platform, never by a connector`);
+  // #4315 §4.9: one file for the header check. It may list the folder, so it has `fetch`; it lands nothing.
+  if (req.role === 'presign-sample') {
+    if (!def.presign) throw new ConnectorRefusal(`${req.provider}: this connector signs no read links`);
+    const itemId = await def.presign.sample({
+      connection,
+      secret,
+      fetch,
+      scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
+    });
+    return sourcePresignSampleAnswer.parse({ itemId });
+  }
+  if (req.role === 'webhook') {
+    if (!def.webhook) throw new ConnectorRefusal(`${req.provider}: this connector takes no webhook`);
+    // Read only: deliveries run side by side under no lease, so the platform lands nothing an answer writing state carries.
+    const readOnly = {
+      ...base.state,
+      put: async () => {
+        throw new ConnectorRefusal(`${req.provider}: a webhook delivery writes no connector state; the sweep keeps the cursors`);
+      },
+    };
+    const out = await def.webhook.handle(
+      { ...base, state: readOnly, bindings: req.bindings.map((b) => ({ scopeId: b.scopeId, operation: b.operation, options: b.options })) },
+      req.delivery,
+    );
+    return connectorConnectionSweepResult.parse({
+      scopes: (out?.scopes ?? []).map((s) => {
+        if (s.state && Object.keys(s.state).length > 0) throw new ConnectorRefusal(`${req.provider}: a webhook delivery writes no connector state; the sweep keeps the cursors`);
+        return { scopeId: s.scopeId, land: s.land, state: [] };
+      }),
+      more: out?.more ?? false,
+    });
+  }
+  // #4315 §4.11: one declared task on one item. It reads with `fetch`, as a sweep does, and lands
+  // nothing: its answer names the item it read and what to land, for the platform to judge and land.
+  if (req.role === 'process') {
+    if (!def.process) throw new ConnectorRefusal(`${req.provider}: this connector processes no items`);
+    if (!def.process.tasks.includes(req.request.task)) throw new ConnectorRefusal(`${req.provider}: this connector declares no '${req.request.task}' task`);
+    const answer = await def.process.run(
+      {
+        connection,
+        secret,
+        fetch,
+        scope: { tenantId: connection.tenantId, scopeId: req.scopeId, operation: req.binding.operation, options: req.binding.options },
+      },
+      req.request,
+    );
+    return sourceProcessAnswer.parse(answer);
+  }
   if (req.role === 'sweep-connection') {
     if (!def.sweepConnection) throw new ConnectorRefusal(`${req.provider}: this connector defines no sweepConnection`);
     const out = await def.sweepConnection({
@@ -514,7 +728,7 @@ export interface ConnectorCallsMount<Env> {
 export function mountConnectorCalls<Env extends object>(app: Hono<{ Bindings: Env }>, deps: ConnectorCallsMount<Env>): void {
   for (const [path, roles] of [
     [CONNECTOR_PROBE_PATH, CONNECTION_LEVEL_CONNECTOR_ROLES],
-    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch']],
+    [CONNECTOR_CALL_PATH, ['bind', 'sweep', 'dispatch', 'presign', 'presign-sample', 'process', 'upload']],
   ] as const) {
     app.post(path, async (c) => {
       const { connectors } = deps;

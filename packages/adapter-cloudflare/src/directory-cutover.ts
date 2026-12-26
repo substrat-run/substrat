@@ -245,6 +245,9 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_connection_keys',
   '_substrat_connector_state',
   '_substrat_connection_grants',
+  // #4857: with the grants, as their family: a flip that froze the list before it existed leaves its tenant
+  // refusing a key on one entity (`grantConnectionGrantFirst`) until a flip off and on brings it in.
+  '_substrat_connection_entity_grants',
   'scopes',
   'hostnames',
   'lifecycle_revisions',
@@ -1999,6 +2002,11 @@ export class DirectoryCutover {
    */
   scopesBehind(tenantId: string): boolean {
     return this.sql.exec(`SELECT 1 FROM ${BEHIND} WHERE tenant_id = ?`, tenantId).toArray().length > 0;
+  }
+
+  /** #5265: up to `limit` tenants whose objects may hold a scope write this copy does not (`scopesBehind`). */
+  behindTenants(limit: number): string[] {
+    return this.sql.exec<{ tenant_id: string }>(`SELECT tenant_id FROM ${BEHIND} ORDER BY tenant_id LIMIT ?`, limit).toArray().map((r) => r.tenant_id);
   }
 
   /**

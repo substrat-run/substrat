@@ -690,6 +690,36 @@ export const tockEntities = defineEntities({
     }),
     primaryKey: ['rule_hash', 'day', 'metric', 'show_id', 'episode_id', 'campaign_id', 'flight_id', 'creative_id'],
   },
+
+  /**
+   * The breakdown of the **newest** provisional count of a (rule, day): what the pacing read
+   * answers "so far per flight and campaign" from. The same shape as a final's, in a table of
+   * its own for the reason the provisionals have one — a read of finals cannot pick it up by
+   * forgetting a filter.
+   *
+   * Replaced, never accumulated: recording a newer provisional for the pair deletes the older
+   * one's rows in the same transaction, so a day read hourly holds one breakdown, not twenty-
+   * four. The provisional rows themselves are all kept; only the breakdown is of the latest.
+   * A provisional recorded without one leaves the pair with none, and the read names it.
+   * Impression rows only: pacing reads nothing else. Recording the day's final deletes the pair's
+   * rows in the same transaction, so the table holds the breakdown of open days alone.
+   */
+  provisional_measurement_count: {
+    table: 'tock_provisional_measurement_counts',
+    fields: z.object({
+      rule_hash: z.string(),
+      day: z.string(),
+      metric: z.enum(['download', 'impression']),
+      show_id: z.string(),
+      episode_id: z.string(),
+      campaign_id: z.string(),
+      flight_id: z.string(),
+      creative_id: z.string(),
+      measurement_id: z.string(),
+      count: z.number(),
+    }),
+    primaryKey: ['rule_hash', 'day', 'metric', 'show_id', 'episode_id', 'campaign_id', 'flight_id', 'creative_id'],
+  },
 });
 
 /**
@@ -786,6 +816,16 @@ const finalMeasurementRecordInput = measurementRecordInput.extend({
  * by `episode` and `show` and are null by `campaign`, `flight` and `creative`.
  */
 export const MEASUREMENT_DIMENSIONS = ['campaign', 'flight', 'creative', 'episode', 'show'] as const;
+
+/** What a pacing read groups by: the two a daily plan is made against. */
+export const PACING_DIMENSIONS = ['campaign', 'flight'] as const;
+
+/** The part of a pacing answer both sets share. */
+const pacingSetSchema = z.object({
+  undimensionedDays: z.array(z.string()),
+  rows: z.array(z.object({ day: z.string(), key: z.string().nullable(), impressions: z.number().int() })),
+  totals: z.object({ impressions: z.number().int() }),
+});
 
 /** How many (day, value) groups one report may answer. A longer range is asked for in parts. */
 export const MEASUREMENT_REPORT_MAX_ROWS = 10_000;
@@ -1575,11 +1615,13 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
    *
    * Refused for a day after the scope's today, and for a day that already has its final under
    * the same rule. The same input read again answers the stored row with `recorded: false`.
+   * A breakdown is optional, held to the totals like a final's, and replaces the one the
+   * previous provisional of the day left (`provisional_measurement_count`).
    */
   'tock/record-provisional-measurement': {
     summary: 'Record an intraday ad-insertion count for pacing',
     permission: 'run:manage',
-    input: measurementRecordInput,
+    input: finalMeasurementRecordInput,
     output: tockEntities.provisional_measurement.fields.extend({ recorded: z.boolean() }),
     emits: {
       entity: 'provisional_measurement',
@@ -1657,6 +1699,44 @@ export const tockOperations = defineOperations(tockEntities, TOCK_PERMISSIONS)({
       totals: z.object({ downloads: z.number().int(), impressions: z.number().int() }),
     }),
     http: { method: 'GET', path: '/measurements/final/report' },
+  },
+
+  /**
+   * Impressions so far by flight or campaign, for the ad server's pacing (#3712). Reads a
+   * range of days under one rule and answers **two sets, never one**:
+   *
+   * - `final` — days with a recorded final. A final exists only for a day that had ended when
+   *   it was recorded, so nothing an open day counted can be in it.
+   * - `provisional` — the newest count of each remaining day, whether it is still open or
+   *   closed and waiting for its final, with `asOf` (when that count was recorded). A day with
+   *   a final is never here, so a number is in one set or the other.
+   *
+   * The answer comes from what is stored and from nothing else — no clock, no "now" — so the
+   * same read gives the same answer until something is recorded. `undimensionedDays` are days
+   * counted without a breakdown: their totals are in `totals` and in no row.
+   *
+   * `asOf` is when the count was recorded, not the end of the window it covers: a late retry with
+   * a different input becomes the newest, so a day's number can go down between two reads.
+   */
+  'tock/pacing-read': {
+    summary: 'Impressions so far by flight or campaign, final apart from provisional',
+    permission: 'report:read',
+    input: z.object({
+      ruleHash: sha256Schema,
+      /** First and last day, both included. */
+      from: utcDaySchema,
+      to: utcDaySchema,
+      by: z.enum(PACING_DIMENSIONS),
+    }),
+    output: z.object({
+      ruleHash: z.string(),
+      from: z.string(),
+      to: z.string(),
+      by: z.enum(PACING_DIMENSIONS),
+      final: pacingSetSchema.extend({ days: z.array(z.string()) }),
+      provisional: pacingSetSchema.extend({ days: z.array(z.object({ day: z.string(), asOf: z.string() })) }),
+    }),
+    http: { method: 'GET', path: '/measurements/pacing' },
   },
 });
 

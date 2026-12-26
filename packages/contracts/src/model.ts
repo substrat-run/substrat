@@ -547,6 +547,7 @@ export interface EmittedExport {
  */
 export const emittedState = z.object({
   on: z.record(z.string(), z.string()).optional(),
+  onEvent: z.record(z.string(), z.string()).optional(),
   allow: z.array(z.string()).optional(),
   extensible: z.literal(true).optional(),
   terminal: z.literal(true).optional(),

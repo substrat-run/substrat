@@ -1,5 +1,17 @@
 # @substrat-run/engine-assistant
 
+## 0.5.0
+
+### Minor Changes
+
+- 1aea606: Staff can erase one person's words from the builder studio: their messages in the studio's record, and their entries and automatic chat titles in the team agents' chat histories. A dry run first counts them per project, then the erasure runs a bounded share at a time and is repeatable (`POST /builder-erasures`). Every run writes an `eraseBuilderSender` admin-log row with counts only (`HostAdmin.recordBuilderSenderErasure`, contracts' `builderSenderErasureAudit`). engine-assistant gains the in-scope `senderMessages`, `unattributedMessages` and `eraseSenderMessages`, and the `assistant.sender-erased` event.
+
+## 0.4.0
+
+### Minor Changes
+
+- 379ca02: A thread can be deleted whole by its owner under the new `assistant:delete` key (`assistant/delete-thread`, `deleteThread`), and a message can name its `sender`, whose erasure then reaches the rows it wrote.
+
 ## 0.3.0
 
 ### Minor Changes

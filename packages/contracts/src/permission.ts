@@ -126,13 +126,27 @@ export const subjectRef = (subject: CheckSubject): string => `${subject.kind}:${
  * running that vertical. The blast radius of a leaked provider token is one
  * permission on one vertical's data, and it is readable in a diff.
  */
-export const connectionGrant = z.object({
-  connectionId: z.string().min(1),
-  permission: permissionKey,
-  node,
-  expiresAt: instant.optional(),
-  grantedBy: platformActorId,
-});
+export const connectionGrant = z
+  .object({
+    connectionId: z.string().min(1),
+    permission: permissionKey,
+    node,
+    /**
+     * #4857: the key on ONE entity of the scope rather than the whole scope — a connector that files
+     * into one folder holds its key there and beneath it, by the walk a principal's narrowed grant
+     * takes, and nowhere else. Needs a scope node: entity tuples are scope-local. A connection holds a
+     * key in a scope on one target at a time, so a re-grant on another entity (or on none) moves it.
+     * The entity's existence is NOT checked: the key is held on the reference as given, and reaches
+     * whatever the scope's entity graph puts under it, now or later.
+     */
+    entity: entityRef.optional(),
+    expiresAt: instant.optional(),
+    grantedBy: platformActorId,
+  })
+  .refine((g) => !g.entity || g.node.scopeId !== null, {
+    message: 'a connection grant on an entity names a scope: entity grants are scope-local',
+    path: ['node', 'scopeId'],
+  });
 export type ConnectionGrant = z.infer<typeof connectionGrant>;
 
 /**
@@ -167,6 +181,8 @@ export const connectionGrantRecord = z.object({
   /** Null = tenant-wide: materialized per scope at provision/reconcile (a CP-less
    *  scope cannot read tenant tuples, so per-scope delivery is the only shape). */
   scopeId: scopeId.nullable(),
+  /** #4857: the one entity of `scopeId` the key is held on; absent, the whole scope (or tenant). */
+  entity: entityRef.optional(),
   expiresAt: instant.nullable(),
   grantedBy: platformActorId,
   grantedAt: instant,
@@ -186,6 +202,13 @@ export type ConnectionGrantRecord = z.infer<typeof connectionGrantRecord>;
 export const projectedConnectionGrant = z.object({
   connectionId: z.string().min(1),
   permission: permissionKey,
+  /**
+   * #4857: held on this one entity of the scope, not the scope. A deployment built before it would
+   * drop the field and seat the key scope-wide, so the platform never hands it one in the
+   * `connectionGrants` a provision carries: narrowed grants travel apart (`connectionEntityGrants`),
+   * where such a deployment seats nothing.
+   */
+  entity: entityRef.optional(),
   expiresAt: instant.optional(),
 });
 export type ProjectedConnectionGrant = z.infer<typeof projectedConnectionGrant>;
@@ -450,6 +473,21 @@ export type ObjectRef = z.infer<typeof objectRef>;
  * `EntityRef` itself is deliberately NOT tightened: it types event payloads that are
  * already stored, and a consumer's parse of one must not start failing.
  */
+/**
+ * The entity a grant's object names, or `undefined` for a node object (`scope:<id>`, `tenant:<id>`)
+ * — `entityObjectRef`'s inverse, split at the first colon, which that function guarantees is the one
+ * between type and id. A connection grant narrowed to one entity (#4857) is stored as that text, in
+ * its tuple and in its directory record, and read back with this.
+ */
+export function entityOfGrantObject(object: string | null | undefined): EntityRef | undefined {
+  if (!object) return undefined;
+  const at = object.indexOf(':');
+  if (at <= 0) return undefined;
+  const entityType = object.slice(0, at);
+  if (isKernelNamespace(entityType)) return undefined;
+  return { entityType, entityId: object.slice(at + 1) };
+}
+
 export function entityObjectRef(entity: EntityRef, verb: string): ObjectRef {
   const errors: ValidationIssue[] = [];
   if (typeof entity?.entityType !== 'string' || !OBJECT_NAMESPACE.test(entity.entityType)) {
@@ -664,6 +702,14 @@ export const decision = z.discriminatedUnion('allowed', [
     allowed: z.literal(false),
     checked: permissionKey,
     node,
+    /**
+     * K-85 (#4855): the check itself would have allowed, but a marked entity on or above the one
+     * checked needs a second key the subject does not hold there. Names that key, so a refusal
+     * says what is missing, and names the marked entity only when it is the checked one: a mark
+     * above is on an entity the subject is fenced from, whose id would tell them it exists.
+     * Absent on every other refusal.
+     */
+    requires: z.object({ permission: permissionKey, entity: entityRef.optional() }).optional(),
   }),
 ]);
 export type Decision = z.infer<typeof decision>;

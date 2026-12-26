@@ -211,7 +211,8 @@ export interface DevDelegateOptions {
 export interface DevDelegate {
   /**
    * Call `operation` on the master's instance of plugin `vertical` as the person signed in on
-   * `headers`. Throws an `HTTPException`: 401 when nobody is signed in or the session cannot act
+   * `headers`. `vertical` may name a contract the master uses instead (D-89): the call reaches the
+   * install the master is bound to for it, and `operation` names a member of the contract. Throws an `HTTPException`: 401 when nobody is signed in or the session cannot act
    * for them (signed in before refresh tokens were kept, or the issuer refused the one kept; sign
    * in again), 403 when the issuer will not delegate to that plugin or it signs nobody in, 503
    * when the issuer could not be reached. The plugin's own refusals come through as it threw them.

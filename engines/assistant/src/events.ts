@@ -67,7 +67,24 @@ export interface AssistantThreadClosedPayload {
 }
 
 /**
- * engine-assistant's event contract — the six event types this engine emits and the payload
+ * The thread was deleted whole, by its owner: a retention purge (#4379). None of the engine's
+ * rows for it are left; the kernel's outbox keeps the thread's earlier events, which carry ids only.
+ */
+export interface AssistantThreadDeletedPayload {
+  threadId: string;
+}
+
+/**
+ * One sender's messages were erased from a thread by its owner (#4379): how many. Neither the
+ * sender nor anything they wrote rides it, so it outlives the rows without naming them.
+ */
+export interface AssistantSenderErasedPayload {
+  threadId: string;
+  messages: number;
+}
+
+/**
+ * engine-assistant's event contract — the eight event types this engine emits and the payload
  * each one carries. Satisfies the kernel's `EventContract`.
  */
 export type AssistantEvents = {
@@ -78,6 +95,8 @@ export type AssistantEvents = {
     'assistant.approval-requested': AssistantApprovalRequestedPayload;
     'assistant.approval-resolved': AssistantApprovalResolvedPayload;
     'assistant.thread-closed': AssistantThreadClosedPayload;
+    'assistant.thread-deleted': AssistantThreadDeletedPayload;
+    'assistant.sender-erased': AssistantSenderErasedPayload;
   };
 };
 
@@ -96,6 +115,8 @@ export const assistantEventVersions = {
   'assistant.approval-requested': 1,
   'assistant.approval-resolved': 1,
   'assistant.thread-closed': 1,
+  'assistant.thread-deleted': 1,
+  'assistant.sender-erased': 1,
 } as const satisfies Record<AssistantEventType, number>;
 
 /** The manifest's `events.emits`, read off {@link assistantEventVersions} — never hand-declared. */

@@ -1,5 +1,363 @@
 # @substrat-run/builder
 
+## 0.21.10
+
+### Patch Changes
+
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [b85e9a8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [79e027d]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/control-plane-api@0.300.0
+  - @substrat-run/cli@0.110.0
+  - @substrat-run/adapter-cloudflare@0.300.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.75
+  - @substrat-run/model-providers@0.9.9
+  - @substrat-run/builder-generator@0.12.111
+
+## 0.21.9
+
+### Patch Changes
+
+- Updated dependencies [9855f17]
+- Updated dependencies [ef00fd1]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [7db3541]
+- Updated dependencies [0ff83ca]
+- Updated dependencies [dd154bd]
+- Updated dependencies [d5989a4]
+- Updated dependencies [dd6af8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/contracts@0.288.1
+  - @substrat-run/control-plane-api@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/cli@0.109.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.74
+  - @substrat-run/builder-generator@0.12.110
+  - @substrat-run/kernel@0.299.0
+
+## 0.21.8
+
+### Patch Changes
+
+- Updated dependencies [7f3eedc]
+- Updated dependencies [7f3eedc]
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [2d0d332]
+- Updated dependencies [ee7675a]
+- Updated dependencies [e918ab6]
+- Updated dependencies [6b7847f]
+- Updated dependencies [fd9b57b]
+- Updated dependencies [0021fa5]
+- Updated dependencies [6ab4155]
+- Updated dependencies [8437631]
+- Updated dependencies [8be2e52]
+- Updated dependencies [2efcdae]
+- Updated dependencies [386f0db]
+  - @substrat-run/control-plane-api@0.298.0
+  - @substrat-run/cli@0.108.1
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+  - @substrat-run/adapter-cloudflare@0.298.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.73
+  - @substrat-run/model-providers@0.9.8
+  - @substrat-run/builder-generator@0.12.109
+
+## 0.21.7
+
+### Patch Changes
+
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
+- Updated dependencies [522c93d]
+- Updated dependencies [1b9a460]
+- Updated dependencies [0d97032]
+- Updated dependencies [204e577]
+- Updated dependencies [2aedd53]
+- Updated dependencies [b28e304]
+- Updated dependencies [d18281a]
+- Updated dependencies [b2e82a1]
+- Updated dependencies [b2e82a1]
+- Updated dependencies [6015091]
+- Updated dependencies [f6acc90]
+- Updated dependencies [288a688]
+- Updated dependencies [b469aac]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/adapter-cloudflare@0.297.0
+  - @substrat-run/control-plane-api@0.297.0
+  - @substrat-run/cli@0.108.0
+  - @substrat-run/contracts@0.287.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.72
+  - @substrat-run/model-providers@0.9.7
+  - @substrat-run/builder-generator@0.12.108
+
+## 0.21.6
+
+### Patch Changes
+
+- Updated dependencies [49c383c]
+  - @substrat-run/kernel@0.296.1
+  - @substrat-run/adapter-cloudflare@0.296.1
+  - @substrat-run/control-plane-api@0.296.1
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+
+## 0.21.5
+
+### Patch Changes
+
+- Updated dependencies [bc61446]
+- Updated dependencies [2bf8145]
+  - @substrat-run/adapter-cloudflare@0.296.0
+  - @substrat-run/contracts@0.286.0
+  - @substrat-run/control-plane-api@0.296.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.71
+  - @substrat-run/cli@0.107.2
+  - @substrat-run/kernel@0.296.0
+  - @substrat-run/model-providers@0.9.6
+  - @substrat-run/builder-generator@0.12.107
+
+## 0.21.4
+
+### Patch Changes
+
+- Updated dependencies [5b24f62]
+  - @substrat-run/control-plane-api@0.295.1
+  - @substrat-run/kernel@0.295.1
+  - @substrat-run/adapter-cloudflare@0.295.1
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+
+## 0.21.3
+
+### Patch Changes
+
+- Updated dependencies [127da4e]
+  - @substrat-run/adapter-cloudflare@0.295.0
+  - @substrat-run/contracts@0.285.0
+  - @substrat-run/kernel@0.295.0
+  - @substrat-run/control-plane-api@0.295.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.70
+  - @substrat-run/cli@0.107.1
+  - @substrat-run/model-providers@0.9.5
+  - @substrat-run/builder-generator@0.12.106
+
+## 0.21.2
+
+### Patch Changes
+
+- Updated dependencies [11aea32]
+  - @substrat-run/kernel@0.294.0
+  - @substrat-run/adapter-cloudflare@0.294.0
+  - @substrat-run/control-plane-api@0.294.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+
+## 0.21.1
+
+### Patch Changes
+
+- Updated dependencies [cafab59]
+- Updated dependencies [4f607f4]
+- Updated dependencies [79a0e80]
+- Updated dependencies [24578bc]
+- Updated dependencies [b431a22]
+- Updated dependencies [55f2c9c]
+- Updated dependencies [666646d]
+- Updated dependencies [3ecd905]
+- Updated dependencies [b3bb51f]
+  - @substrat-run/kernel@0.293.0
+  - @substrat-run/adapter-cloudflare@0.293.0
+  - @substrat-run/contracts@0.284.0
+  - @substrat-run/cli@0.107.0
+  - @substrat-run/control-plane-api@0.293.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.69
+  - @substrat-run/model-providers@0.9.4
+  - @substrat-run/builder-generator@0.12.105
+
+## 0.21.0
+
+### Minor Changes
+
+- 97e5d08: #4379: once a tenant is reaped, its own studio workspace is deleted too: every project's hosted repositories, sandboxes, chats and build records, with each project's conversation record deleted 30 days later. Never while the tenant is still deleting and can be restored. The builder checks with the control plane that the tenant is reaped and refuses anything else, refuses while a turn or a build runs, and the control plane retries until it is done; a team's own GitHub repository is never deleted. Staff can list what would go first with `GET /tenants/:tenantId/studio-workspace`.
+
+### Patch Changes
+
+- Updated dependencies [b50cd80]
+- Updated dependencies [ce347d4]
+- Updated dependencies [1d32913]
+- Updated dependencies [2e9f3c8]
+- Updated dependencies [de00898]
+- Updated dependencies [86114f7]
+- Updated dependencies [a14fd1a]
+- Updated dependencies [79daa62]
+- Updated dependencies [770c5eb]
+- Updated dependencies [45c1d9e]
+- Updated dependencies [4aa2521]
+- Updated dependencies [8d3530d]
+- Updated dependencies [97e5d08]
+  - @substrat-run/contracts@0.283.0
+  - @substrat-run/kernel@0.292.0
+  - @substrat-run/adapter-cloudflare@0.292.0
+  - @substrat-run/control-plane-api@0.292.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.68
+  - @substrat-run/cli@0.106.3
+  - @substrat-run/model-providers@0.9.3
+  - @substrat-run/builder-generator@0.12.104
+
+## 0.20.18
+
+### Patch Changes
+
+- Updated dependencies [ed1a82f]
+- Updated dependencies [ad3e82a]
+- Updated dependencies [4523e1f]
+- Updated dependencies [13bfc7b]
+- Updated dependencies [e8a1f15]
+- Updated dependencies [a5ad15a]
+- Updated dependencies [035cd88]
+- Updated dependencies [8f77b0f]
+- Updated dependencies [4454e00]
+- Updated dependencies [ac5928e]
+- Updated dependencies [ac5928e]
+- Updated dependencies [01e4e7e]
+- Updated dependencies [c20c8fc]
+  - @substrat-run/contracts@0.282.0
+  - @substrat-run/control-plane-api@0.291.0
+  - @substrat-run/kernel@0.291.0
+  - @substrat-run/adapter-cloudflare@0.291.0
+  - @substrat-run/cli@0.106.2
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.67
+  - @substrat-run/model-providers@0.9.2
+  - @substrat-run/builder-generator@0.12.103
+
+## 0.20.17
+
+### Patch Changes
+
+- Updated dependencies [6eb82da]
+- Updated dependencies [37f61d0]
+- Updated dependencies [3725b80]
+- Updated dependencies [4609b97]
+- Updated dependencies [d837ebc]
+- Updated dependencies [103d2e7]
+- Updated dependencies [653ae21]
+  - @substrat-run/control-plane-api@0.290.0
+  - @substrat-run/contracts@0.281.0
+  - @substrat-run/adapter-cloudflare@0.290.0
+  - @substrat-run/kernel@0.290.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.66
+  - @substrat-run/cli@0.106.1
+  - @substrat-run/model-providers@0.9.1
+  - @substrat-run/builder-generator@0.12.102
+
+## 0.20.16
+
+### Patch Changes
+
+- 1fe352f: A platform build can build a release whose routes run in their facet, or that runs on the platform's own host, but only when it is told the plane ships each one. `entryVerdict` has its own `platformHost` option, so a build told only about the routes facet still refuses a release on the host. In the builder, `ROUTES_FACETS` and `PLATFORM_HOST` are set beside `SCOPE_FACETS`, and in no environment (RFC §6.4).
+- 246ded4: Staff can backfill the builder-studio projects removed before a removal marked them for deletion (`POST /builder-studio/removed-projects/backfill`): a dry run by default, a project marked only when no studio workspace of its team still lists it, its 30 days counted from the run, and each page written to the admin log (`backfillStudioRemovedProjects`). Staff drop a mark made by mistake with `POST /builder-studio/removed-projects/:projectId/keep` (`keepStudioRemovedProject` on the admin log), and the daily purge asks the team's agent and every admitted scope's again before it deletes. `HostAdmin.studioAdmittedScopes` lists a tenant's scopes with a studio admission on record, and `ControlPlaneClient.studioAdmittedScopes` reads them.
+- 1aea606: Staff can erase one person's words from the builder studio: their messages in the studio's record, and their entries and automatic chat titles in the team agents' chat histories. A dry run first counts them per project, then the erasure runs a bounded share at a time and is repeatable (`POST /builder-erasures`). Every run writes an `eraseBuilderSender` admin-log row with counts only (`HostAdmin.recordBuilderSenderErasure`, contracts' `builderSenderErasureAudit`). engine-assistant gains the in-scope `senderMessages`, `unattributedMessages` and `eraseSenderMessages`, and the `assistant.sender-erased` event.
+- Updated dependencies [39f9424]
+- Updated dependencies [bc0485f]
+- Updated dependencies [ab30afe]
+- Updated dependencies [e3d0875]
+- Updated dependencies [6d2532f]
+- Updated dependencies [741077c]
+- Updated dependencies [96d17b4]
+- Updated dependencies [e48b949]
+- Updated dependencies [1fe352f]
+- Updated dependencies [78e829d]
+- Updated dependencies [d161857]
+- Updated dependencies [7d1caf4]
+- Updated dependencies [0a8ebea]
+- Updated dependencies [af4c31f]
+- Updated dependencies [ca17eeb]
+- Updated dependencies [ed557c0]
+- Updated dependencies [246ded4]
+- Updated dependencies [1aea606]
+  - @substrat-run/contracts@0.280.0
+  - @substrat-run/control-plane-api@0.289.0
+  - @substrat-run/adapter-cloudflare@0.289.0
+  - @substrat-run/cli@0.106.0
+  - @substrat-run/model-providers@0.9.0
+  - @substrat-run/kernel@0.289.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.65
+  - @substrat-run/builder-generator@0.12.101
+
+## 0.20.15
+
+### Patch Changes
+
+- a25951d: Source builds run in a container class of their own, apart from the studio's sessions: at most ten at once in all, three of one team's, and a build past either waits and says so on its record instead of failing.
+- 75a34a0: The control plane's daily pass reads yesterday's memory resets of the builder's Durable Objects and files one `builder.memory` finding for staff when there were any; the builder sends each release's size with its build (#2931).
+- 203937e: A removed studio project's conversation record and turn summaries are deleted 30 days after the removal, and each message records its sender, so erasing that person reaches what they wrote.
+- Updated dependencies [376fbee]
+- Updated dependencies [924d807]
+- Updated dependencies [a62439e]
+- Updated dependencies [379ca02]
+- Updated dependencies [5fe70ba]
+- Updated dependencies [75a34a0]
+- Updated dependencies [fe5e8cf]
+- Updated dependencies [79ba2a1]
+- Updated dependencies [c63ea58]
+- Updated dependencies [49395ca]
+- Updated dependencies [defc3e5]
+- Updated dependencies [aa2728c]
+- Updated dependencies [8683815]
+- Updated dependencies [5f74a5a]
+- Updated dependencies [fd57ead]
+- Updated dependencies [d55c4be]
+- Updated dependencies [58ae1d0]
+- Updated dependencies [d0f05f9]
+- Updated dependencies [cf532aa]
+  - @substrat-run/adapter-cloudflare@0.288.0
+  - @substrat-run/cli@0.105.0
+  - @substrat-run/contracts@0.279.0
+  - @substrat-run/engine-assistant@0.4.0
+  - @substrat-run/kernel@0.288.0
+  - @substrat-run/control-plane-api@0.288.0
+  - @substrat-run/model-providers@0.8.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.64
+  - @substrat-run/builder-generator@0.12.100
+
 ## 0.20.14
 
 ### Patch Changes

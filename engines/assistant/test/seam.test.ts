@@ -42,7 +42,7 @@ describe('engine-assistant — the seam is parsed, not asserted', () => {
 
   it('names the columns a row schema describes, in its order', () => {
     expect(columnsOf(threadRow)).toBe('id, subject_id, title, status, created_at, last_event_at, closed_at');
-    expect(columnsOf(eventRow)).toBe('thread_id, seq, type, body, subject_id, created_at');
+    expect(columnsOf(eventRow)).toBe('thread_id, seq, type, body, subject_id, created_at, sender_id');
     expect(columnsOf(runRow)).toBe('thread_id, run_id, subject_id, beat_at');
     expect(columnsOf(toolCallRow)).toBe(
       'thread_id, call_id, tool, state, digest, step, operation, version, expires_at, nonce, request_seq, decided_by, decided_at, subject_id, created_at, updated_at',

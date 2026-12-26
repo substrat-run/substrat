@@ -56,6 +56,9 @@ const NOT_IMPLEMENTED: readonly (readonly [string, 'GET' | 'POST', Record<string
   ['/internal/export-changes', 'POST', { scopeId: s, copyId: 'copy-1', seq: 0 }],
   ['/internal/capture/end', 'POST', { scopeId: s, copyId: 'copy-1' }],
   ['/internal/stage-changes', 'POST', { scopeId: s, stageId: 'stage-1', seq: 1, tables: [] }],
+  // #5260: the attachment text a carry brings along.
+  ['/internal/attachment-text', 'GET', {}],
+  ['/internal/attachment-text', 'POST', { scopeId: s, rows: [], first: true, last: true }],
   ['/internal/kept-copy', 'GET', {}],
   ['/internal/kept-copy/release', 'POST', { scopeId: s, revision: null }],
   ['/internal/kept-copy/discard', 'POST', { scopeId: s, revision: null, carriedTo: 'other', at }],

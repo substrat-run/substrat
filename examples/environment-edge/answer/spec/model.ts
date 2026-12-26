@@ -6,7 +6,7 @@
  * Every answer names the scope that gave it, which is the whole point of the fixture: the caller
  * reads from it which environment of this app its call reached.
  */
-import { defineEntities, defineOperations, emitModel, eventsExportedBy, exportedEventSchemasOf, z } from '@substrat-run/contracts';
+import { appContractsOf, defineEntities, defineOperations, emitModel, eventsExportedBy, exportedEventSchemasOf, z } from '@substrat-run/contracts';
 
 export const answerEntities = defineEntities({
   /** One answer this scope gave. */
@@ -67,8 +67,26 @@ export const answerOperations = defineOperations(answerEntities, ANSWER_PERMISSI
 /** The event that leaves, and the key a receiving app holds here to read it. */
 export const answerExports = eventsExportedBy(answerOperations, { 'answer.given': 'answer:read' });
 
+/**
+ * What this app offers another (D-89): answering, peeking, and the event each answer leaves. It names
+ * no app. An install a tenant binds here for it is admitted to these two operations, and receives
+ * `answer.given` as the member `given`; a named environment is bound as its install is, to its pair
+ * (D-83), never to production.
+ */
+export const ANSWERS_CONTRACT = '@edge-answer/answers@1';
+
+export const answerContracts = appContractsOf(answerOperations, {
+  offers: {
+    [ANSWERS_CONTRACT]: {
+      operations: { give: 'answer/give', peek: 'answer/peek' },
+      events: { given: 'answer.given' },
+    },
+  },
+});
+
 /** The emitted model `substrat surface` re-emits model.json from (D-76). */
 export const answerModel = emitModel(answerEntities, {
   operations: answerOperations,
   exports: exportedEventSchemasOf(answerOperations, answerExports),
+  appContracts: answerContracts,
 });

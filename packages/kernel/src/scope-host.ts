@@ -3,11 +3,14 @@ import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
+import type { SourceReadMintInput } from './source-read.js';
+import type { SourceUploadMintInput } from './source-upload.js';
 import type { BoundOperations } from './module-operations.js';
 import type { DeliveryRefusal } from './delivery-refusal.js';
 import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
+import type { ScriptHolds } from './script-holds.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
@@ -15,7 +18,7 @@ import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } fro
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
 import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
-import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
+import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState, StoreScriptQuietRecord } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
 import type {
@@ -61,9 +64,13 @@ import type {
   MemberChangeAudit,
   PeerBindingAudit,
   ConnectionBindingAudit,
+  ConnectionShareAudit,
   CopyMarkAudit,
   OrphanSweepAudit,
+  StudioRecordBackfillAudit,
+  StudioRemovalKeptAudit,
   DeliveryRedriveAudit,
+  BuilderSenderErasureAudit,
   FacetMoveAudit,
   BrokerDeadLetterAudit,
   BrokerQueueMoveAudit,
@@ -246,6 +253,9 @@ import type {
   NotedTransition,
   VerticalTraceSampling,
   StoreProof,
+  SourceReadProof,
+  SourceUploadContinueStep,
+  SourceUploadProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
   OutsideConnectorStart,
@@ -774,6 +784,11 @@ export interface OperationContext {
    * assertAllowed(await ctx.check(FOLDER_WRITE, to));   // may put it in there
    * ctx.relink(doc, from, to);
    * ```
+   *
+   * **One thing it does check: a mark (K-85).** Moving `child` off a `from` that is on or beneath
+   * a mark the caller does not pass is refused (`PermissionDenied`), whatever the operation
+   * checked, since it would take that mark away from everything moved, as `releaseKey` does.
+   * Moving into a marked part asks nothing more: it only adds a requirement.
    */
   relink(child: EntityRef, from: EntityRef, to: EntityRef): void;
   /**
@@ -837,6 +852,32 @@ export interface OperationContext {
    */
   storeProof(binding: string, operation: string): Promise<StoreProof>;
   /**
+   * Presigned reads of file-source items whose bytes stay at the customer's storage (#4315,
+   * `docs/rfc/source-item-presign.md`). `mintRead` checks the key a module's `sourceReads` declares for
+   * the provider, on the app's entity, as the caller, and records a single-use proof in the scope's
+   * spine, in this transaction. Host code hands the proof to `presignSourceItem` (vertical-host) after
+   * the operation commits; the platform redeems it here, checks the key again as the minter, and only
+   * then asks the connector for a link of one object, a few minutes long.
+   *
+   * - **A person's own call only.** A consumer, a schedule, a system door, a capability, a peer and a
+   *   call made through the MCP surface are refused `forbidden`, reason `source_link_delegation`.
+   * - **One minute, one redemption**, and the row is the audit row: who was issued a link to which
+   *   entity's item, kept 90 days, never the item id or the link.
+   * - At most 120 a minute per person in a scope (`rate_limited`).
+   *
+   * Uploads (§5): `mintUpload` checks the key a module's `sourceWrites` declares, opens an upload
+   * session (its one audit row: never a key, a name or a link) and proves its start; every later call
+   * is `continueUpload(sessionId, step)`, a fresh proof checked again, only for the session's minter
+   * (an abort also for any holder of the write key). The directory and name are held to the item
+   * grammar, the size to the declaration and 50 GiB, the type to K-54's rule; one person holds at most
+   * 5 open uploads, of at most 100 GiB declared, in a scope. The same callers are refused as for reads.
+   */
+  sourceItems: {
+    mintRead(input: SourceReadMintInput): Promise<SourceReadProof>;
+    mintUpload(input: SourceUploadMintInput): Promise<SourceUploadProof>;
+    continueUpload(sessionId: string, step: SourceUploadContinueStep): Promise<SourceUploadProof>;
+  };
+  /**
    * One page of the TRASH of a declared entity (#119) — `ctx.page` over the trashed rows,
    * with the declared trash key checked on EACH row inside the kernel, so a handler cannot
    * forget it. A row the caller may not see in the bin is left out, which can make a page
@@ -875,6 +916,30 @@ export interface OperationContext {
   grant(principal: PrincipalId, permission: PermissionKey, entity: EntityRef): Promise<void>;
   /** Withdraw a grant this caller could have made. Same guardrails. */
   revoke(principal: PrincipalId, permission: PermissionKey, entity: EntityRef): Promise<void>;
+  /**
+   * Mark `entity` as needing `permission` as well (K-85, #4855): from now on every check on it,
+   * or on anything beneath it along declared parent edges, needs `permission` on `entity` beside
+   * whatever key it asks for. A principal holding `permission` at the scope, on `entity` or on
+   * anything above it passes; `ctx.grant(principal, permission, entity)` is how one person is
+   * let in. It ADDS a requirement and never denies one: there are no negative grants (K-2).
+   *
+   * The caller must hold `permission` on `entity` itself, so a mark never shuts out the person
+   * placing it. Refuses a key reserved to a system principal (#2430), as `grant` does.
+   * Transactional with the operation. Placing a mark that is already live changes nothing.
+   *
+   * What it reaches: `ctx.check` on the entity or anything beneath it, so every operation, the
+   * attachment surface and live updates; `ctx.page` and `ctx.search`, which leave out the rows
+   * the caller is fenced from; and `ctx.grantedEntities`, whose node-wide `all` becomes
+   * `incomplete` (`reason: 'requirement'`) for a caller fenced from any mark. What it cannot
+   * reach is a module's own `ctx.sql` read: a list written in SQL after a node-level check
+   * filters its own rows (`ctx.check(key, row)`, or `ctx.page`).
+   */
+  requireKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
+  /**
+   * Take a mark `requireKey` placed off — a tombstone (K-21). The caller must hold `permission`
+   * on `entity`: removing a requirement widens who reads beneath it.
+   */
+  releaseKey(entity: EntityRef, permission: PermissionKey): Promise<void>;
   /**
    * May the CALLER confer `roleKey` at this node? (K-21, membership.md §5.1.)
    *
@@ -1290,6 +1355,18 @@ export interface ScopeStub {
    * not a delegated one's, since a process is started by neither. Absent on every other door's stub.
    */
   runStatus?(runId: string): Promise<ProcessRunStatus | null>;
+  /**
+   * The files surface for the subject this stub already acts as (#3140): the person is the stub's,
+   * never a bare argument, so code holding only a stub cannot name another. The same surface
+   * `ScopeHost.attachments(principal, …)` mints, under the same gate; bytes go straight to the blob
+   * store and never ride `invoke`.
+   *
+   * Optional because a stub is an interface a vertical may implement or wrap: a wrapper that drops
+   * it reads as "no files". Present only on a stub minted for a person acting as themselves; absent
+   * on a delegated, impersonated, system, connection, capability or peer stub, whose ceilings and
+   * narrowing a files surface minted another way would not carry.
+   */
+  attachments?(): Promise<ScopeAttachments>;
 }
 
 /**
@@ -1693,6 +1770,20 @@ export interface ExecutorDrainReport {
    * is live again delivers it. Absent otherwise.
    */
   lifecycleHeld?: true;
+  /**
+   * K-69: a pass that leaves the scope's retries to its alarm (`alarmRunsRetries`) found that alarm
+   * takes every delivery's retries AND its first attempts, so the pass read nothing (or the host
+   * registers no delivery at all). What lets a sweeper's pass visit the scope only as a net
+   * (`SUBSTRAT_SWEEP_NET`). Absent otherwise, and from a host that predates it.
+   */
+  alarmOwned?: true;
+  /**
+   * K-69: deliveries whose due work the visit found already overdue (more than a minute) with the
+   * scope's alarm unset, set later or stuck in the past: a lost or late alarm, which this visit re-armed. Also
+   * a first attempt the alarm held and lost, which the visit took back and made itself once
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE` was unbound. Absent when none.
+   */
+  overdue?: number;
 }
 
 /**
@@ -1730,6 +1821,13 @@ export interface FreshnessReport {
     observedAt: string | null;
     withinHours: number;
   }[];
+  /**
+   * K-69: the scope took the checks onto its own alarm (`alarmRunsFreshness`), so the pass judged and
+   * recorded nothing. Absent otherwise, and from a host that predates it.
+   */
+  byAlarm?: true;
+  /** K-69: the checks were due more than a minute ago and the scope's alarm had not taken them (`ExecutorDrainReport.overdue`). */
+  overdue?: true;
 }
 
 /**
@@ -1806,6 +1904,15 @@ export interface ScheduleRunReport {
    * `skipped`: it ran nothing and moved no cadence row. Absent when none.
    */
   deferred?: number;
+  /**
+   * K-69: schedules the scope left to its own alarm (a purge due by event, a `due: 'event'` schedule
+   * that has run under that form, a cadence where the deployment puts those on the alarm), which the
+   * pass only armed. Each is also in `skipped`. Equal to `skipped`, with nothing fired or failed, the
+   * scope's alarm holds every schedule of the module. Absent when none, and from a host that predates it.
+   */
+  byAlarm?: number;
+  /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
+  overdue?: number;
 }
 
 /** #2517: what a sweep tick already did to a scope before a `runDueSchedules` call. */
@@ -3265,6 +3372,13 @@ export interface HostAdmin {
    */
   studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
+   * #4379: the scopes of a tenant with a studio admission on record ({@link studioAdmission}), by id, at
+   * most `limit`: the scopes whose studio workspace may still hold projects. The studio's backfill of
+   * removed projects asks each one's workspace before it calls a project removed. Access-logged (K-24).
+   * Optional: without it, the backfill judges no project.
+   */
+  studioAdmittedScopes?(actor: PlatformActorId, tenantId: TenantId, limit: number): Promise<ScopeId[]>;
+  /**
    * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
    * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
    * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
@@ -3607,6 +3721,18 @@ export interface HostAdmin {
     filter: { tenantId?: TenantId; scopeId?: ScopeId; state?: 'pending' | 'eligible' | 'retained' | 'kept' | 'done'; limit?: number;
       after?: { scriptRef: string; moveId: string } },
   ): Promise<ScopeScriptCopy[]>;
+  /**
+   * #5265: what the directory holds of these script names, across every tenant, read by name (kernel
+   * `scriptHoldsIn`): the scopes served from them or of `vertical` (not reaped), every copy-ledger entry
+   * naming them with its scope, and which of them an app environment serves from or records. A fixed
+   * number of index reads, whatever the number of tenants, and no access-log row per tenant.
+   * Throws, never answers short: on a statement that fills `limit`, and where a tenant's own object
+   * (K-68) may hold a scope, copy or environment write the directory's copy does not.
+   */
+  scriptHolds(
+    actor: PlatformActorId,
+    input: { refs: readonly string[]; vertical: string; limit: number },
+  ): Promise<ScriptHolds>;
 
   /**
    * When each of a CO-LOCATED scope's migrations actually ran (#1236), newest
@@ -4097,6 +4223,20 @@ export interface HostAdmin {
   /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
   backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
+   * What a tenant's background work waits for (D-88, #4280): the later of its background pause and its
+   * serving hold, both on its own row and read together (K-69), or null for neither. The readers that
+   * skip background work ask this (`backgroundPauseReader`); `backgroundPauseOf` stays the pause alone,
+   * which the allowance route shows. Optional: a host without it is read through `backgroundPauseOf`.
+   * Unknown tenant: null.
+   */
+  backgroundHoldOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
+   * A tenant's status on its own row, or null for an unknown tenant. Unaudited, like `backgroundHoldOf`:
+   * a machine read the connector sweep makes for each team it sweeps, which an access row a run would
+   * only repeat. Optional: a host without it has every team's connections swept, as before.
+   */
+  tenantStatusOf?(actor: PlatformActorId, tenantId: TenantId): Promise<TenantStatus | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -4255,6 +4395,28 @@ export interface HostAdmin {
     input: { driver: string; holder: string; mode: StoreDriverHoldMode; ttlMs: number; renew?: boolean; rolloutSeq?: number },
   ): Promise<boolean>;
   releaseStoreDriverHold(actor: PlatformActorId, input: { driver: string; holder: string }): Promise<void>;
+  /**
+   * D-70, option 1: the store-script retention's record of when it first found a (driver, app) store
+   * script with nothing holding it (`store_script_quiet`), or null. A read only.
+   */
+  storeScriptQuiet(actor: PlatformActorId, input: { scriptName: string }): Promise<StoreScriptQuietRecord | null>;
+  /**
+   * Record that the retention found the script with nothing holding it, unless an earlier pass did, and
+   * answer the record as it stands: the first date stands. Taken under the driver's exclusive hold.
+   */
+  noteStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string }): Promise<StoreScriptQuietRecord>;
+  /**
+   * Start the retention's clock again for a script: every push and serve of the app does, under the
+   * driver's shared hold, and a pass that found something holding it. With `vertical`, for every
+   * store script of the app: a scope of it coming or going does, under the app hold
+   * (`withStoreAppHold`). Removing no row is not an error.
+   */
+  clearStoreScriptQuiet(actor: PlatformActorId, input: { scriptName: string } | { vertical: string }): Promise<void>;
+  /**
+   * The retention deleted the script: its quiet record goes, and the delete is audited
+   * (`deleteStoreScript`, before: the record; after: the script, its driver and its app).
+   */
+  recordStoreScriptDeleted(actor: PlatformActorId, input: { scriptName: string; driver: string; vertical: string; quietSince: string }): Promise<void>;
   /**
    * Begin a rollout (or a rollback) of a stored release, as the driver's exclusive holder; refused
    * (`conflict`) otherwise. A rollback must name `storeDriverState`'s `rollbackTarget`. Audited
@@ -6043,11 +6205,30 @@ export interface HostAdmin {
    */
   recordOrphanSweep(actor: PlatformActorId, entry: OrphanSweepAudit): Promise<void>;
   /**
+   * #4379: one page of the studio's one-off backfill of projects removed before removals were marked,
+   * dry run or applied, written after the studio's own answer. Studio-wide, so the row names no tenant;
+   * it names the projects by id, and counts. `recordCopyMark`'s shape. Optional: a host without it runs
+   * no backfill. Throws when the row cannot be written.
+   */
+  recordStudioRecordBackfill?(actor: PlatformActorId, entry: StudioRecordBackfillAudit): Promise<void>;
+  /**
+   * #4379: staff dropped a studio project's removal mark, deleting nothing (the way back for a project
+   * marked by mistake), written after the studio's answer, under the mark's team. Optional, as above.
+   * Throws when the row cannot be written.
+   */
+  recordStudioRemovalKept?(actor: PlatformActorId, entry: StudioRemovalKeptAudit): Promise<void>;
+  /**
    * #3365: one staff re-drive of a delivery that gave up — a `failed` connector intent or a
    * dead-lettered executor delivery — written after the scope's own move, whether or not a row
    * moved. `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordDeliveryRedrive(actor: PlatformActorId, entry: DeliveryRedriveAudit): Promise<void>;
+  /**
+   * #4379: one staff run of the builder studio's sender erasure, dry run or not, written after the
+   * studio answers. Platform-wide (no tenant): one run can reach many teams. Counts only. Throws
+   * when the row cannot be written.
+   */
+  recordBuilderSenderErasure(actor: PlatformActorId, entry: BuilderSenderErasureAudit): Promise<void>;
   /**
    * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
    * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
@@ -6079,6 +6260,12 @@ export interface HostAdmin {
 
   /** One intent or outcome of a tenant's peer-instance binding change (#1720). */
   recordConnectionBindingChange(actor: PlatformActorId, entry: ConnectionBindingAudit): Promise<void>;
+  /**
+   * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it, written once
+   * the list moved, naming the connection, the scope and the person who asked. Throws when the row
+   * cannot be written.
+   */
+  recordConnectionShareChange(actor: PlatformActorId, entry: ConnectionShareAudit): Promise<void>;
 
   recordPeerBindingChange(actor: PlatformActorId, entry: PeerBindingAudit): Promise<void>;
 
@@ -6856,6 +7043,11 @@ export interface AuditLogFilter {
   tenantId?: TenantId;
   scopeId?: ScopeId;
   actor?: PlatformActorId;
+  /**
+   * K-68 step 3f: one app's rows, by the row's own `vertical` (a scope's lifecycle rows carry its app).
+   * With `action: 'provisionScope'` it answers what was installed of the app and when.
+   */
+  vertical?: string;
   /** One action or any of several. */
   action?: AdminAction | AdminAction[];
   /** Inclusive lower / exclusive upper bound on `at` (ISO 8601). */
@@ -7060,11 +7252,16 @@ export interface ScopeHost {
    * every read is `check(target.readPermission, entity)` — proof path included — before a
    * single byte is served, and every mutation checks the target's write key the same way.
    *
-   * Deliberately NOT on `ScopeStub`: bytes must never ride the structured-clone invoke
-   * pipe through the scope's strict serialization. Metadata facts go inside the scope
-   * (serialized, transactional, spine event included); bytes go to the per-tenant blob
-   * store the platform minted. Throws when no blob store is configured/provisioned for
-   * the scope's vertical rather than pretending — the K-31 fail-closed posture.
+   * Bytes never ride the structured-clone invoke pipe through the scope's strict
+   * serialization. Metadata facts go inside the scope (serialized, transactional, spine
+   * event included); bytes go to the per-tenant blob store the platform minted. Throws when
+   * no blob store is configured/provisioned for the scope's vertical rather than pretending
+   * — the K-31 fail-closed posture.
+   *
+   * @deprecated Take the files from the stub the door minted: `(await host.getScope(principal,
+   * tenantId, scopeId)).attachments?.()` (#3140). A bare `principal` argument lets any code
+   * holding the host read and remove files as anyone; the stub path cannot be spoofed that way.
+   * Kept, unchanged, until the next major, which drops it from the public host surface.
    */
   attachments(
     principal: PrincipalId,

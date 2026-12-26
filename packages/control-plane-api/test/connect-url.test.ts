@@ -81,6 +81,25 @@ describe('relayConnectUrl — /internal/connections/connect-url logic', () => {
   const stateOf = async (url: string) =>
     verifyConnectState(CONNECT_STATE, new URL(url).searchParams.get('token') ?? '', Date.now());
 
+  // #4806: an app-defined provider's round starts on the control plane's own page, while its app declares one.
+  it('mints an app-defined provider round on the platform start, only while the app declares it', async () => {
+    const asked: unknown[] = [];
+    const appOAuth = {
+      startUrl: 'https://cp.substrat.net/connect-oauth/start',
+      declares: async (provider: string, context: { tenantId: string; vertical: string }) => {
+        asked.push({ provider, ...context });
+        return provider === 'acme.hub';
+      },
+    };
+    const result = await relayConnectUrl(host, relayActor, request({ provider: 'acme.hub' }), { ...options, appOAuth });
+    expect(result.url.startsWith('https://cp.substrat.net/connect-oauth/start?token=')).toBe(true);
+    expect(await stateOf(result.url)).toMatchObject({ provider: 'acme.hub', vertical: 'bureau-books', principal: admin });
+    expect(asked).toEqual([{ provider: 'acme.hub', tenantId: t1, vertical: 'bureau-books' }]);
+    await expect(relayConnectUrl(host, relayActor, request({ provider: 'acme.box' }), { ...options, appOAuth })).rejects.toMatchObject({ status: 404 });
+    // The switch off: no round at all for an app-defined provider.
+    await expect(relayConnectUrl(host, relayActor, request({ provider: 'acme.hub' }), options)).rejects.toMatchObject({ status: 404 });
+  });
+
   it('mints a URL on the platform connect origin, carrying a state only the platform could sign', async () => {
     const result = await relayConnectUrl(host, relayActor, request(), options);
     const url = new URL(result.url);

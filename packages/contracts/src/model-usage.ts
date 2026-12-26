@@ -42,9 +42,14 @@ export type ModelAttribution = z.infer<typeof modelAttribution>;
  *   by every model (`@cf/openai/whisper` reports none), so the price is an ESTIMATE made from
  *   the bytes at a bytes-per-second basis the rate card states beside the rate.
  *
+ * - `request-byte` — the bytes of the request the host SENT to a decision model whose reply
+ *   reported no token usage (#4821). The count is exact and the host's own; the price is an
+ *   ESTIMATE of the input tokens at a bytes-per-token basis stated beside the decision models'
+ *   prices. A reply that reports its tokens is a token line, as for any other model.
+ *
  * Additive: a new unit is a new value, never a renamed one.
  */
-export const modelUsageUnit = z.enum(['audio-byte']);
+export const modelUsageUnit = z.enum(['audio-byte', 'request-byte']);
 export type ModelUsageUnit = z.infer<typeof modelUsageUnit>;
 
 /**

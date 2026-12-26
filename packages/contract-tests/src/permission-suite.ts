@@ -2757,6 +2757,7 @@ export function permissionContractSuite(
 
       const connProbe = async (permission: PermissionKey) => {
         const stub = await host.getConnectorScope(connId as never, s1);
+        expect(stub.attachments).toBeUndefined(); // #3140: a connection's stub carries no person's files
         return stub.invoke<{ allowed: boolean; proof?: unknown[] }>('perm/probe', { permission });
       };
 
@@ -2841,6 +2842,85 @@ export function permissionContractSuite(
             grantedBy: staff,
           }),
         ).rejects.toThrow(/belongs? to tenant/);
+      });
+
+      // #4857: a connector that files into one folder holds its key on that folder, not the scope.
+      // The grant names an entity, and the check takes the walk a principal's narrowed grant takes.
+      describe('a key on one entity (#4857)', () => {
+        const narrowId = ulid();
+        const b1 = { entityType: 'box', entityId: 'b1' };
+        const b2 = { entityType: 'box', entityId: 'b2' };
+        const i1 = { entityType: 'item', entityId: 'i1' };
+        const i2 = { entityType: 'item', entityId: 'i2' };
+        const grantOn = (entity: EntityRef) =>
+          host.admin.grantToConnection(staff, {
+            connectionId: narrowId,
+            permission: PERM_USE,
+            node: { tenantId: t1, scopeId: s1 },
+            entity,
+            grantedBy: staff,
+          });
+        const allowedOn = async (entity?: EntityRef) =>
+          (
+            await (await host.getConnectorScope(narrowId as never, s1)).invoke<{ allowed: boolean }>('perm/probe', {
+              permission: PERM_USE,
+              entity,
+            })
+          ).allowed;
+        const reach = async () => ({
+          scope: await allowedOn(),
+          b1: await allowedOn(b1),
+          i1: await allowedOn(i1),
+          b2: await allowedOn(b2),
+          i2: await allowedOn(i2),
+        });
+
+        beforeAll(async () => {
+          await host.admin.createConnection(staff, {
+            id: narrowId as never,
+            tenantId: t1,
+            vertical: 'perm-vertical',
+            provider: 'inbound-narrow',
+            label: 'one box',
+            secret: { accessToken: 'tok' },
+          });
+          await grantOn(b1);
+        });
+
+        it('reaches the entity and what lies beneath it, and nothing else in the scope', async () => {
+          expect(await reach()).toEqual({ scope: false, b1: true, i1: true, b2: false, i2: false });
+        });
+
+        it('is recorded and read back with its entity, so no delivery widens it to the scope', async () => {
+          const recorded = (await host.admin.listConnectionGrants(staff, t1)).filter((g) => g.connectionId === narrowId);
+          expect(recorded.map((g) => [g.permission, g.scopeId, g.entity])).toEqual([[PERM_USE, s1, b1]]);
+          const held = (await host.connectionGrantsInScope(t1, s1)).filter((g) => g.connectionId === narrowId);
+          expect(held.map((g) => [g.permission, g.entity])).toEqual([[PERM_USE, b1]]);
+        });
+
+        it('moves with a re-grant on another entity, and a revoke takes it back', async () => {
+          await grantOn(b2);
+          expect(await reach()).toEqual({ scope: false, b1: false, i1: false, b2: true, i2: true });
+          await host.admin.revokeFromConnection(staff, {
+            connectionId: narrowId,
+            permission: PERM_USE,
+            node: { tenantId: t1, scopeId: s1 },
+          });
+          expect(await reach()).toEqual({ scope: false, b1: false, i1: false, b2: false, i2: false });
+          expect((await host.admin.listConnectionGrants(staff, t1)).filter((g) => g.connectionId === narrowId)).toEqual([]);
+        });
+
+        it('names a scope: an entity at the tenant node is refused', async () => {
+          await expect(
+            host.admin.grantToConnection(staff, {
+              connectionId: narrowId,
+              permission: PERM_USE,
+              node: { tenantId: t1, scopeId: null },
+              entity: b1,
+              grantedBy: staff,
+            }),
+          ).rejects.toThrow(/scope/);
+        });
       });
 
       it('stops working the moment the connection is revoked', async () => {

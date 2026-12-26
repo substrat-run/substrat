@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
+import { DirectoryVerify } from '../src/directory-mirror-verify.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { insertOf, seed, type World } from './directory-split-fixture.js';
 
@@ -31,6 +32,38 @@ async function filled(extra?: (sql: SqlStorage, world: World) => void): Promise<
   });
   return { directory, world };
 }
+
+type VerifyOptions = ConstructorParameters<typeof DirectoryVerify>[0];
+type Internals = { directoryVerify: { options: VerifyOptions }; directoryMirror: { own<T>(fn: () => Promise<T>): Promise<T> } };
+
+/**
+ * One pass of a comparison built on the directory's own storage and sender, with other limits or another
+ * `quiet`. Its alarm is cleared and the pass runs under the mirror's lock, so the directory's own
+ * comparison runs no pass in between: every page of the run is one these passes count.
+ */
+const passWith = (directory: Directory, over: Partial<VerifyOptions> | ((own: VerifyOptions) => Partial<VerifyOptions>)) =>
+  runInDurableObject(directory, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const { directoryVerify, directoryMirror } = instance as unknown as Internals;
+    const own = directoryVerify.options;
+    const verify = new DirectoryVerify({ ...own, ...(typeof over === 'function' ? over(own) : over) });
+    return directoryMirror.own(() => verify.pass());
+  });
+const LIMITS = { pageRows: 2, pagesPerPass: 5, pauseMs: 0, intervalMs: 3_600_000, entriesPerOwner: 200 };
+const runDone = (directory: Directory) =>
+  runInDurableObject(directory, (_i, state) => (state.storage.sql.exec(`SELECT phase FROM directory_mirror_verify_run`).toArray()[0] as { phase: string } | undefined)?.phase === 'done');
+const forgetRun = (directory: Directory) =>
+  runInDurableObject(directory, (_i, state) => {
+    state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
+    state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
+  });
+
+type OwnerProgress = { owner: string; run: number; ord: number; after: string | null; tally: string; checked_at: string | null; result: string | null };
+const progressOf = (directory: Directory) =>
+  runInDurableObject(directory, (_i, state) => ({
+    current: (state.storage.sql.exec(`SELECT current FROM directory_mirror_verify_run`).toArray()[0] as { current: string | null } | undefined)?.current ?? null,
+    owners: state.storage.sql.exec(`SELECT owner, run, ord, after, tally, checked_at, result FROM directory_mirror_verify ORDER BY owner`).toArray() as unknown as OwnerProgress[],
+  }));
 
 async function reportOf(directory: Directory, owner: string) {
   const status = await directory.directoryVerifyStatus({ owner });
@@ -122,6 +155,94 @@ describe('directory verify (K-68 step 3d)', () => {
     const { owner } = await reportOf(directory, `tenant:${world.t}`);
     expect(owner.result).toMatchObject({
       verified: false, missing: 0, extra: 0, differs: 0, entries: { checked: 1, differ: 1, sample: [`h:${world.hostname}`] },
+    });
+  });
+
+  describe('its own bookkeeping: an owner’s progress is written when it finishes or when a pass ends, never per page', () => {
+    const resultsOf = (owners: OwnerProgress[]) =>
+      Object.fromEntries(owners.map((o) => {
+        const r = JSON.parse(o.result ?? 'null') as { rows: number; missing: number; verified: boolean } | null;
+        return [o.owner, r && { rows: r.rows, missing: r.missing, verified: r.verified }];
+      }));
+
+    it('a run spanning many passes finds what one pass finds, records each result in the pass its last page is read, and writes 3 rows an owner plus 1 a pass', async () => {
+      const { directory, world } = await filled();
+      // A difference, so the result that must land on time carries one.
+      await sqlIn(tenantObject(world.t), `DELETE FROM orgs WHERE org_id = ?`, world.orgs[0]);
+
+      // The oracle: the whole run in one pass. No pass boundary falls inside an owner, so each writes its
+      // finish alone: its progress and its result, and the run's `current` cleared.
+      const one = await passWith(directory, { limits: { ...LIMITS, pagesPerPass: 100_000 } });
+      expect(await runDone(directory)).toBe(true);
+      const oracle = await progressOf(directory);
+      const owners = oracle.owners.length;
+      expect(owners).toBe(3); // the registry and the two tenants
+      expect(resultsOf(oracle.owners)[`tenant:${world.t}`]).toMatchObject({ missing: 1, verified: false });
+      expect(one.pages).toBeGreaterThan(20 * owners); // a page per mirrored table at least
+      expect(one.rowsWrittenDirectory).toBe(3 * owners);
+
+      // The same run at five pages a pass.
+      await forgetRun(directory);
+      let [passes, pages, rows, written] = [0, 0, 0, 0];
+      while (!(await runDone(directory))) {
+        expect(passes++).toBeLessThan(500);
+        const pass = await passWith(directory, { limits: LIMITS });
+        pages += pass.pages;
+        rows += pass.rows;
+        written += pass.rowsWrittenDirectory;
+        const { current, owners: now } = await progressOf(directory);
+        // An owner the walk has left has its result the moment it is left, not a pass later.
+        for (const o of now) if (o.owner !== current) expect(o.result, o.owner).not.toBeNull();
+        // The owner still in progress had its progress saved when the pass ended: every row read is on record.
+        const saved = now.reduce((n, o) => n + (o.owner === current ? (JSON.parse(o.tally) as { rows: number }).rows : (JSON.parse(o.result!) as { rows: number }).rows), 0);
+        expect(saved).toBe(rows);
+      }
+      expect(pages).toBe(one.pages);
+      expect(resultsOf((await progressOf(directory)).owners)).toEqual(resultsOf(oracle.owners));
+      // Per page, as before, this would be one row a page on top.
+      expect(written).toBeLessThanOrEqual(3 * owners + passes);
+    });
+
+    it('a pass that stops for a running method saves the owner’s progress, and the next pass resumes from it', async () => {
+      const { directory } = await filled();
+      let quietFor = 3;
+      const pass = await passWith(directory, { limits: LIMITS, quiet: () => quietFor-- > 0 });
+      expect(pass).toMatchObject({ deferred: true, pages: 3 });
+      const { current, owners } = await progressOf(directory);
+      const row = owners.find((o) => o.owner === current)!;
+      expect(row).toBeDefined();
+      expect([row.ord, row.after]).not.toEqual([0, null]);
+      expect((JSON.parse(row.tally) as { rows: number }).rows).toBe(pass.rows);
+      expect(pass.rowsWrittenDirectory).toBe(1);
+      // The next pass reads on from the cursor: the page after the third, not the first again.
+      const next = await passWith(directory, { limits: { ...LIMITS, pagesPerPass: 100_000 } });
+      const whole = await (async () => {
+        await forgetRun(directory);
+        return passWith(directory, { limits: { ...LIMITS, pagesPerPass: 100_000 } });
+      })();
+      expect(pass.pages + next.pages).toBe(whole.pages);
+    });
+
+    it('an owner whose row is gone part-way through a pass is compared again from its first table, not from what the pass held', async () => {
+      const { directory } = await filled();
+      const whole = await passWith(directory, { limits: { ...LIMITS, pagesPerPass: 100_000 } });
+      const oracle = resultsOf((await progressOf(directory)).owners);
+      await forgetRun(directory);
+      let calls = 0;
+      const pass = await passWith(directory, (own) => ({
+        limits: { ...LIMITS, pagesPerPass: 100_000 },
+        sender: {
+          ...own.sender,
+          compare: async (owner, req) => {
+            const answer = await own.sender.compare(owner, req);
+            if (++calls === 4) own.sql.exec(`DELETE FROM directory_mirror_verify WHERE owner = ?`, owner);
+            return answer;
+          },
+        },
+      }));
+      // The four pages read before the row went are read again, and the results are a whole run's.
+      expect(pass.pages).toBe(whole.pages + 4);
+      expect(resultsOf((await progressOf(directory)).owners)).toEqual(oracle);
     });
   });
 });

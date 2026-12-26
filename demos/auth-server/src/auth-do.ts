@@ -2,6 +2,7 @@ import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import { DurableObject } from 'cloudflare:workers';
 import type { DBAdapter } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
 import { compactVerify, createLocalJWKSet, type JSONWebKeySet } from 'jose';
@@ -26,7 +27,17 @@ import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
-import { bindingsOf, carryAddress, memoryStore, rateLimitsOn, routedStore, type ExactStore, type RateLimitBinding } from './rate-limits.js';
+import {
+  personExchangeLimit,
+  bindingsOf,
+  carryAddress,
+  memoryStore,
+  rateLimitsOn,
+  routedStore,
+  uncountedForClient,
+  type ExactStore,
+  type RateLimitBinding,
+} from './rate-limits.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -71,6 +82,7 @@ import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
+import { isOutsideClientsEntry, outsideApiGateOf, parseOutsideClientsEntry } from './outside-clients.js';
 import {
   drainDrops,
   isPlacesEntry,
@@ -93,7 +105,7 @@ import {
   type SocialRelayRefusal,
 } from './social-relay.js';
 import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './social-relay-heal.js';
-import { exchangeToken } from './token-exchange.js';
+import { consentReach, exchangeToken } from './token-exchange.js';
 import { backfillActivity } from './user-activity.js';
 import { forgetThenRemove, localPeople, type People } from './people.js';
 import { PersonLocks } from './person-locks.js';
@@ -113,7 +125,7 @@ import {
   retirePreviewClients,
   type RegisterClientFn,
 } from './preview-clients.js';
-import { ensureMachineClient, machineClientTarget, removeMachineClient } from './app-machine-clients.js';
+import { ensureMachineClient, machineClientTarget, pauseMachineClient, removeMachineClient } from './app-machine-clients.js';
 import {
   ensureManagedClient,
   ensureStudioClient,
@@ -128,6 +140,7 @@ import type {
   EnsuredMachineClient,
   EnsuredManagedClient,
   MachineClientEnsure,
+  MachineClientPause,
   MachineClientRemove,
   ManagedClientEnsure,
   ManagedClientPause,
@@ -138,6 +151,7 @@ import type {
   PreviewClientMint,
   PreviewClientRetire,
   RemovedMachineClient,
+  PausedMachineClient,
   PausedManagedClient,
   RemovedManagedClient,
   RemovedStudioClient,
@@ -367,6 +381,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // Read per request like everything else here, so narrowing a client in the dashboard
       // decides the very next authorize request rather than the next deploy.
       signInPolicyFor: (clientId) => readSignInPolicy(this.ctx.storage.sql, clientId),
+      // Read per decision too, so taking an outside app off the list refuses its next refresh.
+      outsideApi: outsideApiGateOf(this.ctx.storage.sql),
       straightThroughFor: (clientId) => clientStraightThrough(this.ctx.storage.sql, clientId, () => this.offeredProviders()),
       // The sign-in log writes into THIS issuer's own SQLite, which is what makes it readable
       // where a hosted install can actually be read: the admin console, the dashboard's Data
@@ -872,6 +888,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     );
   }
 
+  /** Pause the app's machine client while the app is suspended, or resume it (#3134). */
+  async pauseMachineClient(input: MachineClientPause): Promise<PreviewClientOutcome<PausedMachineClient>> {
+    return this.previewCall(input, () => this.ctx.storage.transactionSync(() => pauseMachineClient(this.ctx.storage.sql, input)));
+  }
+
   async removeMachineClient(input: MachineClientRemove): Promise<PreviewClientOutcome<RemovedMachineClient>> {
     return this.previewCall(input, async () => {
       const sql = this.ctx.storage.sql;
@@ -1059,6 +1080,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const redirects = entries
       .filter((e) => isClientRedirectsEntry(e.key))
       .map((e) => parseClientRedirectsEntry(e.key, e.value));
+    // `substrat:outside-clients:<app>` (#4395, `outside-clients.ts`): which outside apps the app's
+    // tenant lets reach its API. Unlike the entries above it IS kept as its `cfg:` row, which the
+    // token decisions read; it is only validated here, so a malformed one refuses the delivery.
+    for (const e of entries) if (isOutsideClientsEntry(e.key)) parseOutsideClientsEntry(e.key, e.value);
     const config = entries.filter(
       (e) =>
         !isResourcesEntry(e.key) &&
@@ -1314,8 +1339,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         // The audience Better Auth adds for `openid`, read off the same context it mints from.
         userinfoAudience: `${(await auth.$context).baseURL}/oauth2/userinfo`,
         nowSeconds: Math.floor(Date.now() / 1000),
-        authenticate: (clientId, secret) =>
-          authenticateClient(this.ctx.storage.sql, (r) => auth.handler(carryAddress(r, request)), origin, clientId, secret),
+        // A person exchange's check is held to its person's own limit (`personLimit`), never in the client's count.
+        authenticate: (clientId, secret, count) =>
+          authenticateClient(
+            this.ctx.storage.sql,
+            (r) => {
+              const carried = carryAddress(r, request);
+              return auth.handler(count === 'person' ? uncountedForClient(carried) : carried);
+            },
+            origin,
+            clientId,
+            secret,
+          ),
+        personLimit: personExchangeLimit(this.#exactLimits),
         verify: async (token) => {
           try {
             const { payload } = await compactVerify(token, keys);
@@ -1333,6 +1369,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     );
     const headers: Record<string, string> = { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' };
     if (answer.wwwAuthenticate) headers['www-authenticate'] = answer.wwwAuthenticate;
+    if (answer.retryAfter !== undefined) headers['retry-after'] = String(answer.retryAfter);
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers });
   }
 
@@ -1449,6 +1486,21 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         return u ? { sub: u.id, email: u.email ?? null, name: u.name ?? null, role: u.role ?? null } : null;
       });
     if (url.pathname === '/__session') return Response.json(await session(request.headers));
+    // #3360: whether the app a consent is for may call the team's other apps as the person, so the
+    // consent screen says so. Only for a signed-in person, and only for the pending authorize
+    // request this issuer signed: its own client and resource, never ones the body names. One boolean.
+    if (url.pathname === '/__consent-reach' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { oauthQuery?: unknown } | null;
+      const reaches =
+        (await session(request.headers)) !== null &&
+        (await consentReach(
+          this.ctx.storage.sql,
+          body?.oauthQuery,
+          this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
+          async (query) => verifyOAuthQueryParams(query, (await auth.$context).secret),
+        ));
+      return Response.json({ reachesOtherApps: reaches }, { headers: { 'cache-control': 'no-store' } });
+    }
     // A login's places (#1670, `places.ts`). The read takes its subject from the session and
     // nothing else; the report is a vertical's, held to the checks `places.ts` describes.
     if (url.pathname === '/__places' && request.method === 'GET') {

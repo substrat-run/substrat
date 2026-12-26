@@ -50,6 +50,8 @@ export const STUDIO_HOST = principalId.parse('01JZ0000000000000000STD004');
 
 const STUDIO_ROLE = 'studio-metering';
 const HOST_ROLE = 'studio-turn-loop';
+/** The system-held role that carries `studio:erase-senders` (#4379), seated on the recorder. */
+export const ERASER_ROLE = 'studio-erasure';
 
 export interface StudioEnv {
 	SCOPE: DurableObjectNamespace;
@@ -94,14 +96,21 @@ export async function ensureStudio(env: StudioEnv): Promise<void> {
 					ASSISTANT_PERM.use,
 					TURNS_PERM.record,
 					TURNS_PERM.read,
+					// #4379: marks a removed project and deletes its record 30 days later.
+					TURNS_PERM.purge,
 				].map((p) => permissionKey.parse(p)),
 				source: 'vertical',
 			},
 			{ key: HOST_ROLE, permissions: [ASSISTANT_PERM.run], source: 'vertical', holder: 'system' },
+			// #4379: counts, then erases, one person's messages in the record, at staff's request. A
+			// system-held role, since the key is declared `holder: 'system'`: no person's role can hold it.
+			{ key: ERASER_ROLE, permissions: [TURNS_PERM.erase], source: 'vertical', holder: 'system' },
 		],
 		ownerRoleKey: STUDIO_ROLE,
 	});
 	await host.assignScopeRole(STUDIO_NODE.scopeId, STUDIO_HOST, HOST_ROLE);
+	// The recorder owns every thread, so an erasure runs as it; the key rides on a role of its own.
+	await host.assignScopeRole(STUDIO_NODE.scopeId, STUDIO_RECORDER, ERASER_ROLE);
 	// Meters are per-model and configured lazily by recordTurnUsage — a new
 	// model id must never require a deploy to start metering.
 	provisioned = true;

@@ -34,6 +34,7 @@ import {
   type ConnectorCallFailure,
   type ConnectorCallResponse,
   type ConnectorCallState,
+  type ConnectorWebhookDelivery,
   type ManifestConnectors,
   type PlatformActorId,
   type Scope,
@@ -41,6 +42,23 @@ import {
   type TenantId,
   type VerticalConnectorBinding,
   type VerticalConnectorDeclaration,
+  sourcePresignAnswer,
+  sourcePresignSampleAnswer,
+  sourceProcessAnswer,
+  type SourcePresignAnswer,
+  type SourcePresignDeclaration,
+  type SourcePresignRequest,
+  type SourceProcessAnswer,
+  type SourceProcessDeclaration,
+  type SourceProcessRequest,
+  sourceBindingModeKey,
+  sourceBindingModeOf,
+  fileSourceRoot,
+  type FileSourceChange,
+  type SourceBindingMode,
+  type SourceUploadAnswer,
+  type SourceUploadCall,
+  type SourceUploadDeclaration,
 } from '@substrat-run/contracts';
 import { isPrimaryScope, runningVersionOf, ulid, type ConnectionBinder, type ConnectorSweeper, type ScopeHost, type ServingPointer } from '@substrat-run/kernel';
 import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
@@ -50,6 +68,9 @@ import type { PlatformRequestHandler } from './platform-drain.js';
 import { attributeFailure, ConnectorCallFailed, terminalFailureNote } from './failure-attribution.js';
 import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
+import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
+import { endSourceUploads, type SourceUploadEndDeps } from './source-upload-relay.js';
+import { platformS3UploadCalls } from './source-upload-s3.js';
 
 /**
  * The platform side of a vertical-defined connector (docs/architecture/vertical-connectors.md §6):
@@ -77,6 +98,13 @@ export interface VerticalConnectorTarget {
 
 export interface VerticalConnectorDeps {
   host: ScopeHost;
+  /**
+   * #4315 (source-item-presign.md §5.8): settle an upload session in the scope's deployment. Given where
+   * uploads are on (`SOURCE_ITEM_UPLOAD`), an unbind first aborts the open uploads the platform started
+   * through the binding (`endSourceUploads`), while the binding is still there to call through. Absent,
+   * an unbind only unbinds.
+   */
+  settleSourceUpload?: SourceUploadEndDeps['settle'];
   /** The actor the dispatch handler reads its connection row as. */
   actor: PlatformActorId;
   /** The declaration and the deployment that runs it: the scope's own running version when scopeId is given, else the vertical's serving version. */
@@ -119,6 +147,38 @@ export interface VerticalConnectorDeps {
    * for the platform's missing half.
    */
   sealCandidate?(candidate: { tenantId: TenantId; vertical: string; provider: string; secret: Record<string, string> }): Promise<string>;
+  /**
+   * #4315 §4.9: run the header check of a connector that declares `presign` when a folder is bound and
+   * when the connection is tested, and record it on the connection. Absent, neither runs, and a read
+   * runs it when one is due ({@link sourceReadHeadersAdmit}). `host` is this deps' own.
+   *
+   * Its `fetch` and `platformDomains` are also how the calls of an upload the platform signs (#4315 §17)
+   * leave (`sendToTypedHost`, the one path the platform reaches a typed host by): absent, no upload is
+   * served either.
+   */
+  sourceHeaderCheck?: Omit<SourceHeaderCheckDeps, 'host'>;
+  /**
+   * The same sender, for the upload relay alone: present wherever uploads are on, with the header check
+   * off. It runs no check at a bind or a test. The uploads' own gate is `SOURCE_ITEM_UPLOAD`.
+   */
+  typedHostSender?: Omit<SourceHeaderCheckDeps, 'host'>;
+}
+
+/**
+ * #4315 §4.9: run and record the header check for `connection` through its binding to `scopeId`, where
+ * the deps carry one and the connector signs. Never throws, and never fails what called it: a bind or a
+ * test whose check could not run is still a bind or a test; the connection then has no pass, and a read
+ * runs the check when it is due.
+ */
+async function headerCheckThrough(deps: VerticalConnectorDeps, connection: Connection, scopeId: ScopeId) {
+  if (!deps.sourceHeaderCheck) return null;
+  try {
+    const prepared = await verticalConnectorPresigner(deps)(connection, scopeId);
+    if (!prepared.ok) return null;
+    return await checkSourceReadHeaders({ ...deps.sourceHeaderCheck, host: deps.host }, connection, prepared);
+  } catch {
+    return null;
+  }
 }
 
 /** The directory and registry reads {@link resolveVerticalConnectorTarget} decides from. */
@@ -726,6 +786,121 @@ async function sweepWholeConnection(
   }
 }
 
+/** What running one verified webhook delivery came to (#4806): the inputs landed, and what failed, by scope (`*` for the call). */
+export interface WebhookRunReport {
+  landed: number;
+  failed: { scopeId: string; error: string }[];
+}
+
+/** #4806: the live credential of a vertical-defined connection, opened as a call carries it. The ingress reads the signing secret from it. */
+export async function openVerticalConnection(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connection): Promise<ConnectorCallConnection> {
+  return openFor(deps, row);
+}
+
+/**
+ * #4806: hand one verified webhook delivery to the app and land what it answers. Run after the provider
+ * was answered, so nothing here decides what the provider was told.
+ *
+ * The call goes where a connection-level call goes (the serving version), carrying every binding whose
+ * scope runs on the serving script, judged as a whole connection's sweep judges them; a scope on other
+ * code (an install on an earlier major) is left to its sweep, which is the floor for anything a delivery
+ * misses. The connection's state is carried read only: deliveries run side by side under no lease, so an
+ * answer that writes state, or holds, swaps or lands by a reconcile's rules, lands nothing. What it answers
+ * per scope is landed by the platform, in that scope's own deployment, as the connection, through the
+ * binding's operation, in order; a scope the call did not carry is refused.
+ */
+export async function runVerticalConnectorWebhook(
+  deps: VerticalConnectorDeps,
+  connection: Connection,
+  delivery: ConnectorWebhookDelivery,
+): Promise<WebhookRunReport> {
+  const failed: WebhookRunReport['failed'] = [];
+  let landed = 0;
+  const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
+  if ('refused' in level) return { landed, failed: [{ scopeId: '*', error: level.refused }] };
+  if (!level.declaration.webhook) return { landed, failed: [{ scopeId: '*', error: `the serving version declares no webhook for '${connection.provider}'` }] };
+  const rows = (await deps.host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId })).filter((r) => r.value !== null);
+  if (rows.length > CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS) {
+    return { landed, failed: [{ scopeId: '*', error: `the connection has more than ${CONNECTOR_CONNECTION_SWEEP_MAX_BINDINGS} bindings, which one webhook call does not carry; its sweep lands them` }] };
+  }
+  const carried: VerticalConnectorBinding[] = [];
+  for (const row of rows) {
+    const scopeId = row.key.slice(VERTICAL_CONNECTOR_BINDING_PREFIX.length);
+    const binding = verticalConnectorBinding.safeParse(row.value);
+    if (!binding.success || binding.data.scopeId !== scopeId) {
+      failed.push({ scopeId, error: 'its stored binding does not read as one' });
+      continue;
+    }
+    try {
+      const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
+      if ('refused' in resolved) {
+        failed.push({ scopeId, error: resolved.refused });
+        continue;
+      }
+      // Another script runs other code, whose landing input this answer is not: the scope's sweep reads it.
+      if (resolved.target.deploymentRef !== level.target.deploymentRef) continue;
+    } catch (e) {
+      failed.push({ scopeId, error: message(e) });
+      continue;
+    }
+    carried.push(binding.data);
+  }
+  if (carried.length === 0) return { landed, failed };
+  try {
+    const open = await openFor(deps, connection);
+    const through = await callThrough(deps, level, open);
+    const answered = await answerOf(deps, connection, through.target, {
+      role: 'webhook',
+      provider: connection.provider,
+      connection: through.connection,
+      bindings: carried,
+      state: await stateOf(deps.host, connection, null),
+      delivery,
+    });
+    if (!answered.ok) return { landed, failed: [...failed, { scopeId: '*', error: answered.error }] };
+    const result = connectorConnectionSweepResult.safeParse(answered.response.result);
+    const { state, swaps, land, holds } = answered.response;
+    const writes = state.length > 0 || (swaps?.length ?? 0) > 0 || (land?.length ?? 0) > 0 || (holds?.length ?? 0) > 0 || (result.success && result.data.scopes.some((s) => s.state.length > 0));
+    if (!result.success || writes) {
+      await answered.recordUses();
+      const error = !result.success
+        ? 'the connector answered a webhook result that does not read as one'
+        : 'a webhook answer writes no state and lands only per scope: deliveries run side by side under no lease, so the cursor stays the sweep\'s; nothing was landed';
+      return { landed, failed: [...failed, { scopeId: '*', error }] };
+    }
+    const byScope = new Map(carried.map((b) => [b.scopeId, b]));
+    for (const scoped of result.data.scopes) {
+      const binding = byScope.get(scoped.scopeId);
+      if (!binding) {
+        failed.push({ scopeId: scoped.scopeId, error: 'the connector answered for a scope this call did not carry; none of it was landed' });
+        continue;
+      }
+      try {
+        if (scoped.land.length > 0) {
+          // The scope may have moved to another version while the connector answered: that version's
+          // operation is not the one this answer was made for, so its sweep reads it instead.
+          const now = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
+          if ('refused' in now || now.target.deploymentRef !== level.target.deploymentRef) {
+            failed.push({ scopeId: scoped.scopeId, error: 'the scope moved to another version while the connector answered; nothing was landed, and its sweep reads it' });
+            continue;
+          }
+          const scope = await deps.host.getConnectorScope(connection.id, binding.scopeId, { tenantId: connection.tenantId });
+          for (const input of scoped.land) {
+            await scope.invoke(binding.operation, input);
+            landed += 1;
+          }
+        }
+      } catch (e) {
+        failed.push({ scopeId: scoped.scopeId, error: `landing through ${binding.operation} failed: ${message(e)}` });
+      }
+    }
+    await answered.recordUses();
+    return { landed, failed };
+  } catch (e) {
+    return { landed, failed: [...failed, { scopeId: '*', error: message(e) }] };
+  }
+}
+
 /**
  * Poll ONE scope's binding of a vertical-defined connection now (#2672's on-request poll), the
  * call a pass makes for that binding and nothing else. `not-bound` when the platform holds no
@@ -759,7 +934,8 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   }
   const scopeId = scopeIdSchema.parse(rawScope);
   const grants = await host.connectionGrantsInScope(connection.tenantId, scopeId);
-  if (!grants.some((g) => g.connectionId === connection.id && g.permission === permission)) {
+  // #4857: held on the whole scope; a key on one entity of it is not.
+  if (!grants.some((g) => g.connectionId === connection.id && g.permission === permission && !g.entity)) {
     throw new Error(
       `connection ${connection.id} does not hold '${permission}' on scope ${scopeId} — what it read could not land. ` +
         'Grant it first (grantToConnection), then bind.',
@@ -794,7 +970,238 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   }
   const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
+  // #4315 §4.9: a connector that signs read links has its server's headers checked on the folder just bound.
+  if (resolved.declaration.presign) await headerCheckThrough(deps, connection, scopeId);
   return binding;
+}
+
+/**
+ * #4315: what the platform needs before it asks a vertical-defined connector to sign one read link: the
+ * scope's binding (its stored options carry the root), the declared `presign`, and the host the
+ * connection's customer typed in (D-98), which the link is judged against. Read without calling the
+ * connector, so every local check runs before the provider is asked.
+ */
+export type SourcePresignPrepared =
+  | {
+      ok: true;
+      binding: VerticalConnectorBinding;
+      presign: SourcePresignDeclaration;
+      typedHost: string;
+      sign(request: SourcePresignRequest): Promise<SourcePresignSigned>;
+      /** One file under the binding's root for the header check (§4.9), from the connector's `presign-sample` role. */
+      sample(): Promise<{ ok: true; itemId: string | null } | { ok: false }>;
+    }
+  | { ok: false; why: 'disconnected' | 'unsupported' };
+
+/** What the connector's signing came to: its answer, or that the call did not complete. Never the connector's own text. */
+export type SourcePresignSigned = { ok: true; answer: SourcePresignAnswer } | { ok: false };
+
+/**
+ * #4315: prepare and make the `presign` call for `connection` in `scopeId` (§4.4): the scope's running
+ * version's declaration, the stored binding, and one call carrying no connector state. The call's uses
+ * are recorded as every call's are; the connector's error text is not kept (§4.8).
+ */
+export function verticalConnectorPresigner(deps: VerticalConnectorDeps) {
+  return async (connection: Connection, scopeId: ScopeId): Promise<SourcePresignPrepared> => {
+    const stored = verticalConnectorBinding.safeParse(
+      await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId }),
+    );
+    if (!stored.success || stored.data.scopeId !== scopeId) return { ok: false, why: 'disconnected' };
+    const resolved = await deps.resolve({
+      tenantId: connection.tenantId,
+      vertical: connection.vertical,
+      scopeId,
+      provider: connection.provider,
+      connectionOwner: connection.ownerScopeId,
+    });
+    if ('refused' in resolved) return { ok: false, why: 'disconnected' };
+    const presign = resolved.declaration.presign;
+    if (!presign) return { ok: false, why: 'unsupported' };
+    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    // A link is judged against the address the customer typed in; a connection without one gets none.
+    if (through.target.connectionHost === undefined) return { ok: false, why: 'unsupported' };
+    const binding = stored.data;
+    return {
+      ok: true,
+      binding,
+      presign,
+      typedHost: through.target.connectionHost,
+      sign: async (request) => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'presign',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          request,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourcePresignAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, answer: answer.data } : { ok: false };
+      },
+      sample: async () => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'presign-sample',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourcePresignSampleAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, itemId: answer.data.itemId } : { ok: false };
+      },
+    };
+  };
+}
+
+/** #4315 §4.11: the stored binding and the declared tasks of a connection's `process` role in one scope, and the call; or why not. */
+export type SourceProcessPrepared =
+  | {
+      ok: true;
+      binding: VerticalConnectorBinding;
+      process: SourceProcessDeclaration;
+      /** One call: the connector's answer, or that the call did not complete. Never the connector's own text. */
+      run(request: SourceProcessRequest): Promise<{ ok: true; answer: SourceProcessAnswer } | { ok: false }>;
+    }
+  | { ok: false; why: 'disconnected' | 'unsupported' };
+
+/**
+ * #4315 §4.11: prepare the `process` call for `connection` in `scopeId`: the scope's running version's
+ * declaration, the stored binding, and one call carrying no connector state, through the same exit a
+ * sweep takes, so D-98 admits the typed host for it. Its uses are recorded as every call's are.
+ */
+export function verticalConnectorProcessor(deps: VerticalConnectorDeps) {
+  return async (connection: Connection, scopeId: ScopeId): Promise<SourceProcessPrepared> => {
+    const stored = verticalConnectorBinding.safeParse(
+      await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId }),
+    );
+    if (!stored.success || stored.data.scopeId !== scopeId) return { ok: false, why: 'disconnected' };
+    const resolved = await deps.resolve({
+      tenantId: connection.tenantId,
+      vertical: connection.vertical,
+      scopeId,
+      provider: connection.provider,
+      connectionOwner: connection.ownerScopeId,
+    });
+    if ('refused' in resolved) return { ok: false, why: 'disconnected' };
+    const process = resolved.declaration.process;
+    if (!process) return { ok: false, why: 'unsupported' };
+    const through = await callThrough(deps, resolved, await openFor(deps, connection));
+    const binding = stored.data;
+    return {
+      ok: true,
+      binding,
+      process,
+      run: async (request) => {
+        const answered = await answerOf(deps, connection, through.target, {
+          role: 'process',
+          provider: connection.provider,
+          connection: through.connection,
+          scopeId,
+          binding,
+          request,
+          state: [],
+        });
+        if (!answered.ok) return { ok: false };
+        await answered.recordUses();
+        const answer = sourceProcessAnswer.safeParse(answered.response.result);
+        return answer.success ? { ok: true, answer: answer.data } : { ok: false };
+      },
+    };
+  };
+}
+
+/**
+ * #4315: what the platform needs before it makes an upload step for a vertical-defined connector
+ * (§5.1): the scope's binding and the mode its tenant chose for it (§5.3), the declared `presign` and
+ * `upload`, the connection's typed host, one call per step, and the landing through the binding's own
+ * operation, as the connection (§5.9). Read without calling the connector, so every local check runs
+ * before the provider is asked.
+ */
+export type SourceUploadPrepared =
+  | {
+      ok: true;
+      binding: VerticalConnectorBinding;
+      mode: SourceBindingMode;
+      presign: SourcePresignDeclaration;
+      upload: SourceUploadDeclaration;
+      typedHost: string;
+      call<Op extends SourceUploadCall['op']>(request: Extract<SourceUploadCall, { op: Op }>): Promise<{ ok: true; answer: SourceUploadAnswer<Op> } | { ok: false }>;
+      land(change: FileSourceChange): Promise<void>;
+    }
+  | { ok: false; why: 'disconnected' | 'unsupported' };
+
+/**
+ * #4315: prepare the upload steps for `connection` in `scopeId`. Each call carries no connector state,
+ * and its uses are recorded as every call's are; the connector's error text is not kept (§4.8).
+ */
+export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
+  return async (connection: Connection, scopeId: ScopeId): Promise<SourceUploadPrepared> => {
+    const at = { tenantId: connection.tenantId };
+    const stored = verticalConnectorBinding.safeParse(await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), at));
+    if (!stored.success || stored.data.scopeId !== scopeId) return { ok: false, why: 'disconnected' };
+    const resolved = await deps.resolve({
+      tenantId: connection.tenantId,
+      vertical: connection.vertical,
+      scopeId,
+      provider: connection.provider,
+      connectionOwner: connection.ownerScopeId,
+    });
+    if ('refused' in resolved) return { ok: false, why: 'disconnected' };
+    const { presign, upload } = resolved.declaration;
+    // §11 Q2, §17: the platform signs every upload. A version whose connector would sign them itself, or a
+    // control plane that does not reach typed hosts itself, serves none.
+    const sender = deps.typedHostSender ?? deps.sourceHeaderCheck;
+    if (!presign?.signing || !upload || !sender) return { ok: false, why: 'unsupported' };
+    const opened = await openFor(deps, connection);
+    const through = await callThrough(deps, resolved, opened);
+    const typedHost = through.target.connectionHost;
+    if (typedHost === undefined) return { ok: false, why: 'unsupported' };
+    const binding = stored.data;
+    const root = fileSourceRoot.safeParse(binding.options.fileSourceRoot);
+    if (!root.success) return { ok: false, why: 'unsupported' };
+    const mode = sourceBindingModeOf(binding, await deps.host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), at));
+    // The key from the connection's own opened credential, never from a request, and never handed to code.
+    const secret = opened.secret as Readonly<Record<string, string>>;
+    const { signing } = presign;
+    const sessionToken = signing.sessionToken !== undefined ? secret[signing.sessionToken] : undefined;
+    const target = {
+      typedHost,
+      urlStyle: presign.urlStyle,
+      bucket: root.data.bucket,
+      prefix: root.data.prefix,
+      region: secret[signing.region] ?? '',
+      credentials: {
+        accessKeyId: secret[signing.accessKeyId] ?? '',
+        secretAccessKey: secret[signing.secretAccessKey] ?? '',
+        ...(sessionToken ? { sessionToken } : {}),
+      },
+    };
+    const calls = platformS3UploadCalls(target, {
+      fetch: sender.fetch,
+      platformDomains: sender.platformDomains,
+      now: () => Date.parse(deps.now()),
+      onUse: (use) => void deps.host.admin.recordConnectionUse(connection.id, use, at).catch(() => {}),
+    });
+    return {
+      ok: true,
+      binding,
+      mode,
+      presign,
+      upload,
+      typedHost,
+      call: (request) => calls.call(request),
+      land: async (change) => {
+        const scope = await deps.host.getConnectorScope(connection.id, scopeId, at);
+        await scope.invoke(binding.operation, change);
+      },
+    };
+  };
 }
 
 const LISTED_FIXED = new Set(['scopeId', 'operation', 'permission']);
@@ -815,13 +1222,22 @@ export function verticalConnectorBinder(deps: VerticalConnectorDeps): Connection
       ...(current ? Object.fromEntries(Object.entries(current).filter(([k]) => !LISTED_FIXED.has(k))) : {}),
       ...(raw ?? {}),
     }),
-    unbind: unbindVerticalBinding,
+    unbind: unbindVerticalBinding(deps),
   };
 }
 
 /** #2732: drop a binding. A null under the key reads as unbound to every reader of it. */
-async function unbindVerticalBinding(host: ScopeHost, connection: OwnedConnection, scopeId: string): Promise<void> {
-  await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+function unbindVerticalBinding(deps: VerticalConnectorDeps) {
+  return async (host: ScopeHost, connection: OwnedConnection, scopeId: string): Promise<void> => {
+    // #4315 (§5.8): first the open uploads started through this binding, which an abort is made through.
+    if (deps.settleSourceUpload) {
+      await endSourceUploads(
+        { host, actor: deps.actor, uploader: verticalConnectorUploader({ ...deps, host }), settle: deps.settleSourceUpload, now: () => Date.parse(deps.now()) },
+        { tenantId: connection.tenantId, connectionId: connection.id, scopeId: scopeId as ScopeId },
+      );
+    }
+    await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), null, { tenantId: connection.tenantId });
+  };
 }
 
 const probeFailure = (error: string, refused = false): ConnectionProbe => ({
@@ -883,9 +1299,15 @@ export function verticalConnectorInspector(
         if ('refused' in resolved) return probeFailure(resolved.refused);
         const through = await callThrough(deps, resolved, await openFor(deps, connection));
         const state = await stateOf(host, connection, null);
-        return probeOf(
+        const probed = probeOf(
           await applyConnectorCall(deps, connection, null, through.target, { role: 'probe', provider: connection.provider, connection: through.connection, state }),
         );
+        // #4315 §4.9: a connection that works and signs read links is tested for its headers too, on
+        // its first bound folder, and the person testing it is told the outcome.
+        if (!probed.ok || !resolved.declaration.presign) return probed;
+        const first = (await storedBindings(host, connection))[0];
+        const check = first ? await headerCheckThrough(deps, connection, first.scopeId as ScopeId) : null;
+        return check && probed.facts.length < 16 ? { ...probed, facts: [...probed.facts, sourceHeaderCheckFact(check)] } : probed;
       } catch (e) {
         return probeFailure(`the probe could not run: ${message(e)}`);
       }
@@ -922,7 +1344,7 @@ export function verticalConnectorInspector(
     },
     bindScope: async (host, connection, target) => scopeBindingOf(connection, await bindScope(deps, host, connection, target as unknown as BindTarget)),
     bindings: async (host, connection) => (await storedBindings(host, connection)).map((b) => scopeBindingOf(connection, b)),
-    unbindScope: unbindVerticalBinding,
+    unbindScope: unbindVerticalBinding(deps),
   };
 }
 

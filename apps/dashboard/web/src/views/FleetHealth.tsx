@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Badge, Button } from '@substrat-run/ui/wa';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
-import { api, type AppHealthRow, type AppMetricsView, type AppRow } from '../lib/api';
-import { DEV_MOCK, MOCK_APP_METRICS, MOCK_FLEET_HEALTH } from '../lib/mock';
+import type { AppRow } from '../lib/api';
+import { reads, settledOf, useLive } from '../lib/live';
 import { VERDICTS, compact, duration, errorRate, fleetRows, type FleetRow, type FleetVerdict } from '../lib/fleet-rows';
 
 /**
@@ -19,39 +19,22 @@ import { VERDICTS, compact, duration, errorRate, fleetRows, type FleetRow, type 
 const COLS = '120px 200px minmax(0,1fr) 96px 80px 80px';
 
 export function FleetHealth({
-  teamId,
   apps,
   onOpen,
   onRetry,
 }: {
-  teamId: string;
   apps: AppRow[];
   /** Where a row lands — the app page, or on Pulse the app's schedules. */
   onOpen: (scopeId: string) => void;
   /** Present on the Apps page, where a failed install can be retried from its row. */
   onRetry?: (scopeId: string) => void;
 }) {
-  const [health, setHealth] = useState<AppHealthRow[] | null | undefined>(undefined);
-  const [metrics, setMetrics] = useState<AppMetricsView | null | undefined>(undefined);
+  // The same two reads the Overview, the app page and Pulse show: asked for once between them, and again
+  // on the telemetry clock while the tab is visible.
+  const healthRead = settledOf(useLive(reads.fleetHealth()));
+  const metrics = settledOf(useLive(reads.appMetrics({ hours: '24' })));
+  const health = healthRead ? healthRead.rows : healthRead;
   const [filter, setFilter] = useState<FleetVerdict | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    setHealth(undefined);
-    setMetrics(undefined);
-    if (DEV_MOCK) {
-      setHealth(MOCK_FLEET_HEALTH);
-      setMetrics(MOCK_APP_METRICS);
-      return;
-    }
-    // Two reads, and neither gates the other: a missing verdict still leaves the
-    // traffic, and missing traffic still leaves the verdicts.
-    api.fleetHealth(teamId).then((r) => live && setHealth(r.rows)).catch(() => live && setHealth(null));
-    api.appMetrics(teamId, 24).then((m) => live && setMetrics(m)).catch(() => live && setMetrics(null));
-    return () => {
-      live = false;
-    };
-  }, [teamId]);
 
   const rows = useMemo(() => fleetRows({ apps, health: health ?? null, metrics: metrics ?? null }), [apps, health, metrics]);
   const counts = useMemo(() => {

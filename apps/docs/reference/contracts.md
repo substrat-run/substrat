@@ -44,8 +44,13 @@ jurisdiction, so they must never encode anything.
 Also `org` / `Org` and `createOrgInput` — organizations inside a tenant, which
 membership tuples point at and `grantToOrg` targets. `migrationFailure` on a scope is
 non-null when its last migration attempt failed on a host that runs its modules; a
-hosted app's scope keeps it null, so null is not a sign of health there. See
-[Tenants & scopes](/concepts/tenancy).
+hosted app's scope keeps it null, so null is not a sign of health there.
+`scopeLifecycle` is what a scope is told of its tenant's state through the tenant's revision:
+`pausedUntil` while it is paused, and `heldUntil` while its team is held at the serving ceiling
+(D-88). The control plane sets them only while its pause and serving-ceiling switches
+(`BILLING_ALLOWANCE_PAUSE`, `BILLING_SERVING_CEILING`) are on, which today is the test environment
+only. A held scope's background work waits (schedules, the due alarm, the sweeper's pass,
+retries, jobs) and no write is refused. See [Tenants & scopes](/concepts/tenancy).
 
 ## Control plane (`control-plane.ts`)
 
@@ -71,7 +76,8 @@ persisted by nobody (the app keeps only its hash).
 The control plane's operator reads and acts have their shapes here too: `deliveryRedriveInput` /
 `deliveryRedriveAudit` (a dead-lettered delivery sent again, and its audit row), `ACCESS_LOG_METHODS`
 (every read the access log records), `connectionBindingHealth` / `connectionBindingIssue` and the
-connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`), the cost rollups
+connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`: a line's `unitAmount` is at most
+32 characters, and the return URLs at most 5000, the length the payment provider holds them to), the cost rollups
 (`costDay`, `costAttribution`, `costRollupReading`, the Cloudflare usage and container readings,
 `OBSERVABILITY_RETENTION_DAYS`), and `staleScopesReading` (scopes left behind, by `staleScopeFindingKind`).
 
@@ -247,7 +253,9 @@ The schema enforces the crypto-shredding invariant: a PII-classed event without 
 The authored surface: `node`, `roleDefinition`, `roleAssignment`, `capabilityGrant`.
 The evaluation representation: `objectRef`, `relationTuple` (internal to checkers).
 The results: `decision` / `Decision` (proof-carrying discriminated union) and
-`effectivePermissions`. See [Permissions](/concepts/permissions).
+`effectivePermissions`. `connectionGrant` is one key held by a connection, on a scope or tenant,
+or on one `entity` of the scope (#4857); `entityOfGrantObject` reads the entity back from a stored
+grant's object, `undefined` for a whole scope or tenant. See [Permissions](/concepts/permissions).
 
 ## Module manifest (`manifest.ts`)
 
@@ -311,6 +319,10 @@ One app of a tenant calling another. `peerSpec` is the receiving app's side, a `
 caller, at most `PEER_OPERATIONS_MAX` operations and `PEER_PERMISSIONS_MAX` keys. `verticalCaller`
 is the caller as the platform states it. `peerCallRequest` / `peerCallResponse` are the call: it
 names the target and the operation and never the caller, and a body that names one is refused.
+The target is exactly one of `vertical`, an app's slug, or `contract`, a contract in its canonical
+spelling (D-89): the call then goes to the install the caller's own install is bound to for that
+contract, and `operation` names one of the contract's members. `contractTargetOf` tells the two
+apart for every reader.
 `peerOnBehalf` carries a person's token, which only the target verifies. `PEER_CALL_DEPTH_MAX` (4)
 bounds a chain of synchronous calls. `peerBinding` is the tenant's choice of instance, with the
 contracts it was made for, and `peerSwitch` cuts a peer off. See
@@ -337,6 +349,24 @@ contracts it was made for, and `peerSwitch` cuts a peer off. See
   event or a denial written during such a call carries beside its actor.
 
 See [Authentication & identity](/concepts/identity).
+
+## Machine clients and the API resource (`machine-client.ts`, `api-resource.ts`) {#machine-clients}
+
+An app declares the issuer scopes its machine client needs at its team's auth-server in
+package.json `substrat.issuerScopes` (`issuerScopes`, at most 32, each named once, and never a
+scope a person grants by signing in). Declaring is a request: the issuer's operator ceiling
+decides what the client holds. The platform registers one machine client per app at install and
+converges it on what the running version declares (`machineClientEnsure`, `machineClientRemove`,
+`machineClientPause` and their answers; `appMachineClientSettle` from the team's side). The
+declaration travels in the deploy manifest and the permission registry, and
+`pushedIssuerScopeProblems` refuses a push whose two copies disagree, so a promote's permission
+diff shows a scope gained or lost (`issuerScopeChanges` in the registry diff, `issuerScopeNote`).
+
+`apiResourceOf(origin)` is an app's API as an OAuth protected resource of its own,
+`https://<host>/api` (`API_BASE_PATH`): the name an outside app asks the team auth-server for a
+token by (RFC 8707 `resource`), and the audience the app admits. The issuer mints one only to an
+outside app the app's tenant lists, and only an issuer that says it holds that rule
+(`OUTSIDE_API_ENFORCED`) is given the API resource at all.
 
 ## App contracts (`app-contracts.ts`) {#app-contracts-app-contracts-ts}
 
@@ -397,7 +427,10 @@ app record also carries the `connectors` its latest push declared, and
 `verticalTraceSampling` the owner's Workers trace rates (#3358), which `effectiveTraceSampling`
 never lets fall below the environment's default. `builtForScope` names the one scope a plugin was
 built for in the studio, and an install into any other scope is refused (D-94). `admissionReview`
-ties a staff approval of a listed version to the digest of the install review it was made on. This is what turns the scope's nullable
+ties a staff approval of a listed version to the digest of the install review it was made on.
+`INSTALL_REVIEW_SOURCES` (`install-review-sources.ts`) names the deploy-manifest field each fact of
+that review is read from, so the review and the ranking of a listed plugin's release read one list:
+a release that grows any of those fields ranks major (D-84). This is what turns the scope's nullable
 `vertical` string into a pinnable record. See [The platform layer](/concepts/platform).
 
 ## Deploy manifest (`deploy.ts`)
@@ -418,7 +451,8 @@ permission change the promote checkpoint acknowledges, and `pushedDelegationProb
 copy that says other than the modules declare. `delegationsOf` reads them back from a stored
 version, `null` when the version cannot say. A push that declares `dependencies` carries them as
 written, beside the `calls` and `people` they fold into, and `pushedDependencyProblems` refuses a
-manifest where the two disagree.
+manifest where the two disagree. A push that declares `issuerScopes` carries them too
+([machine clients](#machine-clients)).
 One schema, two parses, no drift.
 
 ## Connections (`connections.ts`)
@@ -445,7 +479,10 @@ into the app's worker (`connectorCallRequest`) and the app's answer
 (`connectorCallResponse`), each parsed on both ends. The platform keeps the sealed credential,
 the bindings and the connector state, and hands the app one connection's worth per call. A field
 declared with `injectAs` is never part of it (D-91, `credentialForCode`): the code names the field by
-reference and the platform adds the value as the request leaves. `credentialsTheAppSees` lists the
+reference and the platform adds the value as the request leaves, only to a request its binding admits
+(`credentialBindingAdmits`, `credential-binding.ts`: hosts, methods and paths). A bound path admits a
+request path only inside it in every reading of the path's one normal form (`path-normal-form`), so a
+spelling the provider's server would read as another path is refused. `credentialsTheAppSees` lists the
 secret fields that are handed over, which is what an install review shows.
 `connectorCallTarget` (`connector-call-target.ts`) is where the router dispatches one such call.
 A connector deployed as its own platform script (`firstPartyConnectorProvider`, a
@@ -466,7 +503,11 @@ when a scope asks for, rotates or gives up its address: `mailInAddress`, `mailIn
 its own `mail-in` connection; an app opts in by declaring a `mail-in` landing.
 `MAIL_IN_MAX_MESSAGES_PER_HOUR` and `MAIL_IN_MAX_BYTES_PER_DAY` are an address's abuse limits,
 refused at SMTP time. A team acts on its apps' addresses through the control plane with
-`mailInAddressAct`, and reads a scope's `mailInStanding`.
+`mailInAddressAct`, and reads a scope's `mailInStanding`. An address that Gmail is asked to forward
+to holds the last forwarding confirmation Google sent it (`forwardingConfirmation`: the code to
+enter in Gmail's forwarding settings, the address that asked and when) for whoever manages the
+address, instead of landing it in the app; only one proven to come from Google is held, and its
+link is never carried.
 
 ## Source builds (`source-build.ts`)
 
@@ -476,13 +517,17 @@ repository-relative; credential and generated paths are excluded by `excludedSou
 snapshot is bounded by `SOURCE_BYTES_MAX` and `SOURCE_FILES_MAX`. `sourceBuilderToolchain` names the
 CLI and contracts a hosted build runs with, which are the builder's, never the commit's (#3503).
 A `sourceFile` carries its content as `base64`, or as a `sha256` when the builder already holds a
-file with that content (`heldSourceIndex`, #4196).
+file with that content (`heldSourceIndex`, #4196). A hosted build's release holds at most
+`RELEASE_BYTES_MAX` (24 MiB, summed over its parts), and from `RELEASE_BYTES_WARN`, half of it, the
+platform files a finding before the builder would refuse it.
 
 ## Scope introspection (`introspection.ts`)
 
 The read-only "Data" window into a scope's own database (kernel-design §5.4):
 `scopeTable`, `scopeTablePage` / `readScopeTableInput`, and the free-SQL `queryScope`
-shapes — table-shaped and bounded, no write path to forge the spine.
+shapes — table-shaped and bounded, no write path to forge the spine. A caller that puts a value
+it did not write into a read-only statement binds it to a `?` placeholder (`scopeQueryParams`, at
+most 100, the parameters one statement takes); the console's own routes bind none.
 
 A preview fork's copy shapes are here too: `scopeDumpSample` (the newest rows of each table, parents
 first, bounded by `SCOPE_DUMP_SAMPLE_MAX_ROWS`, #3232) and `scopeCopyEstimate` (the rows a copy
@@ -556,11 +601,13 @@ rule [R13](/reference/boundary-lint) refuses cells joined by hand in module code
 The one fact a platform-provided model call produces, and the meter built from it:
 
 - `modelUsageLine` / `ModelUsageLine` — token counts **as the provider reported them**
-  (`reported: false` and zeros when it reported none, never an estimate that becomes a
+  (`reported: false` and zeros when it reported none, never a token estimate that becomes a
   bill), `listUsd` computed on our side from the generated rate card (`null` for a model
   the card does not know — *unpriced*, not $0), `elapsedMs`, and `attribution`. A model
   billed by something other than tokens sends a unit line instead: `unit`
-  (`modelUsageUnit`, today `audio-byte`) and `quantity` together, with every token count
+  (`modelUsageUnit`: `audio-byte`, or `request-byte` for the bytes the host sent to a decision
+  model whose reply reported no usage, priced as an estimate of the input tokens at a stated
+  bytes-per-token basis, #4821) and `quantity` together, with every token count
   zero (`unitIsWhole`, refused with `UNIT_MESSAGE`). A priced unit line also carries its rate,
   `listUsdPer1TUnits` (USD per 10^12 units), which must price its `quantity` at its `listUsd`
   (`unitRateIsTheLines`, refused with `UNIT_RATE_MESSAGE`). `listUsd` is one line rounded to
@@ -639,6 +686,28 @@ own names; a second lands on the same words.
 The event type a write travels under stays the provider's, because it is what routes the delivery.
 See [connections §6.3](https://github.com/substrat-run/substrat/blob/main/docs/architecture/connections.md#63-file-bearing-sources-the-reference-shape).
 
+## Files kept at the customer's storage (`source-item.ts`, `source-upload.ts`)
+
+An item of a customer's own storage can land without its bytes (`fileSourceChange` with `content: 'at-source'`),
+and a person then reads or writes it at the customer's server directly, through a link valid for one object and a
+few minutes (#4315). Both halves are behind switches that are off.
+
+- **Reads** (`source-item.ts`): `sourceItemIdRefusal` holds an item id to the grammar before any provider is asked,
+  `resolvedInsideRoot` judges the fence on what the connector resolved, `judgeSourceReadLink` parses the signed link
+  so it names the resolved object and nothing wider, and `sourceReadResponseHeaders` binds the type and disposition
+  it serves. A link lives `SOURCE_LINK_DEFAULT_TTL_SECONDS` (60), at most `SOURCE_LINK_MAX_TTL_SECONDS` (300). The
+  single-use proof an operation mints carries the `sbsr_` prefix, and the relay paths and their bodies
+  (`SOURCE_ITEM_PRESIGN_PATH`, `SOURCE_ITEM_PROCESS_PATH`, the redeem and settle bodies) are here too, as are the
+  per-install caps (`SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR` and the others).
+- **Uploads** (`source-upload.ts`): `planSourceUpload` returns the plan: one `PUT` up to `SOURCE_UPLOAD_PART_BYTES` (16 MiB),
+  else parts, and parts also below 16 MiB when the server has no conditional writes or its single-`PUT` limit is lower; `sourceUploadKey` builds the key from grammar segments, never from the app; `judgeSourceUploadLink`
+  judges each signed upload link, a whole `PUT` or a part, by the same core as reads (`judgeSigV4Link`). A folder is bound `read` by default
+  (`sourceBindingMode`, `SOURCE_BINDING_MODE_DEFAULT`), and a write needs `read-write`. Proofs carry the `sbsu_`
+  prefix; the per-person and per-install limits (`SOURCE_UPLOADS_OPEN_PER_PERSON`,
+  `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR` and the others) and the relay's steps (`sourceUploadStep`) are here.
+
+See [Files at the source](/concepts/files-at-source).
+
 ## Calendar sources (`calendar-source.ts`)
 
 The vocabulary an app sees of a provider that holds calendars and task lists, whichever
@@ -683,7 +752,8 @@ on every runtime.
 
 The platform bundles an entry module in front of every deployed app (#1893), and this
 package's root would bring every schema, and zod, with it. So what that entry and the
-router need has subpaths of its own, each importing nothing at run time but one another:
+router need has subpaths of its own. Each imports nothing at run time but other subpaths, except
+the two assistant subpaths, which take zod and the id schemas and nothing else of the root:
 
 | Subpath | Exports |
 |---|---|
@@ -691,7 +761,17 @@ router need has subpaths of its own, each importing nothing at run time but one 
 | `@substrat-run/contracts/invocation-record` | the invocation record the router meters a request by, and `invocationLevelOf`, also exported from the root |
 | `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside an app. Its callers are apps (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
 | `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to an app, so that a deployment holds public keys only. Proposed in RFC wire-signing. There is one version, `substrat-wire/2`, which names the caller app, caller scope and actor (K-66); an envelope in any other form is refused. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the router headers listed as carrying no authority (the field-coverage sample, a peer call's parent request id, and the three client geo headers), and `wireUnsignedHeadersOf` the ones a request of a kind hands on (each only in the form its reader checks: one ULID, or a geo code as the router writes it); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
+| `@substrat-run/contracts/path-forms` | `pathForms` and `collapsedPath`: a request path in every form a router could read it (Hono's decoding, `%25` kept, and fully decoded; empty and dot segments collapsed), so a check on the path and the route the router then matches read the same path. The routes dispatcher and `wireEndpoint` judge paths by it |
+| `@substrat-run/contracts/path-normal-form` | `normalPath`, `decodedPath` and `PATH_DECODE_BOUND`: a path in one normal form for a check whose reader is not the one that serves the path, each segment decoded until it settles (up to the bound), then read as a lenient server could (a backslash as a slash, `;` parameters stripped, dot segments resolved, empty segments kept and then merged). A path that does not settle is cut, and has no readings. Credential bindings and the invocation log in the platform's entry module judge paths by it |
 | `@substrat-run/contracts/wire-up-calls` | `WIRE_UP_CALLS`: the route paths that tell which up-calls a bundle makes with the shared credential, by family (the families themselves, `WIRE_UP_CALL_FAMILIES`, are in the root). The control plane reads a pushed bundle's text for these paths. It is never exported from the root, because the root is in every app's bundle and the table would be found there |
+| `@substrat-run/contracts/routes-dispatch` | the routes-facet dispatcher's core (scope-facets.md §9), shared by the platform's own routes module and vertical-host's middleware: `dispatchToRoutesFacet`, the headers it strips and keeps (`withoutPlatformHeaders`, `withoutPlatformResponseHeaders`, `ROUTES_KEPT_PLATFORM_HEADERS`), `ROUTES_NODE_HEADER`, `ROUTES_UNMATCHED_HEADER`, and `isPlatformPath` / `isDoorPath`, which judge a path in one normal form through `./path-forms` |
+| `@substrat-run/contracts/platform-host-builds` | `PLATFORM_HOST_BUILDS`, the builds of `@substrat-run/platform-host` the platform trusts, each by the sha256 of its one module and `trusted` or `revoked`, and `platformHostBuildState(digest)`. Rows are only appended; `pnpm lint:platform-host-builds` holds them. Also exported from the root |
+| `@substrat-run/contracts/outbound-match` | `matchesOutboundHost`: does a hostname match an app's declared outbound surface. Exact entries match exactly; `*.` entries match any subdomain depth but never the apex. One implementation for the egress worker, the CLI and the console |
+| `@substrat-run/contracts/public-read` | D-86's public read: `publicReadRefusal` (a request admitted without a declared host only as a body-less `GET` or `HEAD` to a public host named by DNS), the headers it drops each way, its byte, time, redirect and daily ceilings, and `publicReadDeclarationOf` |
+| `@substrat-run/contracts/connector-attachment-limits` | `CONNECTOR_ATTACHMENT_STREAM_MAX_BYTES` and `CONNECTOR_ATTACHMENT_BUFFERED_MAX_BYTES`, the two bounds on one connector upload's file, also exported from the root |
+| `@substrat-run/contracts/scope-store-envelope` · `/store-actor` · `/store-release-digest` | a scope store's signed envelope (Ed25519 over ten canonical lines, one key list per audience, the reserved store operations and their bounds); the pseudonymous person actor a store call acts for (`storePersonActor`) and the rule a driver ties a session to it by (`storeSessionActorVerdict`); and `storeDriverReleaseDigest`, the sha256 that names a store driver release, which `deploy.ts` re-exports |
+| `@substrat-run/contracts/auth-diagnostics` | credential-free authentication diagnostics a provider, a host and a log reader share (`AuthCheck`, `recordAuthCheck`, `tallyAuthCheck`, its stages, outcomes and reasons). A diagnostic describes a check and grants nothing; a token, a claim or an identity has no slot |
+| `@substrat-run/contracts/assistant-stream` · `/assistant-turn` | the assistant's streamed reply (`assistantStreamEvent`, `readAssistantStreamEvent`, its size bounds) and the turns a request carries, with the redaction and fitting a turn goes through before a model sees it |
 | `@substrat-run/contracts/routed-geo` | the client geo the router asserts on a route (`GEO_COUNTRY_HEADER`, `GEO_REGION_HEADER`, `GEO_CONTINENT_HEADER`, `ROUTED_GEO_HEADERS`), `routedGeo`, the one normaliser that judges what the router writes and what a reader reads, `routedGeoHeaders` and `routedGeoFromHeaders`; also exported from the root |
 | `@substrat-run/contracts/trace-sink` | `TraceSink`, the slot a host reads it from (`TRACE_SINK_KEY`), the plain types of a trace's head and steps, and the shared time axis (`markTraceStart`, `traceOffsetMs`) every recorder stamps a step with. `substrat dev` installs a sink; a host with none records nothing. The matching schemas (`requestTrace`, `traceStep`) are in the root |
 

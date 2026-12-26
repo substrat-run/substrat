@@ -10,11 +10,12 @@ import { describe, expect, it } from 'vitest';
 import { assistantManifest } from '../src/index.js';
 
 describe('assistant: who may hold each key', () => {
-  it('declares assistant:run for a system principal only, and leaves use and audit to anyone', () => {
+  it('declares assistant:run for a system principal only, and leaves use, audit and delete to anyone', () => {
     expect(Object.fromEntries(assistantManifest.permissions.map((p) => [p.key, p.holder ?? null]))).toEqual({
       'assistant:use': null,
       'assistant:audit': null,
       'assistant:run': 'system',
+      'assistant:delete': null,
     });
   });
 });

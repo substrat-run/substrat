@@ -53,8 +53,14 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
   /** The same, switch on, whose wake copies one small page of a move and pauses (`ObjectScopePagedDO`). */
   OBJECT_SCOPE_PAGED: DurableObjectNamespace;
+  /** The same, switch on, whose wake's claim is leased for a moment (`ObjectScopeShortLeaseDO`). */
+  OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
+  /** The same, switch on, whose wake judges a move against a 4 KB object limit (`ObjectScopeSmallLimitDO`). */
+  OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
+  OLDER_FACET_BUNDLE: string;
+  OLDER_FACET_SCOPE: DurableObjectNamespace;
   /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
   ROUTES_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
@@ -91,6 +97,18 @@ export const HeldScopeDO = defineScopeSupervisorDO({
   ...fixtureScope,
   prearmMs: HELD_PREARM_MS,
   forward: [...fixtureScope.forward, 'holdUntilReleased', 'release'],
+});
+
+/** The fixture app over scope code that predates the held transfer routes (`older-facet.ts`). */
+export const OlderFacetScopeDO = defineScopeSupervisorDO({
+  ...fixtureScope,
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).OLDER_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  prearmMs: FIXTURE_PREARM_MS,
 });
 
 export class ScratchDO extends DurableObject {}
@@ -156,6 +174,27 @@ export class ObjectScopePagedDO extends defineScopeDO(MODULES, {}, { permissions
   }
 }
 
+/**
+ * The object form whose wake copies 512-byte pages under a transition claim leased for a moment
+ * (`move-wake-reset.test.ts`): a wake reset in the middle of its copy leaves a claim that lapses within
+ * the test, as a wake's own lease lapses in production.
+ */
+export class ObjectScopeShortLeaseDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, claimLeaseMs: 300 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake judges a move against an object limit of 4 KB (`move-try-bound.test.ts`),
+ * so every scope is too large to move: the up-front size refusal, with no large data.
+ */
+export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, objectLimitBytes: 4096 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
 /** The same object form with the supervisor class bound and the move switch off, as it ships. */
 export class ObjectScopeOffDO extends ObjectFormBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -182,7 +221,7 @@ const PlatformBase = defineScopeSupervisorDO({
   }),
   app: PLATFORM_APP,
   prearmMs: FIXTURE_PREARM_MS,
-  forward: ['reach', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
+  forward: ['reach', 'walk', 'misuse', 'wakeNow', 'backdate', 'purgeAlarm', 'handoffNow', 'brokerAt', 'brokerAsk'],
 });
 export class PlatformScopeDO extends PlatformBase {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
@@ -378,6 +417,9 @@ export interface SignedRelayEnv extends FixtureEnv {
   /** #3466, Track B row 25: the control plane's public key for this run, and its private one. */
   SIGNED_PLATFORM_PUBLIC: string;
   SIGNED_PLATFORM_PRIVATE: string;
+  /** A move under the signed relay: the supervisor class (`SignedMoveScopeDO`) and the object form (`SignedMoveObjectScopeDO`). */
+  SIGNED_MOVE_SCOPE: DurableObjectNamespace;
+  SIGNED_MOVE_OBJECT_SCOPE: DurableObjectNamespace;
 }
 
 /** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
@@ -395,6 +437,30 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);
+  }
+}
+
+/**
+ * A move under the signed relay: the supervisor class a scope moves into holds the control plane's calls
+ * to its signature (the three switches and the keys, as `SignedRelayScopeDO`), and the object form it
+ * moves out of names it. The move's own calls use the plain scope method names.
+ */
+export class SignedMoveScopeDO extends ScopeDO {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv & { SIGNED_MOVE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
+      SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
+      SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
+    } as FixtureEnv);
+  }
+}
+export class SignedMoveObjectScopeDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv & { SIGNED_MOVE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SIGNED_MOVE_SCOPE } as ScopeDoEnv);
   }
 }
 

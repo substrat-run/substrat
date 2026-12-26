@@ -43,6 +43,7 @@ import {
   tockEntities,
   tockOperations,
   type MEASUREMENT_DIMENSIONS,
+  type PACING_DIMENSIONS,
 } from '../spec/model.js';
 import { TOCK_PERM, tockManifest } from './manifest.js';
 import { ruleHashOf } from './measurement.js';
@@ -1763,13 +1764,14 @@ const reportOp: OperationHandler<
 type FinalMeasurementRow = EntityRow<typeof tockEntities, 'final_measurement'>;
 type ProvisionalMeasurementRow = EntityRow<typeof tockEntities, 'provisional_measurement'>;
 type MeasurementInput = HandlerInput<(typeof tockOperations)['tock/record-final-measurement']>;
+type ProvisionalInput = HandlerInput<(typeof tockOperations)['tock/record-provisional-measurement']>;
 type Breakdown = NonNullable<MeasurementInput['breakdown']>;
 
 const finalRef = (id: string) => ({ entityType: 'final_measurement', entityId: id });
 const provisionalRef = (id: string) => ({ entityType: 'provisional_measurement', entityId: id });
 
 /** The rule's one name, refusing a rule that names a kind twice at the boundary's status. */
-async function measurementRuleHash(input: MeasurementInput): Promise<string> {
+async function measurementRuleHash(input: MeasurementInput | ProvisionalInput): Promise<string> {
   if (new Set(input.rules.map((r) => r.kind)).size !== input.rules.length)
     throw substratError('validation_failed', 'a rule names one kind twice');
   return ruleHashOf(input.rules);
@@ -1814,7 +1816,7 @@ const finalFor = (ctx: OperationContext, day: string, ruleHash: string) =>
  * that do not sum to the day's downloads and impressions. The module cannot recount the day,
  * but it can refuse a breakdown that disagrees with its own final.
  */
-function assertBreakdownMatches(input: MeasurementInput, breakdown: Breakdown) {
+function assertBreakdownMatches(input: MeasurementInput | ProvisionalInput, breakdown: Breakdown) {
   const once = (keys: string[], what: string) => {
     if (new Set(keys).size !== keys.length) throw substratError('validation_failed', `the breakdown names one ${what} twice`);
   };
@@ -1828,19 +1830,33 @@ function assertBreakdownMatches(input: MeasurementInput, breakdown: Breakdown) {
     throw substratError('validation_failed', "the breakdown does not sum to the day's downloads and impressions");
 }
 
-/** One row per breakdown entry, keyed by the final's (rule, day); see `final_measurement_count`. */
-function insertBreakdown(ctx: OperationContext, row: FinalMeasurementRow, breakdown: Breakdown) {
+/**
+ * One row per breakdown entry, keyed by the measurement's (rule, day); see
+ * `final_measurement_count` and `provisional_measurement_count`, which share a shape.
+ */
+function insertBreakdown(
+  ctx: OperationContext,
+  target: 'final' | 'provisional',
+  row: FinalMeasurementRow | ProvisionalMeasurementRow,
+  breakdown: Breakdown,
+) {
+  // Two literal statements rather than a computed table name, so the gate that reads writers
+  // of attachment rows can see where each one goes.
+  const sql =
+    target === 'final'
+      ? `INSERT INTO tock_final_measurement_counts
+           (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO tock_provisional_measurement_counts
+           (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
   const insert = (metric: 'download' | 'impression', e: { showId: string | null; episodeId: string; campaignId?: string | null; flightId?: string; creativeId?: string; count: number }) =>
-    ctx.sql.exec(
-      `INSERT INTO tock_final_measurement_counts
-         (rule_hash, day, metric, show_id, episode_id, campaign_id, flight_id, creative_id, measurement_id, count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
-        e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
-      ],
-    );
-  for (const d of breakdown.downloads) insert('download', d);
+    ctx.sql.exec(sql, [
+      row.rule_hash, row.day, metric, e.showId ?? '', e.episodeId, e.campaignId ?? '',
+      e.flightId ?? '', e.creativeId ?? '', row.id, e.count,
+    ]);
+  // Pacing reads impressions, so a provisional keeps no download rows.
+  if (target === 'final') for (const d of breakdown.downloads) insert('download', d);
   for (const i of breakdown.impressions) insert('impression', i);
 }
 
@@ -1886,7 +1902,9 @@ const recordFinalMeasurementOp: OperationHandler<
       row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
     ],
   );
-  if (input.breakdown) insertBreakdown(ctx, row, input.breakdown);
+  if (input.breakdown) insertBreakdown(ctx, 'final', row, input.breakdown);
+  // The final supersedes every provisional count of the day: its breakdown has no reader left.
+  ctx.sql.exec('DELETE FROM tock_provisional_measurement_counts WHERE rule_hash = ? AND day = ?', [row.rule_hash, row.day]);
   ctx.emit({
     type: 'tock.final-measurement-recorded',
     schemaVersion: 1,
@@ -1909,6 +1927,7 @@ const recordProvisionalMeasurementOp: OperationHandler<
   // A provisional after the final would hand pacing an older guess beside the settled number.
   if (finalFor(ctx, input.day, ruleHash))
     throw substratError('precondition_failed', `${input.day} is already final under this rule`);
+  if (input.breakdown) assertBreakdownMatches(input, input.breakdown);
 
   const existing = ctx.sql.query<ProvisionalMeasurementRow>(
     `SELECT id, day, rule_hash, input_hash, objects_json, rules_json, downloads, impressions,
@@ -1938,6 +1957,9 @@ const recordProvisionalMeasurementOp: OperationHandler<
       row.downloads, row.impressions, row.findings_json, row.recorded_at, row.recorded_by,
     ],
   );
+  // Only the newest count of a (rule, day) keeps its breakdown; see `provisional_measurement_count`.
+  ctx.sql.exec('DELETE FROM tock_provisional_measurement_counts WHERE rule_hash = ? AND day = ?', [row.rule_hash, row.day]);
+  if (input.breakdown) insertBreakdown(ctx, 'provisional', row, input.breakdown);
   ctx.emit({
     type: 'tock.provisional-measurement-recorded',
     schemaVersion: 1,
@@ -2015,7 +2037,101 @@ const measurementReportOp: OperationHandler<
   };
 };
 
+/** The breakdown column each pacing dimension reads. */
+const PACING_COLUMN = { campaign: 'campaign_id', flight: 'flight_id' } as const satisfies Record<
+  (typeof PACING_DIMENSIONS)[number],
+  string
+>;
+
+const pacingReadOp: OperationHandler<
+  HandlerInput<(typeof tockOperations)['tock/pacing-read']>,
+  HandlerOutput<(typeof tockOperations)['tock/pacing-read']>
+> = async (ctx, input) => {
+  assertAllowed(await ctx.check(TOCK_PERM.reportRead));
+  if (input.from > input.to) throw substratError('validation_failed', `the range ends (${input.to}) before it starts (${input.from})`);
+  // The column comes from a fixed table keyed by the parsed enum, never from the input text.
+  const column = PACING_COLUMN[input.by];
+  const range = [input.ruleHash, input.from, input.to];
+
+  const finals = ctx.sql.query<{ day: string; impressions: number; dimensioned: number }>(
+    `SELECT f.day, f.impressions,
+            EXISTS (SELECT 1 FROM tock_final_measurement_counts c
+                     WHERE c.rule_hash = f.rule_hash AND c.day = f.day) AS dimensioned
+       FROM tock_final_measurements f
+      WHERE f.rule_hash = ? AND f.day >= ? AND f.day <= ?
+      ORDER BY f.day`,
+    range,
+  );
+  // The newest provisional of each day with no final under the rule. Ties on `recorded_at` are
+  // broken by id, so two reads in one millisecond still agree.
+  const provisionals = ctx.sql.query<{ id: string; day: string; impressions: number; recorded_at: string }>(
+    `SELECT p.id, p.day, p.impressions, p.recorded_at
+       FROM tock_provisional_measurements p
+      WHERE p.rule_hash = ? AND p.day >= ? AND p.day <= ?
+        AND NOT EXISTS (SELECT 1 FROM tock_final_measurements f WHERE f.rule_hash = p.rule_hash AND f.day = p.day)
+        AND NOT EXISTS (SELECT 1 FROM tock_provisional_measurements q
+                         WHERE q.rule_hash = p.rule_hash AND q.day = p.day
+                           AND (q.recorded_at > p.recorded_at OR (q.recorded_at = p.recorded_at AND q.id > p.id)))
+      ORDER BY p.day`,
+    range,
+  );
+
+  const tooMany = (n: number) => {
+    if (n > MEASUREMENT_REPORT_MAX_ROWS)
+      throw substratError(
+        'precondition_failed',
+        `more than ${MEASUREMENT_REPORT_MAX_ROWS} rows by ${input.by} from ${input.from} to ${input.to}; ask for a shorter range`,
+      );
+  };
+  type Grouped = { day: string; key: string; impressions: number };
+  const finalRows = ctx.sql.query<Grouped>(
+    `SELECT day, ${column} AS key, SUM(count) AS impressions
+       FROM tock_final_measurement_counts
+      WHERE rule_hash = ? AND day >= ? AND day <= ? AND metric = 'impression'
+      GROUP BY day, ${column} ORDER BY day, ${column} LIMIT ?`,
+    [...range, MEASUREMENT_REPORT_MAX_ROWS + 1],
+  );
+  tooMany(finalRows.length);
+  // Only the newest count's rows are kept, and a final deletes its day's; the NOT EXISTS covers
+  // rows left by a final recorded before it did.
+  const provisionalRows = ctx.sql.query<Grouped>(
+    `SELECT c.day, c.${column} AS key, SUM(c.count) AS impressions
+       FROM tock_provisional_measurement_counts c
+      WHERE c.rule_hash = ? AND c.day >= ? AND c.day <= ? AND c.metric = 'impression'
+        AND NOT EXISTS (SELECT 1 FROM tock_final_measurements f WHERE f.rule_hash = c.rule_hash AND f.day = c.day)
+      GROUP BY c.day, c.${column} ORDER BY c.day, c.${column} LIMIT ?`,
+    [...range, MEASUREMENT_REPORT_MAX_ROWS + 1],
+  );
+  tooMany(provisionalRows.length);
+  const dimensioned = new Set(provisionalRows.map((r) => r.day));
+  const pick = (r: { day: string; key: string; impressions: number }) => ({
+    day: r.day,
+    key: r.key === '' ? null : r.key,
+    impressions: r.impressions,
+  });
+
+  return {
+    ruleHash: input.ruleHash,
+    from: input.from,
+    to: input.to,
+    by: input.by,
+    final: {
+      days: finals.map((f) => f.day),
+      undimensionedDays: finals.filter((f) => !f.dimensioned && f.impressions > 0).map((f) => f.day),
+      rows: finalRows.map(pick),
+      totals: { impressions: finals.reduce((n, f) => n + f.impressions, 0) },
+    },
+    provisional: {
+      days: provisionals.map((p) => ({ day: p.day, asOf: p.recorded_at })),
+      undimensionedDays: provisionals.filter((p) => !dimensioned.has(p.day) && p.impressions > 0).map((p) => p.day),
+      rows: provisionalRows.map(pick),
+      totals: { impressions: provisionals.reduce((n, p) => n + p.impressions, 0) },
+    },
+  };
+};
+
 const bound = operationsFor(tockOperations)({
+  'tock/pacing-read': pacingReadOp,
   'tock/declare-source': declareSourceOp,
   'tock/declare-variants': declareVariantsOp,
   'tock/save-output-schema': saveOutputSchemaOp,

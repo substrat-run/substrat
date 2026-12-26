@@ -280,14 +280,16 @@ An app that is a master can show its plugins' tools at its own endpoint, so a pe
 in to it reaches the rest from one place. It is **off unless you pass `apps`**:
 
 ```ts
-import { personToken } from '@substrat-run/vertical-auth/delegate';
+import { personTokenCache } from '@substrat-run/vertical-auth/delegate';
+
+const personTokens = personTokenCache();
 
 mountOperations(app, myOperations, resolveStub, {
   mcp: {
     apps: {
       routes: (c) => appsThisPersonReaches(c), // [{ app: 'crm', resource: 'https://crm…/api/mcp' }]
       token: async (c, resource) =>
-        (await personToken(exchange, { bearer: bearerOf(c), resource })).token,
+        (await personTokens(exchange, { bearer: bearerOf(c), resource })).token,
     },
   },
 });
@@ -305,8 +307,29 @@ one your `routes` returns, and its resource is the route's, never a value from t
 that is itself acting for someone is offered neither tool: an exchanged token is never exchanged
 again. No operation of yours may be named `apps_search` or `apps_call`; the mount refuses it.
 
+Each request asks for one token per app however many calls it makes, and reaches your other apps
+a bounded number of times (`MCP_APPS_LINE_CALLS_MAX`): a search counts once per app it searches, a
+call once. Past that, the tool answers that the request may reach no more and to ask again; a
+search wider than what is left is refused whole, and naming one `app` searches that one alone.
+`personTokenCache` reuses a token for the same bearer and app for at most 60 seconds
+(`PERSON_TOKEN_REUSE_SECONDS`), and never close to its expiry. That is also how long a change at
+the auth server can wait: a person removed or a grant withdrawn is refused at the next exchange,
+so a token already held may go on working for up to a minute after it. It keeps tokens in memory
+only, keyed by a digest of the bearer, and holds a bounded number. The team auth server limits the
+person exchange for each person on its own, so one person's calls never use up what the app needs
+for anyone else. That count is kept in the auth server's memory, so a deploy starts it afresh.
+
 The person exchange behind `personToken` is off at the team auth server until the platform turns
 it on, and while it is off every call answers that no token was issued.
+
+On the generated entry you write only the register: declare `"mcpApps": "src/mcp-apps.ts"` in
+`substrat.entry`, and export `mcpAppRoutes(c)` from that module. The entry passes
+`door.mcpApps(mcpAppRoutes)` as `apps`, and the door makes the token as above, from the bearer the
+person's MCP client presented to your endpoint, whichever client it is. A person signed in with a
+session cookie presents none, so their calls to your other apps answer that no token was issued. Two
+pieces of wiring decide whether a token is issued at all: your install must be marked as signing in at
+the team's shared Auth Server (the dashboard does this when it binds the app to one), and each app you
+reach must delegate to yours on both the `mcp` and the `peer` channel.
 
 ### What is deliberately not here
 

@@ -1,4 +1,4 @@
-import { emittedContractOffer, principalId, scopeId, slug, studioInstallReview, tenantId, verticalSlug, z } from '@substrat-run/contracts';
+import { emittedContractOffer, principalId, scopeId, slug, studioInstallReview, tenantId, tenantStatus, verticalSlug, z } from '@substrat-run/contracts';
 
 /**
  * A tenant a login builds for, as the control plane's studio membership read states it
@@ -44,6 +44,12 @@ export const studioSignInResponse = z.object({
 });
 
 export type StudioSignInResponse = z.infer<typeof studioSignInResponse>;
+
+/** #4379: a tenant's scopes with a studio admission on record (`POST /internal/builder/studio-admitted-scopes`). */
+export const studioAdmittedScopesResponse = z.object({ scopeIds: z.array(scopeId) });
+
+/** #4379: a tenant's status as the directory holds it, null for one it does not know (`POST /internal/builder/tenant-status`). */
+export const studioTenantStatusResponse = z.object({ status: tenantStatus.nullable() });
 
 /**
  * The app's answer to whether a login may build in the studio for one scope (D-94,

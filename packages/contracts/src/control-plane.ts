@@ -17,6 +17,7 @@ import {
 // none of these modules imports this one, so no cycle.
 import { org, scope, scopeStatus, tenant, tenantStatus } from './tenancy.js';
 import { tenantRole } from './permission.js';
+import { entityRef } from './events.js';
 import { erasedEntityCount, erasureHookCount, unreachedEntity } from './subject-erasure.js';
 import { dependentErasure } from './people.js';
 import { hostnameBinding } from './routing.js';
@@ -50,6 +51,7 @@ import { errorCode } from './errors.js';
 import { impersonationStamp } from './impersonation.js';
 import { platformRequestFailureOrigin } from './platform-request.js';
 import { currencyCode, moneyAmount } from './money.js';
+import { sourceBindingMode } from './source-upload.js';
 
 // The control plane — the shared layer across N per-vertical deployments (D-30,
 // control-plane.md). This file carries the audit contract that every effecting
@@ -89,6 +91,7 @@ export const adminAction = z.enum([
   'setVersionRetirement', // #3374 (c) — a version's retirement date (K-58 step 7), at least 90 days out, never moved earlier
   'pruneVersionBundle', // the archive-script retention marked a version's archive script for deletion; the version is kept, marked unservable
   'unpruneVersionBundle', // the retention took its mark back: a hold read after the mark still needed the script, which it kept
+  'deleteStoreScript', // D-70 option 1: the store-script retention deleted a (driver, app) store script nothing had held for 30 days
   'deleteVertical', // remove a vertical + its versions/channels; refused while any scope is bound
   'bindScopeVersion',
   // #1172 — the receipt that a scope's provision hook ran against a given version. Its
@@ -299,6 +302,8 @@ export const adminAction = z.enum([
   // #1720 — a tenant admin chooses or clears the instance one calling app reaches.
   'setPeerBinding',
   'bindConnectionScope',
+  // #4823 (D-99) — a scope added to a tenant connection's share list, or taken off it.
+  'shareConnectionScope',
   // #2297/#2300 — a store driver's release: its bytes stored (by sha256, before or after the pin
   // lands), rolled out across the verticals that declare the driver, or rolled back to the
   // immediately previous good release. Each row names the driver, the sha256 and the rollout.
@@ -324,9 +329,20 @@ export const adminAction = z.enum([
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
   'sweepOrphanAttachments',
+  // #4379 — staff ran a page of the studio's one-off backfill of projects removed before removals were
+  // marked: a dry run, or a run that marked them. Studio-wide, so it names no tenant: the page's cursor,
+  // its counts and the ids of the projects listed as removed. Never anything of a project's record.
+  'backfillStudioRemovedProjects',
+  // #4379 — staff dropped a studio project's removal mark before the purge, deleting nothing: the way
+  // back for a project marked by mistake. Under the mark's team; names the project and whether a mark
+  // was there to drop.
+  'keepStudioRemovedProject',
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // #4379 — staff counted (a dry run) or erased one person's messages in the builder studio: its
+  // record and the team agents' copies. Counts only: never the person, their sender id or their words.
+  'eraseBuilderSender',
   // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
   // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
   // answered and the class serving it after. No data: the move copies within the app's deployment.
@@ -447,6 +463,29 @@ export const deliveryRedriveAudit = z
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
 
+const count = z.number().int().nonnegative();
+/**
+ * #4379: one staff run of the builder studio's sender erasure, as the admin log keeps it — the run's
+ * id (null for a dry run, which changes nothing), how much it found or erased, what nobody can be
+ * named for, the team agents it reached, and whether some is left. Counts only: the person, their
+ * sender id and their words are never on the log.
+ */
+export const builderSenderErasureAudit = z
+  .object({
+    runId: z.string().min(1).max(64).nullable(),
+    dryRun: z.boolean(),
+    projects: count,
+    threads: count,
+    messages: count,
+    historyEntries: count,
+    titles: count,
+    unattributed: z.object({ messages: count, historyEntries: count, titles: count }).strict(),
+    agents: z.object({ visited: count, busy: count, failed: count }).strict(),
+    more: z.boolean(),
+  })
+  .strict();
+export type BuilderSenderErasureAudit = z.infer<typeof builderSenderErasureAudit>;
+
 /**
  * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
  * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
@@ -478,6 +517,52 @@ export const orphanSweepAudit = z
   })
   .strict();
 export type OrphanSweepAudit = z.infer<typeof orphanSweepAudit>;
+
+/**
+ * One page of the studio's backfill of removed projects (#4379), as its admin-log row. Ids and counts.
+ * A run (not a dry run) writes two: one before the studio marks anything (`answered: false`, counts
+ * zero), naming every project it sends to be judged, and one from the studio's answer. A run whose
+ * answer was lost leaves the first alone, and it names every project the run may have marked.
+ */
+export const studioRecordBackfillAudit = z
+  .object({
+    dryRun: z.boolean(),
+    /** The page's start (`after`), and where the next one starts; null at either end. */
+    cursor: z.string().min(1).max(64).nullable(),
+    nextCursor: z.string().min(1).max(64).nullable(),
+    judged: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    listed: z.number().int().nonnegative(),
+    unreadable: z.number().int().nonnegative(),
+    already: z.number().int().nonnegative(),
+    /** The projects listed as removed: marked, or in a dry run what a run would mark. */
+    projectIds: z.array(z.string().min(1).max(64)).max(100),
+    /** The projects found marked already, by an earlier run or a removal, between the page read and the run. */
+    alreadyIds: z.array(z.string().min(1).max(64)).max(100),
+    /** Whether the row is the studio's answer, or written before it was asked. */
+    answered: z.boolean(),
+    /** The projects sent to the studio to be judged: every one this page may mark. */
+    askedIds: z.array(z.string().min(1).max(64)).max(100),
+  })
+  .strict();
+export type StudioRecordBackfillAudit = z.infer<typeof studioRecordBackfillAudit>;
+
+/** A studio project's removal mark dropped by staff (#4379), as its admin-log row. */
+export const studioRemovalKeptAudit = z
+  .object({
+    projectId: z.string().min(1).max(64),
+    /** The mark's team; null when there was no mark to drop, and on the row written before asking. */
+    tenantId: tenantId.nullable(),
+    dropped: z.boolean(),
+    /**
+     * Whether the row is the studio's answer, or the attempt written before it was asked (`dropped`
+     * false, no team). A retry after a lost answer finds no mark, so the attempt row is what names the
+     * staff action that dropped it.
+     */
+    answered: z.boolean(),
+  })
+  .strict();
+export type StudioRemovalKeptAudit = z.infer<typeof studioRemovalKeptAudit>;
 
 /**
  * A scope's kind and lineage as the platform's directory records them (#2005) — what every
@@ -695,10 +780,10 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * than the field.
  *
  * `peopleChoice` is added beside `peopleFrom` when no binding of the install records that master
- * (`peer_bindings.people`), which a directory enforcing K-63 refuses its calls to the master for:
+ * (`peer_bindings.people`), which the directory refuses its calls to the master for (K-63):
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
  * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
- * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
+ * it, which an install or a promote would bind, and none has yet). ABSENT = bound, or not a dependent.
  *
  * `addressReserved` is the vertical's (#3202): present, `true`, only while the seat is unclaimed and
  * reserved for an address, so a sign-in whose issuer verified that address claims it though
@@ -1023,6 +1108,11 @@ export const connectionBindingAudit = z.object({
   horizonYears: z.number().int().min(0).optional(),
   /** microsoft365 (#2101): the channel folder's drive path the binding names. */
   folder: z.string().min(1).max(400).optional(),
+  /**
+   * #4315 (§11 Q4): set when the tenant changed the folder's mode, `read` or `read-write`: the mode
+   * it was set to. `operation` and `permission` are the binding's, which the change leaves as they were.
+   */
+  mode: sourceBindingMode.optional(),
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /**
    * #2732: the tenant principal whose in-scope, permission-checked act asked for this binding or
@@ -1031,6 +1121,23 @@ export const connectionBindingAudit = z.object({
   requestedBy: z.string().min(1).max(200).optional(),
 }).strict();
 export type ConnectionBindingAudit = z.infer<typeof connectionBindingAudit>;
+
+/**
+ * #4823 (D-99): one scope added to a tenant connection's share list, or taken off it. Written once
+ * the list moved. A removal also says whether it took the scope's binding off (`unbound`).
+ */
+export const connectionShareAudit = z.object({
+  tenantId,
+  scopeId,
+  connectionId,
+  provider: z.string().min(1),
+  /** `true`: the scope may now bind the connection. `false`: it may not, and its use has ended. */
+  shared: z.boolean(),
+  unbound: z.boolean().optional(),
+  /** The tenant principal who asked: the connection's holder for a share, anyone permitted for a removal. */
+  requestedBy: z.string().min(1).max(200).optional(),
+}).strict();
+export type ConnectionShareAudit = z.infer<typeof connectionShareAudit>;
 
 /**
  * How an identity pool relates to tenants (K-23) — the fact that decides whether the
@@ -1182,7 +1289,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'appStaffRead', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
@@ -1206,7 +1313,7 @@ export const ACCESS_LOG_METHODS = [
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
   'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'studioAdmittedScopes', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
   'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
@@ -1388,6 +1495,15 @@ export const delegatedReadRecord = z.union([
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
   }),
+  // #4737: a read an app declares it serves to staff (`staffReads`), asked through the control plane
+  // for one scope. The deployment answers it from its own code, so there is no co-located twin.
+  z.object({
+    method: z.literal('appStaffRead'),
+    tenantId,
+    scopeId,
+    params: z.unknown(),
+    resultCount: z.number().int().nonnegative(),
+  }),
   // A question to the console's assistant, written before the model is asked. It names no tenant: the
   // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
   // question's own words are not in it: how many characters and turns, and the id its usage line has.
@@ -1400,6 +1516,28 @@ export const delegatedReadRecord = z.union([
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;
+
+/**
+ * #4737: the reads an app serves to staff. An app declares each one by NAME on its platform surface
+ * (`staffReads`), and the control plane asks for it at exactly one route, `STAFF_READ_PATH` + name.
+ * The name is a single segment of lower-case letters, digits and hyphens, so no name can reach any
+ * other `/internal/*` route: what staff can reach is what the app declared, and nothing the platform
+ * serves there.
+ */
+export const staffReadName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, 'a staff read is named in lower-case letters, digits and hyphens');
+/** The one route a staff read is served at, followed by its name. */
+export const STAFF_READ_PATH = '/internal/staff-read/';
+/** The route that lists the names an app declares. */
+export const STAFF_READS_LIST_PATH = '/internal/staff-reads';
+/** The query names the platform sets on a staff read; staff cannot set them. */
+export const STAFF_READ_RESERVED_QUERY = ['tenantId', 'scopeId'] as const;
+/** How many query parameters staff may hand a read, and how long each value may be. */
+export const STAFF_READ_QUERY_MAX = 20;
+export const STAFF_READ_QUERY_VALUE_MAX = 500;
+/** The largest answer the control plane hands on, in bytes; a larger one is withheld whole. */
+export const STAFF_READ_ANSWER_MAX_BYTES = 1024 * 1024;
+/** How long the control plane waits for a staff read, the request and its whole answer. */
+export const STAFF_READ_DEADLINE_MS = 30_000;
 
 /**
  * One principal's membership of one org, as the directory holds it (K-21).
@@ -1733,6 +1871,22 @@ export const MAX_PENDING_SWEEP_RUNS = 8;
 export const FRESHNESS_HEARTBEAT_MINUTES = 60;
 
 /**
+ * The pulse of a scope whose schedules were all simply not due (K-69 cost audit). A pass that
+ * ran nothing and failed nothing records nothing: a row per schedule per scope per pass was the
+ * largest write load on the directory, and said only "not yet". What a reader still needs from
+ * those rows is that the sweeper reached the scope (the dashboard's "sweeper silent" verdict reads
+ * the newest row of any outcome, and goes silent after 30 minutes), so one `skipped` schedule row
+ * per scope lands when a pass falls in the first {@link SCHEDULE_PULSE_WINDOW_MS} of each
+ * {@link SCHEDULE_PULSE_MINUTES}. It is a function of the pass's own time, so it needs no state
+ * to remember the last one, and the scope and the control plane read it the same way: the control
+ * plane drops a reason-less `skipped` schedule row from an older scope that falls outside it.
+ */
+export const SCHEDULE_PULSE_MINUTES = 10;
+export const SCHEDULE_PULSE_WINDOW_MS = 3 * 60_000;
+export const schedulePulseDue = (atMs: number): boolean =>
+  atMs % (SCHEDULE_PULSE_MINUTES * 60_000) < SCHEDULE_PULSE_WINDOW_MS;
+
+/**
  * One scope's schedule outcomes for ONE pass, batched — a pass every couple of
  * minutes times N schedules against the 32-pending journal cap cannot be one
  * intent each. Deliberately carries NO tenant/scope/vertical: the drain proves
@@ -1975,10 +2129,32 @@ export const connectionBindRequest = z.object({
   scopeId,
   connectionId,
   options: z.record(z.string().min(1), z.unknown()).optional(),
+  /**
+   * #4857: refused here, never dropped. This route binds the whole scope; a bind on one entity goes to
+   * `/internal/connections/bind-entity` (`connectionEntityBindRequest`). A control plane from before the
+   * entity would strip it and bind on the whole scope, so the narrowed bind has a route such a control
+   * plane answers 404.
+   */
+  entity: z
+    .never({ error: 'a bind on one entity goes to /internal/connections/bind-entity: this route binds the whole scope' })
+    .optional(),
   /** The tenant principal whose permission-checked act authorized the bind. */
   boundBy: z.string().min(1).max(200),
 });
 export type ConnectionBindRequest = z.infer<typeof connectionBindRequest>;
+
+/**
+ * The body a hosted vertical POSTs to `/internal/connections/bind-entity` (#4857): the bind above, with
+ * the landing key granted on ONE entity of the scope (the folder a connector files into, say) instead of
+ * the whole scope. A rebind on another entity, or a scope-wide bind, moves the key. The entity's
+ * existence is not checked: the key is held on the reference as given, and reaches what the scope's
+ * entity graph puts under it, now or later.
+ *
+ * A control plane from before this route answers 404 and grants nothing: read that as "this platform
+ * cannot bind on one entity yet", never as a scope-wide bind.
+ */
+export const connectionEntityBindRequest = connectionBindRequest.omit({ entity: true }).extend({ entity: entityRef });
+export type ConnectionEntityBindRequest = z.infer<typeof connectionEntityBindRequest>;
 
 /** What the bind relay answers: the binding as the connector stored it. Never a secret. */
 export const connectionBindResult = z.object({
@@ -2032,8 +2208,12 @@ export type ConnectionRevokeResult = z.infer<typeof connectionRevokeResult>;
  * keeps it, which IS per binding, so the tenant's connections bound to the scope are listed too,
  * marked `owner: 'tenant'`. Opt-in because a client parsing the answer strictly, as every
  * `@substrat-run/vertical-host` before it did, would refuse the fields it adds.
+ *
+ * `connections: true` (#4828) also answers the scope's own live connections, bound or not, as
+ * {@link ownConnectionSummary}: what an app reads to find a credential an earlier disconnect left,
+ * and revoke it. Opt-in for the same reason.
  */
-export const connectionBindingsRequest = z.object({ tenantId, scopeId, health: z.literal(true).optional() });
+export const connectionBindingsRequest = z.object({ tenantId, scopeId, health: z.literal(true).optional(), connections: z.literal(true).optional() });
 export type ConnectionBindingsRequest = z.infer<typeof connectionBindingsRequest>;
 
 /**
@@ -2119,7 +2299,50 @@ export const connectionBindingStatus = z
   .strict();
 export type ConnectionBindingStatus = z.infer<typeof connectionBindingStatus>;
 
-export const connectionBindingsResult = z.object({ bindings: z.array(connectionBindingStatus) }).strict();
+/**
+ * One of a scope's own live connections, as that scope reads it (#4828). An allow-list: never the
+ * secret, nor anything read from it or from the provider (its account, scopes, status or errors).
+ * A tenant's connection, another scope's and a revoked one are never listed.
+ */
+export const ownConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    /** The label it was connected under. */
+    label: z.string().min(1),
+    createdAt: instant,
+    /** Whether it is bound to the scope now. An unbound one still holds its credential until revoked. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type OwnConnectionSummary = z.infer<typeof ownConnectionSummary>;
+
+/**
+ * One of the tenant's live connections its holder shared with the scope reading it (#4823, D-99).
+ * An allow-list: its label and status, never the secret, nor which other scopes it is shared with.
+ */
+export const sharedConnectionSummary = z
+  .object({
+    connectionId,
+    provider: connectionProvider,
+    label: z.string().min(1),
+    /** `expired` or `error` says the credential needs attention, from whoever connected it. */
+    status: connectionStatus,
+    /** Whether it is bound to the scope now. */
+    bound: z.boolean(),
+  })
+  .strict();
+export type SharedConnectionSummary = z.infer<typeof sharedConnectionSummary>;
+
+export const connectionBindingsResult = z
+  .object({
+    bindings: z.array(connectionBindingStatus),
+    /** The scope's own live connections (`connections: true` only). */
+    connections: z.array(ownConnectionSummary).optional(),
+    /** The tenant's live connections shared with this scope (`connections: true` only, #4823). */
+    shared: z.array(sharedConnectionSummary).optional(),
+  })
+  .strict();
 export type ConnectionBindingsResult = z.infer<typeof connectionBindingsResult>;
 
 /**
@@ -2177,13 +2400,15 @@ export const connectionCheckoutLine = z
     name: z.string().trim().min(1).max(250),
     quantity: z.number().int().positive().max(10_000),
     /** The price of one, as a decimal string in the checkout's currency. Never negative. */
-    unitAmount: moneyAmount.refine((v) => !v.startsWith('-'), 'a unit amount is never negative'),
+    unitAmount: moneyAmount.refine((v) => !v.startsWith('-') && v.length <= 32, 'a unit amount is never negative, and at most 32 characters'),
   })
   .strict();
 export type ConnectionCheckoutLine = z.infer<typeof connectionCheckoutLine>;
 
+/** At most 5000 characters: the `maxLength` Stripe's published OpenAPI spec gives `success_url` and `cancel_url` on its Checkout Session object, and its general ceiling for a string. Its create-call reference documents no lower limit for these two fields, and none is confirmed for them. */
 const checkoutReturnUrl = z
   .string()
+  .max(5000)
   .url()
   .refine((u) => /^https?:\/\//i.test(u), 'an http(s) URL');
 
@@ -3091,6 +3316,22 @@ export const R2_CLASS_B_ACTIONS: ReadonlySet<string> = new Set([
  * day's R2, and reads it again for a read day that holds none (#3316).
  */
 export const R2_ANALYTICS_DAYS = 31;
+/**
+ * The bucket name a row carries when Cloudflare answered an EMPTY one: a request no single bucket owns,
+ * as an account-level call (`ListBuckets`, `UsageSummary`) is. It is the platform's own, never a
+ * tenant's. An R2 bucket name is lowercase letters, digits and hyphens, so a name with parentheses is
+ * never a real bucket and cannot take another's row.
+ */
+export const R2_ACCOUNT_BUCKET = '(account)';
+/**
+ * The label a usage row carries where Cloudflare answered an EMPTY name (a script, namespace, object,
+ * container application or instance, an R2 action). Parentheses are in no script, bucket or id name, so the
+ * label cannot be a real one. Attribution does not come from the label: an unnamed script, object or
+ * container is the platform's, while an unnamed R2 action is counted as class A, like any unlisted action,
+ * and keeps its bucket's attribution (a tenant's own bucket stays that tenant's).
+ */
+export const COST_UNNAMED_LABEL = '(unnamed)';
+export const R2_UNNAMED_ACTION = COST_UNNAMED_LABEL;
 export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**
@@ -3245,6 +3486,20 @@ export const wireAuthRecord = z
         routerDigest: z.string().regex(/^[0-9a-f]{64}$/),
         platformDigest: z.string().regex(/^[0-9a-f]{64}$/),
       })
+      .strict()
+      .optional(),
+    /**
+     * K-64 (#4187): the uploaded release runs on the platform's prebuilt host (`platformHostDecision`:
+     * the host is the release's entry and the script carries no code of its own beside it), and this is
+     * the sha256 of the host module's bytes, lowercase hex. Read off the bundle the uploader sent, never
+     * declared by the app. A fact, not a verdict: whether the build is trusted is judged by each reader
+     * against its own `PLATFORM_HOST_BUILDS`, at every use, so a build revoked later stops being
+     * believed without a new upload. The router reads it to decide whether a store proof's confirmation
+     * came from platform code (`STORE_PROOF_ATTESTED`). Absent on every other upload, and on a record
+     * written before uploads read it. A walk, which changes no code, carries it forward.
+     */
+    platformHost: z
+      .object({ digest: z.string().regex(/^[0-9a-f]{64}$/) })
       .strict()
       .optional(),
     /**

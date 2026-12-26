@@ -9,6 +9,9 @@
  * - The first five are the console's read-path indexes (control-plane.md §4.5). The log is
  *   append-only and only grows, so every filter it offers needs one, and the trailing id
  *   makes each a covering index for the ORDER BY.
+ * - `_substrat_admin_log_vertical` (K-68 step 3f) is the app filter's: what was installed of one
+ *   app and when, read without walking every other app's rows. It is partial, so a row naming no
+ *   app (most of the log) costs nothing.
  * - `_substrat_admin_log_operation` (#2064) finds an audited change's rows by operation id
  *   rather than by scanning the log. It is partial, so rows that pair nothing cost nothing.
  *
@@ -21,6 +24,7 @@ export const ADMIN_LOG_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS _substrat_admin_log_actor ON _substrat_admin_log (actor, id);
   CREATE INDEX IF NOT EXISTS _substrat_admin_log_action ON _substrat_admin_log (action, id);
   CREATE INDEX IF NOT EXISTS _substrat_admin_log_at ON _substrat_admin_log (at);
+  CREATE INDEX IF NOT EXISTS _substrat_admin_log_vertical ON _substrat_admin_log (vertical, id) WHERE vertical IS NOT NULL;
   CREATE INDEX IF NOT EXISTS _substrat_admin_log_operation
     ON _substrat_admin_log (json_extract(after, '$.operationId'))
     WHERE json_extract(after, '$.operationId') IS NOT NULL;

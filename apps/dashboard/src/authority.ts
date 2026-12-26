@@ -88,7 +88,7 @@ import type {
   MemberRemoval,
   ScopeMembers,
 } from '@substrat-run/contracts';
-import { logsIncompleteOf } from '@substrat-run/control-plane-api';
+import { logsIncompleteOf, type InstallReview } from '@substrat-run/control-plane-api';
 import { TenantPlane, type TenantPlaneOptions, type HostnameBindingRow } from '@substrat-run/control-plane-api/app-install';
 import type { DeclaredSchedule } from './flow-graph.js';
 
@@ -103,7 +103,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt, SourceBindingMode, SourceBindingModeView } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -683,6 +683,23 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
       { method: 'DELETE' },
     );
+  }
+
+  /**
+   * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and whether
+   * its storage refuses an overwrite by itself. A control plane with uploads off answers 404.
+   */
+  connectionBindingMode(connectionId: string, scopeId: ScopeId, askedBy: string): Promise<SourceBindingModeView> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode?${new URLSearchParams({ askedBy })}`,
+    );
+  }
+
+  /** Set one bound folder's mode, attributed to `changedBy`. A switch to read ends its open uploads first. */
+  setConnectionBindingMode(connectionId: string, scopeId: ScopeId, mode: SourceBindingMode, changedBy: string): Promise<SourceBindingModeView & { changed: boolean }> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}/mode`, {
+      method: 'PUT', body: JSON.stringify({ mode, changedBy }),
+    });
   }
 
   /**
@@ -1788,7 +1805,8 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     channel: string,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-  ): Promise<void> {
+  ): Promise<{ safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] } | undefined> {
+    // K-79: the installs the promote took no safety copy of ride its answer, for the dialog to show.
     return this.post(
       `/verticals/${encodeURIComponent(verticalSlug)}/channels/${encodeURIComponent(channel)}/promote`,
       { versionId, ...(acknowledge ? { acknowledge } : {}) },
@@ -1893,12 +1911,26 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
+   * #3613, D-84: the install review of the version a new install of `vertical` would bind, which is
+   * the newest major's. Null when the plane has none (nothing serves yet) or predates the read.
+   */
+  async installReview(vertical: string): Promise<InstallReview | null> {
+    try {
+      return await this.call<InstallReview>(`/tenants/${this.tenantId}/install-review?vertical=${encodeURIComponent(vertical)}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 409) && e.problemCode === undefined) return null;
+      throw e;
+    }
+  }
+
+  /**
    * K-65 (#3539 part 3): move this install from an earlier major onto the newest one, by the team's
    * choice. `major` is the one the team was shown; the plane refuses a newer one since.
    */
-  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement }): Promise<AdoptMajorResult> {
+  adoptMajor(scopeId: ScopeId, major: number, opts?: { acknowledge?: BindAcknowledgement; review?: { versionId: string; digest: string } }): Promise<AdoptMajorResult> {
     return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/adopt-major`, {
       major,
+      ...(opts?.review ? { review: opts.review } : {}),
       ...(opts?.acknowledge?.exportBreak ? { acknowledge: { exportBreak: true } } : {}),
     });
   }

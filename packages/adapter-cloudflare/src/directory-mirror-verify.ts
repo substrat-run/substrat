@@ -49,7 +49,7 @@ import {
   type MirrorSender,
   type MirrorValue,
 } from './directory-mirror.js';
-import { readOwnerRows } from './directory-mirror-backfill.js';
+import { ownerFilledByBackfill, readOwnerRows } from './directory-mirror-backfill.js';
 import { computeRouteReadModelEntry, routeEntryOfRead } from './route-read-model-publisher.js';
 import { publicReadOf } from './route-read-model.js';
 
@@ -207,7 +207,7 @@ export interface VerifyOwner {
   /** The last finished comparison: when, and what it found. Null until one finished. */
   checkedAt: string | null;
   result: (VerifyTally & { verified: boolean }) | null;
-  /** The comparison in progress in the current run, if this owner's is not finished. */
+  /** The comparison in progress in the current run, if this owner's is not finished: as the last pass left it. */
   inProgress: VerifyTally | null;
 }
 
@@ -273,6 +273,8 @@ export interface DirectoryVerifyOptions {
   transaction: <T>(fn: () => T) => T;
   sender: MirrorVerifySender;
   quiet: () => boolean;
+  /** Whether 3c's backfill has filled an owner (`DirectoryBackfill.filled`), where it is on; else read from its tables. */
+  filledOf?: (owner: string) => boolean | null;
   limits?: Partial<VerifyLimits>;
   now?: () => number;
 }
@@ -357,33 +359,6 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     return (this.sql.exec(`SELECT * FROM ${OWNERS} WHERE owner = ?`, owner).toArray()[0] as unknown as OwnerRow | undefined) ?? null;
   }
 
-  /**
-   * Whether 3c's backfill has filled this owner in its current run (null when the backfill was never on).
-   * A tenant the run never reached, because it was created after the walk passed, is filled when it was
-   * created after every mirrored table was switched on: the dual-write captured each row it has, so no
-   * row of it predates the mirror and nothing is left to fill. Without this, a tenant created after a run
-   * finished could never be cut over until something started a new run.
-   */
-  private filledByBackfill(owner: string): boolean | null {
-    const has = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'directory_mirror_fill'`).toArray().length > 0;
-    if (!has) return null;
-    const row = this.sql.exec(
-      `SELECT f.filled_at FROM directory_mirror_fill f JOIN directory_mirror_fill_run r ON r.id = 1 AND r.run = f.run WHERE f.owner = ?`,
-      owner,
-    ).toArray()[0] as { filled_at: string | null } | undefined;
-    if (row) return row.filled_at !== null;
-    return owner.startsWith(tenantPrefix) && this.createdAfterMirror(owner.slice(tenantPrefix.length));
-  }
-
-  /** The tenant's row was written after the last mirrored table was switched on (strictly: a write in the same millisecond may predate it). */
-  private createdAfterMirror(tenantId: string): boolean {
-    const at = this.sql.exec(
-      `SELECT t.created_at AS created, (SELECT MAX(since) FROM directory_mirror_tables) AS since FROM tenants t WHERE t.tenant_id = ?`,
-      tenantId,
-    ).toArray()[0] as { created: string | null; since: string | null } | undefined;
-    return !!at?.created && !!at.since && at.created > at.since;
-  }
-
   /** The owner the next page is for: the one in progress, else the registry, else the next tenant. Null: the run is done. */
   private nextOwner(run: RunRow): string | null {
     if (run.current) return run.current;
@@ -406,7 +381,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     this.sql.exec(
       `INSERT INTO ${OWNERS} (owner, run, ord, after, tally, started_at, checked_at, result) VALUES (?, ?, 0, NULL, ?, ?, NULL, NULL)
          ON CONFLICT (owner) DO UPDATE SET run = excluded.run, ord = 0, after = NULL, tally = excluded.tally, started_at = excluded.started_at`,
-      owner, run.run, JSON.stringify(emptyTally(this.filledByBackfill(owner))), this.iso(),
+      owner, run.run, JSON.stringify(emptyTally(this.options.filledOf ? this.options.filledOf(owner) : ownerFilledByBackfill(this.sql, owner))), this.iso(),
     );
     return owner;
   }
@@ -550,50 +525,76 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     });
   }
 
+  /**
+   * One pass. The owner in progress keeps its cursor and tally here between its pages, and they are
+   * written once: when it finishes, or when the pass ends with it unfinished, whichever way the pass ends.
+   * An owner that spans passes therefore resumes where the last pass stopped; one whose pass the isolate
+   * dropped resumes where the pass before it stopped, and reads those pages again. Passes never overlap
+   * (the mirror runs them one at a time), so nothing else moves the cursor while it is held.
+   */
   async pass(): Promise<MirrorBackfillPass> {
     const before = this.runRow()?.phase;
     const out: MirrorBackfillPass = {
       pages: 0, rows: 0, filled: 0, failed: 0, claims: false, more: false, nextAt: null, deferred: false, rowsWrittenDirectory: 0, rowsWrittenObjects: 0,
     };
-    for (let i = 0; i < this.limits.pagesPerPass; i++) {
-      if (!this.options.quiet()) {
-        out.deferred = true;
-        out.more = true;
-        return out;
-      }
-      const picked = this.options.transaction(() => {
-        const run = this.ensureRun();
-        if (!run || run.phase === 'done') return null;
-        const owner = this.nextOwner(run);
-        if (!owner) return null;
-        const row = this.ownerRow(owner);
-        // An owner in progress whose row is gone: start it again on the next page.
-        if (!row || row.run !== run.run) {
-          this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`);
-          if (run.after_tenant !== null && owner !== REGISTRY_OWNER) this.sql.exec(`UPDATE ${RUN} SET after_tenant = ? WHERE id = 1`, previousTenantOf(this.sql, owner.slice(tenantPrefix.length)));
-          return 'again' as const;
+    type Progress = { at: { ord: number; after: string | null }; tally: VerifyTally };
+    let held: (Progress & { run: RunRow; owner: string }) | null = null;
+    try {
+      for (let i = 0; i < this.limits.pagesPerPass; i++) {
+        if (!this.options.quiet()) {
+          out.deferred = true;
+          out.more = true;
+          return out;
         }
-        return { run, owner, row };
-      });
-      if (picked === 'again') continue;
-      if (!picked) break;
-      const { run, owner, row } = picked;
-      const tally = JSON.parse(row.tally) as VerifyTally;
-      let at: { ord: number; after: string | null; done: boolean };
-      try {
-        at = await this.comparePage(run, owner, row, tally);
-        if (at.done) tally.entries = tally.missing + tally.extra + tally.differs === 0 ? await this.compareEntries(owner) : null;
-      } catch (err) {
-        console.error(`directory verify: ${owner} stopped on an error; the next run compares it again`, err);
-        tally.error = String((err as Error)?.message ?? err).slice(0, 500);
-        out.rowsWrittenDirectory += this.save(run, owner, { ord: row.ord, after: row.after }, tally, true);
-        out.failed += 1;
-        continue;
+        const picked = this.options.transaction(() => {
+          const run = this.ensureRun();
+          if (!run || run.phase === 'done') return null;
+          const owner = this.nextOwner(run);
+          if (!owner) return null;
+          const row = this.ownerRow(owner);
+          // An owner in progress whose row is gone: start it again on the next page.
+          if (!row || row.run !== run.run) {
+            this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`);
+            if (run.after_tenant !== null && owner !== REGISTRY_OWNER) this.sql.exec(`UPDATE ${RUN} SET after_tenant = ? WHERE id = 1`, previousTenantOf(this.sql, owner.slice(tenantPrefix.length)));
+            return 'again' as const;
+          }
+          return { run, owner, row };
+        });
+        if (picked === 'again') {
+          // Its row is gone, so it starts again from its first table, and what this pass held of it goes too.
+          held = null;
+          continue;
+        }
+        if (!picked) break;
+        const { run, owner } = picked;
+        // This pass's own progress on the owner (the walk stays on an unfinished owner), else what the last pass saved.
+        const from: Progress = held ?? { at: { ord: picked.row.ord, after: picked.row.after }, tally: JSON.parse(picked.row.tally) as VerifyTally };
+        held = null;
+        const tally = from.tally;
+        const readBefore = tally.rows;
+        let at: { ord: number; after: string | null; done: boolean };
+        try {
+          at = await this.comparePage(run, owner, { ...picked.row, ord: from.at.ord, after: from.at.after }, tally);
+          if (at.done) tally.entries = tally.missing + tally.extra + tally.differs === 0 ? await this.compareEntries(owner) : null;
+        } catch (err) {
+          console.error(`directory verify: ${owner} stopped on an error; the next run compares it again`, err);
+          tally.error = String((err as Error)?.message ?? err).slice(0, 500);
+          out.rowsWrittenDirectory += this.save(run, owner, from.at, tally, true);
+          out.failed += 1;
+          continue;
+        }
+        out.pages += 1;
+        out.rows += tally.rows - readBefore;
+        if (at.done) {
+          out.rowsWrittenDirectory += this.save(run, owner, at, tally, true);
+          out.filled += 1;
+        } else {
+          held = { run, owner, at: { ord: at.ord, after: at.after }, tally };
+        }
       }
-      out.pages += 1;
-      out.rows += tally.rows - JSON.parse(row.tally).rows;
-      out.rowsWrittenDirectory += this.save(run, owner, at, tally, at.done);
-      if (at.done) out.filled += 1;
+    } finally {
+      // The pass ends with an owner unfinished (its page budget spent, a running method, a throw): save where it stands.
+      if (held) out.rowsWrittenDirectory += this.save(held.run, held.owner, held.at, held.tally, false);
     }
     const run = this.runRow();
     if (run?.phase === 'done' && (out.pages > 0 || out.failed > 0 || before !== 'done')) this.logRun(run);
@@ -710,7 +711,12 @@ const verifySenderOf = (sender: MirrorSender): MirrorVerifySender | null =>
  * The directory's comparison as its environment sets it, attached to its mirror: null when
  * `DIRECTORY_VERIFY` is off or refused, or there is no mirror. Its tables are created only when on.
  */
-export function directoryVerifyFor(env: unknown, mirror: DirectoryMirror | null, limits?: Partial<VerifyLimits>): DirectoryVerify | null {
+export function directoryVerifyFor(
+  env: unknown,
+  mirror: DirectoryMirror | null,
+  limits?: Partial<VerifyLimits>,
+  filledOf?: (owner: string) => boolean | null,
+): DirectoryVerify | null {
   let on: boolean;
   try {
     on = parseDirectoryVerify(Reflect.get(env as object, 'DIRECTORY_VERIFY'));
@@ -729,7 +735,9 @@ export function directoryVerifyFor(env: unknown, mirror: DirectoryMirror | null,
     console.error('directory verify: the mirror cannot reach the objects for a comparison; nothing is compared');
     return null;
   }
-  const verify = new DirectoryVerify({ sql, transaction, sender: verifySender, quiet, ...(limits ? { limits } : {}), ...(now ? { now } : {}) });
+  const verify = new DirectoryVerify({
+    sql, transaction, sender: verifySender, quiet, ...(filledOf ? { filledOf } : {}), ...(limits ? { limits } : {}), ...(now ? { now } : {}),
+  });
   transaction(() => {
     for (const stmt of VERIFY_DDL) sql.exec(stmt);
   });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, platformActorId, principalId, tenantId, scopeId, z } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, platformActorId, principalId, tenantId, scopeId, z } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
 import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
@@ -25,7 +25,9 @@ it('requires explicit issuer confirmation for an installer save', async () => {
   });
   await expect(deliver({ applied: 1 })).rejects.toThrow('did not confirm');
   await expect(deliver({ administratorReady: false })).rejects.toThrow('did not confirm');
-  await expect(deliver({ administratorReady: true })).resolves.toBeUndefined();
+  await expect(deliver({ administratorReady: true })).resolves.toEqual({ enforces: [] });
+  // What the instance says it enforces (#4395) comes back as names alone.
+  await expect(deliver({ administratorReady: true, enforces: ['outside-api', 'Not A Name', 7] })).resolves.toEqual({ enforces: ['outside-api'] });
 });
 
 /**
@@ -364,6 +366,11 @@ describe('VerticalClient — refusal bodies surface verbatim (#424)', () => {
 
   it('a JSON {error} body still passes through bare (the existing contract)', async () => {
     const err = await provisionErr(answering(403, JSON.stringify({ error: 'not a platform call' })));
+    expect(err!.message).toBe('not a platform call');
+  });
+
+  it('a problem document passes through as its `detail`, ahead of the deprecated twin', async () => {
+    const err = await provisionErr(answering(403, JSON.stringify({ title: 'Forbidden', status: 403, detail: 'not a platform call', error: 'not a platform call' })));
     expect(err!.message).toBe('not a platform call');
   });
 
@@ -1786,6 +1793,20 @@ it('reconcileInstance reads back how many retirements the reconcile left open, a
   // A vertical-host that predates the report sends none, and a malformed count is dropped: the
   // platform then counts the retirements not finished.
   for (let i = 0; i < 4; i++) expect(await read()).toBeUndefined();
+});
+
+it('a refused reconcile keeps the headers it was answered with, so the version that refused can be read (#4137)', async () => {
+  const client = new VerticalClient({
+    fetch: (async () =>
+      new Response(JSON.stringify({ code: 'forbidden', detail: 'no', reason: 'role_not_on_scope_type' }), {
+        status: 403,
+        headers: { 'content-type': 'application/problem+json', [RUNNING_VERSION_HEADER]: 'v4' },
+      })) as unknown as typeof fetch,
+    platformSecret: 'secret',
+  });
+  const refused = await client.reconcileInstance({ tenantId: t, scopeId: s, entitlements: [] } as never).catch((e: unknown) => e);
+  expect(refused).toBeInstanceOf(ControlPlaneError);
+  expect((refused as ControlPlaneError).headers?.get(RUNNING_VERSION_HEADER)).toBe('v4');
 });
 
 it('reconcileInstance reads back the types the scope has ever bound, and only a list of names (#2184)', async () => {

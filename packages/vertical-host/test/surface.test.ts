@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
-import { ORPHAN_SWEEP_UNLICENSED, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
+import { NO_APPLICATION_DETAIL, PROBLEM_CONTENT_TYPE, permissionKey, projectedConnectionGrant, PLATFORM_SECRET_HEADER, RUNNING_VERSION_HEADER, SCOPE_DUE_HOST_KEY, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, WORLD_BUILD_FAILED } from '@substrat-run/contracts';
+import { ATTACHMENT_TEXT_TAKE_MAX_ROWS, ORPHAN_SWEEP_UNLICENSED, ROLE_NOT_ON_SCOPE_TYPE, roleNotOnScopeType, scopeNotHeldRefusal, verifiedStream, type ByteBody } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '../src/index.js';
 import { registeredScopeSweepHost } from '../src/scope-sweep-host.js';
 
@@ -72,6 +72,9 @@ function fakeHost(overrides: Partial<VerticalScopeHost> = {}): VerticalScopeHost
     pruneDrainedEventsLocal: async (_s: unknown, before?: unknown, limit?: unknown) =>
       note('pruneDrainedEventsLocal', before === '2026-09-16T00:00:00.000Z' && limit === 500 ? 3 : -1),
     loadMarkerLocal: async () => note('loadMarkerLocal', { loadStamp: 'st', revision: null }),
+    // #5260
+    exportAttachmentTextPageLocal: async () => note('exportAttachmentTextPageLocal', { rows: [], next: null }),
+    takeAttachmentTextLocal: async () => note('takeAttachmentTextLocal', { taken: 0, marker: { loadStamp: 's', revision: '1' } }),
     keptCopyLocal: async () => note('keptCopyLocal', { carriedTo: 'v2-script', keptAt: '2026-10-03T00:00:00.000Z', revision: '4' }),
     releaseKeptCopyLocal: async (_s: unknown, revision?: unknown) =>
       note('releaseKeptCopyLocal', revision === '9' ? ({ released: true } as const) : ({ refused: 'changed' } as const)),
@@ -733,6 +736,51 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(older.calls).toHaveLength(0);
   });
 
+  it('hands a restore that says it carries attachment text to the host as such, whole and staged (#5260)', async () => {
+    const seen: unknown[] = [];
+    const host = fakeHost({
+      restoreScopeLocal: async (_s: unknown, _t: unknown, opts?: unknown) => (seen.push(opts), { tables: 0 }),
+      restoreStagedScopeLocal: async (_s: unknown, _t: unknown, opts?: unknown) => (seen.push(opts), { tables: 0 }),
+    });
+    const post = (path: string, extra: Record<string, unknown>) =>
+      appWith(host).request(path, { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...extra }) }, ENV);
+    expect((await post('/internal/restore', { tables: [], carriesAttachmentText: true })).status).toBe(200);
+    expect((await post('/internal/restore-staged', { stageId: 'stage-1', carriesAttachmentText: true })).status).toBe(200);
+    expect((await post('/internal/restore-staged', { stageId: 'stage-1' })).status).toBe(200);
+    expect(seen.map((o) => (o as { carriesAttachmentText?: boolean }).carriesAttachmentText)).toEqual([true, true, undefined]);
+  });
+
+  it('serves a scope’s attachment text and takes it, behind the gate, and 501s on a host that does neither (#5260)', async () => {
+    const page = { rows: [], next: null };
+    const host = fakeHost();
+    const read = await appWith(host).request(`/internal/attachment-text?scopeId=${SCOPE}&after=a1`, { headers: authed() }, ENV);
+    expect(await read.json()).toEqual(page);
+    const take = (h: ReturnType<typeof fakeHost>, body: unknown, headers: Record<string, string> = authed({ 'content-type': 'application/json' })) =>
+      appWith(h).request('/internal/attachment-text', { method: 'POST', headers, body: JSON.stringify(body) }, ENV);
+    const body = { scopeId: SCOPE, rows: [], first: true, last: true, expect: { loadStamp: 's', revision: '1' } };
+    expect(await (await take(host, body)).json()).toEqual({ taken: 0, marker: { loadStamp: 's', revision: '1' } });
+    expect(host.calls).toEqual(['exportAttachmentTextPageLocal', 'takeAttachmentTextLocal']);
+    expect((await take(host, { ...body, first: undefined })).status).toBe(400);
+    // Bounded: a page no larger than a dump page is asked for, and no more rows than one can hold.
+    const big = await appWith(host).request(`/internal/attachment-text?scopeId=${SCOPE}&maxBytes=${SCOPE_DUMP_PAGE_MAX_BYTES + 1}`, { headers: authed() }, ENV);
+    expect(big.status).toBe(400);
+    const row = { attachmentId: 'a', status: 'indexed', extractor: null, body: null, bodyBytes: null, truncated: false, detail: null, updatedAt: 'now' };
+    expect((await take(host, { ...body, rows: Array.from({ length: ATTACHMENT_TEXT_TAKE_MAX_ROWS + 1 }, () => row) })).status).toBe(400);
+    expect((await take(host, { ...body, rows: [{ ...row, body: 'x'.repeat(33 * 1024 * 1024) }] })).status).toBe(413);
+    // A body that is not JSON is answered with a fixed message, never the parser's, which quotes the body.
+    const garbled = await appWith(host).request('/internal/attachment-text', { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: 'confidential text' }, ENV);
+    expect(garbled.status).toBe(400);
+    expect(await garbled.text()).not.toContain('confidential');
+    // A body that says it is too large is refused without being read.
+    const declared = await appWith(host).request('/internal/attachment-text', { method: 'POST', headers: authed({ 'content-type': 'application/json', 'content-length': String(33 * 1024 * 1024) }), body: '{}' }, ENV);
+    expect(declared.status).toBe(413);
+    expect((await take(host, body, { 'content-type': 'application/json' })).status).toBe(403);
+    expect((await appWith(host).request('/internal/attachment-text?scopeId=' + SCOPE, {}, ENV)).status).toBe(403);
+    const older = fakeHost({ exportAttachmentTextPageLocal: undefined, takeAttachmentTextLocal: undefined });
+    expect((await appWith(older).request('/internal/attachment-text?scopeId=' + SCOPE, { headers: authed() }, ENV)).status).toBe(501);
+    expect((await take(older, body)).status).toBe(501);
+  });
+
   // #2446: what a promote judges the incoming version's roles against. Behind the same gate as every
   // sibling, read-only, and a host without the method answers 501, which the platform reads as a
   // failed read (the route exists), never as "predates the route".
@@ -787,6 +835,36 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(older.status).toBe(501);
   });
 
+  // #4315: the platform redeems a person's read proof in the scope that minted it, then settles the
+  // row. Behind the gate; the host's refusal is a 403, a host that predates the methods answers 501.
+  it('redeems and settles a source read behind the gate, answers a refused proof 403, and 501s on an older host', async () => {
+    const proof = 'sbsr_' + 'A'.repeat(43);
+    const redeemBody = (p: string) => JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, proof: p, provider: 'acme.files', connectionId: 'conn-1', itemId: 'a/b.pdf' });
+    const post = (headers: Record<string, string>, body: string) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    const redeemed = { readId: 'R1', mintedBy: 'P1', entity: { entityType: 'file', entityId: 'f1' }, audience: 'browser', inline: false };
+    const settled: unknown[] = [];
+    const host = fakeHost({
+      sourceReadRedeemLocal: async (s, input) => {
+        if (s !== SCOPE || input.proof !== proof) throw substratError('forbidden', 'source read refused', { reason: 'source_read_refused' });
+        return redeemed as never;
+      },
+      sourceReadSettleLocal: async (s, input) => (settled.push([s, input]), true),
+    });
+    const ok = await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody(proof)), ENV);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual(redeemed);
+    expect((await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody('sbsr_' + 'B'.repeat(43))), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/source-read/redeem', post({}, redeemBody(proof)), ENV)).status).toBe(403);
+    expect((await appWith(host).request('/internal/source-read/redeem', post(authed(), redeemBody('sbsp_' + 'A'.repeat(43))), ENV)).status).toBe(400);
+    const settle = JSON.stringify({ scopeId: SCOPE, readId: 'R1', outcome: 'issued', linkExpiresAt: '2026-12-24T12:01:00.000Z' });
+    const done = await appWith(host).request('/internal/source-read/settle', post(authed(), settle), ENV);
+    expect(await done.json()).toEqual({ settled: true });
+    expect(settled).toEqual([[SCOPE, { readId: 'R1', outcome: 'issued', linkExpiresAt: '2026-12-24T12:01:00.000Z' }]]);
+    expect((await appWith(host).request('/internal/source-read/settle', post({}, settle), ENV)).status).toBe(403);
+    expect((await appWith(fakeHost()).request('/internal/source-read/redeem', post(authed(), redeemBody(proof)), ENV)).status).toBe(501);
+    expect((await appWith(fakeHost()).request('/internal/source-read/settle', post(authed(), settle), ENV)).status).toBe(501);
+  });
+
   // #1524: the size behind the on-demand storage reading. It sits behind the same
   // platform-secret gate as every sibling, and a host that predates the method answers
   // 501 rather than 0, because a 0 would be summed into a tenant's storage as a real scope.
@@ -826,9 +904,10 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
   // shape is a 500, never passed on.
   it('registers, reads, withdraws and rolls back a scope move behind the gate, and 501s on a host that cannot', async () => {
     const tenant = '01KTENANT0000000000000000A';
+    const moving = { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 };
     const host = fakeHost({
       requestFacetMoveLocal: async (s) => ({ registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } }),
-      facetMoveStateLocal: async () => ({ class: 'object', registration: null }),
+      facetMoveStateLocal: async () => ({ class: 'object', registration: moving, progress: { phase: 'loading', try: 1, copy: 2, pages: 40, loadSteps: 3, lastEventAt: '2026-12-16T00:00:01.000Z' } }),
       withdrawFacetMoveLocal: async () => ({ refused: 'in-flight' }),
       rollbackScopeFromFacetLocal: async (_s, opts) => ({ class: 'object', attempt: opts?.tenantId === tenant ? 1 : 0, pages: 2, batches: 1, check: {} } as never),
     });
@@ -838,7 +917,12 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect(await (await post(app, '/internal/facet-move', { scopeId: SCOPE })).json()).toEqual({
       registered: { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 },
     });
-    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({ class: 'object', registration: null });
+    // How far a move under way has come crosses with it.
+    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({
+      class: 'object',
+      registration: moving,
+      progress: { phase: 'loading', try: 1, copy: 2, pages: 40, loadSteps: 3, lastEventAt: '2026-12-16T00:00:01.000Z' },
+    });
     expect(await (await post(app, '/internal/facet-move/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'in-flight' });
     expect(await (await post(app, '/internal/facet-rollback', { scopeId: SCOPE, tenantId: tenant })).json()).toEqual({ class: 'object', attempt: 1, pages: 2, batches: 1 });
     expect((await app.request('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) }, ENV)).status).toBe(403);
@@ -1630,6 +1714,44 @@ describe('mountPlatformSurface — flavored routes and their hooks', () => {
     expect((await post('/internal/provision', { owner: OWNER, ...child })).status).toBe(201);
     expect((await post('/internal/reconcile', {})).status).toBe(200);
     expect(hooked).toEqual([child, child]);
+  });
+
+  it("a hook seating a role its scope type lacks answers the refusal as itself, after the kernel's seat ran (#4137)", async () => {
+    const steps: string[] = [];
+    const host = fakeHost({
+      provisionScopeLocal: async () => void steps.push('seat'),
+      noteServedLocal: async () => (steps.push('noted'), { noted: true }),
+    });
+    const res = await appWith(host, {
+      resolveOwner: async () => OWNER as never,
+      onProvision: async () => {
+        steps.push('hook');
+        throw roleNotOnScopeType("role 'parent-only' does not exist on a 'record' scope: the app declares it on other scope types only");
+      },
+    }).request(
+      '/internal/reconcile',
+      { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE }) },
+      { ...ENV, SUBSTRAT_VERSION_ID: 'v4' },
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: 'forbidden', reason: ROLE_NOT_ON_SCOPE_TYPE });
+    // The refusal says which version refused, so the platform ends the ask only for the version it is due.
+    expect(res.headers.get(RUNNING_VERSION_HEADER)).toBe('v4');
+    // The kernel's seat is committed before the app's hook runs; the roster word still follows the hook (#1902).
+    expect(steps).toEqual(['seat', 'hook']);
+  });
+
+  it('a reconcile answer names the version the deployment runs, and nothing when the platform bound none (#4137)', async () => {
+    const reconcile = (env: Env) =>
+      appWith(fakeHost(), { resolveOwner: async () => OWNER as never }).request(
+        '/internal/reconcile',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE }) },
+        env,
+      );
+    const named = await reconcile({ ...ENV, SUBSTRAT_VERSION_ID: 'v4' } as Env);
+    expect(named.status).toBe(200);
+    expect(named.headers.get(RUNNING_VERSION_HEADER)).toBe('v4');
+    expect((await reconcile(ENV)).headers.has(RUNNING_VERSION_HEADER)).toBe(false);
   });
 
   /**
@@ -2734,6 +2856,26 @@ describe('mountPlatformSurface — the connector write-back verbs (#574)', () =>
       ENV,
     );
     expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, TENANT]);
+  });
+
+  it('connector-entity-grant (#4857): hands the host the entity, and refuses a body it does not know', async () => {
+    let got: unknown[] = [];
+    const host = fakeHost({ connectorGrantLocal: async (...args: unknown[]) => { got = args; } });
+    const folder = { entityType: 'folder', entityId: 'inbox' };
+    const send = (body: unknown) =>
+      appWith(host).request(
+        '/internal/connector-entity-grant',
+        { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify(body) },
+        ENV,
+      );
+    const grant = { connectionId: CONN, scopeId: SCOPE, permission: 'protocol:record-signature', tenantId: TENANT, entity: folder };
+    const res = await send(grant);
+    expect(res.status).toBe(200);
+    expect(got).toEqual([CONN, SCOPE, 'protocol:record-signature', undefined, TENANT, folder]);
+    // Strict: a field this route does not know is refused, never read past.
+    got = [];
+    expect((await send({ ...grant, entities: [folder] })).status).toBe(400);
+    expect(got).toEqual([]);
   });
 
   it('connector-revoke (#2732): delivers the tombstone behind the platform gate, and a host that cannot answers 501', async () => {

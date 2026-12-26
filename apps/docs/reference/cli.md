@@ -647,7 +647,7 @@ A read made with `publicReadLine` is answered by the same rule, without the plat
 under your `.data/serve/peers/<slug>`, and `--peer <dir>=<port>` serves its screens on that port
 too. Repeat it for more apps. A call your app makes to another with `peerClient` then reaches it as
 it does hosted: every fetch your worker makes passes through `serve`, which plays the platform's
-part. The call is refused unless your `substrat.calls` names the target (with the words a push
+part. The call is refused unless your `substrat.dependencies` names the target (with the words a push
 would teach you), a chain of calls stops at the same depth, and the target's own `peers` declaration,
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.
@@ -748,6 +748,8 @@ separate permission artifact.
   `review.exportBreakCounts` gives `{eventTypes, apps}` instead. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
   any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
   Never apply those flags automatically.
+  A promote refused because some installs would get no safety copy is not `waiting`: it fails, and its
+  message lists the installs and the `--copy-skipped` command a person runs from their own sign-in.
 - Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or
   `["admission"]`. It leaves the channel alone.
 - `failed` (exit 1 for build, promotion or review-read errors) means completion could not be
@@ -985,7 +987,11 @@ refused, nothing has changed, and the refusal prints a command with `--review` a
 must still match the channel, including when nothing serves yet. If the original command had
 no review binding, the suggested command drops its earlier acknowledgements. Production may
 have moved, so the gate asks again about changes that need approval. The waiver
-releases the version without one and is recorded with the acknowledgements. See
+releases the version without one and is recorded with the acknowledgements. An install whose script
+serves a copy that holds none of its data cannot be copied at all: the promote is refused, nothing has
+changed, and the refusal lists every such install and prints the command with `--copy-skipped <id,…>`
+that names them. Run it yourself, signed in as a person: the control plane refuses that flag from a
+push token, and `--without-copy` does not stand in for it. An install not named refuses the promote again. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second

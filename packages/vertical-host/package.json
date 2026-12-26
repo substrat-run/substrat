@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/vertical-host",
-  "version": "0.287.0",
+  "version": "0.300.0",
   "description": "The platform's /internal/* surface + error envelope, authored once — mount it in a vertical worker instead of re-copying the control-plane contract",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -20,6 +20,10 @@
     "./model": {
       "types": "./dist/model.d.ts",
       "default": "./dist/model.js"
+    },
+    "./model/testing": {
+      "types": "./dist/model-testing.d.ts",
+      "default": "./dist/model-testing.js"
     },
     "./connectors": {
       "types": "./dist/connectors.d.ts",
@@ -67,6 +71,7 @@
   "devDependencies": {
     "@scalar/api-reference": "1.89.0",
     "@substrat-run/adapter-sqlite": "workspace:^",
+    "@substrat-run/app-client": "workspace:^",
     "@substrat-run/contract-tests": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",

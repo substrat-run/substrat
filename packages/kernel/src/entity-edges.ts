@@ -10,6 +10,8 @@ import {
   type Instant,
 } from '@substrat-run/contracts';
 import { liveTupleSql } from './permission-eval.js';
+import { PermissionDenied } from './permission-checker.js';
+import type { ContextFence } from './entity-requirement.js';
 import type { OperationContext, ScopedSql } from './scope-host.js';
 
 /**
@@ -20,7 +22,8 @@ import type { OperationContext, ScopedSql } from './scope-host.js';
  * and a move's authority is vocabulary only the vertical has — `folder:move` on the child,
  * `folder:write` on both parents — so the vertical checks child, `from` and `to` itself.
  * What the kernel holds is the SHAPE of the graph: a ref it can store, a declared relation,
- * an edge that actually exists, no cycle.
+ * an edge that actually exists, no cycle — and one permission rule of its own (K-85): a move
+ * off a marked part needs the mark's key, as releasing the mark does (`assertMayLeave`).
  *
  * `ctx.link` refusing a cycle (#1875) is a behaviour change to a shipped verb: a module that
  * already writes one starts failing an operation that used to succeed. A store that already
@@ -46,6 +49,16 @@ export interface EntityEdgeDeps {
    * missing (`isUnreachableParent`)? Refused by `link` and as `relink`'s `to`, one answer for both.
    */
   isUnreachableParent: (entity: EntityRef) => boolean;
+  /**
+   * K-85 (#4855): the marked entities this caller is fenced from, as the readers see them (before
+   * the invocation's first check, every mark). Required, so no host can leave a move unguarded.
+   */
+  fence: () => ContextFence;
+  /**
+   * K-85: an edge changed, so which marks the caller passes may have too. The host drops what it
+   * judged, and its readers fence every mark until its next check judges again.
+   */
+  edgesChanged: () => void;
 }
 
 export type EntityEdgeVerbs = Pick<OperationContext, 'link' | 'relink'>;
@@ -106,6 +119,37 @@ export function createEntityEdgeVerbs(deps: EntityEdgeDeps): EntityEdgeVerbs {
   };
 
   /**
+   * K-85 (#4855): moving `child` off `from` takes away every mark on or above `from` from it and
+   * from everything beneath it, which is what `ctx.releaseKey` does, so it asks what a release
+   * asks: the caller must pass each of those marks. A caller fenced from a mark on or above
+   * `from` is refused, whatever the operation checked. The refusal names no marked entity: the
+   * caller named `child` and `from`, and learns only that a key it lacks keeps them.
+   *
+   * Moving INTO a marked part (`link`, or `relink`'s `to`) asks nothing more. It only adds a
+   * requirement, so it can narrow who reads the child and never widen it; the operation checks
+   * what writing there needs, as it does for any move.
+   */
+  const assertMayLeave = (c: string, f: string) => {
+    const { roots, now } = deps.fence();
+    if (roots.length === 0) return;
+    const held = deps.sql.query(
+      `WITH RECURSIVE up(ref) AS (
+         SELECT ?
+         UNION
+         SELECT e.object FROM _substrat_tuples e JOIN up ON e.subject = up.ref
+         WHERE e.relation = 'parent' AND e.revoked_at IS NULL AND (e.expires_at IS NULL OR e.expires_at > ?)
+       )
+       SELECT 1 AS hit FROM up WHERE ref IN (SELECT value FROM json_each(?)) LIMIT 1`,
+      [f, now, JSON.stringify(roots)],
+    );
+    if (held.length > 0) {
+      throw new PermissionDenied(
+        `ctx.relink: moving ${c} off ${f} needs a key a mark above it asks for, which the caller does not hold`,
+      );
+    }
+  };
+
+  /**
    * Leave the edge live and PERMANENT, and say whether that was a revive. The primary key is
    * (subject, relation, object), so an edge `relink` moved away from is still a row — `INSERT
    * OR IGNORE` alone would keep it dead while the caller was told it linked. No verb writes a
@@ -148,7 +192,9 @@ export function createEntityEdgeVerbs(deps: EntityEdgeDeps): EntityEdgeVerbs {
       assertNoCycle('ctx.link', 'link', c, p);
       // A first link records nothing, as it never has. A REVIVE resumes access a relink
       // stopped, so it is recorded like the move was — the tombstone it clears is gone.
-      if (!writeEdge(c, p).revived) return;
+      const { revived } = writeEdge(c, p);
+      deps.edgesChanged();
+      if (!revived) return;
       const payload = entityLinkedPayload.parse({ child, parent }); // strips extra keys
       deps.emit({
         type: ENTITY_LINKED,
@@ -183,6 +229,7 @@ export function createEntityEdgeVerbs(deps: EntityEdgeDeps): EntityEdgeVerbs {
         );
       }
       if (f === t) return; // already there: nothing written, nothing emitted
+      assertMayLeave(c, f);
       // Refuse a move under the child itself or one of its descendants. The walk would
       // still terminate (it never revisits a ref), but the subtree would lose every
       // ancestor above it at once.
@@ -196,6 +243,7 @@ export function createEntityEdgeVerbs(deps: EntityEdgeDeps): EntityEdgeVerbs {
         [deps.now, c, f],
       );
       writeEdge(c, t);
+      deps.edgesChanged();
       const payload = entityRelinkedPayload.parse({ child, from, to }); // strips extra keys
       deps.emit({
         type: ENTITY_RELINKED,

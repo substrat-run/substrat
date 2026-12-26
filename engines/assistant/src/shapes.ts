@@ -6,7 +6,7 @@
  * Published shapes are camelCase projections; the stored rows (snake_case) are in
  * `entities.ts`. A caller never sees a row.
  */
-import { z } from '@substrat-run/contracts';
+import { dataSubjectId, z } from '@substrat-run/contracts';
 import { ASSISTANT_MESSAGE_FILES_MAX, assistantStreamBody, assistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 
 /**
@@ -99,6 +99,13 @@ export const sendMessageInput = z.object({
     .default(''),
   /** IDs of files already uploaded to THIS thread. Metadata is resolved by the engine. */
   attachmentIds: z.array(z.string().min(1).max(64)).min(1).max(ASSISTANT_MESSAGE_FILES_MAX).optional(),
+  /**
+   * Who typed it, when the owner writes on someone else's behalf — one principal keeping a
+   * team's record. A data subject id, the id an erasure takes: erasing it deletes this message's
+   * `user-message` row (the files it lists are the host's to remove first, with
+   * `purgeAssistantSenderFiles`). Omitted, the message is the owner's alone, as before.
+   */
+  sender: dataSubjectId.optional(),
 }).superRefine((input, ctx) => {
   if (!input.text.length && !input.attachmentIds?.length) {
     ctx.addIssue({ code: 'custom', message: 'send text or at least one file' });
@@ -110,6 +117,35 @@ export const sendMessageInput = z.object({
 export type SendMessageInput = z.input<typeof sendMessageInput>;
 export const sentMessage = z.object({ firstSeq: z.number().int().positive(), lastSeq: z.number().int().positive() });
 export type SentMessage = z.infer<typeof sentMessage>;
+
+/** Whether `deleteThread` found a thread to delete. A repeat answers false and changes nothing. */
+export const deletedThread = z.object({ deleted: z.boolean() });
+export type DeletedThread = z.infer<typeof deletedThread>;
+
+/**
+ * A sender's messages in the caller's own threads (#4379): what an erasure of that sender would
+ * reach, read before it runs. Paged by thread id; `after` is the last thread id already read.
+ */
+export const senderMessagesInput = z.object({
+  sender: dataSubjectId,
+  after: threadId.optional(),
+  limit: z.number().int().min(1).max(500).default(100),
+});
+export type SenderMessagesInput = z.input<typeof senderMessagesInput>;
+export const senderMessages = z.object({
+  /** One entry per thread holding a message of the sender: how many, and how many list files. */
+  threads: z.array(z.object({ threadId: z.string(), messages: z.number().int(), files: z.number().int() })),
+  /** The last thread id of a full page, to read on after; null when this page was the last. */
+  next: z.string().nullable(),
+});
+export type SenderMessages = z.infer<typeof senderMessages>;
+
+/** Erase one sender's messages in one of the caller's threads. */
+export const eraseSenderInput = z.object({ threadId, sender: dataSubjectId });
+export type EraseSenderInput = z.input<typeof eraseSenderInput>;
+/** How many of the sender's messages went. A repeat answers 0 and changes nothing. */
+export const erasedSender = z.object({ erased: z.number().int() });
+export type ErasedSender = z.infer<typeof erasedSender>;
 
 export const resolveApprovalInput = z.object({
   threadId,

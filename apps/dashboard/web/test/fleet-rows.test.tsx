@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compact, duration, errorRate, fleetRows } from '../src/lib/fleet-rows';
 import { FleetHealth } from '../src/views/FleetHealth';
 import { Apps } from '../src/views/Apps';
-import { api, type AppHealthRow, type AppRow } from '../src/lib/api';
+import { api, teamApi, type AppHealthRow, type AppRow } from '../src/lib/api';
 import { button } from './wa';
+import { goLive } from '../src/lib/live';
+import { settle } from './settle';
 
 const app = (id: string, status: AppRow['status'] = 'active') => ({ app_scope_id: id, name: `App ${id}`, vertical_slug: 'todo', status }) as AppRow;
 const health = (scopeId: string, state: AppHealthRow['state']) =>
@@ -77,6 +79,7 @@ describe('fleetRows (#1767)', () => {
 describe('FleetHealth table', () => {
   let container: HTMLDivElement, root: Root;
   beforeEach(() => {
+    goLive(teamApi('team-a') as never, { retryAfterMs: 1 });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
     document.body.append(container);
@@ -89,10 +92,11 @@ describe('FleetHealth table', () => {
   });
 
   it('lists every app, and a verdict chip filters to it', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [{ scopeId: 'a', requests: 3344, errors: 33, p95: 310 }] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [{ scopeId: 'a', requests: 3344, errors: 33, p95: 310 }] });
     const onOpen = vi.fn();
     await act(async () => root.render(<FleetHealth apps={[app('a'), app('b')]} onOpen={onOpen} />));
+    await settle();
     const names = () => [...container.querySelectorAll('[role="row"]')].slice(1).map((r) => r.querySelector('[role="cell"]:nth-child(2) span')!.textContent);
     expect(names()).toEqual(['App a', 'App b']);
     expect(container.textContent).toContain('3.3k');
@@ -105,26 +109,29 @@ describe('FleetHealth table', () => {
   });
 
   it('keeps row positions as health and traffic resolve independently', async () => {
-    let resolveHealth!: (value: Awaited<ReturnType<typeof api.fleetHealth>>) => void;
-    let resolveMetrics!: (value: Awaited<ReturnType<typeof api.appMetrics>>) => void;
-    vi.spyOn(api, 'fleetHealth').mockReturnValue(new Promise(resolve => { resolveHealth = resolve; }));
-    vi.spyOn(api, 'appMetrics').mockReturnValue(new Promise(resolve => { resolveMetrics = resolve; }));
+    let resolveHealth!: (value: Awaited<ReturnType<ReturnType<typeof teamApi>['fleetHealth']>>) => void;
+    let resolveMetrics!: (value: Awaited<ReturnType<ReturnType<typeof teamApi>['appMetrics']>>) => void;
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockReturnValue(new Promise(resolve => { resolveHealth = resolve; }));
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockReturnValue(new Promise(resolve => { resolveMetrics = resolve; }));
     const apps = [app('b'), app('a')];
     await act(async () => root.render(<FleetHealth apps={apps} onOpen={() => {}} />));
+    await settle();
     expect(names()).toEqual(['App a', 'App b']);
     await act(async () => resolveHealth({ rows: [health('a', 'ok'), health('b', 'failing')] }));
     expect(names()).toEqual(['App a', 'App b']);
     await act(async () => resolveMetrics({ available: true, cap: null, rows: [{ scopeId: 'b', requests: 999, errors: 10, p95: 20 }] }));
     expect(names()).toEqual(['App a', 'App b']);
     await act(async () => root.render(<FleetHealth apps={[...apps].reverse()} onOpen={() => {}} />));
+    await settle();
     expect(names()).toEqual(['App a', 'App b']);
   });
 
   it('opens failure details from the Failing badge without triggering the app row', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing')] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing')] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     const onOpen = vi.fn();
     await act(async () => root.render(<FleetHealth apps={[app('a')]} onOpen={onOpen} />));
+    await settle();
     const link = container.querySelector<HTMLAnchorElement>('a[aria-label="Failures for App a"]')!;
     expect(link.href).toContain('view=failures');
     await act(async () => link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
@@ -139,14 +146,16 @@ describe('FleetHealth table', () => {
   const key = (el: Element, k: string) => act(async () => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })));
 
   it('keeps a selected chip when the search empties its verdict, so the filter can be cleared', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [health('a', 'failing'), health('b', 'ok')] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     const onOpen = vi.fn();
     await act(async () => root.render(<FleetHealth apps={[app('a'), app('b')]} onOpen={onOpen} />));
+    await settle();
     await click(chip('Failing')!);
     expect(names()).toEqual(['App a']);
     // The search (the parent) narrows the apps to one that is not failing.
     await act(async () => root.render(<FleetHealth apps={[app('b')]} onOpen={onOpen} />));
+    await settle();
     const failing = chip('Failing');
     expect(failing?.getAttribute('aria-pressed')).toBe('true');
     expect(failing?.textContent).toContain('0');
@@ -156,11 +165,12 @@ describe('FleetHealth table', () => {
   });
 
   it('retries on Enter at the Retry button without opening the row, and opens the row on Enter or Space', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     const onOpen = vi.fn();
     const onRetry = vi.fn();
     await act(async () => root.render(<FleetHealth apps={[app('f', 'failed')]} onOpen={onOpen} onRetry={onRetry} />));
+    await settle();
     const row = container.querySelectorAll('[role="row"]')[1]!;
     const retry = button('Retry', row)!;
     await key(retry, 'Enter');
@@ -172,8 +182,8 @@ describe('FleetHealth table', () => {
   });
 
   it('walks every app page while the table shows, so a fleet past the first 20 is one table', async () => {
-    vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
-    vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+    vi.spyOn(teamApi('team-a'), 'fleetHealth').mockResolvedValue({ rows: [] });
+    vi.spyOn(teamApi('team-a'), 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
     const all = Array.from({ length: 45 }, (_, i) => ({ ...app(`app${String(i).padStart(2, '0')}`), id: `id${i}` }) as AppRow);
     let loaded = 20;
     const onLoadMore = vi.fn(() => {

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/app-client",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Pages that stay current: an app names the declared reads it shows, and this library asks for them together, keeps them fresh and shows a pending write at once",
   "license": "Apache-2.0",
   "repository": {
@@ -17,6 +17,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./source-upload": {
+      "types": "./dist/source-upload.d.ts",
+      "default": "./dist/source-upload.js"
     },
     "./query": {
       "types": "./dist/query.d.ts",
@@ -58,6 +62,7 @@
     }
   },
   "devDependencies": {
+    "@substrat-run/contracts": "workspace:*",
     "@tanstack/query-core": "^5.90.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",

@@ -20,6 +20,11 @@ The package exports test *suites* built on [Vitest](https://vitest.dev); it runs
 itself. Each adapter calls them from its own `test/` folder, passing a factory that returns
 a fresh host.
 
+The table names the founding suites, not every one: the package exports more than a hundred,
+each a narrower claim added beside the feature it holds (environments, brokers, stores, erasure,
+scope types and more). `packages/contract-tests/src/index.ts` is the full list, and each suite's
+own header says what it holds.
+
 | suite | what it holds the adapter to | runs against |
 |---|---|---|
 | `scopeHostContractSuite` | the scope-host contract — isolation, serialization, the spine, snapshots, connectors | `UNSAFE_allowAllChecker`, so a failure is never a permission failure in disguise |
@@ -45,7 +50,7 @@ a fresh host.
 | `jobRunContractSuite` | the resumable-run driver — a run stops and carries on: a step that committed before an interrupted pass is not repeated, starting a live run returns that run, and a subject erasure reaches a run's payload, cursor and step output (#1577, #1632) | the **default** checker; a job's steps act through the system door |
 | `systemSwitchContractSuite` | the schedule kill switch — `revokeFromSystem` turns one module's scheduled work off on one scope, and `restoreToSystem` makes it fire again on the next pass (#1666) | the **default** checker; what the switch stops is a system principal's own `ctx.check` |
 | `peerContractSuite` | the peer door — one app of a tenant calling another's operations as `{ vertical, scope }`: exactly the keys the target declared, on the spine as itself, refused on the next call after a revoke, tenant-bound, and no person crossing (#1706) | the **default** checker; a peer holding exactly its declared keys is the claim |
-| `verticalResolutionContractSuite` | `HostAdmin.resolveVerticalInstance` — the kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory (#1706) | the **default** checker |
+| `verticalResolutionContractSuite` | `HostAdmin.resolveVerticalInstance` and `resolvePeerInstance` — the kernel's one rule (same tenant, primary, active, exactly one) over each adapter's own directory (#1706), a tenant-pinned registration (#2252), and an edge per environment (D-83): a named environment calls its pair and never production, and is bound for a contract as its app's install is, to its pair, never taking more personal data or acting as the person more than production's install | the **default** checker |
 | `verticalEventsContractSuite` | cross-app event delivery between two deployments — same tenant only, exported types only, only `piiClass: 'none'` carried, one effect per event and module, a watermark that only moves forward, backfill, a cut at the hop cap (#1705), and an app that keeps a copy of another app's entity (K-75) | the **default** checker on both deployments; its authority claims are about real grants |
 | `deliveryPolicyContractSuite` | K-74's delivery policy, on the broker itself — retries as each receiver's policy, the pause after a run of failures with one probe after it, a 429's slow-down that spends no attempt, dead letter with resend, discard and expiry, ordering per receiver and key so a poisoned message stops only its own lane, the queue read that says per receiver and per delivery what is owed and why it waits, and its two moves: a waiting message sent now never past its lane, and a pause ended now still with one probe (#3470, #3877) | no checker: the broker is driven directly, on a clock the fixture moves, so a pause or an expiry is judged without a real wait |
 | `emittedReportContractSuite` | the per-request record's scope half — `onEmitted` reports only what the operation itself emitted, not its consumers' events, a rolled-back sub-transaction's, a failed call's or a replay's; and `ScopeStub.subjectKind` (#1746) | the **default** checker |
@@ -55,7 +60,16 @@ a fresh host.
 | `membershipExecutorContractSuite` | the membership executor — an accepted invite assigns its tenant role, and by default joins no org, with the admin row correlated to the event; a redelivery changes nothing, a rolled-back accept effects nothing, and an invite beyond what its sender holds now (demoted, removed, or never — including while the add is held in front of its directory unit) is refused for good, on the inline path and the retry backstop alike; a removal is bounded by the remover, and an add the person was removed after — through the seam, or by any tenant-level removal, a no-op included — never lands (#1184); mounted with `orgs: 'join'`, an add joins the org and a removal leaves it only when the inviter or remover is a live member of it, read inside the unit, so a scope-level org grant is never conferred by a non-member, and a join expires no later than the inviter's own membership (#2047) | the **default** checker; the bound is a permission-set comparison an allow-all checker would always pass |
 | `scopeStoreContractSuite` | scope stores through the host — the door, the address it hands a runner, the reserved operations behind snapshot, restore, reap, erasure and the meter, and a store too large for one page crossing in pages (#2213, D-69) | `UNSAFE_allowAllChecker`, with the trivial driver's runner (`counterScopeStoreRunner`) |
 | `scopeStoreRunnerContractSuite` | a scope-store driver's **runner**, with no host — one object per whole address, a restart that keeps them, the envelope, and the reserved operations' shapes, including a chain of pages, a stage that changes nothing before its commit, a discard, and a selfcheck over loaded rows (#2213, D-69, #2814). A driver runs it in its own repository | no host and no checker: it takes the runner and one write, a `writeRow(n)` that writes the n-th distinct row, one read of the driver's catalog, and the whole catalog its `substrat.selfcheck` must answer; `refusedStage` (tables it refuses at commit) and `writeSubject(id)` (a row an erase removes) are optional, and the checks that need them show as skipped without them |
+| `sourceReadContractSuite` | a person's proof for reading one file at a customer's own storage — minted only by a person's operation that holds the key the app declared in `sourceReads`, never for a delegated call; single use and one minute long; redeemed once, with the key checked again as the minter; settled into an audit row that holds no item id or link; one person's minute and hour counted apart for links and `process` calls (#4315) | the **default** checker; the second check at redemption is the claim. Takes the host's redeem, settle and clock beside the fixture |
 | `directoryRestoreSuite` | a directory restore builds every directory table from the running code's schema, and the dump contributes rows only, by column name; a table the directory does not build is refused (#1912) | no checker: it takes a directory harness, not a scope-host fixture |
+| `scheduleOverlapContractSuite` | callers that overlap on one scope run a due schedule once, not once each: the host holds a claim per schedule for the run's length and reads the last run again under it, and the claim lapses, so a run that hangs does not hold the schedule for good (#5146) | the **default** checker. Takes a third argument, `holdAtSystemDoor(host, hold)`: the adapter holds the next call at its system door, before it runs anything, until `hold` settles, so the suite can start a second caller while the first is inside its run; its factory takes how long the adapter's claim lasts |
+| `scopeMembershipContractSuite` | K-82: at a scope whose roles are its own, every door that gives or takes a person's scope role records one `membership.roles-changed` event, whose id a take raises the person's removal fence to; a refused write records nothing, and a host whose roles are not its own records nothing | the **default** checker, on a host built with or without `ownRoles` |
+| `declaredRolesContractSuite` | #1343: a scope whose roles are its own reads its role *definitions* from the host's code behind a switch, while who holds a role is read where it was, so a removal takes effect at once with the switch on, off, and after it goes off again | the **default** checker, on a host declaring `DECLARED_ROLES_FIXTURE` |
+| `declaredEntitlementsContractSuite` | #1343: a host holding its entitlements as a constant of its code, behind a switch, fails closed both ways — a declared key is held with no grant stored, an undeclared one is not held though stored — and off, the stored grants decide again | the **default** checker, on a host declaring `DECLARED_ENTITLEMENTS_FIXTURE` |
+| `supportGrantContractSuite` | D-92: a tenant gives one app's developer team a time-bound read of its traces; every move is an admin row in the tenant's log, and a read under the grant is opened only for that team, inside the window, with its own row written first | `UNSAFE_allowAllChecker` in both shipped fixtures; the grant's window and its admin rows are the claim, not a permission |
+| `readSignalsContractSuite` | the signal socket of `GET /api/reads` (#4361): a host's sockets, write notes and recorded runs carry the kernel's decisions about which reads to ask for again to a page | the **default** checker, with `READ_SIGNALS_SUITE_LIMITS`; the adapter opens a socket its own way |
+| `brokerModeContractSuite` | a scope switched to the broker as its real path and back (K-74): off hands off nothing, live runs each intent once, an event is handed off only where it is owed something, and a cut-over or cut-back with messages in flight loses and doubles nothing; each named environment hands off to its own broker | no checker of its own: the suite plays the drain and the control plane's answer to the live receiver |
+| `brokerPeerContractSuite` | D-90's queue: a queued peer call handed off live is delivered by the broker through the platform's seam and settled once, done or refused; a crash at every step loses nothing and runs nothing twice, order holds, and a switch flipped in flight leaves each call exactly one effect | no checker of its own: the suite plays the peer target and the drain |
 
 ```ts
 // packages/adapter-yours/test/contract.test.ts
@@ -64,7 +78,8 @@ import {
   permissionContractSuite,
   scheduleContractSuite,
   scopeHostContractSuite,
-  // …and the rest of the table above, each with the same (name, factory) signature
+  // …and the rest of the table above, most with the same (name, factory) signature; where a suite
+  // takes more (`scheduleOverlapContractSuite`'s `holdAtSystemDoor`, a runner or a harness), its row says so
 } from '@substrat-run/contract-tests';
 import { UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
 import { YourScopeHost } from '../src/index.js';
@@ -92,7 +107,7 @@ suite above is one an *adapter* runs. One more, `entityCheckConformanceSuite`, h
 [its own section](#the-entity-check-kit) below. The complete adapter wiring — every suite,
 with the reason beside each — is
 [`packages/adapter-sqlite/test/contract.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/contract.test.ts),
-except three suites each mounted in a file of its own, with a Cloudflare twin of the same
+except six suites each mounted in a file of its own, with a Cloudflare twin of the same
 name:
 
 | suite | SQLite fixture | Cloudflare fixture |
@@ -100,14 +115,18 @@ name:
 | `verticalEventsContractSuite` | [`vertical-events.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/vertical-events.test.ts) | [`vertical-events.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/vertical-events.test.ts) |
 | `scopeRepointContractSuite` | [`scope-repoint.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/scope-repoint.test.ts) | [`scope-repoint.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/scope-repoint.test.ts) |
 | `directoryRestoreSuite` | [`directory-restore-tables.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/directory-restore-tables.test.ts) | [`directory-restore-tables.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/directory-restore-tables.test.ts) |
+| `readSignalsContractSuite` | [`read-signals.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/read-signals.test.ts) | [`read-signals.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/read-signals.test.ts) |
+| `brokerModeContractSuite` | [`broker-mode.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/broker-mode.test.ts) | [`broker-mode.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/broker-mode.test.ts) |
+| `brokerPeerContractSuite` | [`broker-peer.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-sqlite/test/broker-peer.test.ts) | [`broker-peer.test.ts`](https://github.com/substrat-run/substrat/blob/main/packages/adapter-cloudflare/test/broker-peer.test.ts) |
 
 The count is deliberately not written here: it grows with every merged guarantee.
 
 ### The suites the two adapters do not share
 
 Both shipped adapters run every suite in that file **except `grantExpiryContractSuite`,
-`facetRecencyContractSuite` and `capabilityExpiryContractSuite`, which mount on the SQLite
-host only** — and the reason is one property of the runtime, not three omissions. The
+`facetRecencyContractSuite`, `capabilityExpiryContractSuite` and `supportGrantExpirySuite`
+(a support grant ending on its own), which mount on the SQLite host only** — and the reason
+is one property of the runtime, not four omissions. The
 capability suite's expiry transitions are the grant suite's reason again: both hosts judge
 a capability with one kernel predicate, which the kernel's own tests pin against an expired
 row, and the moment it expires is read inside the ScopeDO. The ScopeDO's own transitions are
@@ -230,7 +249,14 @@ adapter gets it wrong:
   roles, a grant is a separate act;
 - it cannot reach a scope outside its own tenant or app, and stops working the moment
   it is revoked;
-- credentials seal at rest and never come back out.
+- credentials seal at rest and never come back out;
+- a connection's key can be held on one entity of a scope (#4857): it reaches that entity
+  and what lies beneath it and nothing else in the scope, a re-grant on another target moves
+  it, a revoke takes it from whichever target holds it, and a key reserved to a system
+  principal is refused there too (`permissionContractSuite`, `reservedRoleContractSuite`);
+- such a grant is recorded apart from the scope-wide ones, so the directory's
+  `_substrat_connection_grants` never holds a live row for it — the table code from before
+  the entity reads alone (`directoryAdminAuditTransactionSuite`).
 
 **Permissions** (the second suite)
 - deny by default, reporting the checked permission and node;

@@ -83,6 +83,7 @@ import {
   PEER_CALL_QUEUED_QUERY,
   parentRequestIdOf,
 } from './invocation-record.js';
+import { pathForms } from './path-forms.js';
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
@@ -1111,31 +1112,6 @@ const ROUTER_CALLS: readonly string[] = Object.freeze([
   '/internal/store-proof-confirm',
 ]);
 
-/** Decode `path` with `decoder`, skipping any run of escapes it cannot decode: Hono's `tryDecode`. */
-function tryDecode(path: string, decoder: (text: string) => string): string {
-  try {
-    return decoder(path);
-  } catch {
-    return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-      try {
-        return decoder(run);
-      } catch {
-        return run;
-      }
-    });
-  }
-}
-
-/** Empty and `.` segments dropped and `..` resolved, as a lenient router could read the path. */
-function collapsed(path: string): string {
-  const segments: string[] = [];
-  for (const segment of path.split('/')) {
-    if (segment === '..') segments.pop();
-    else if (segment !== '' && segment !== '.') segments.push(segment);
-  }
-  return `/${segments.join('/')}`;
-}
-
 const INTERNAL = /^\/internal(?:\/|$)/i;
 
 /**
@@ -1146,15 +1122,13 @@ const INTERNAL = /^\/internal(?:\/|$)/i;
  * signer signs what it says.
  *
  * The surface is matched on the path its router decodes (Hono's `getPath`: `decodeURI`, with `%25`
- * kept escaped), so the path is judged in every form a router could read it: as sent, decoded that
- * way, decoded fully, each with empty and dot segments collapsed, in any letter case. Any form under
+ * kept escaped), so the path is judged in every form a router could read it ({@link pathForms}): as
+ * sent, decoded that way, decoded fully, each with empty and dot segments collapsed, in any letter case. Any form under
  * `/internal` makes it a call: the stricter reading wins. Only the exact paths the router sends its
  * own calls to admit the router.
  */
 export function wireEndpoint(pathname: string): WireEndpoint {
-  const routed = tryDecode(pathname.includes('%25') ? pathname.replace(/%25/g, '%2525') : pathname, decodeURI);
-  const forms = [pathname, routed, tryDecode(pathname, decodeURIComponent)];
-  if (!forms.some((form) => INTERNAL.test(form) || INTERNAL.test(collapsed(form)))) return ROUTE_ENDPOINT;
+  if (!pathForms(pathname).forms.some((form) => INTERNAL.test(form))) return ROUTE_ENDPOINT;
   return ROUTER_CALLS.includes(pathname) ? PEER_INVOKE_ENDPOINT : CALL_ENDPOINT;
 }
 
@@ -1185,6 +1159,29 @@ const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
  */
 export function wireReplayOf(method: string, pathname: string): 'none' | 'nonce' {
   return SAFE_METHODS.has(method.toUpperCase()) || WIRE_REPLAY_FREE_CALLS.includes(pathname) ? 'none' : 'nonce';
+}
+
+/**
+ * The routes of a vertical that answer only a call the control plane signed when the signed platform switch
+ * is on (`platformCallOnly`, vertical-host): each asks for the platform's verified caller, which the entry
+ * records only for a call whose envelope it verified to the end. The exact paths, and the prefixes whose
+ * whole subtree is held. Spelled out here because the entry reads it and imports only zero-import subpaths;
+ * vertical-host mounts its check from this same list.
+ */
+export const WIRE_PLATFORM_CALL_ONLY_PATHS: readonly string[] = Object.freeze(
+  [
+    'service-accounts', 'owner-claim', 'broker/dead-letters', 'broker/dead-letters/resend', 'broker/dead-letters/discard',
+    'broker/queue', 'broker/queue/resume', 'broker/queue/send-now', 'owner-transfer', 'platform-contract', 'connector-invoke',
+    'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase', 'facet-move', 'facet-move/withdraw',
+    'facet-rollback', 'members/invite', 'import-events',
+    'connector-grants', 'prune-drained', 'platform-requests/route-due', 'service-accounts/carry',
+  ].map((name) => `/internal/${name}`),
+);
+export const WIRE_PLATFORM_CALL_ONLY_PREFIXES: readonly string[] = Object.freeze(['/internal/staff-read/']);
+
+/** Whether `pathname` is one of the routes above. */
+export function wirePlatformCallOnlyPath(pathname: string): boolean {
+  return WIRE_PLATFORM_CALL_ONLY_PATHS.includes(pathname) || WIRE_PLATFORM_CALL_ONLY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
 /**

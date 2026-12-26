@@ -1149,6 +1149,11 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   // The link read may land after the person already chose: it must not undo that choice.
   const previewsTouchedRef = useRef(false);
   const [linked, setLinked] = useState(false);
+  // The team's apps already on this repository (#2949). With several, the card asks which one it is
+  // about before it reads or changes anything of one; `app` is that choice. Picking one also fills in
+  // its directory, so Update deployment commits for it and not for a new app named by the repo.
+  const [apps, setApps] = useState<Array<{ slug: string; path: string | null }>>([]);
+  const [app, setApp] = useState<string>();
   // Building on push (D-66), a setting on the repo's link, so there is none until setup made one.
   const [pushBuilds, setPushBuilds] = useState<PushBuildsState | null>(null);
   // What the linked app builds from (#2953): asked only once there is a link, and a plane that
@@ -1178,9 +1183,10 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     let live = true;
     const changesBefore = consentChanges.current;
     teamApi(teamId)
-      .githubRepoLink({ repo: repo.fullName })
+      .githubRepoLink({ repo: repo.fullName, ...(app ? { slug: app } : {}) })
       .then((l) => {
         if (!live) return;
+        setApps(l.apps);
         setLinked(l.linked);
         if (!previewsTouchedRef.current) setPreviews(l.previews);
         const changedSince = consentChanges.current !== changesBefore;
@@ -1195,20 +1201,20 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     };
     // Read again once setup is done: it made the link, or wrote it for another app. And once the
     // app was moved here: pushes to this repository can build from then on.
-  }, [teamId, repo.fullName, done, moved]);
+  }, [teamId, repo.fullName, app, done, moved]);
 
   useEffect(() => {
     let live = true;
     setProject(null);
     if (!linked) return;
     teamApi(teamId)
-      .githubProject({ repo: repo.fullName })
+      .githubProject({ repo: repo.fullName, ...(app ? { slug: app } : {}) })
       .then((p) => live && setProject(p))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [teamId, repo.fullName, linked, done]);
+  }, [teamId, repo.fullName, app, linked, done]);
 
   const setup = async () => {
     setBusy(true);
@@ -1228,6 +1234,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     <PushBuildsSetting
       teamId={teamId}
       repo={repo.fullName}
+      slug={app}
       state={pushBuilds}
       onChange={(consent) => {
         consentChanges.current += 1;
@@ -1240,6 +1247,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     <HostedProject
       teamId={teamId}
       repo={repo.fullName}
+      slug={app}
       branch={branch}
       project={project}
       onMoved={() => {
@@ -1311,6 +1319,25 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
             secret. Each push to the branch then builds a version and promotes it to prod — merging is the deploy, and the
             go-live history above is the rollback.
           </div>
+
+          {apps.length > 1 && (
+            <Select
+              label="App on this repository"
+              options={['', ...apps.map((a) => a.slug)]}
+              value={app ?? ''}
+              onChange={(e) => {
+                const picked = apps.find((a) => a.slug === e.target.value);
+                setApp(picked?.slug);
+                setPath(picked?.path ?? '');
+              }}
+              style={{ width: 260 }}
+            />
+          )}
+          {apps.length > 1 && (
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: -8 }}>
+              This repository deploys more than one of your apps. Pick the one to change, or leave it empty and give a directory below for a new one.
+            </div>
+          )}
 
           <Select
             label="Branch to deploy from"

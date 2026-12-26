@@ -37,6 +37,7 @@ export {
 // #3189: a scope opens a checkout through the payment connection bound to it.
 export {
   relayConnectionBind,
+  relayConnectionEntityBind,
   relayConnectionBindings,
   relayConnectionSync,
   relayConnectionCheckout,
@@ -52,6 +53,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
+export { readConnectionShares, shareConnectionScope, sharedWithScope, unshareConnectionScope } from './connection-shares.js';
 export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
@@ -139,6 +141,7 @@ export {
   notHeldIsBenign,
   isScopeUnknown,
 } from './vertical-client.js';
+export { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 export { platformSignedFetch, type ClientScope, type PlatformWireSettings } from './platform-wire.js';
 export {
   advanceCopyJob,
@@ -171,6 +174,25 @@ export {
   archiveScriptDeleteRefusal, archiveScriptHoldsOf, bundlePrunedRefusal, pruneArchiveScripts, recentlyPromotedVersions,
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
+export {
+  STORE_SCRIPT_RETENTION_HOLD_MS,
+  STORE_SCRIPT_RETENTION_PER_PASS,
+  STORE_SCRIPT_RETENTION_SETTING,
+  pruneStoreScripts,
+  storeScriptDeleteRefusal,
+  storeScriptHold,
+  storeScriptHoldsOf,
+  storeScriptOwner,
+  storeScriptRetentionMode,
+  type StoreScriptHolds,
+  type StoreScriptPass,
+  type StoreScriptRetentionMode,
+} from './store-script-retention.js';
+export {
+  DELETED_APP_COPY_PAGE, UNRECORDED_SERVING_SCRIPT_REASON, UnrecordedServingScript,
+  deleteDeletedAppScripts, deletedAppBefore, deletedAppScriptDeleteRefusal, isMigrationTagRefusal, isSlugServingScript, registeredAppScripts,
+  type DeletedAppBefore, type DeletedAppScriptHolds, type DeletedAppScripts,
+} from './deleted-app-scripts.js';
 export { PRUNED_MARKS_MAX, type ListNamespaceScriptsFn, type PrunedMarksResult, type PrunedMarksUndoResult } from './pruned-marks.js';
 export {
   CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
@@ -244,7 +266,7 @@ export {
   type ManagedSignInOutcome,
 } from './managed-sign-in.js';
 export { studioSignInFor, STUDIO_SIGN_IN_ANCESTORS_MAX, type StudioSignIn, type StudioSignInDeps } from './studio-sign-in.js';
-export { removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
+export { mayHoldMachineClient, pauseAppMachineClient, removeAppMachineClient, settleAppMachineClient, settleMachineClientsAfterPromote, type AppMachineClientDeps, type PromotedMachineClient } from './app-machine-client.js';
 export { studioInstallFor, type StudioInstallAnswer, type StudioInstallDeps } from './studio-install.js';
 export { studioBuilderAnswerFor, type StudioBuilderAnswer, type StudioBuilderDeps, type StudioBuilderRefusal } from './studio-builder.js';
 export { reconcileEnvironmentOwnScope } from './environment-own-reconcile.js';
@@ -771,6 +793,8 @@ export {
   type DirectoryLakeReads,
   type DirectoryLakeReadsSetting,
 } from './directory-lake-reads.js';
+// K-68 3f, B3: the fleet's connection list under `DIRECTORY_CONNECTION_LIST=compare`, one comparer per isolate.
+export { FLEET_CONNECTIONS_COMPARE_DEFAULTS, fleetConnectionsComparer, type FleetConnectionsComparer } from './fleet-connections-compare.js';
 // #1334 — the lake's query engine seam, and its R2 SQL row. The gateway that scopes every
 // read to one tenant stays inside the API; a host only chooses the engine.
 export type { LakeQueryEngine } from './lake-gateway.js';
@@ -811,8 +835,61 @@ export {
   verticalConnectorReadsOf,
   verticalConnectorScopeSync,
   verticalConnectorSweeper,
+  verticalConnectorPresigner,
+  verticalConnectorProcessor,
+  runVerticalConnectorWebhook,
+  verticalConnectorUploader,
 } from './vertical-connectors.js';
-export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget } from './vertical-connectors.js';
+export type { VerticalConnectorDeps, VerticalConnectorReads, VerticalConnectorTarget, SourcePresignPrepared, SourcePresignSigned, SourceProcessPrepared, SourceUploadPrepared, WebhookRunReport } from './vertical-connectors.js';
+// #4806: webhook ingress for an app-defined connector, verified by the platform before the app runs.
+export { connectorWebhookResponse, readConnectorWebhookBody, receiveConnectorWebhook, verifyConnectorWebhook } from './connector-webhooks.js';
+export type { ConnectorWebhookIngress, WebhookVerdict } from './connector-webhooks.js';
+export { WebhookAdmission, WEBHOOK_ADMISSION_DEFAULTS } from './connector-webhook-admission.js';
+export type { WebhookAdmissionOptions } from './connector-webhook-admission.js';
+// #4315: a read link for one item at the customer's own storage.
+export { redeemedSourceRead, relaySourceItemPresign, sourceReadRefusal, type RedeemedRead, type SourceItemPresignRelayOptions, type SourceInstallCap, type SourceReadRelayOptions } from './source-item-presign.js';
+export { relaySourceItemProcess, type SourceItemProcessRelayOptions } from './source-item-process.js';
+export {
+  cleanUpExpiredSourceUploads,
+  endSourceUploads,
+  readSourceUploadRecord,
+  relaySourceUpload,
+  SOURCE_UPLOAD_END_ABORTS,
+  SOURCE_UPLOAD_END_MS,
+  SOURCE_UPLOAD_GONE_ATTEMPTS,
+  sourceUploadRefusal,
+  type SourceUploadCleanUp,
+  type SourceUploadCleanUpDeps,
+  type SourceUploadEnd,
+  type SourceUploadEndDeps,
+  type SourceUploadRelayOptions,
+} from './source-upload-relay.js';
+// #4315 §17: the platform signs an upload and makes its provider calls itself.
+export {
+  SOURCE_UPLOAD_S3_MAX_ANSWER_BYTES,
+  SOURCE_UPLOAD_S3_TIMEOUT_MS,
+  platformS3UploadCalls,
+  type PlatformS3Options,
+  type PlatformS3Target,
+  type PlatformS3Use,
+} from './source-upload-s3.js';
+export { sendToTypedHost, type TypedHostAnswer, type TypedHostFetch, type TypedHostSender } from './typed-host-fetch.js';
+export {
+  readSourceBindingMode,
+  setSourceBindingMode,
+  type SourceBindingModeOptions,
+  type SourceBindingModeTarget,
+} from './source-binding-mode.js';
+export {
+  checkSourceReadHeaders,
+  runSourceHeaderCheck,
+  sourceHeaderCheckFact,
+  sourceReadHeadersAdmit,
+  storedSourceHeaderCheck,
+  sourceReadLinkHostOf,
+  type SourceHeaderCheckDeps,
+  type SourceHeaderCheckFetch,
+} from './source-read-headers.js';
 // #3377: the platform's half of a first-party connector keyed on an external account (WooCommerce, Shopify).
 export {
   KEYED_SYNC_STATE,
@@ -841,7 +918,26 @@ export type {
 
 export { gh, appJwt, installationToken, githubConfig, installUrl, GithubAppError, rateLimited, type GithubConfig } from './github-app.js';
 export { SourceBuildInterrupted, sourceBuildService } from './source-builds.js';
-export { builderTurnsService, type BuilderTurnsService } from './builder-turns.js';
+export {
+  builderSenderErasure,
+  builderSenderErasureInput,
+  builderTurnsService,
+  type BuilderSenderErasure,
+  type BuilderSenderErasureInput,
+  type BuilderTurnsService,
+} from './builder-turns.js';
+export {
+  backfillStudioRecords,
+  keepStudioRemovedProject,
+  studioAdmittedScopesFor,
+  STUDIO_ADMITTED_SCOPES_MAX,
+  studioRecordBackfillService,
+  STUDIO_RECORD_BACKFILL_PAGE_MAX,
+  STUDIO_RECORD_BACKFILL_SCOPES_MAX,
+  type StudioRecordBackfillPage,
+  type StudioRecordBackfillService,
+} from './studio-record-backfill.js';
+export { endTenantStudio, TENANT_STUDIO_RECHECK_MS, type TenantStudioEnd, type TenantStudioEndDeps, type TenantStudioRun } from './tenant-studio-end.js';
 export { builderSandboxObjectsService, type BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 // #3379: the platform's half of a vertical-defined connector, for a local run.
 export { devConnectorPlatform, DEV_CONNECTOR_DEPLOYMENT } from './dev-connectors.js';
@@ -854,6 +950,19 @@ export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialR
 
 // Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
 export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
+export {
+  completeConnectorOAuthRound,
+  refreshConnectorOAuth,
+  startConnectorOAuthRound,
+  CONNECTOR_OAUTH_LAPSED_REASON,
+  type ConnectorOAuthCompleteDeps,
+  type ConnectorOAuthFetch,
+  type ConnectorOAuthPage,
+  type ConnectorOAuthRefresh,
+  type ConnectorOAuthRefreshDeps,
+  type ConnectorOAuthRefusal,
+  type ConnectorOAuthRoundDeps,
+} from './connector-oauth.js';
 export { CREDENTIAL_CANDIDATE_TTL_MS, openCredentialCandidate, sealCredentialCandidate, type CredentialCandidate } from './credential-candidate.js';
 
 // #3377: one connection's worth of a host, for a first-party connector (Scrive, Planima's sweep-connection call, Fortnox's poll of one scope, Scrive's return path).

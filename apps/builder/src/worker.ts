@@ -31,6 +31,9 @@ import { Hono, type Context } from 'hono';
 import { defineScopeDO } from '@substrat-run/adapter-cloudflare';
 import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
+import { backfillAgents, backfillCandidates, backfillRemovedProjects, dropRemovalMark, everyAgentListing, purgeRemovedRecords } from './record-retention.js';
+import { recordBackfillBody, recordBackfillKeep, recordBackfillPage, recordBackfillRefusal } from './record-backfill-input.js';
+import { agentDoors, eraseStudioSender } from './sender-erasure.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
 import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
@@ -61,6 +64,7 @@ import { allowed, STUDIO_DENIED, type StudioAccessEnv } from './studio-access.js
 import { studioPlaneClient, teamsFor, type Team } from './teams.js';
 import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
 import { studioAgentName } from './scope-workspace.js';
+import { tenantWorkspace } from './tenant-workspace.js';
 import { paymentRefusal } from './billing-standing.js';
 export type { Team } from './teams.js';
 import {
@@ -78,7 +82,8 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema } from '@substrat-run/contracts';
+import { type ScopeFacetSwitches } from './scope-facets-switch.js';
+import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -111,7 +116,7 @@ export class BuildSandbox extends Sandbox {}
 // conversation (src/record.ts). The module list is src/studio.ts's.
 export const ScopeDO = defineScopeDO(STUDIO_MODULES, {});
 
-export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv {
+export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv, ScopeFacetSwitches {
 	BUILDER_AGENT: DurableObjectNamespace;
 	/** The studio's own kernel scope (#646) — usage metering and the conversation record live here. */
 	SCOPE: DurableObjectNamespace;
@@ -237,6 +242,27 @@ app.all('/internal/*', async (c) => {
 		const turn = id === null ? null : await readTurn(c.env, id);
 		return turn ? c.json(turn) : refuse(404, 'no such turn');
 	}
+	// Erasing one person's messages from the studio's record (#4379, sender-erasure.ts), at staff's
+	// request through the control plane, which names the staff actor. A dry run unless the body says
+	// `{ "apply": true }`; erases a bounded share per call and answers `more` while some are left.
+	if (c.req.method === 'POST' && path === '/internal/sender-erasure') {
+		const body = (await c.req.json().catch(() => ({}))) as { subject?: unknown; apply?: unknown; agentsAfter?: unknown };
+		if (typeof body.subject !== 'string' || !body.subject.length || body.subject.length > 512) return refuse(400, 'subject is required');
+		if (body.agentsAfter !== undefined && (typeof body.agentsAfter !== 'string' || !/^[0-9a-f]{1,128}$/.test(body.agentsAfter))) {
+			return refuse(400, 'agentsAfter is the agentsNext a previous run answered');
+		}
+		const apply = body.apply === true;
+		const requestedBy = c.req.header('x-substrat-actor');
+		if (apply && !requestedBy) return refuse(400, 'x-substrat-actor is required to erase');
+		const run = await eraseStudioSender(
+			c.env,
+			{ subject: body.subject, apply, ...(requestedBy ? { requestedBy } : {}), ...(body.agentsAfter ? { agentsAfter: body.agentsAfter as string } : {}) },
+			agentDoors(c.env.BUILDER_AGENT),
+		);
+		// Counts and who asked, never whom: the subject is not logged.
+		console.log(JSON.stringify({ msg: 'studio.sender-erasure', runId: run.runId, dryRun: run.dryRun, requestedBy: requestedBy ?? null, projects: run.projects.length, erased: run.erased, unattributed: run.unattributed, agents: run.agents, more: run.more }));
+		return c.json(run);
+	}
 	// The per-build `snapshot-<buildId>` repositories from before #2952, namespace-wide: an
 	// operator's cleanup. A dry run unless the body says `{ "apply": true }`; deletes a bounded
 	// batch per call and answers `more` while any are left.
@@ -244,10 +270,38 @@ app.all('/internal/*', async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { apply?: unknown };
 		return c.json(await pruneLegacySnapshots(c.env.ARTIFACTS, { apply: body.apply === true }));
 	}
+	// #4379: the one-off backfill of projects removed before removals were marked, which the control
+	// plane's staff door drives (record-retention.ts): a page of candidates, then a page judged, a dry
+	// run unless the body says `"dryRun": false`. Ids and counts only.
+	if (path === '/internal/record-backfill' || path === '/internal/record-backfill/keep') {
+		if (c.req.method === 'GET') {
+			const page = recordBackfillPage.safeParse(Object.fromEntries(new URL(c.req.url).searchParams));
+			if (!page.success) return refuse(400, 'invalid backfill page: after and limit (1 to 20)');
+			return c.json(await backfillCandidates(c.env, page.data));
+		}
+		if (c.req.method === 'POST' && path === '/internal/record-backfill/keep') {
+			const body = recordBackfillKeep.safeParse(await c.req.json().catch(() => null));
+			if (!body.success) return refuse(400, recordBackfillRefusal(body.error));
+			return c.json(await dropRemovalMark(c.env, body.data.projectId));
+		}
+		if (c.req.method === 'POST' && path === '/internal/record-backfill') {
+			const body = recordBackfillBody.safeParse(await c.req.json().catch(() => null));
+			if (!body.success) return refuse(400, recordBackfillRefusal(body.error));
+			return c.json(await backfillRemovedProjects(c.env, backfillAgents(c.env.BUILDER_AGENT), body.data));
+		}
+	}
 	// What this deploy builds with (#3503), so a deploy can wait for the builder its release ships.
 	if (c.req.method === 'GET' && path === '/internal/toolchain') return c.json(BUILDER_TOOLCHAIN);
 	// What this deploy's image holds by content (#4196), so a push sends only the rest.
 	if (c.req.method === 'GET' && path === '/internal/held-files') return heldFilesAnswer(c.env);
+	// #4379: a reaped tenant's own workspace, removed (DELETE) or listed (GET, the dry run). The builder
+	// asks the control plane itself whether the tenant is reaped (tenant-workspace.ts).
+	if ((c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/tenant-workspace') {
+		return tenantWorkspace({
+			tenantStatus: (id) => studioPlaneClient(c.env).studioTenantStatus(id as TenantId),
+			agent: (request) => c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(studioAgentName(request.headers.get('x-substrat-tenant')!))).fetch(request),
+		}, c.req.method, c.req.header('x-substrat-tenant') ?? '');
+	}
 	const tenant = c.req.header('x-substrat-tenant');
 	if (!tenant) return refuse(400, 'tenant context is required');
 	const buildRead = c.req.method === 'GET' ? /^\/internal\/builds\/([^/]+)$/.exec(path) : null;
@@ -734,4 +788,27 @@ app.all('/api/*', async (c) => {
 /** Everything else is the SPA — already behind the gate above. */
 app.all('*', async (c) => await c.env.ASSETS.fetch(c.req.raw));
 
-export default app;
+/**
+ * The app above, and once a day the purge of what removed projects left in the studio's record
+ * (#4379, record-retention.ts): one bounded pass, the rest the next day. A pass that throws is
+ * logged and changes nothing it did not finish; the next one repeats it.
+ */
+export default {
+	fetch: app.fetch,
+	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(
+			// Before deleting, every place the backfill asks is asked again: the mark's agent, the team's, and
+			// each scope's with a studio admission on record, as the control plane names them now.
+			purgeRemovedRecords(
+				env,
+				everyAgentListing(backfillAgents(env.BUILDER_AGENT), (tenantId) => studioPlaneClient(env).studioAdmittedScopes(tenantId as TenantId)),
+			).then(
+				(pass) => {
+					console.log(JSON.stringify({ msg: 'studio.record.purged', ...pass }));
+					if (pass.skipped.length) console.error(JSON.stringify({ msg: 'studio.record.purge-skipped', stuck: pass.skipped.length, skipped: pass.skipped }));
+				},
+				(e: unknown) => console.error(JSON.stringify({ msg: 'studio.record.purge-failed', reason: reasonOf(e) })),
+			),
+		);
+	},
+};

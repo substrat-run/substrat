@@ -30,7 +30,10 @@ describe('parseSessionState (#4640)', () => {
     [{ status: 'no-access', principal: null, email: 'ann@x.se' }, { phase: 'no-access', visitor: { display: 'ann@x.se', email: 'ann@x.se' } }],
     [{ status: 'no-access', principal: null }, { phase: 'signed-out' }],
     [{ status: 'signed-out' }, { phase: 'signed-out' }],
-    [{ status: 'needs-setup', firstSignInOpen: false }, { phase: 'signed-out' }],
+    // A seat nobody can claim by signing in (#3723): signed out, and told so — a sign-in binds nobody.
+    [{ status: 'needs-setup', firstSignInOpen: false }, { phase: 'signed-out', seatClosed: true }],
+    [{ status: 'needs-setup', firstSignInOpen: true }, { phase: 'signed-out' }],
+    [{ status: 'needs-setup', firstSignInOpen: false, ownerAddressReserved: true }, { phase: 'signed-out' }],
   ])('%j → %j', (body, state) => expect(parseSessionState(body)).toEqual(state));
 });
 

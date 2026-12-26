@@ -310,6 +310,65 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
       'CREATE INDEX broker_deliveries_started ON broker_deliveries (message_id, receiver) WHERE attempt_started = 1',
     ],
   },
+  {
+    by: 'K-74: a wake reads the pending work, not the history',
+    // A broker keeps each settled message a day, and each settled relay row as long. Until this step
+    // the prune, the next wake and the state read found what was settled or held by walking every
+    // message and delivery, on every handoff and every alarm. Each is now a seek on its own index.
+    //
+    // The two stamps are kept by triggers, not by the store's code: an app's broker keeps its storage
+    // across versions, and a backout runs a kernel from before this step over a store that already
+    // ran it. That kernel knows neither column, so only what the database does itself keeps them true.
+    statements: [
+      // 1 while the message is owed no delivery (held), 0 once it is owed one.
+      'ALTER TABLE broker_messages ADD COLUMN held INTEGER',
+      // When its last delivery settled (the greatest `settled_at`), once none is pending or dead;
+      // NULL while one is. The prune and the wake read only this.
+      'ALTER TABLE broker_messages ADD COLUMN settled_at INTEGER',
+      `UPDATE broker_messages SET held = CASE
+         WHEN EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id) THEN 0 ELSE 1 END`,
+      `UPDATE broker_messages SET settled_at = (SELECT MAX(d.settled_at) FROM broker_deliveries d WHERE d.message_id = broker_messages.id)
+        WHERE held = 0
+          AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = broker_messages.id AND d.state IN ('pending', 'dead'))`,
+      'CREATE INDEX broker_messages_held ON broker_messages (received_at) WHERE held = 1',
+      'CREATE INDEX broker_messages_settled ON broker_messages (settled_at) WHERE settled_at IS NOT NULL',
+      // A message stored without the stamp (by a kernel from before this step) starts held; the store's
+      // own insert says which it is, and writes nothing more.
+      `CREATE TRIGGER broker_messages_held_unstamped AFTER INSERT ON broker_messages WHEN NEW.held IS NULL
+       BEGIN
+         UPDATE broker_messages SET held = 1 WHERE id = NEW.id;
+       END`,
+      // Owed a delivery: no longer held. Writes only a message that was.
+      `CREATE TRIGGER broker_deliveries_owed AFTER INSERT ON broker_deliveries
+       BEGIN
+         UPDATE broker_messages SET held = 0 WHERE id = NEW.message_id AND held IS NOT 0;
+       END`,
+      // A delivery settling (delivered, discarded, expired) stamps its message once its last open one has.
+      `CREATE TRIGGER broker_deliveries_settled AFTER UPDATE OF state ON broker_deliveries
+         WHEN OLD.state IN ('pending', 'dead') AND NEW.state NOT IN ('pending', 'dead')
+       BEGIN
+         UPDATE broker_messages SET settled_at = (SELECT MAX(d.settled_at) FROM broker_deliveries d WHERE d.message_id = NEW.message_id)
+          WHERE id = NEW.message_id AND settled_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = NEW.message_id AND d.state IN ('pending', 'dead'));
+       END`,
+      // An open delivery dropped (the retired shadow receiver's): its message is held, if that was its
+      // last, or settled, if the rest are. The prune drops only settled deliveries, so it fires none.
+      `CREATE TRIGGER broker_deliveries_dropped AFTER DELETE ON broker_deliveries WHEN OLD.state IN ('pending', 'dead')
+       BEGIN
+         UPDATE broker_messages SET held = 1
+          WHERE id = OLD.message_id AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = OLD.message_id);
+         UPDATE broker_messages SET settled_at = (SELECT MAX(d.settled_at) FROM broker_deliveries d WHERE d.message_id = OLD.message_id)
+          WHERE id = OLD.message_id AND settled_at IS NULL
+            AND EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = OLD.message_id)
+            AND NOT EXISTS (SELECT 1 FROM broker_deliveries d WHERE d.message_id = OLD.message_id AND d.state IN ('pending', 'dead'));
+       END`,
+      // The relay's settled rows, each by the time its retention counts from.
+      'CREATE INDEX broker_relay_outgoing_settled ON broker_relay_outgoing (settled_at) WHERE next_at IS NULL',
+      'CREATE INDEX broker_relay_inbox_settled ON broker_relay_inbox (settled_at) WHERE next_at IS NULL',
+      'CREATE INDEX broker_waits_resumed ON broker_waits (resumed_at) WHERE resumed_at IS NOT NULL',
+      "CREATE INDEX broker_relay_hops_settled ON broker_relay_hops (updated_at) WHERE state != 'owed'",
+    ],
+  },
 ];
 
 /** Run the steps a broker's database has not run yet, each in one transaction. */

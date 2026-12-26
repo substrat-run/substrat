@@ -14,12 +14,15 @@
  *    fenced on the target's load marker read before the attempt began. A second move of the same
  *    scope running at once (the platform's and the scope's own wake) cannot replace a target the
  *    first has loaded, sealed and served since: the load is refused in its own transaction, and the
- *    attempt starts again, where it finds the source sealed.
- * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count) and the newest outbox
- *    id on both sides (`moveCheck`). Then the scope's unfinished work, which lives in key-value storage
+ *    attempt starts again, where it finds the source sealed. After the load, the scope's attachment
+ *    text, which no dump carries, in pages of its own (`exportAttachmentTextPage`,
+ *    `takeAttachmentTextPage`): the load queues no extraction again (`carriesAttachmentText`).
+ * 2. **Check** row counts per table (what a dump moves, `estimateDump`'s count), the newest outbox
+ *    id and the attachment text per status on both sides (`moveCheck`), and two things that move no
+ *    write revision: a mark as a copy and the lifecycle the platform delivered (D-88). Then the scope's unfinished work, which lives in key-value storage
  *    and so in no dump (`ScopeWorkState`): the target takes the source's, and wakes for it.
  * 3. **Tombstone the source, fenced**: `wipeCarried` on the copy's load stamp and the final batch's
- *    write revision. A write that landed after the final batch moves the revision, the wipe is refused
+ *    write revision, and on the copy mark and the lifecycle the check read. A write that landed after the final batch moves the revision, the wipe is refused
  *    and the source keeps that write as a kept copy. The kept marker is released and the order starts
  *    again at 1, whose load replaces what the target holds. Nothing routes to the target until a wipe
  *    has succeeded, so a refused wipe loses nothing.
@@ -47,20 +50,32 @@
  */
 import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
+  FacetMoveRunProgress,
   ScopeDumpChange,
   ScopeDumpChanges,
   ScopeDumpPage,
   ScopeDumpPageTable,
   ScopeId,
   SignedPlatformProof,
+  StoredScopeLifecycle,
   TenantId,
 } from '@substrat-run/contracts';
-import { CARRIED_AWAY_KEY, metaValueIn, ulid, type CarriedAway, type KeptCopy, type LoadMarker } from '@substrat-run/kernel';
+import {
+  CARRIED_AWAY_KEY,
+  metaValueIn,
+  ulid,
+  type AttachmentTextCarryPage,
+  type AttachmentTextCarryRow,
+  type AttachmentTextCensus,
+  type CarriedAway,
+  type KeptCopy,
+  type LoadMarker,
+} from '@substrat-run/kernel';
 import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import type { PurgeAlarmState } from './scope-do.js';
 import { SCOPE_RPC } from './scope-facets.js';
-import { PLATFORM_HELD_SCOPE_METHODS } from './supervisor-identity.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
 import type { ScopeWakeState } from './scope-wake.js';
 
@@ -175,7 +190,107 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
   /** A copy a wake paused at a page boundary (its budget ran out), for the next wake to continue. */
   copy?: FacetMoveCopyProgress;
+  /**
+   * Failed tries that copied at least one page (`FACET_MOVE_MAX_COPIED_TRIES`). Absent: none. A try that
+   * failed before it copied anything (the facet did not answer, another transition held the scope) costs
+   * almost nothing, and is counted in `attempts` alone.
+   */
+  copiedTries?: number;
+  /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
+  stopped?: FacetMoveStopped;
 }
+
+/** What the state read knows besides the registration, all of it read and none of it written for the read. */
+export interface FacetMoveProgressFacts {
+  /** The seal is written here: a tombstone toward the facet, or the record already naming it. */
+  sealed: boolean;
+  /** When the copy under way last read this scope (its capture's last touch), epoch ms. */
+  sourceReadAt: number | null;
+  /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
+  lastEventAt: number | null;
+  /** Where a live transition claim on the scope points (a wake's toward the facet, a rollback's toward the object form), or null. */
+  claim: ScopeClass | null;
+}
+
+/**
+ * How far a move under way has come (`facetMoveRunProgress` in contracts), from its registration and what the
+ * scope keeps anyway. Null when nothing runs: no registration, or one that stopped by itself.
+ */
+export function facetMoveProgressOf(registration: FacetMoveRegistration | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
+  if (!registration || registration.stopped) return null;
+  const times = {
+    ...(facts.sourceReadAt !== null && registration.copy ? { sourceReadAt: new Date(facts.sourceReadAt).toISOString() } : {}),
+    ...(facts.lastEventAt !== null ? { lastEventAt: new Date(facts.lastEventAt).toISOString() } : {}),
+  };
+  const tryNumber = registration.attempts + 1;
+  if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
+  const run = facts.claim === 'supervised' ? 'running' : facts.claim === 'object' ? 'held' : 'idle';
+  const copy = registration.copy;
+  if (!copy) return { phase: 'waiting', run, try: tryNumber, ...times };
+  const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
+  return {
+    phase,
+    run,
+    try: tryNumber,
+    copy: (copy.restarts ?? 0) + 1,
+    pages: copy.pages,
+    ...(copy.batches ? { batches: copy.batches } : {}),
+    ...(copy.loading ? { loadSteps: copy.loading } : {}),
+    ...times,
+  };
+}
+
+/** What a request for a move answers (`requestFacetMove`): registered, or refused with nothing written. */
+export type FacetMoveRequestAnswer =
+  | { registered: FacetMoveRegistration }
+  | { refused: 'switched-off' | 'moved' | 'not-provisioned' }
+  | { refused: 'too-large'; detail: string };
+
+/**
+ * Why a move stopped by itself, for the staff who read where it stands. The scope stays whole and served
+ * by its own object, and no copy is left in the facet. A person's new request starts it afresh.
+ */
+export interface FacetMoveStopped {
+  at: string;
+  /** `too-large`: the target would not fit the object limit. `tries`: it failed as many tries that copied as it may. */
+  reason: 'too-large' | 'tries';
+  /** What happened and what a person can do, readable as it stands. */
+  detail: string;
+  /** The rows a move of the scope copies, and the scope's database size, when it stopped. */
+  rows: number;
+  bytes: number;
+}
+
+/**
+ * How many times a source's database size a move's target may need: one object holds the stage beside
+ * the loaded copy, and its indexes (1.75 measured for a large scope, rounded up).
+ */
+export const FACET_MOVE_TARGET_SIZE_FACTOR = 1.8;
+
+/** The storage one object may hold, bytes: a Durable Object's SQLite limit (10 GB). */
+export const FACET_MOVE_OBJECT_LIMIT_BYTES = 10_000_000_000;
+
+/** Failed tries that copied (`FacetMoveRegistration.copiedTries`) after which a move stops by itself. */
+export const FACET_MOVE_MAX_COPIED_TRIES = 3;
+
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** Why a source of `bytes` cannot move into an object of `limitBytes`, or null when its target fits. */
+export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string | null {
+  const needs = bytes * FACET_MOVE_TARGET_SIZE_FACTOR;
+  if (needs <= limitBytes) return null;
+  return (
+    `the scope holds ${gb(bytes)}, and its move needs about ${gb(needs)} in the facet, over the ${gb(limitBytes)} object limit. ` +
+    'Nothing was copied, and the scope is served by its own object, whole. It cannot move until it is smaller; withdraw the move'
+  );
+}
+
+/** The stop after the last failed try that copied: what happened and what a person can do. */
+export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
+  `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
+  'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
+  'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
+  'adapter, which tries a stopped move again without this bound';
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the
@@ -215,8 +330,14 @@ export interface FacetMoveCopyProgress {
   /** Steps of the load in pieces done so far (`loadStagedStep`): the target holds part of the load,
    *  serves nothing, and takes the next step from where it recorded the last. */
   loading?: number;
-  /** The load committed: the target's load marker after it. The check and the seal are next. */
+  /** The load committed: the target's load marker after it (and after each text page it took since). */
   loaded?: LoadMarker;
+  /**
+   * Track B: the attachment text carried after the load so far. `after`: the last attachment id the
+   * target took text for, from which the next page reads; `done`: all of it, and the check is next.
+   * Absent: none carried yet, so the next page is the first and replaces what the target holds.
+   */
+  text?: { after: string } | { done: true };
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
   restarts?: number;
   /**
@@ -243,8 +364,35 @@ export const FACET_MOVE_WAKE_BUDGET_MS = 20_000;
 export interface FacetMoveWakeOptions {
   /** How long one wake copies before it pauses, ms. Default `FACET_MOVE_WAKE_BUDGET_MS`. */
   budgetMs?: number;
+  /** How long a try that copied again holds the scope's calls at its seal, ms (0: never). Default `FACET_MOVE_CALL_HOLD_MS`. */
+  holdCallsMs?: number;
   /** The page size the wake's copy asks for, bytes. Default the exporter's. */
   maxBytes?: number;
+  /** How long the wake's transition claim is leased between renewals, ms. Default `facetMoveWakeLeaseMs`. */
+  claimLeaseMs?: number;
+  /** The storage the move's target may hold, bytes (`facetMoveSizeRefusal`). Default `FACET_MOVE_OBJECT_LIMIT_BYTES`. */
+  objectLimitBytes?: number;
+}
+
+/**
+ * What a wake adds to its budget and the longest call hold for its claim's lease: the one step a wake
+ * may still be in when its budget runs out (a load piece, the check, a page of attachment text).
+ */
+export const FACET_MOVE_WAKE_LEASE_SLACK_MS = 60_000;
+
+/**
+ * How long a wake leases its transition claim, ms: the wake's own bound, its budget plus the longest hold
+ * it may run past that budget plus one step, never the fifteen minutes a rollback's single request may
+ * copy for (`SCOPE_TRANSITION_LEASE_MS`). A wake reset in the middle of its copy (a deploy resets every
+ * object) never reaches the release in its `finally`, and every later wake is refused the claim until the
+ * lease lapses: with the rollback's lease that was fifteen minutes of wakes copying nothing, and a
+ * withdrawal refused as in flight. A shorter lease makes a wake that outlasts it easier to meet, so such a
+ * wake is held to more than its token: a withdrawal takes its lapsed claim with the next token (its load,
+ * tombstone and route are refused), and it writes its registration only while it still holds the claim
+ * and the registration it started from, so it writes neither back nor arms a retry (`FacetMoveClaimLost`).
+ */
+export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
+  return opts.claimLeaseMs ?? (opts.budgetMs ?? FACET_MOVE_WAKE_BUDGET_MS) + FACET_MOVE_CALL_HOLD_MAX_MS + FACET_MOVE_WAKE_LEASE_SLACK_MS;
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
@@ -300,6 +448,8 @@ export function servingScopeStub<T extends object>(
   if (!supervised && platformProof === undefined) return objectForm;
   const object = objectForm as unknown as AnyRpc;
   const signed = (method: string) => platformProof !== undefined && PLATFORM_HELD_SCOPE_METHODS.has(method);
+  // A host serving the control plane's call makes a read the platform holds by its `…Platform` twin.
+  const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
     throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
@@ -308,8 +458,9 @@ export function servingScopeStub<T extends object>(
     return new Proxy(
       {},
       {
-        get(_target, method) {
-          if (typeof method !== 'string' || method === 'then') return undefined;
+        get(_target, asked) {
+          if (typeof asked !== 'string' || asked === 'then') return undefined;
+          const method = named(asked);
           return async (...args: unknown[]) =>
             signed(method)
               ? served((await object.serveSigned!(method, withoutSignedTables(method, args, platformProof), null, platformProof)) as ServedCall, method)
@@ -319,7 +470,7 @@ export function servingScopeStub<T extends object>(
     ) as T;
   }
   const supervisor = () => supervised.get(supervised.idFromName(scopeId)) as unknown as AnyRpc;
-  const call = async (method: string, args: unknown[]): Promise<unknown> => {
+  const call = async (method: string, args: unknown[], again = false): Promise<unknown> => {
     // A request (a live read's handshake) is not a method call: ask, then make it there.
     if (!SCOPE_RPC.has(method)) {
       return ((await object.scopeClassHere!()) === 'supervised' ? supervisor() : object)[method]!(...args);
@@ -341,6 +492,10 @@ export function servingScopeStub<T extends object>(
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
       movedHints.set(supervised, hints.set(scopeId, answer.under));
+      // Made again under the hint, once: through the supervisor's door (`serveCall`), where a rollback's
+      // hold waits it out, rather than past it. A route that moved back meanwhile is asked of the object
+      // form again there, and only a second answer that it moved falls through to the call below.
+      if (!again && !signed(method) && !REACHES_OBJECT_COPY.has(method)) return call(method, args, true);
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
@@ -351,7 +506,7 @@ export function servingScopeStub<T extends object>(
     {
       get(_target, method) {
         if (typeof method !== 'string' || method === 'then') return undefined;
-        return (...args: unknown[]) => call(method, args);
+        return (...args: unknown[]) => call(named(method), args);
       },
     },
   ) as T;
@@ -364,6 +519,21 @@ export function servingScopeStub<T extends object>(
  * carried across the pauses a scope written that often would be copied for ever, with no failure to read.
  */
 export const FACET_MOVE_MAX_RESTARTS = 3;
+
+/**
+ * How long a try that has copied again holds the calls at the source's door, ms (scope-facets.md §6, "A
+ * busy scope"). A scope a write reaches between every copy's final batch and its seal never seals by
+ * copying again alone, so from its first copy again a try holds the calls the app's route sends the
+ * source (`serveCall`, `serveSigned`) from its last page to its seal: each one waits at the door, and
+ * runs once the hold ends, on the source if it did not seal and in the facet if it did. A person's
+ * write waits at most this long, once, and is never refused for it. The source ends the hold itself at
+ * the bound, so a run that stops holding it delays nobody longer; a seal that outlasts it meets the
+ * writes released and copies again as before. Integrity never rests on the hold: the seal is fenced
+ * on the revision the final batch read, so a call that gets past it is refused there, as always.
+ */
+export const FACET_MOVE_CALL_HOLD_MS = 2_000;
+/** The longest hold a source admits, whatever a move asks (`holdCalls`), ms. */
+export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
 
 /**
  * How many runs may continue a move's or a rollback's recorded copy from the same point without getting
@@ -421,7 +591,35 @@ export interface FacetMoveCheck {
    * the seal is fenced on what the check read (`expectMarkedCopy`).
    */
   markedCopy?: boolean;
+  /**
+   * D-88: the lifecycle the platform last delivered here, as one comparable line (`lifecycleKey`; null:
+   * none). The dump carries it, but a delivery is bookkeeping and moves no revision, so one after the
+   * final batch is seen by no later batch and no revision fence: the check compares it, a difference
+   * copies again, and the seal is fenced on what the check read (`expectLifecycle`). Absent from a side
+   * too old to say: not compared then.
+   */
+  lifecycle?: string | null;
+  /**
+   * Track B: the scope's attachment text, per status and the bytes indexed. No dump carries it, so the
+   * move carries it after the load (`takeAttachmentTextPage`), and the check holds the two sides to the
+   * same. Absent from a side too old to say: not compared then.
+   */
+  attachmentText?: AttachmentTextCensus;
 }
+
+/**
+ * A stored lifecycle as the line a move compares (`FacetMoveCheck.lifecycle`): every field but `at`,
+ * which says when it was delivered and not what it is. Both sides read it through the same schema, so
+ * the same row reads as the same line.
+ */
+export function lifecycleKey(state: StoredScopeLifecycle | null): string | null {
+  if (state === null) return null;
+  const { at: _at, ...what } = state;
+  return JSON.stringify(what);
+}
+
+/** One page of a side's attachment text, as a move carries it (`readAttachmentTextPage`). */
+export type AttachmentTextPage = AttachmentTextCarryPage;
 
 /** A load's answer, as the scope class gives it (refusals as values, #1722). */
 type CheckedLoadAnswer =
@@ -467,6 +665,7 @@ export interface FacetMoveSide {
       expect?: LoadMarker;
       transitionFence?: number;
       movedPeerCap?: { value: string | null };
+      carriesAttachmentText?: boolean;
       pieceRows?: number;
     },
   ): Promise<CheckedLoadAnswer & { done?: true }>;
@@ -475,12 +674,19 @@ export interface FacetMoveSide {
     scopeId: ScopeId,
     expectLoadStamp: string | null,
     carriedAway: CarriedAway,
-    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; transitionFence?: number; dropStage?: boolean },
+    opts?: { expectRevision?: string | null; expectMarkedCopy?: boolean; expectLifecycle?: string | null; transitionFence?: number; dropStage?: boolean },
   ): Promise<boolean>;
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
   moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
+  exportAttachmentTextPage(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextPage>>;
+  /** The target takes one page of it, fenced on the load the move committed (`expect`) and the claim's token. */
+  takeAttachmentTextPage(
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; expect: LoadMarker; transitionFence?: number },
+  ): Promise<DoReply<{ refused: 'changed' } | { taken: number; marker: LoadMarker }>>;
   scopeWorkState(): Promise<ScopeWorkState>;
   takeScopeWorkState(state: ScopeWorkState, fence?: number): Promise<{ taken: true } | { refused: 'superseded' }>;
   fixScopeTypeReply(requested: string | undefined, scopeId: ScopeId): Promise<DoReply<string>>;
@@ -489,6 +695,15 @@ export interface FacetMoveSide {
   noteFacetCopy(scopeId: ScopeId): Promise<void>;
   /** The object form, as a rollback's target: it may hold a copy of `scopeId` it does not serve (`OBJECT_COPY_KEY`). */
   noteObjectCopy(scopeId: ScopeId): Promise<void>;
+  /**
+   * The object form, as a busy scope's source (`FACET_MOVE_CALL_HOLD_MS`): hold the calls at its door for
+   * at most `ms` (capped at `FACET_MOVE_CALL_HOLD_MAX_MS`), counted from this call. It answers once the
+   * calls already inside have finished, and their time comes out of the bound. `held: false` when
+   * another hold is on, or the calls inside did not finish within the bound.
+   */
+  holdCalls?(holdId: string, ms: number): Promise<{ held: boolean }>;
+  /** End the hold `holdId` began, letting the calls it held run. False when it had ended already. */
+  releaseCalls?(holdId: string): Promise<{ released: boolean }>;
 }
 
 /** Inside `copyAndSeal`: the source turned out sealed, so the attempt stops before any load. */
@@ -530,6 +745,17 @@ export class FacetMovePaused extends Error {
   override readonly name = 'FacetMovePaused';
   constructor(readonly progress: FacetMoveCopyProgress) {
     super(`the copy paused after ${progress.pages} pages; the next wake continues it`);
+  }
+}
+
+/**
+ * A scope's wake that no longer holds the scope (a withdrawal took its lapsed claim and its
+ * registration, or another transition holds it): it stops at the boundary it reached and writes nothing.
+ */
+export class FacetMoveClaimLost extends Error {
+  override readonly name = 'FacetMoveClaimLost';
+  constructor() {
+    super('the wake no longer holds the scope (the move was withdrawn, or another transition holds it); it stopped and wrote nothing');
   }
 }
 
@@ -575,6 +801,19 @@ export interface CopyAndSealInput {
    * it never loads over a side a later claim has written, nor seals one.
    */
   fence?: number;
+  /**
+   * Hold the source's calls for at most this long, ms, in each attempt after this try first copied again,
+   * from its last page to its seal (`FACET_MOVE_CALL_HOLD_MS`): at the object form's door on a move into a
+   * facet, at the supervisor's on a rollback (`holdCalls`, `CallDoor` on both). Absent or 0: no hold.
+   */
+  holdCallsMs?: number;
+  /**
+   * Run once the source is sealed by this call, before the hold on its calls ends: the caller moves the
+   * route here, so a held call runs where the scope is served next. A rollback needs it: until the record
+   * moves back, the object form sends a call to the facet, which is sealed now and refuses it. Not run
+   * when the source was sealed already (`alreadySealed`); a throw is the call's.
+   */
+  afterSeal?: () => Promise<void>;
 }
 
 export interface CopyAndSealAnswer {
@@ -597,6 +836,8 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.scopeType !== b.scopeType || a.parentScope !== b.parentScope) return false;
   if ((a.peerCap ?? null) !== (b.peerCap ?? null)) return false;
   if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
+  if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) return false;
+  if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
   const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
@@ -615,7 +856,18 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
   const cap = (a.peerCap ?? null) !== (b.peerCap ?? null) ? ['peer cap'] : [];
   const marked = (a.markedCopy ?? false) !== (b.markedCopy ?? false) ? [`marked a copy ${a.markedCopy ?? false}→${b.markedCopy ?? false}`] : [];
-  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked].join(', ');
+  const lifecycle = a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle ? ['lifecycle'] : [];
+  const text =
+    a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)
+      ? [`attachment text ${censusKey(a.attachmentText)}→${censusKey(b.attachmentText)}`]
+      : [];
+  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...lifecycle, ...text].join(', ');
+}
+
+/** A text census as one comparable line: each status's rows, in name order, and the bytes indexed. */
+function censusKey(c: AttachmentTextCensus): string {
+  const statuses = Object.entries(c.byStatus).filter(([, n]) => n > 0).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  return `${statuses.map(([status, n]) => `${status} ${n}`).join(' ') || 'none'}, ${c.bodyBytes} bytes`;
 }
 
 /** Does a dump page hold a tombstone: the source was sealed by a carry or a move, and serves nothing. */
@@ -683,237 +935,292 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
     };
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      if (input.beforeAttempt) await input.beforeAttempt();
-      // A source this move already sealed (a retry after the answer was lost): nothing to copy again.
-      const sourceNow = unwrapReply(await from.moveCheck());
-      if (sourceNow.carriedAwayTo === sealedTo) {
-        return { attempt, pages: 0, batches: 0, check: unwrapReply(await to.moveCheck()), alreadySealed: true };
-      }
-      if (sourceNow.carriedAwayTo !== null) {
-        throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
-      }
-      await releaseKept(from);
-      // The scope's type and parent are store-local, so no load carries them: fixed on the target
-      // first, while it is empty (a fresh facet). A target that already holds another is refused.
-      const held = unwrapReply(await to.moveCheck());
-      if (held.scopeType !== sourceNow.scopeType || held.parentScope !== sourceNow.parentScope) {
-        try {
-          unwrapReply(await to.fixScopeTypeReply(sourceNow.scopeType, scopeId));
-          unwrapReply(await to.fixScopeParentReply(sourceNow.parentScope ?? undefined, scopeId));
-        } catch (err) {
-          throw new FacetMoveError(
-            `the target cannot take the scope's type ${sourceNow.scopeType} and parent ${sourceNow.parentScope ?? 'none'} ` +
-              `(${err instanceof Error ? err.message : String(err)}); nothing was copied`,
-          );
-        }
-      }
-      // The first attempt continues a copy an earlier run paused: its capture, its stage, and the
-      // target marker read before that copy began. Any later attempt starts again.
-      const resumed = attempt === 1 ? input.resume : undefined;
-      // What the target holds before this attempt: its load is refused if anything loads or writes it meanwhile.
-      const target = resumed?.target ?? (await to.loadMarker());
-
-      // 1. Copy. Each boundary records what is done (`onProgress`) and then asks the budget: a copy
-      // pauses after any page, after any change batch, once the drain has settled and once the load
-      // has committed, so no step of the last stage has to fit in the wake that read the last page.
-      const copyId = resumed?.copyId ?? ulid();
-      const stageId = resumed?.stageId ?? ulid();
-      let seq = resumed?.seq ?? 0;
-      let pages = resumed?.pages ?? 0;
-      let batches = resumed?.batches ?? 0;
-      let cursor: string | null = resumed ? resumed.cursor : null;
-      const pagesDone = resumed !== undefined && resumed.cursor === null;
-      let loadStamp: string | null = resumed?.loadStamp ?? null;
-      let revision: string | null = resumed?.final ? (resumed.revision ?? null) : null;
-      let final = resumed?.final === true;
-      let loadedAs: LoadMarker | undefined = resumed?.loaded;
-      let loading = resumed?.loading ?? 0;
-      let loaded = loadedAs !== undefined;
-      let replaced = false;
-      let sourceSealed = false;
-      let paused = false;
-      let kept = false;
-      let behind = '';
-      resumeTaken = true;
-      const progressNow = (): FacetMoveCopyProgress => ({
-        copyId, stageId, seq, pages, cursor, loadStamp, target,
-        ...(batches > 0 ? { batches } : {}),
-        ...(final ? { final: true as const, revision } : {}),
-        ...(loading > 0 ? { loading } : {}),
-        ...(loadedAs ? { loaded: loadedAs } : {}),
-        ...(restarts > 0 ? { restarts } : {}),
-      });
-      const boundary = async (): Promise<void> => {
-        if (input.onProgress) await input.onProgress(progressNow());
-        if (input.keepCopying && !input.keepCopying()) {
-          paused = true;
-          throw new FacetMovePaused(progressNow());
-        }
-      };
-      // Within one run every stage call is new to the target. One it already holds was staged by a run
-      // that went further than the progress this one continues: what it staged then may be older than
-      // what the source serves now, so the copy starts again rather than skip it.
-      const staged = (reply: DoReply<{ staged: boolean }>): void => {
-        if (!unwrapReply(reply).staged) throw new CopyBehind('the target holds a stage step this run had not recorded');
+      // A busy scope (`holdCallsMs`): from this try's first copy again, the calls at the source's door wait
+      // from the last page to the seal. Ended here whatever the attempt does, and by the source at its bound.
+      const holdId = ulid();
+      let holdUntil = 0;
+      const holdCalls = async (): Promise<void> => {
+        const ms = input.holdCallsMs ?? 0;
+        if (ms <= 0 || restarts === 0 || holdUntil !== 0 || !from.holdCalls) return;
+        const asked = Date.now();
+        holdUntil = (await from.holdCalls(holdId, ms)).held ? asked + ms : -1;
       };
       try {
-        if (loadedAs) {
-          // Continued after the load: the target must still be that load, or something replaced it since.
-          const now = await to.loadMarker();
-          if (now.loadStamp !== loadedAs.loadStamp || now.revision !== loadedAs.revision) {
-            throw new CopyBehind('the target is no longer the load this copy committed');
+        if (input.beforeAttempt) await input.beforeAttempt();
+        // A source this move already sealed (a retry after the answer was lost): nothing to copy again.
+        const sourceNow = unwrapReply(await from.moveCheck());
+        if (sourceNow.carriedAwayTo === sealedTo) {
+          return { attempt, pages: 0, batches: 0, check: unwrapReply(await to.moveCheck()), alreadySealed: true };
+        }
+        if (sourceNow.carriedAwayTo !== null) {
+          throw new FacetMoveError(`the source is a tombstone of another move (to ${sourceNow.carriedAwayTo}); nothing was copied`);
+        }
+        await releaseKept(from);
+        // The scope's type and parent are store-local, so no load carries them: fixed on the target
+        // first, while it is empty (a fresh facet). A target that already holds another is refused.
+        const held = unwrapReply(await to.moveCheck());
+        if (held.scopeType !== sourceNow.scopeType || held.parentScope !== sourceNow.parentScope) {
+          try {
+            unwrapReply(await to.fixScopeTypeReply(sourceNow.scopeType, scopeId));
+            unwrapReply(await to.fixScopeParentReply(sourceNow.parentScope ?? undefined, scopeId));
+          } catch (err) {
+            throw new FacetMoveError(
+              `the target cannot take the scope's type ${sourceNow.scopeType} and parent ${sourceNow.parentScope ?? 'none'} ` +
+                `(${err instanceof Error ? err.message : String(err)}); nothing was copied`,
+            );
           }
-        } else {
-          // Before anything is staged into the target: a copy it does not serve is one a failed run, an
-          // erasure and a deletion can find and wipe, whatever stops this one. Every stage call carries the
-          // claim's token, so a run whose claim was taken over (by a wipe among others) stages nothing after.
-          if (toClass === 'object') await to.noteObjectCopy(scopeId);
-          else await from.noteFacetCopy(scopeId);
-          if (!pagesDone) {
-            do {
-              const page: ScopeDumpPage = unwrapReply(
-                await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId, refuseSealed: true }),
-              );
-              if (pages === 0) loadStamp = page.loadStamp ?? null;
-              // A source sealed since this attempt read it (another move finished first) serves nothing:
-              // its tombstone is never staged, so it can never be loaded over the live target.
-              if (sealedIn(page.tables)) {
-                sourceSealed = true;
+        }
+        // The first attempt continues a copy an earlier run paused: its capture, its stage, and the
+        // target marker read before that copy began. Any later attempt starts again.
+        const resumed = attempt === 1 ? input.resume : undefined;
+        // What the target holds before this attempt: its load is refused if anything loads or writes it meanwhile.
+        const target = resumed?.target ?? (await to.loadMarker());
+
+        // 1. Copy. Each boundary records what is done (`onProgress`) and then asks the budget: a copy
+        // pauses after any page, after any change batch, once the drain has settled and once the load
+        // has committed, so no step of the last stage has to fit in the wake that read the last page.
+        const copyId = resumed?.copyId ?? ulid();
+        const stageId = resumed?.stageId ?? ulid();
+        let seq = resumed?.seq ?? 0;
+        let pages = resumed?.pages ?? 0;
+        let batches = resumed?.batches ?? 0;
+        let cursor: string | null = resumed ? resumed.cursor : null;
+        const pagesDone = resumed !== undefined && resumed.cursor === null;
+        let loadStamp: string | null = resumed?.loadStamp ?? null;
+        let revision: string | null = resumed?.final ? (resumed.revision ?? null) : null;
+        let final = resumed?.final === true;
+        let loadedAs: LoadMarker | undefined = resumed?.loaded;
+        let loading = resumed?.loading ?? 0;
+        let text = resumed?.loaded ? resumed.text : undefined;
+        let loaded = loadedAs !== undefined;
+        let replaced = false;
+        let sourceSealed = false;
+        let paused = false;
+        let kept = false;
+        let behind = '';
+        resumeTaken = true;
+        const progressNow = (): FacetMoveCopyProgress => ({
+          copyId, stageId, seq, pages, cursor, loadStamp, target,
+          ...(batches > 0 ? { batches } : {}),
+          ...(final ? { final: true as const, revision } : {}),
+          ...(loading > 0 ? { loading } : {}),
+          ...(loadedAs ? { loaded: loadedAs } : {}),
+          ...(loadedAs && text ? { text } : {}),
+          ...(restarts > 0 ? { restarts } : {}),
+        });
+        const boundary = async (): Promise<void> => {
+          if (input.onProgress) await input.onProgress(progressNow());
+          // A pause would end the hold and let the held calls in: none while it lasts, which is at most its bound.
+          if (holdUntil > 0 && Date.now() < holdUntil) return;
+          if (input.keepCopying && !input.keepCopying()) {
+            paused = true;
+            throw new FacetMovePaused(progressNow());
+          }
+        };
+        // Within one run every stage call is new to the target. One it already holds was staged by a run
+        // that went further than the progress this one continues: what it staged then may be older than
+        // what the source serves now, so the copy starts again rather than skip it.
+        const staged = (reply: DoReply<{ staged: boolean }>): void => {
+          if (!unwrapReply(reply).staged) throw new CopyBehind('the target holds a stage step this run had not recorded');
+        };
+        try {
+          if (loadedAs) {
+            // Continued after the load: the target must still be that load, or something replaced it since.
+            const now = await to.loadMarker();
+            if (now.loadStamp !== loadedAs.loadStamp || now.revision !== loadedAs.revision) {
+              throw new CopyBehind('the target is no longer the load this copy committed');
+            }
+            await holdCalls();
+          } else {
+            // Before anything is staged into the target: a copy it does not serve is one a failed run, an
+            // erasure and a deletion can find and wipe, whatever stops this one. Every stage call carries the
+            // claim's token, so a run whose claim was taken over (by a wipe among others) stages nothing after.
+            if (toClass === 'object') await to.noteObjectCopy(scopeId);
+            else await from.noteFacetCopy(scopeId);
+            if (!pagesDone) {
+              do {
+                const page: ScopeDumpPage = unwrapReply(
+                  await from.exportDumpPage(cursor, { ...pageOpts, stamp: true, capture: copyId, refuseSealed: true }),
+                );
+                if (pages === 0) loadStamp = page.loadStamp ?? null;
+                // A source sealed since this attempt read it (another move finished first) serves nothing:
+                // its tombstone is never staged, so it can never be loaded over the live target.
+                if (sealedIn(page.tables)) {
+                  sourceSealed = true;
+                  break;
+                }
+                staged(await to.stageDumpPage(stageId, seq, page.tables, fenceOpts));
+                seq++;
+                cursor = page.next;
+                pages++;
+                await boundary();
+              } while (cursor !== null && pages < MAX_PAGES);
+              if (!sourceSealed && cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
+            }
+            // Every page is staged: from here to the seal, a write is what makes this attempt copy again.
+            if (!sourceSealed) await holdCalls();
+            while (!sourceSealed && !final) {
+              if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
+              const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true }));
+              staged(await to.stageDumpChanges(stageId, seq, changes.tables, fenceOpts));
+              seq++;
+              batches++;
+              final = changes.final;
+              revision = changes.revision;
+              // After the final batch too: the load starts in a wake of its own when this one is spent.
+              await boundary();
+            }
+            // And again once the copy is read: a source sealed while its batches were read is not loaded.
+            // D-83: the same read gives the peer cap the source holds now, after the last batch: the load
+            // takes it as the move's own state, and a seat after this read moves the source's write
+            // revision, so the check or the fenced tombstone below copies again rather than seal a stale cap.
+            const sourceRead = sourceSealed ? null : unwrapReply(await from.moveCheck());
+            if (sourceRead && sourceRead.carriedAwayTo !== null) sourceSealed = true;
+            if (sourceSealed) throw new SourceSealed();
+            if (input.beforeLoad) await input.beforeLoad();
+            const loadOpts = {
+              sourceScopeId: scopeId,
+              exact: true,
+              markCopy: false,
+              provisionedFor: tenantId,
+              expect: target,
+              movedPeerCap: { value: sourceRead?.peerCap ?? null },
+              // The text goes with the move below, so the load queues no extraction again.
+              carriesAttachmentText: true,
+              ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
+            };
+            // The load runs in bounded steps either way, each recorded by the target and followed by a
+            // boundary, so a scope of any size loads over as many wakes or requests as it needs. The target
+            // serves nothing until the last step: the facet by refusing, the object form so too, its route
+            // held on the facet by the record until the rollback moves it back.
+            for (;;) {
+              const out = await to.loadStagedStep(stageId, scopeId, {
+                ...loadOpts,
+                ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
+              });
+              if (out.refused === 'changed') {
+                // Another move loaded the target, or it served a write, since this attempt read it; or, on
+                // a continued copy, a run evicted after its load already took the stage.
+                replaced = true;
                 break;
               }
-              staged(await to.stageDumpPage(stageId, seq, page.tables, fenceOpts));
-              seq++;
-              cursor = page.next;
-              pages++;
+              if (out.refused !== false) {
+                const message = 'message' in out ? `: ${out.message}` : '';
+                throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
+              }
+              if (out.done) {
+                loaded = true;
+                loadedAs = await to.loadMarker();
+                await boundary();
+                break;
+              }
+              loading++;
               await boundary();
-            } while (cursor !== null && pages < MAX_PAGES);
-            if (!sourceSealed && cursor !== null) throw new FacetMoveError(`the scope did not fit in ${MAX_PAGES} pages; nothing was loaded`);
+            }
           }
-          while (!sourceSealed && !final) {
-            if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
-            const changes = unwrapReply(await from.exportDumpChanges(copyId, batches, { ...pageOpts, refuseSealed: true }));
-            staged(await to.stageDumpChanges(stageId, seq, changes.tables, fenceOpts));
-            seq++;
-            batches++;
-            final = changes.final;
-            revision = changes.revision;
-            // After the final batch too: the load starts in a wake of its own when this one is spent.
-            await boundary();
+          // 1b. The scope's attachment text, which no dump carries, after the load and before the check:
+          // the same scope beside the same bytes, so it moves as it is rather than being extracted again.
+          // Read after the final batch, so a text write after any page moves the source's revision, and
+          // the check copies again (or the fenced seal is refused). Each page is a boundary, as a load's
+          // step is, and the target is held to the load from one page to the next.
+          if (!replaced && loadedAs && !(text && 'done' in text)) {
+            let after: string | null = text && 'after' in text ? text.after : null;
+            let held: LoadMarker = loadedAs;
+            for (;;) {
+              const page: AttachmentTextPage = unwrapReply(await from.exportAttachmentTextPage(after, pageOpts));
+              const took: { refused: 'changed' } | { taken: number; marker: LoadMarker } = unwrapReply(
+                await to.takeAttachmentTextPage(page.rows, { first: text === undefined, expect: held, ...fenceOpts }),
+              );
+              if ('refused' in took) throw new CopyBehind('the target is no longer the load this copy committed');
+              held = took.marker;
+              loadedAs = held;
+              text = page.next === null ? { done: true } : { after: page.next };
+              await boundary();
+              if (page.next === null) break;
+              after = page.next;
+            }
           }
-          // And again once the copy is read: a source sealed while its batches were read is not loaded.
-          // D-83: the same read gives the peer cap the source holds now, after the last batch: the load
-          // takes it as the move's own state, and a seat after this read moves the source's write
-          // revision, so the check or the fenced tombstone below copies again rather than seal a stale cap.
-          const sourceRead = sourceSealed ? null : unwrapReply(await from.moveCheck());
-          if (sourceRead && sourceRead.carriedAwayTo !== null) sourceSealed = true;
-          if (sourceSealed) throw new SourceSealed();
-          if (input.beforeLoad) await input.beforeLoad();
-          const loadOpts = {
-            sourceScopeId: scopeId,
-            exact: true,
-            markCopy: false,
-            provisionedFor: tenantId,
-            expect: target,
-            movedPeerCap: { value: sourceRead?.peerCap ?? null },
+        } catch (err) {
+          if (isSealedRefusal(err)) sourceSealed = true;
+          else if (err instanceof CopyBehind) behind = err.message;
+          // A continued copy whose capture idled out, whose stage is gone, or whose source changed its
+          // schema while it was paused cannot go on: it copies again from the start.
+          else if (resumed && !paused && errorCodeOf(err) === 'precondition_failed') behind = err instanceof Error ? err.message : String(err);
+          else if (!(err instanceof SourceSealed)) {
+            kept = !paused && input.keepOnError?.(err) === true;
+            throw err;
+          }
+        } finally {
+          // A paused copy keeps both for the run that continues it, and so does one an error the caller
+          // can continue from stopped.
+          if (!final && !paused && !kept) await settle(() => from.endDumpCapture(copyId));
+          if (!loaded && !paused && !kept) await settle(() => to.discardStagedDump(stageId));
+        }
+        if (sourceSealed) {
+          // The next attempt reads the tombstone: this move's own seal is answered, another's refused.
+          lastReason = 'the source was sealed while it was copied';
+          continue;
+        }
+        if (replaced) {
+          copyAgain('the target changed since the attempt began (another move loaded it, or it took a write)');
+          continue;
+        }
+        if (behind) {
+          copyAgain(`the paused copy could not be continued (${behind})`);
+          continue;
+        }
+
+        // 2. Check.
+        const a = unwrapReply(await from.moveCheck());
+        const b = unwrapReply(await to.moveCheck());
+        if (!checksAgree(a, b)) {
+          // A write after the final batch is a reason to copy again; anything else is a fault.
+          if (a.revision !== revision) {
+            copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
+            continue;
+          }
+          // D-83: a mark as a copy moves no revision, so one since the copy read the source is a reason
+          // to copy again too: the next copy carries the copy-origin row the target must hold.
+          if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) {
+            copyAgain(`the source was marked a copy after it was read (${checkDiff(a, b)})`);
+            continue;
+          }
+          // D-88: so does a lifecycle delivered since the final batch: the next copy carries it.
+          if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) {
+            copyAgain(`a lifecycle was delivered to the source after it was read (${checkDiff(a, b)})`);
+            continue;
+          }
+          throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
+        }
+
+        // The scope's unfinished work goes along before the seal, so a run that stops anywhere after it
+        // leaves a target that knows what is still owed. What the source's own alarm does meanwhile moves
+        // only its marks, and a handoff sent again from an older mark is one the broker already holds.
+        const taken = await to.takeScopeWorkState(await from.scopeWorkState(), input.fence);
+        if ('refused' in taken) throw new FacetMoveError(`${SUPERSEDED_TRANSITION_REFUSAL}`);
+
+        // 3. Tombstone the source, fenced on what the copy read.
+        const sealed = await from.wipeCarried(
+          scopeId,
+          loadStamp,
+          { to: sealedTo, at: new Date().toISOString() },
+          {
+            expectRevision: revision,
+            // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.
+            ...(a.markedCopy !== undefined ? { expectMarkedCopy: a.markedCopy } : {}),
+            // D-88: and on the lifecycle it read, which a delivery changes without a revision.
+            ...(a.lifecycle !== undefined ? { expectLifecycle: a.lifecycle } : {}),
             ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
-          };
-          // The load runs in bounded steps either way, each recorded by the target and followed by a
-          // boundary, so a scope of any size loads over as many wakes or requests as it needs. The target
-          // serves nothing until the last step: the facet by refusing, the object form so too, its route
-          // held on the facet by the record until the rollback moves it back.
-          for (;;) {
-            const out = await to.loadStagedStep(stageId, scopeId, {
-              ...loadOpts,
-              ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
-            });
-            if (out.refused === 'changed') {
-              // Another move loaded the target, or it served a write, since this attempt read it; or, on
-              // a continued copy, a run evicted after its load already took the stage.
-              replaced = true;
-              break;
-            }
-            if (out.refused !== false) {
-              const message = 'message' in out ? `: ${out.message}` : '';
-              throw new FacetMoveError(`the target refused the load (${out.refused}${message}); the source still serves the scope`);
-            }
-            if (out.done) {
-              loaded = true;
-              loadedAs = await to.loadMarker();
-              await boundary();
-              break;
-            }
-            loading++;
-            await boundary();
-          }
+          },
+        );
+        if (sealed) {
+          if (input.afterSeal) await input.afterSeal();
+          return { attempt, pages, batches, check: b };
         }
-      } catch (err) {
-        if (isSealedRefusal(err)) sourceSealed = true;
-        else if (err instanceof CopyBehind) behind = err.message;
-        // A continued copy whose capture idled out, whose stage is gone, or whose source changed its
-        // schema while it was paused cannot go on: it copies again from the start.
-        else if (resumed && !paused && errorCodeOf(err) === 'precondition_failed') behind = err instanceof Error ? err.message : String(err);
-        else if (!(err instanceof SourceSealed)) {
-          kept = !paused && input.keepOnError?.(err) === true;
-          throw err;
-        }
+        copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
       } finally {
-        // A paused copy keeps both for the run that continues it, and so does one an error the caller
-        // can continue from stopped.
-        if (!final && !paused && !kept) await settle(() => from.endDumpCapture(copyId));
-        if (!loaded && !paused && !kept) await settle(() => to.discardStagedDump(stageId));
+        if (holdUntil > 0) await settle(() => from.releaseCalls?.(holdId));
       }
-      if (sourceSealed) {
-        // The next attempt reads the tombstone: this move's own seal is answered, another's refused.
-        lastReason = 'the source was sealed while it was copied';
-        continue;
-      }
-      if (replaced) {
-        copyAgain('the target changed since the attempt began (another move loaded it, or it took a write)');
-        continue;
-      }
-      if (behind) {
-        copyAgain(`the paused copy could not be continued (${behind})`);
-        continue;
-      }
-
-      // 2. Check.
-      const a = unwrapReply(await from.moveCheck());
-      const b = unwrapReply(await to.moveCheck());
-      if (!checksAgree(a, b)) {
-        // A write after the final batch is a reason to copy again; anything else is a fault.
-        if (a.revision !== revision) {
-          copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
-          continue;
-        }
-        // D-83: a mark as a copy moves no revision, so one since the copy read the source is a reason
-        // to copy again too: the next copy carries the copy-origin row the target must hold.
-        if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) {
-          copyAgain(`the source was marked a copy after it was read (${checkDiff(a, b)})`);
-          continue;
-        }
-        throw new FacetMoveError(`the copy does not match its source (${checkDiff(a, b)}); the source still serves the scope`);
-      }
-
-      // The scope's unfinished work goes along before the seal, so a run that stops anywhere after it
-      // leaves a target that knows what is still owed. What the source's own alarm does meanwhile moves
-      // only its marks, and a handoff sent again from an older mark is one the broker already holds.
-      const taken = await to.takeScopeWorkState(await from.scopeWorkState(), input.fence);
-      if ('refused' in taken) throw new FacetMoveError(`${SUPERSEDED_TRANSITION_REFUSAL}`);
-
-      // 3. Tombstone the source, fenced on what the copy read.
-      const sealed = await from.wipeCarried(
-        scopeId,
-        loadStamp,
-        { to: sealedTo, at: new Date().toISOString() },
-        {
-          expectRevision: revision,
-          // D-83: and fenced on the copy mark the check read, which a mark changes without a revision.
-          ...(a.markedCopy !== undefined ? { expectMarkedCopy: a.markedCopy } : {}),
-          ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
-        },
-      );
-      if (sealed) return { attempt, pages, batches, check: b };
-      copyAgain('a write landed after the final batch (or a mark as a copy), so the fenced tombstone was refused');
     }
     throw new FacetMoveError(`the scope was not sealed after ${attempts} attempts (${lastReason}); the source still serves it`);
   }

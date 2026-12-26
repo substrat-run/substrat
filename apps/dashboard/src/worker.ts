@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, prePromoteCopySkipsIn, PRE_PROMOTE_COPY_SKIPPED_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type PromoteCopySkip, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -38,16 +38,16 @@ import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, SESSION_COOKIE, type EmailIdentityEnv, type SessionUser } from '@substrat-run/oidc-rp';
 import { mountBackchannelLogout, signedInUser, type SessionEnv } from './session.js';
 import { WHOAMI_URL, bearerMayCall, bearerUser, newBearerMemo, type AskWhoami } from './cli-bearer.js';
-import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
+import { accountRoutes, workspaceDeployments, appEnvironmentRow, billingAllowanceOut, billingCardOut, dashboardRoutes, PLUGIN_EXPORT_NOT_OFFERED, fieldReadsView, inviteRole, platformUsageOut, publicRoutes, type appEvent, type contractChoices, type domainRow, type explanationView, type installAppInput, type memberRow, type peopleMasterChoices } from './routes.js';
 import { answered, mountRoutes } from '@substrat-run/vertical-host';
 import { dashboardRequestId, withRequestIdOf } from './request-id.js';
-import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
+import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type OutsideClientsView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
 import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
-import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
+import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
 import { machineClientsReconcile, reconcileMachineClients, removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { PROVIDERS, parseProviderSecret, liveConnectionFor, liveConnectionsFor, providerSpecsFor, servesApp, undeclaredConnectorSpec, upsertLocalConnection, type ProviderSpec } from './integrations.js';
 import { deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from './schedules.js';
@@ -125,14 +125,14 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
-import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { deployWorkflowYaml, getPullRequest, githubConfig, confirmUserInstallation, githubUserAuth, hasPackageJson, installUrl, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
-import { DEPLOY_WORKFLOW_PATH, combineDeliveryOutcomes, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, workflowPathFor, writeLink } from './repo-links.js';
+import { DEPLOY_WORKFLOW_PATH, claimWorkflowPath, combineDeliveryOutcomes, commentAppOf, type PathClaim, parsePollKey, pickLink, pollKey, primarySlug, readLinks, updateLink, writeLink } from './repo-links.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { buildableProject, PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
 import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
-import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
+import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, previewCommentMarker, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
 import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
@@ -156,6 +156,7 @@ import {
 } from './connect-round.js';
 import { completeFortnoxConsent, fortnoxConsentUrl, FortnoxApiError, FORTNOX_CONSENT_SCOPES } from '@substrat-run/connector-fortnox';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
+import { notMovedIn, notMovedSentence } from './not-moved.js';
 
 /**
  * The selected-team cookie. Identity (who you are) lives on `sb_session`; this
@@ -254,12 +255,6 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    * in src/account.ts). Anything else, or no namespace bound, is today's behaviour exactly.
    */
   LOGIN_TEAMS_FROM_KV?: string;
-  /**
-   * D-84 (plugin-listing.md §3, Q8): `'on'` shows a plugin in a team's install catalog only where an
-   * install offers every contract it uses, as the install preflight plans it (`withPluginHosts`).
-   * Anything else is today's catalog, with the plugin marked.
-   */
-  PLUGIN_CATALOG_HOST_FILTER?: string;
   /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
    * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
@@ -360,6 +355,15 @@ interface Env extends SessionEnv, EmailIdentityEnv {
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  /**
+   * The App's OAuth client (GitHub App settings → General → Client ID, and a generated client
+   * secret). Secrets. The install callback exchanges its `code` for the person's own token and
+   * connects an installation only if that person has admin rights on every repository it
+   * covers; absent ⇒ a new connection is refused with a page saying so, and the connections
+   * already made are untouched.
+   */
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_CLIENT_SECRET?: string;
   /**
    * The App-level webhook secret (GitHub App settings → Webhook). A secret; absent ⇒
    * `POST /api/github/webhook` 503s and per-PR previews stay CI-commented only.
@@ -625,6 +629,7 @@ interface PrPoll {
 /** The RPC surface of GithubRepoLinkDO, for the worker-side stub cast. */
 interface RepoLinkStub {
   setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void>;
+  claimWorkflowPath(tenantId: string, slug: string): Promise<string>;
   /** Every vertical this repository deploys, by slug (#2949). */
   getLinks(): Promise<RepoLink[]>;
   setPushBuilds(tenantId: string, slug: string, consent: PushBuildConsent | null): Promise<RepoLink | null>;
@@ -657,6 +662,17 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
    */
   async setLink(link: Omit<RepoLink, 'pushBuilds'>): Promise<void> {
     await writeLink<RepoLink>(this.ctx.storage, link);
+  }
+
+  /** Setups that chose a workflow file and have not written their link yet; memory only, see `claimWorkflowPath`. */
+  #claims = new Map<string, PathClaim>();
+
+  /**
+   * The workflow file `slug`'s setup commits, chosen here so that setups of one team started
+   * together get different files (#2949). Throws for a repository held by another team.
+   */
+  async claimWorkflowPath(tenantId: string, slug: string): Promise<string> {
+    return claimWorkflowPath(this.ctx.storage, this.#claims, tenantId, slug, Date.now());
   }
 
   /** Every link the repo holds, one per vertical — what the settings and the Build preview page read. */
@@ -743,8 +759,8 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
       const cfg = githubConfig(this.env);
       if (cfg && (await prReachesWorkflow(link.path, () => listPullRequestFiles(cfg, evt.installationId, link.repo, evt.prNumber)))) {
         await upsertPrComment(
-          cfg, evt.installationId, link.repo, evt.prNumber, PREVIEW_COMMENT_MARKER,
-          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined)),
+          cfg, evt.installationId, link.repo, evt.prNumber, previewCommentMarker(commentAppOf(link)),
+          previewRequestBody(previewRequestUrl(evt.origin, link.tenantId, link.repo, evt.prNumber, shared ? link.slug : undefined), commentAppOf(link)),
         ).catch(() => {});
       }
       return;
@@ -788,8 +804,8 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
           // Done either way: `needsPermissions` needs a human re-approve of the App —
           // looping on it cannot fix it, and the CI comment step remains the fallback.
           await upsertPrComment(
-            cfg, poll.installationId, link.repo, prNumber, PREVIEW_COMMENT_MARKER,
-            previewCommentBody({ sticky: row.url, build: latestBuildPreviewUrl(previews, prNumber) }),
+            cfg, poll.installationId, link.repo, prNumber, previewCommentMarker(commentAppOf(link)),
+            previewCommentBody({ sticky: row.url, build: latestBuildPreviewUrl(previews, prNumber) }, commentAppOf(link)),
           );
           await this.ctx.storage.delete(key);
           continue;
@@ -822,7 +838,7 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
     }
     const cfg = githubConfig(this.env);
     if (deleted && cfg) {
-      await upsertPrComment(cfg, installationId, link.repo, prNumber, PREVIEW_COMMENT_MARKER, previewReapedBody()).catch(() => {});
+      await upsertPrComment(cfg, installationId, link.repo, prNumber, previewCommentMarker(commentAppOf(link)), previewReapedBody(commentAppOf(link))).catch(() => {});
     }
   }
 }
@@ -1287,6 +1303,14 @@ async function teamIssuersFor(
   return teamIssuers(apps, (a) => slugs.has(a.vertical_slug), cp);
 }
 
+/** An app's saved list of outside apps (#4395, `outside-clients.ts`). */
+async function outsideClientsOf(
+  dash: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: string,
+): Promise<OutsideClientsView> {
+  return (await dash.invoke('dashboard/get-app-outside-clients', { appScopeId })) as OutsideClientsView;
+}
+
 /** The team auth-server an app's STORED identity names, if it names one. */
 async function mcpIssuerOf(
   dash: { invoke(op: string, input: unknown): Promise<unknown> },
@@ -1513,7 +1537,8 @@ async function teamCatalogIn(ctx: TeamContext) {
       installable: v.source === 'builtin' || (await cp.listChannels(v.slug)).some((ch) => ch.channel === 'prod'),
     })),
   );
-  return ctx.c.env.PLUGIN_CATALOG_HOST_FILTER === 'on' ? withPluginHosts(offered, (slug) => cp.installPreflight(slug)) : offered;
+  // D-84: a plugin is listed only where an install in the team could host it (`withPluginHosts`).
+  return withPluginHosts(offered, (slug) => cp.installPreflight(slug));
 }
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */
@@ -2024,10 +2049,13 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
       isIssuer: (a) => slugs.has(a.vertical_slug),
       issuerOf: async (appScopeId) =>
         ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
+      outsideClientsOf: async (appScopeId) => (await outsideClientsOf(dash, appScopeId)).clientIds,
       controlPlane: cp,
     });
     logUnsettled(node.tenantId, outcomes);
-    return reconcileConverged(outcomes);
+    // An issuer that does not enforce the outside-app gate yet is asked again after a while, so a
+    // promote makes the team's list apply on a later load, with nobody saving again (#4395).
+    return reconcileConverged(outcomes) && (reconcileAwaitsIssuer(outcomes) ? 'recheck' : true);
   });
   if (pass) {
     c.executionCtx.waitUntil(
@@ -3259,18 +3287,109 @@ async function appReleaseNoticeIn(ctx: TeamContext, appScopeId: string) {
 }
 
 /**
+ * D-84 (#3614, plugin-listing.md §6): the plane's install review of the newer major this app may move
+ * to, and the notice it was read for. Only a review of exactly the version the notice offers; any
+ * other, an unreadable one or none is null, which is "nothing to show or to move on", never a review
+ * of another version.
+ */
+async function moveReviewRead(ctx: TeamContext, appScopeId: string) {
+  const { c, node } = ctx;
+  const { appRow } = await teamAppTarget(ctx, appScopeId);
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const notice = await cp.releaseNotice(scopeId.parse(appRow.app_scope_id));
+  if (!notice?.newerMajor || !notice.vertical) return null;
+  // installReview answers null for the expected codeless 404/409; a transport error or a 5xx is an outage, not "no review".
+  const review = await cp.installReview(notice.vertical);
+  return review && review.version.versionId === notice.newerMajor.versionId ? review : null;
+}
+
+/** A registry row or declaration as one line of its own words, whole: what is bound is what is shown. */
+const lineOf = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
+
+/** A contract's members by name, so a member added under an existing contract shows. */
+const contractLine = (name: string, members: unknown): string => {
+  const m = (members ?? {}) as Record<string, unknown>;
+  const parts = ['operations', 'events', 'entities']
+    .map((kind) => [kind, Object.keys((m[kind] ?? {}) as object).sort()] as const)
+    .filter(([, names]) => names.length > 0)
+    .map(([kind, names]) => `${kind} ${names.join(', ')}`);
+  return parts.length ? `${name}: ${parts.join('; ')}` : name;
+};
+
+/** A connector declaration as one line a person can read: who it is, what it asks for, what it may do. */
+const connectorLine = (c: unknown): string => {
+  const k = (c ?? {}) as { provider?: string; label?: string; fields?: { label?: string; key?: string; secret?: boolean }[]; grants?: unknown[]; events?: unknown[]; sweeps?: boolean; binds?: boolean; dispatches?: boolean };
+  if (typeof k.provider !== 'string') return lineOf(c);
+  const asks = (k.fields ?? []).map((f) => `${f.label ?? f.key}${f.secret ? ' (secret)' : ''}`).join(', ');
+  const does = [
+    k.grants?.length ? `${k.grants.length} standing grant${k.grants.length === 1 ? '' : 's'}` : '',
+    k.events?.length ? `${k.events.length} event${k.events.length === 1 ? '' : 's'}` : '',
+    k.sweeps ? 'sweeps' : '', k.binds ? 'binds' : '', k.dispatches ? 'dispatches' : '',
+  ].filter(Boolean).join(', ');
+  return `${k.label ?? k.provider} (${k.provider})${asks ? ` — asks for ${asks}` : ''}${does ? ` — ${does}` : ''}`;
+};
+
+/** The review as the move's dialog draws it: every fact the review has, in lines (#3614). */
+async function appMoveReviewIn(ctx: TeamContext, appScopeId: string) {
+  const review = await moveReviewRead(ctx, appScopeId);
+  if (!review) return { review: null };
+  const { roles, permissions: declared, ...otherRegistry } = (review.permissions ?? {}) as Record<string, unknown> & {
+    roles?: { key: string; permissions: string[] }[]; permissions?: { key: string; description: string; holder?: string }[];
+  };
+  const registry = Object.entries(otherRegistry)
+    .filter(([name, rows]) => name !== 'permissions' && Array.isArray(rows) && rows.length > 0)
+    .map(([name, rows]) => ({ name, rows: (rows as unknown[]).map(lineOf) }));
+  const contracts = Object.entries(review.contracts ?? {}).map(([name, value]) => ({
+    name,
+    rows: name === 'plugin' ? ['a plugin: installed under a host it binds to'] : Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([contract, members]) => contractLine(contract, members)),
+  }));
+  return {
+    review: {
+      versionId: review.version.versionId,
+      version: review.version.version,
+      major: review.version.major,
+      digest: review.review.digest,
+      permissionDefs: (declared ?? []).map((d) => ({ key: d.key, description: d.description, system: d.holder === 'system' })),
+      roles: (roles ?? []).map((r) => ({ key: r.key, permissions: [...r.permissions] })),
+      registry,
+      ownerGrants: [...(review.ownerGrants ?? [])],
+      outbound: [...(review.outbound ?? [])],
+      connectors: (review.connectors ?? []).map(connectorLine),
+      publicReadMaxBytes: review.publicRead?.maxBytes ?? null,
+      apps: review.apps.named.map((n) => `${n.app} (${n.via.join(', ')})`),
+      dependencies: (review.dependencies ?? []).map(lineOf),
+      contracts,
+      // null is "not available", never "none" (InstallReviewFacts).
+      migrations: review.migrations === null || review.migrations === undefined ? null : review.migrations.length,
+      unreadable: [...review.unreadable],
+    },
+  };
+}
+
+/**
  * K-65 (#3539 part 3): move one app from an earlier major of its vertical onto the newest one, the
  * team's own choice, after the same app-management check as Update. The plane copies the data,
  * keeps a snapshot on the earlier major and flips the route last; any refusal leaves the app where
  * it was. Recorded in the team's own activity once it has moved, as an Update is.
  */
-async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement }) {
+async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, body: { major: number; acknowledge?: BindAcknowledgement; review: { versionId: string; digest: string } }) {
   const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   await dash.invoke('dashboard/authorize-scope-change', {});
   const target = scopeId.parse(appRow.app_scope_id);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   const notice = await cp.releaseNotice(target);
+  // D-84 (#3614): a move binds the version whose review the team was shown. The route needs that
+  // review; it is read again here, and a move whose review is not the one the plane holds now (a
+  // release published since, or no review to read) is refused, and the control plane judges the same
+  // on its own rows. The dialog reads the review again and shows what changed.
+  const reviewNow = await moveReviewRead(ctx, appScopeId);
+  if (!reviewNow) {
+    throw new HTTPException(409, { message: 'the install review of the newer major cannot be read, so the move is not made: nothing was moved' });
+  }
+  if (reviewNow.review.versionId !== body.review.versionId || reviewNow.review.digest !== body.review.digest) {
+    throw new HTTPException(409, { message: 'a newer version was published since the review was read: review it again before moving. Nothing was moved' });
+  }
   // #1756: asked before anything moves, so a refused move is answered with the apps it would break.
   if (!body.acknowledge?.exportBreak && notice?.newerMajor) {
     const breaks = await cp.bindingImpact(target, notice.newerMajor.versionId);
@@ -3278,7 +3397,7 @@ async function moveInstalledAppMajorIn(ctx: TeamContext, appScopeId: string, bod
   }
   let moved: Awaited<ReturnType<typeof cp.adoptMajor>>;
   try {
-    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge });
+    moved = await cp.adoptMajor(target, body.major, { acknowledge: body.acknowledge, review: body.review });
   } catch (e) {
     // Status 0 is an unreachable plane: rethrown as it is, for onError's 502 problem. HTTPException(0) builds no Response.
     if (e instanceof ControlPlaneError) throw e.status >= 400 ? new HTTPException(e.status as ContentfulStatusCode, { message: e.message }) : e;
@@ -3973,6 +4092,35 @@ async function removeAppConnectionIn(ctx: TeamContext, appScopeId: string, provi
 }
 
 /**
+ * #4315 (source-item-presign.md §11 Q3, Q4): the bound folder's mode, for the connection's page, or
+ * null where no choice is offered: a provider that is no vertical connector, a connector that takes no
+ * uploads, a folder not bound, or a control plane with uploads off, which answers 404 as before the
+ * door existed. Best effort, as the other reads beside the activity are.
+ */
+async function appUploadMode(cp: ReturnType<typeof controlPlaneFor>, connection: Connection, appScopeId: string, principal: string) {
+  if (!isVerticalConnectorProvider(connection.provider)) return null;
+  try {
+    // Asked for the person the page is shown to: on a shared connection only its holder may allow uploads (D-99).
+    const { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt } = await cp.connectionBindingMode(connection.id, scopeId.parse(appScopeId), principal);
+    return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Choose read or read-write for the folder one of this app's connections binds (§11 Q4). Gated exactly
+ * as the connection's other acts are, on the in-scope `dashboard:manage-integrations` check, resolved
+ * among this app's own live rows, and attributed to the person whose check passed. The control plane
+ * audits it, refuses a storage that takes no uploads, and answers 404 where uploads are off.
+ */
+async function setAppConnectionUploadModeIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string, mode: 'read' | 'read-write') {
+  const { connectionId, cp, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const { conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed } = await cp.setConnectionBindingMode(connectionId, scopeId.parse(appScopeId), mode, principal);
+  return { mode, conditionalCreate, folder, holderOnly, mayAllowUploads, setAt, changed };
+}
+
+/**
  * Resolve one app's live connection for a provider, with the caller's own permission
  * proven first — the shared preamble of the two inspection routes below.
  *
@@ -4082,8 +4230,8 @@ async function getAppIntegrationActivityIn(
   live = false,
   source: 'provider' | 'ledger' = 'ledger',
 ) {
-  const { connectionId, cp, connection, spec } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
-  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders] = await Promise.all([
+  const { connectionId, cp, connection, spec, principal } = await inspectableConnection(ctx, appScopeId, provider, wantedId);
+  const [activity, grants, credential, intents, sweepRuns, certificate, mailSenders, uploads] = await Promise.all([
     // A connector with no activity view (Microsoft 365 records no ledger of its own) answers 501.
     // That is an empty ledger, not a failed drawer: the stored credential, the certificate and the
     // send test below are what a rotation starts from, and losing them meant the form could not
@@ -4108,6 +4256,7 @@ async function getAppIntegrationActivityIn(
     spec.certificate ? cp.connectionCertificate(connectionId) : Promise.resolve(null),
     // #2343: the send test's picker, as a list (a display field is cut short). Best-effort too.
     spec.sendsMail ? cp.connectionSenders(connectionId).catch((): string[] => []) : Promise.resolve([]),
+    appUploadMode(cp, connection, appScopeId, principal),
   ]);
   return {
     ...activity,
@@ -4119,6 +4268,7 @@ async function getAppIntegrationActivityIn(
     mailSenders,
     // Current health, read in this request. The list page's copy can be minutes old.
     connection: (await syncStanding(cp)).view(connection),
+    uploads,
     // #1232: newest first — the strip renders it verbatim.
     sweepRuns: sweepRuns.map((r) => ({
       id: r.id,
@@ -4299,7 +4449,7 @@ const escapeHtml = (s: string): string =>
  * this page may have no dashboard login, so nothing here assumes the SPA, a session,
  * or a next step beyond closing the tab.
  */
-const connectPage = (title: string, lines: string[], status: 200 | 400 | 403 | 409 | 503 = 200): Response =>
+const connectPage = (title: string, lines: string[], status: 200 | 400 | 403 | 409 | 502 | 503 = 200): Response =>
   new Response(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
       `<title>${escapeHtml(title)}</title>` +
@@ -4955,6 +5105,68 @@ async function getAppAuthIn({ c, host, node }: TeamContext, appScopeId: string) 
   return { auth, callbackUrl: hostname ? `https://${hostname}/api/auth/callback` : null };
 }
 
+/** The team's list of outside apps for one of its apps (#4395); 404 for an app the team does not hold. */
+async function getAppOutsideClientsIn({ host, node }: TeamContext, appScopeId: string): Promise<OutsideClientsView> {
+  const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const appRow = await appByScopeId(dash, appScopeId);
+  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  return outsideClientsOf(dash, appRow.app_scope_id);
+}
+
+/**
+ * Save which outside apps may reach one of the team's apps' API (#4395, `outside-clients.ts`), then
+ * deliver it, with the app's resources, to the team auth-server the app signs in with. The module
+ * operation checks the same key as the app's sign-in settings and refuses an app the team does not
+ * hold; an app outside this team is a 404 here before anything is written or sent.
+ *
+ * Saved and not applied when the app signs in anywhere else: a hand-configured issuer decides who
+ * may call the API by its own `audience` setting, and the list follows the app to a team auth-server
+ * when its Identity moves there (`setAppAuthIn`, and the Apps list's reconcile).
+ */
+async function setAppOutsideClientsIn(
+  { c, host, node }: TeamContext,
+  appScopeId: string,
+  clientIds: string[],
+): Promise<OutsideClientsView & { delivered: boolean; note?: string }> {
+  const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const apps = await allApps(dash);
+  const appRow = apps.find((a) => a.app_scope_id === appScopeId);
+  if (!appRow) throw new HTTPException(404, { message: 'app not found' });
+  const saved = await dash.invoke<OutsideClientsView>('dashboard/set-app-outside-clients', {
+    appScopeId: appRow.app_scope_id,
+    clientIds,
+  });
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  const issuer = await mcpIssuerOf(dash, appRow.app_scope_id, await teamIssuersFor(host, cp, apps));
+  if (!issuer) {
+    return {
+      ...saved,
+      delivered: false,
+      note: 'Saved. It applies once this app signs in with one of the team’s auth servers; any other issuer decides for itself who may call the API.',
+    };
+  }
+  try {
+    const { api } = await registerAppMcpResources(cp, {
+      appScopeId: scopeId.parse(appRow.app_scope_id),
+      issuerScopeId: issuer,
+      outsideClients: saved.clientIds,
+    });
+    if (!api) {
+      // The issuer is a release that does not enforce the list and the person's consent, so it is
+      // given neither the list nor the API resource (`issuerEnforcesOutsideApi`). Once it is
+      // updated, the Apps list's reconcile delivers the list saved here.
+      return { ...saved, delivered: false, note: OUTSIDE_CLIENTS_NOT_APPLIED_YET };
+    }
+    return { ...saved, delivered: true };
+  } catch (e) {
+    return { ...saved, delivered: false, note: `Saved, but not applied: ${e instanceof Error ? e.message : String(e)}. Save again to retry.` };
+  }
+}
+
+/** What a save answers while the team's auth server is too old to apply the list (#4395). */
+const OUTSIDE_CLIENTS_NOT_APPLIED_YET =
+  'Saved, but not applied yet: the team’s auth server runs a version that cannot apply this list. No outside app can call the API until it is updated, and then the list applies without saving again.';
+
 /**
  * Update the app's Identity choice. Authors the record first (a blank clientSecret
  * keeps the stored one), then DELIVERS it to the running scope — and reports honestly:
@@ -5028,7 +5240,14 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
     work.catch((e: unknown) =>
       console.error('dashboard: MCP resource registration failed', e instanceof Error ? e.message : String(e)),
     );
-  if (nextIssuer) await settle(registerAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: nextIssuer }));
+  // The team's list of outside apps goes with it (#4395), so the new issuer holds it from the start.
+  if (nextIssuer) {
+    await settle(
+      outsideClientsOf(dash, appScope).then(({ clientIds }) =>
+        registerAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: nextIssuer, outsideClients: clientIds }),
+      ),
+    );
+  }
   if (previousIssuer && previousIssuer !== nextIssuer) {
     await settle(clearAppMcpResources(cp, { appScopeId: appScope, issuerScopeId: previousIssuer }));
   }
@@ -5178,16 +5397,30 @@ async function contractChoicesIn({ c, node }: TeamContext, verticalSlug: string)
 }
 
 /** Delete an app — takes it offline and wipes its scope and every copy of it, in the team's tenant. Answers why its data is kept, where the wipe was refused. */
-async function removeAppIn({ c, host, node }: TeamContext, id: string): Promise<string | null> {
+async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOffered: boolean): Promise<string | null> {
   // Resolve the app to its scope id + hostname from the team's OWN apps only — the
   // id is theirs or it does not exist to them (list-apps is tenant-scoped).
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   const apps = await allApps(dash);
   // One already deleted is deleted again, not a 404: its data may have been kept, and a 404 would
   // read as done. The second delete tries the wipe again and answers as the first did.
-  const appRow =
-    apps.find((a) => a.id === id) ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
+  const live = apps.find((a) => a.id === id);
   const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  // D-84 (plugin-listing.md §7): a plugin's data is deleted with its scope, so its retire carries the admin's
+  // confirmation that the export was offered. Judged before anything is taken down, on a plugin still in the
+  // list (one already deleted is deleted again as below). Whether an app is a plugin is known only to the
+  // plane, so every live app deleted without the confirmation costs one `plugin-hosts` read; that read fails
+  // the delete closed, since the delete needs the same plane anyway. The caller's own permission is asked
+  // first, so a refusal never names a plugin to someone who may not delete it.
+  // Deliberately outside this check: deleting a whole team, and a retire made on the control plane itself
+  // (staff, the console). Neither goes through this route; covering team deletion is a separate decision.
+  if (live && !exportOffered) {
+    await assertMayManageApps(host, node);
+    if ((await cp.pluginHosts()).has(live.app_scope_id)) {
+      throw substratError('precondition_failed', `${live.name} is a plugin and its data is deleted with it: offer its export first (GET /apps/${live.app_scope_id}/export), then retry this delete with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+    }
+  }
+  const appRow = live ?? (await dash.invoke<DashboardAppRow>('dashboard/delete-app', { id }));
   // Where its MCP endpoint is registered, so the delete can un-register it (#1619).
   // Resolved before the delete, while the app's stored identity is still readable.
   const mcpIssuerScopeId = await mcpIssuerOf(
@@ -6644,18 +6877,30 @@ const teamPlane = ({ c, node }: TeamContext): TenantNarrowedControlPlane => cont
  * of the caller's own deployments before anything is promoted; the registry additionally refuses
  * non-admitted versions and unacknowledged digest changes below the seam.
  */
+/**
+ * K-79 (amended): a promote the plane refused for the safety copies it would skip, with every install
+ * it named. Answered by `onError` as a 412 carrying that list beside its reason, for the dialog's box.
+ */
+class CopySkipRefused extends Error {
+  constructor(message: string, readonly copySkipped: PromoteCopySkip[]) {
+    super(message);
+    this.name = 'CopySkipRefused';
+  }
+}
+
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true }> {
+): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   if (channel === 'prod' && target.listed) {
     throw new HTTPException(403, { message: 'production for a published vertical is promoted by the Substrat team' });
   }
+  let answer: Awaited<ReturnType<typeof cp.promote>>;
   try {
-    await cp.promote(slug, channel, versionId, acknowledge);
+    answer = await cp.promote(slug, channel, versionId, acknowledge);
   } catch (e) {
     // #2333: a review that moved under the acknowledgement (or a migration acknowledgement with
     // none) is answered with its reason, which the dialog reads to re-read the review and ask again.
@@ -6663,9 +6908,30 @@ async function promoteDeploymentIn(
     const body = e instanceof ControlPlaneError ? e.body : undefined;
     const reason = promoteReviewReasonIn(body) ?? (isPrePromoteCopyRefusal(body) ? PRE_PROMOTE_COPY_REASON : undefined);
     if (reason) throw substratError('precondition_failed', e instanceof Error ? e.message : String(e), { reason });
+    // K-79 (amended): one that would take no copy of some installs, with every one of them, which the
+    // dialog lists and the person acknowledges by name.
+    const copySkipped = prePromoteCopySkipsIn(body);
+    if (copySkipped) throw new CopySkipRefused(e instanceof Error ? e.message : String(e), copySkipped);
+    // Track B: a version without the supervisor class, refused while installs live in facets (a
+    // rollback is where a team meets it). Its reason rides along, so the page says what to do.
+    if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
+      throw substratError('conflict', e.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+    }
+    // A promote that served but could not move one install beside another refusal (an export break)
+    // names the installs it left behind, in the words the success toast uses.
+    if (e instanceof ControlPlaneError && e.status === 409) {
+      const left = notMovedIn(e.body);
+      if (left.length > 0) {
+        e.message = `${e.message} ${left.map(notMovedSentence).join(' ')}`; // the body stays, for the dialog's own reads
+      }
+    }
     throw e;
   }
-  return { promoted: true };
+  // K-79: an install the promote took no safety copy of is named to the person promoting, who reads
+  // that the migration runs on it without one.
+  const skipped = answer?.safetyCopiesSkipped ?? [];
+  const notMoved = answer?.installsNotMoved ?? [];
+  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
 }
 
 /**
@@ -7383,8 +7649,8 @@ const routeHandlers = {
   'dashboard/write-process-note': async (ctx, input) => processNoteIn(ctx, input, true),
   // Each write that can change a delegation grant re-delivers the team's (#3161).
   'dashboard/install-app': async (ctx, body) => thenSyncDelegations(ctx, installAppIn(ctx, body)),
-  'dashboard/remove-app': async (ctx, { id }) => {
-    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id));
+  'dashboard/remove-app': async (ctx, { id, exportOffered }) => {
+    const dataKept = await thenSyncDelegations(ctx, removeAppIn(ctx, id, exportOffered === 'true'));
     return { removed: true as const, ...(dataKept === null ? {} : { dataKept }) };
   },
   'dashboard/retry-app': async (ctx, { scopeId: failed, peopleMaster, contracts }) =>
@@ -7405,6 +7671,7 @@ const routeHandlers = {
   'dashboard/get-app-schedules': async (ctx, { scopeId: app }) => appSchedulesIn(ctx, app),
   'dashboard/get-app-release-comparison': async (ctx, { scopeId: app }) => appReleaseComparisonIn(ctx, app),
   'dashboard/get-app-release-notice': async (ctx, { scopeId: app }) => appReleaseNoticeIn(ctx, app),
+  'dashboard/get-app-move-review': async (ctx, { scopeId: app }) => appMoveReviewIn(ctx, app),
   'dashboard/move-installed-app-major': async (ctx, { scopeId: app, ...body }) =>
     thenSyncDelegations(ctx, moveInstalledAppMajorIn(ctx, app, body)),
   'dashboard/rewind-app': async (ctx, { scopeId: app, bookmark }) => rewindAppIn(ctx, app, bookmark),
@@ -7426,6 +7693,8 @@ const routeHandlers = {
   'dashboard/app-remove-member': async (ctx, { scopeId: app, principal }) => appRemoveMemberIn(ctx, app, principal),
   'dashboard/get-app-auth': async (ctx, { scopeId: app }) => getAppAuthIn(ctx, app),
   'dashboard/set-app-auth': async (ctx, { scopeId: app, choice }) => thenSyncDelegations(ctx, setAppAuthIn(ctx, app, choice)),
+  'dashboard/get-app-outside-clients': async (ctx, { scopeId: app }) => getAppOutsideClientsIn(ctx, app),
+  'dashboard/set-app-outside-clients': async (ctx, { scopeId: app, clientIds }) => setAppOutsideClientsIn(ctx, app, clientIds),
   'dashboard/list-app-snapshots': async (ctx, { scopeId: app }) => listAppSnapshotsIn(ctx, app),
   'dashboard/create-app-snapshot': async (ctx, { scopeId: app, ttlDays }) => createAppSnapshotIn(ctx, app, ttlDays),
   'dashboard/delete-app-snapshot': async (ctx, { scopeId: app, snapshotId }) => deleteAppSnapshotIn(ctx, app, snapshotId),
@@ -7447,6 +7716,8 @@ const routeHandlers = {
     removeAppConnectionIn(ctx, app, provider, id),
   'dashboard/choose-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
     chooseAppConnectionIn(ctx, app, provider, id),
+  'dashboard/set-app-connection-upload-mode': async (ctx, { scopeId: app, provider, connectionId: id, mode }) =>
+    setAppConnectionUploadModeIn(ctx, app, provider, id, mode),
   'dashboard/verify-app-integration': async (ctx, { scopeId: app, provider }) =>
     verifyAppIntegrationIn(ctx, app, provider),
   'dashboard/verify-app-connection': async (ctx, { scopeId: app, provider, connectionId: id }) =>
@@ -7595,14 +7866,37 @@ async function connectGithubIn({ c, host, node }: TeamContext) {
   // Throws a `permission_denied` (→ 403 via onError) if the caller may not connect providers.
   const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: 'github' })) as { principal: string };
   const state = await signGithubState(c.env, { tenantId: node.tenantId, principal, provider: 'github' });
+  // The same signed state, carried a second way: the callback reads it from here when GitHub's
+  // redirect brings none back. It is checked exactly as the query's is.
+  setCookie(c, GITHUB_STATE_COOKIE, state, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: 10 * 60, prefix: 'host' });
   return { url: installUrl(cfg, state) };
 }
+
+/** A page the callback answers, carrying the headers set on `c` (the state cookie's removal) with it. */
+const withCallbackHeaders = (c: Context, page: Response): Response => c.newResponse(page.body, page);
+
+/** The cookie carrying a connect's signed state to the install callback (`__Host-` prefixed by Hono). */
+const GITHUB_STATE_COOKIE = 'sb_github_state';
 
 /**
  * The App install callback. Verify the signed state (the connect was authorized
  * in-scope by this principal for this team) AND that the callback's session is that
- * same principal IN THAT TEAM, then record the connection: the installationId sealed,
- * attributed to the principal (`createdBy`), effected with platform authority.
+ * same principal IN THAT TEAM, then confirm the installation with the person's own GitHub
+ * account, then record the connection: the installationId sealed, attributed to the principal
+ * (`createdBy`), effected with platform authority.
+ *
+ * The App requests user authorization during installation, so GitHub returns here with a
+ * `code`; `confirmUserInstallation` accepts the installation only if the person administers
+ * every repository it covers. A missing code or installation, a failed read, or anything short
+ * of that answers a page, and nothing is written. Without the App's OAuth client configured, a
+ * new connection is refused the same way; the connections already made are untouched.
+ *
+ * The state arrives in the query or, when GitHub's redirect carries none, in the cookie set
+ * when the install URL was handed out; either is verified and held to the session alike.
+ *
+ * `setup_action=request` (someone asked an account owner to install) and an `update` made in
+ * GitHub's own settings (no state: the installation id is unchanged, so its connection stands)
+ * write nothing.
  *
  * The team is the state's, never the `sb_team` cookie's (#2170): another tab may have
  * moved the cookie while this one was on GitHub. The tab comes back to the team it
@@ -7610,9 +7904,24 @@ async function connectGithubIn({ c, host, node }: TeamContext) {
  */
 app.get('/api/github/callback', async (c) => {
   const cfg = githubOrThrow(c.env);
+  const setupAction = c.req.query('setup_action');
   const installationId = c.req.query('installation_id');
-  const stateToken = c.req.query('state');
-  if (!installationId || !stateToken) throw new HTTPException(400, { message: 'missing installation_id or state' });
+  const carried = getCookie(c, GITHUB_STATE_COOKIE, 'host');
+  const stateToken = c.req.query('state') || carried;
+  // Read once: whatever happens next, the carried state is not offered again.
+  if (carried !== undefined) deleteCookie(c, GITHUB_STATE_COOKIE, { path: '/', secure: true, prefix: 'host' });
+  if (setupAction === 'request') {
+    return withCallbackHeaders(c, connectPage('Installation requested', [
+      'GitHub sent your request to an owner of that account. Once they approve it, connect GitHub again from the dashboard.',
+    ]));
+  }
+  // A change made in GitHub's own settings keeps the installation id, so its connection already stands.
+  if (setupAction === 'update' && !stateToken) return c.redirect('/apps/new');
+  if (!stateToken) {
+    return withCallbackHeaders(c, connectPage('This connection was not started here', [
+      'Nothing was connected. Start again with Connect GitHub in the dashboard, in this browser.',
+    ], 400));
+  }
   const state = await verifyGithubState(c.env, stateToken);
   if (!state) throw new HTTPException(400, { message: 'invalid or expired state' });
 
@@ -7629,21 +7938,52 @@ app.get('/api/github/callback', async (c) => {
   if (inScope) {
     await (await host.getScope(node.principal, node.tenantId, node.scopeId)).invoke('dashboard/begin-connection', { provider: 'github' });
   }
-  const account = await installationAccount(cfg, installationId);
+
+  const userAuth = githubUserAuth(c.env);
+  if (!userAuth) {
+    return withCallbackHeaders(c, connectPage('GitHub connections are paused', [
+      'New GitHub connections cannot be made right now. GitHub accounts already connected keep working. Try again later.',
+    ], 503));
+  }
+  if (!installationId) {
+    return withCallbackHeaders(c, connectPage('GitHub did not say which installation', [
+      'GitHub came back without naming the installation, so nothing was connected. Connect GitHub again from the dashboard.',
+    ], 400));
+  }
+  const code = c.req.query('code');
+  if (!code) {
+    return withCallbackHeaders(c, connectPage('GitHub did not confirm your account', [
+      'GitHub came back without confirming who you are there, so nothing was connected. Connect GitHub again from the dashboard.',
+    ], 400));
+  }
+  const confirmed = await confirmUserInstallation(cfg, userAuth, code, installationId);
+  if ('refused' in confirmed) {
+    console.log(JSON.stringify({ event: 'dashboard.github-connect-refused', tenantId: node.tenantId, reason: confirmed.refused }));
+    const [title, line, status] = {
+      'code-rejected': ['GitHub did not confirm your account', 'The confirmation from GitHub had expired or was already used, so nothing was connected. Connect GitHub again from the dashboard.', 400],
+      'lookup-failed': ['GitHub could not be reached', 'Your GitHub installations could not be read, so nothing was connected. Try again in a moment.', 502],
+      'not-admin': ['You do not administer every repository', 'Connecting needs admin rights on every repository the installation covers, so nothing was connected. Ask an owner of that GitHub account to connect it, or install the app on fewer repositories.', 403],
+      'too-many': ['Too many repositories', 'The installation covers more repositories than can be checked, so nothing was connected. Install the app on fewer repositories.', 403],
+      'no-repositories': ['No repositories', 'The installation covers no repositories, so nothing was connected. Add a repository to it and connect again.', 403],
+      'no-account': ['This installation has no account', 'GitHub named no account for that installation, so nothing was connected.', 403],
+    }[confirmed.refused] as [string, string, 400 | 403 | 502];
+    return withCallbackHeaders(c, connectPage(title, [escapeHtml(line)], status));
+  }
+  const { account } = confirmed;
   // Reconnect the SAME account cleanly (a reinstall mints a new installationId) —
   // other connected accounts stay untouched: uniqueness is per account, and adding
   // a second org must never sever the first.
   const existing = await host.admin.listConnections(STAFF, { tenantId: node.tenantId, vertical: GIT_VERTICAL, provider: 'github' });
   for (const conn of existing) {
-    if ((conn.externalAccountRef ?? '') === (account ?? '')) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
+    if ((conn.externalAccountRef ?? '').toLowerCase() === account.toLowerCase()) await host.admin.revokeConnection(STAFF, conn.id, { tenantId: node.tenantId });
   }
   await host.admin.createConnection(STAFF, {
     id: connectionId.parse(ulid()),
     tenantId: node.tenantId,
     vertical: GIT_VERTICAL,
     provider: 'github',
-    label: account ? `GitHub — ${account}` : 'GitHub',
-    externalAccountRef: account ?? undefined,
+    label: `GitHub — ${account}`,
+    externalAccountRef: account,
     scopes: ['contents:read', 'metadata:read'],
     secret: { installationId },
     createdBy: node.principal, // B: the authorizing principal, never STAFF.
@@ -7878,7 +8218,10 @@ async function setupGithubCiIn(
   if (held.some((l) => l.tenantId !== node.tenantId)) {
     throw new HTTPException(409, { message: 'This repository is already linked to a different deployment. Configure an additional workflow and its credential manually.' });
   }
-  const workflowPath = workflowPathFor(held, slug);
+  // Chosen in the link object, which answers one setup at a time, so a second setup of this team started
+  // together with this one sees this one's claim and gets another file.
+  const workflowPath = await link.claimWorkflowPath(node.tenantId, slug);
+  const commentApp = commentAppOf({ tenantId: node.tenantId, slug, repo: body.repo, workflowPath });
   const { token, tenantSlug } = await cp.mintPushToken();
   // The link's explicit choice only: a link stored before the mode existed re-commits on request.
   const previews = resolvePreviewMode({ requested: body.previews, stored: stored?.previews });
@@ -7887,7 +8230,7 @@ async function setupGithubCiIn(
     branch: body.branch,
     slug,
     workflowPath,
-    workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}) }),
+    workflowContent: deployWorkflowYaml({ branch: body.branch, slug, cpUrl, previews, ...(path ? { path } : {}), ...(commentApp ? { commentApp } : {}) }),
     secretName: 'SUBSTRAT_SERVICE_TOKEN',
     secretValue: token,
     seal: sealForGithub,
@@ -8171,7 +8514,7 @@ function membershipCopyDeps(env: Env): MembershipCopiesOwedDeps & RedriveCopyDep
       const executorId = membershipCopyExecutorId();
       // First, so the sweeper knows the scope by the time the copy is due.
       await enrollTeamScope(env, at.tenantId, at.scopeId);
-      const moved = await host.retryExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
+      const moved = await host.retryOwnExecutorDeliveryLocal(at.tenantId, at.scopeId, eventId, executorId);
       await host.admin.recordDeliveryRedrive(STAFF, { ...at, eventId, executorId, moved });
       return moved;
     },
@@ -8294,11 +8637,18 @@ async function pushBuildsFrom(ctx: TeamContext, link: RepoLink): Promise<PushBui
  * commit, even while its older workflow still previews every PR.
  */
 async function githubRepoLinkIn(ctx: TeamContext, { repo, slug }: { repo: string; slug?: string }) {
-  const link = await teamRepoLink(ctx, repo, slug);
+  const own = (await repoLinkStub(ctx.c.env, repo).getLinks()).filter((l) => l.tenantId === ctx.node.tenantId);
+  const apps = own.map((l) => ({ slug: l.slug, path: l.path ?? null }));
+  const picked = pickLink(own, ctx.node.tenantId, slug);
+  // Several apps and none named: the card asks which, instead of being refused (#2949).
+  if (picked && 'ambiguous' in picked) {
+    return { linked: false, slug: null, apps, previews: resolvePreviewMode({}), pushBuilds: null, pushBuildsOn: pushBuildsOn(ctx.c.env), canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
+  }
+  const link = picked?.link ?? null;
   const previews = resolvePreviewMode({ stored: link?.previews });
   const pushBuilds = pushBuildsOn(ctx.c.env);
   // A repo this team has not linked has no setting to change yet, so nobody is asked who may.
-  if (!link) return { linked: false, slug: null, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
+  if (!link) return { linked: false, slug: null, apps, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
   const [role, from] = await Promise.all([
     teamScope(ctx).then((scope) => scope.invoke<string | null>('dashboard/my-role', {})),
     // The rest of the card does not need the plane, so one that cannot answer leaves only this unknown.
@@ -8308,7 +8658,7 @@ async function githubRepoLinkIn(ctx: TeamContext, { repo, slug }: { repo: string
     }),
   ]);
   return {
-    linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null,
+    linked: true, slug: link.slug, apps, previews, pushBuilds: link.pushBuilds ?? null,
     pushBuildsOn: pushBuilds, canSetPushBuilds: mayChangeConsent(role), pushBuildsFrom: from,
   };
 }
@@ -8528,6 +8878,9 @@ app.onError((err, c) => {
   }
   // D-88 (#3186): a new team refused for want of a card names the same reason the plane's change gate does.
   if (err instanceof TeamLimitRefused) return problem(c, 403, m, { reason: err.reason });
+  if (err instanceof CopySkipRefused) {
+    return problem(c, 412, m, { reason: PRE_PROMOTE_COPY_SKIPPED_REASON, copySkipped: err.copySkipped });
+  }
   // A ControlPlaneError carries the plane's OWN status. Honor it rather than letting the
   // `: 400` default below flatten an upstream 5xx to a 400 — that mislabels a server/upstream
   // fault (e.g. the CF observability token 403 that the plane surfaces as a 500 `internal error`)

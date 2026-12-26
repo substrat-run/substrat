@@ -117,7 +117,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setServingHold: both(['until'], ['until', 'tenants']),
   // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
   setBackgroundPause: both(['until'], ['until', 'tenants']),
-  reapTenant: STATUS,
+  // The connections the reap revoked, by id, so the lake records them as it records each revoke.
+  reapTenant: both(['status'], ['status', 'connectionsRevoked']),
   // Scopes: never the scope's name or slug.
   provisionScope: after('kind', 'vertical', 'storageShape', 'jurisdiction', 'forkedFrom', 'forkedAt', 'expiresAt'),
   activateScope: STATUS,
@@ -157,6 +158,11 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   provisionBlobStore: after('binding', 'kind', 'ref'),
   moveImportCursor: after(...PHASE, 'replayId', 'mode', 'from', 'source', 'cursor', 'previous', 'archived'),
   redriveDelivery: after('intentId', 'eventId', 'executorId', 'moved'),
+  eraseBuilderSender: after(
+    'runId', 'dryRun', 'projects', 'threads', 'messages', 'historyEntries', 'titles',
+    'unattributed.messages', 'unattributed.historyEntries', 'unattributed.titles',
+    'agents.visited', 'agents.busy', 'agents.failed', 'more',
+  ),
   requestScopeFacetMove: after('outcome', 'class'),
   withdrawScopeFacetMove: after('outcome', 'class'),
   rollBackScopeFacet: after('outcome', 'class'),
@@ -164,6 +170,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
   sendBrokerMessageNow: after('messageId', 'receiver', 'moved'),
+  // #4379: ids and counts only; a project id is a ULID.
+  backfillStudioRemovedProjects: after('dryRun', 'cursor', 'nextCursor', 'judged', 'removed', 'listed', 'unreadable', 'already', 'projectIds', 'alreadyIds', 'answered', 'askedIds'),
+  keepStudioRemovedProject: after('projectId', 'dropped', 'answered'),
   sweepOrphanAttachments: after('dryRun', 'listed', 'candidates', 'orphans', 'deleted', 'fencedUntil'),
   // Hostnames: never the hostname itself, which can be a person's name, nor a note.
   bindHostname: after('tenantId', 'scopeId', 'surface', 'region', 'canonical'),
@@ -189,6 +198,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setVersionRetirement: both(['retiresAt'], ['versionId', 'retiresAt']),
   pruneVersionBundle: both(['bundlePrunedAt'], ['versionId', 'deploymentRef', 'bundlePrunedAt']),
   unpruneVersionBundle: both(['versionId', 'bundlePrunedAt'], ['bundlePrunedAt']),
+  deleteStoreScript: both(['quietSince'], ['scriptName', 'driver', 'vertical']),
   promoteVersion: both(['versionId', 'version'], ['channel', 'versionId', 'version', 'acknowledged']),
   setVerticalServing: both(['ref', 'versionId'], ['vertical', 'ref', 'versionId']),
   setVerticalListed: both(['listed'], ['listed']),
@@ -272,6 +282,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     ...PHASE, 'connectionId', 'provider', 'operation', 'permission', 'kind', 'form', 'years', 'firstPass', 'writeback.read',
     'writeback.record', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
   ),
+  shareConnectionScope: after('connectionId', 'provider', 'shared', 'unbound', 'requestedBy'),
   mintConnectLink: after('id', 'provider', 'createdBy', 'expiresAt'),
   revokeConnectLink: both(['status'], LINK),
   consumeConnectLink: both(['status'], LINK),
@@ -309,6 +320,8 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // #4737: which declared read of which app; never the query staff typed.
+  appStaffRead: ['read', 'app', 'outcome', 'status'],
   // How long the question was and how many turns; its words are in no row to begin with.
   assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,
@@ -451,6 +464,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
   studioAdmission: FILTER,
+  studioAdmittedScopes: FILTER,
   // K-70: a receipt's admin id names a row of the admin log, no one's data.
   passReceiptPrior: [...FILTER, 'receiptAdminId'],
   sumCostDays: FILTER,

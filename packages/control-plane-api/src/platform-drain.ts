@@ -86,10 +86,11 @@ import {
   CLIENT_REDIRECTS_CONFIG_PREFIX,
   MAX_CLIENT_REDIRECT_HOSTNAMES,
   clientRedirects,
+  schedulePulseDue,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { attributeFailure, terminalFailureNote } from './failure-attribution.js';
-import { connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
+import { connectionEntityGrantsForScope, connectionGrantsForScope, type VerticalClient } from './vertical-client.js';
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
@@ -285,6 +286,17 @@ export interface PlatformDrainReport {
   /** Young live intents left for the broker, independent of the scope's wake. */
   leftToBroker?: number;
   /**
+   * D-90 (§5), with `PlatformDrainOptions.brokerPeerHold`: young queued peer calls a drain with no hold of
+   * its own left to the broker's peer receiver, which owns their delivery and their retries. Counted in
+   * `pending` and `leftToBroker` as well, each call once whichever round first held it. Absent when none were.
+   */
+  peerLeftToBroker?: number;
+  /**
+   * D-90 (§5), with `brokerPeerHold.seed`: the young peer calls the scope's going-live pass ran rather than
+   * left to the broker, so a return can follow one it started. Absent when none were.
+   */
+  peerSeeded?: string[];
+  /**
    * G (#3473), with `PlatformDrainOptions.brokerOverdueBefore`: of `leftToBroker`, the intents older
    * than it, which the drain would have run before it was retired. Absent when none were.
    */
@@ -341,8 +353,8 @@ export interface DrainBackgroundPause {
 
 /**
  * The allowance pause one drain of one scope reads (D-88), or undefined when there is nothing to read:
- * the control plane's `BILLING_ALLOWANCE_PAUSE` switch is off (`on: false`), so no pause can have been
- * written; the host cannot say whose background work is paused; or the scope's app is one the pause
+ * the control plane's `BILLING_ALLOWANCE_PAUSE` and `BILLING_SERVING_CEILING` switches are both off
+ * (`on: false`), so neither a pause nor a hold can have been written (#4280); the host cannot say whose background work is paused; or the scope's app is one the pause
  * never reaches (`exempt`: the sign-in issuer, whose mail is how a person signs in to read, and the
  * billing app, through which a card lifts the pause).
  *
@@ -354,13 +366,14 @@ export interface DrainBackgroundPause {
  * as every reader of it does.
  */
 export function drainAllowancePause(
-  admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf'>>,
+  admin: Partial<Pick<ScopeHost['admin'], 'backgroundPauseOf' | 'backgroundHoldOf'>>,
   actor: PlatformActorId,
   tenantId: TenantId,
   vertical: string,
   opts: { on: boolean; now?: () => Date; exempt?: (vertical: string) => boolean },
 ): DrainBackgroundPause | undefined {
-  const read = admin.backgroundPauseOf?.bind(admin);
+  // #4280: a team held at the serving ceiling waits too, in the same one read (`backgroundHoldOf`).
+  const read = (admin.backgroundHoldOf ?? admin.backgroundPauseOf)?.bind(admin);
   if (!opts.on || !read || opts.exempt?.(vertical)) return undefined;
   const now = opts.now ?? (() => new Date());
   let answer: Promise<string | null> | undefined;
@@ -477,6 +490,18 @@ export interface PlatformDrainOptions {
   holdFrom?: string;
   /** A non-broker drain leaves live intents at or after this instant for the broker. */
   brokerHoldFrom?: string;
+  /**
+   * D-90 (§5): the scope's queued peer calls are the broker's own to deliver (`DELIVERY_BROKER_PEER`), and
+   * this drain holds nothing for the broker otherwise (the broker's kick, the drain object's return for
+   * what one left pending). A `peer-invoke` intent requested at or after `from` is left to the broker's
+   * peer receiver, which owns its delivery and its retries, and counted `peerLeftToBroker`. Except the
+   * calls in `returned`: the live receiver's ask named them, which is the recorded way back (the peer
+   * receiver handed the call back, or it was handed off before the scope was told `peer`). An older call
+   * is run, as the hold every other drain keeps (`brokerHoldFrom`) runs it: the backstop. Yields at
+   * {@link PLATFORM_REQUEST_HOLD_CEILING}, as that hold does. `seed`: the scope's own pass as it goes live,
+   * whose calls no broker owes yet. It holds none, and reports the ones it ran (`peerSeeded`).
+   */
+  brokerPeerHold?: { from: string; returned?: ReadonlySet<string>; seed?: true };
   /**
    * G (#3473): with `brokerHoldFrom`, an intent left for the broker that was requested before this
    * instant is counted `brokerOverdue`: what a drain holding only young intents would have run.
@@ -814,6 +839,24 @@ export async function runIntentStep(
 }
 
 /**
+ * The refill is never a reason to fail a pass, but a refusal of it is not silent either: the client already
+ * answers `null` for a deployment that predates the route (404, 501), so what reaches here is any other
+ * failure, written once with the scope it was for.
+ */
+export function routeDueFailed(scope: { tenantId: string; scopeId: string }, err: unknown): null {
+  console.warn(
+    JSON.stringify({
+      event: 'route-due.failed',
+      tenantId: scope.tenantId,
+      scopeId: scope.scopeId,
+      ...(err instanceof ControlPlaneError ? { status: err.status } : {}),
+      error: err instanceof Error ? err.message : String(err),
+    }),
+  );
+  return null;
+}
+
+/**
  * Drain one scope's pending platform intents: list them from the vertical, dispatch each to the
  * handler for its `kind`, and settle the outcome back in the vertical. An unknown kind settles
  * `failed` (never silently dropped); a thrown handler settles `pending` (retried on the next drain);
@@ -834,6 +877,8 @@ export async function drainScopePlatformRequests(
   // #3365: every intent this drain has dispatched, across its rounds — each is tried at most once
   // per drain, so a failing one cannot be retried in a loop by the re-list.
   const tried = new Set<string>(opts?.skip ?? []);
+  // D-90 (§5): a held peer call is counted once, in whichever round first lists it.
+  const peerCounted = new Set<string>();
   const primary = isPrimaryScope(ctx.scope);
   // #3530 step 6: an install reaches every connection; any other scope its own alone when the
   // directory says it is an environment given connections of its own, else none.
@@ -959,7 +1004,24 @@ export async function drainScopePlatformRequests(
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
         : null;
-      const due = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      const heldDue = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      // D-90 (§5): a young queued peer call the broker owns is its peer receiver's, retries included.
+      const peerHold = opts?.brokerPeerHold;
+      const owned = peerHold && page.pending < PLATFORM_REQUEST_HOLD_CEILING
+        ? new Set(heldDue.filter((e) => brokerOwnsPeerCall(e, peerHold)))
+        : null;
+      const peerHeld = peerHold?.seed ? null : owned;
+      if (peerHold?.seed && owned?.size) {
+        report.peerSeeded = [...new Set([...(report.peerSeeded ?? []), ...[...owned].map((e) => e.id!)])];
+      }
+      const due = peerHeld?.size ? heldDue.filter((e) => !peerHeld.has(e)) : heldDue;
+      const newlyHeld = peerHeld ? [...peerHeld].filter((e) => !peerCounted.has(e.id!)) : [];
+      if (newlyHeld.length > 0) {
+        for (const e of newlyHeld) peerCounted.add(e.id!);
+        report.pending += newlyHeld.length;
+        report.leftToBroker = (report.leftToBroker ?? 0) + newlyHeld.length;
+        report.peerLeftToBroker = (report.peerLeftToBroker ?? 0) + newlyHeld.length;
+      }
       // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
       const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];
       if (round === 0 && hold) {
@@ -999,7 +1061,7 @@ export async function drainScopePlatformRequests(
     // and never a reason to fail the drain: a deployment that predates it answers null, and the
     // next pass routes them.
     if (report!.done + report!.failed > settledBefore && client.routeDueDeliveries) {
-      await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch(() => null);
+      await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch((err: unknown) => routeDueFailed(ctx, err));
     }
   }
   return report!;
@@ -1052,6 +1114,12 @@ async function holdOf(
   // Without a reader nothing says the scope wakes itself, so an old intent is just old.
   if (wokeAt === undefined) out.overdue = 0;
   return out;
+}
+
+/** D-90 (§5): a decoded, young `peer-invoke` intent the live receiver did not name: the broker's peer receiver's. */
+function brokerOwnsPeerCall(e: PlatformRequestEntry, hold: { from: string; returned?: ReadonlySet<string> }): boolean {
+  if (isUndecodablePlatformRequest(e) || e.decodeError !== undefined || e.kind !== PEER_INVOKE_KIND) return false;
+  return e.requestedAt >= hold.from && !hold.returned?.has(e.id);
 }
 
 function issuerMailOwned(intent: PlatformRequest, after: string | undefined): boolean {
@@ -1491,12 +1559,6 @@ export interface PeerInvokeDeps {
    * from any scope that is not an install is refused, as it always was.
    */
   placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
-  /**
-   * K-63: `PEOPLE_MASTER_BINDING=enforce` on the control plane. A queued call from an install to its
-   * people master is refused unless the tenant bound that master as one, as the router refuses a call
-   * it places (`peopleMasterUnboundFor`). Absent, such a call is placed as before.
-   */
-  peopleMasterBinding?: 'enforce';
   /** The clock a followed process's age is read against (K-77 step 3); injectable for a test. */
   now?: () => Date;
 }
@@ -1803,8 +1865,9 @@ function peerInvokeDelivery(
     if (environmentCall) return placeThroughRouter(environmentCall);
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
-    // K-63: the people-master refusal the router applies to a call it places, for a call queued here.
-    if (deps.peopleMasterBinding === 'enforce' && target && caller) {
+    // K-63: the people-master refusal the router applies to a call it places, for a call queued here: a
+    // queued call from an install to its people master is placed only once the tenant bound it as one.
+    if (target && caller) {
       let unbound: Awaited<ReturnType<typeof peopleMasterUnboundFor>>;
       try {
         const versionId = ctx.versionId ?? (await runningVersionOf(admin, deps.actor, caller)).versionId;
@@ -2614,11 +2677,9 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
       );
       // #592: every reconcile re-delivers the tenant's live connection grants, whoever
       // triggered it — this drain-side reconcile must not silently wipe or omit them.
-      const connectionGrants = connectionGrantsForScope(
-        await admin.listConnectionGrants(actor, tenantId),
-        scope.vertical,
-        scopeId,
-      );
+      const grantRecords = await admin.listConnectionGrants(actor, tenantId);
+      const connectionGrants = connectionGrantsForScope(grantRecords, scope.vertical, scopeId);
+      const connectionEntityGrants = connectionEntityGrantsForScope(grantRecords, scope.vertical, scopeId); // #4857
       // #687: sealing keys ride every reconcile too, for the same reason grants do — a
       // drain-side reconcile must not leave a scope unable to seal to a connector it could
       // seal to a moment ago.
@@ -2634,6 +2695,7 @@ export function setEntitlementsHandler(deps: ManagedTenantDeps): PlatformRequest
           entitlements,
           identityLinks,
           connectionGrants,
+          connectionEntityGrants,
           connectionKeys,
           ...carry,
         }),
@@ -2672,7 +2734,18 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
     if (!parsed.success) {
       return { status: 'failed', error: `sweep-runs payload is malformed: ${parsed.error.message}` };
     }
-    for (const entry of parsed.data.entries) {
+    // A scope on an older package reports every schedule that was not due as `skipped`, with no reason,
+    // every pass. That says nothing (the row only proves the sweeper reached the scope), so it is
+    // dropped here unless it is the pulse a current scope sends (`schedulePulseDue`). A `skipped`
+    // schedule row with a reason (switched off, held, deferred) and every freshness row stay.
+    let pulsed = false;
+    const entries = parsed.data.entries.filter((e) => {
+      if (e.kind !== 'schedule' || e.outcome !== 'skipped' || e.error) return true;
+      if (pulsed || !schedulePulseDue(Date.parse(e.at))) return false;
+      pulsed = true;
+      return true;
+    });
+    for (const entry of entries) {
       // The identity field follows the kind (payload superRefine guarantees it):
       // a schedule entry names its operation, a freshness entry its event type —
       // and unit derives here, never trusted from the wire.
@@ -2704,7 +2777,7 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
     // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
     return {
       status: 'done',
-      result: { recorded: parsed.data.entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+      result: { recorded: entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
     };
   };
 }

@@ -633,6 +633,53 @@ describe('engine-protocol', () => {
       expect('signOrder' in parties[3]!).toBe(false);
     });
 
+    // #4703: who is waiting for their turn is read off the stored order, not left to every
+    // screen. A party with no order counts as step 1; no order at all means nobody waits.
+    it('lists the requests still waiting for an earlier step, and none when no order was given', async () => {
+      await defineTemplate();
+      const inst = await instantiate();
+      const { requests, contentHash } = await staff.invoke<{
+        requests: ProtocolSignatureRequestRow[];
+        contentHash: string;
+      }>('protocol/request-signatures', {
+        instanceId: inst.id,
+        method: 'scrive',
+        parties: [
+          { label: 'A', kind: 'external', contact: { email: 'a@example.se' } }, // none = step 1
+          { label: 'B', kind: 'external', signOrder: 2, contact: { email: 'b@example.se' } },
+          { label: 'C', kind: 'external', signOrder: 2, contact: { email: 'c@example.se' } },
+          { label: 'D', kind: 'external', signOrder: 5, contact: { email: 'd@example.se' } },
+        ],
+      });
+      const waiting = async () =>
+        (await staff.invoke<{ waitingRequestIds: string[] }>('protocol/get', { instanceId: inst.id }))
+          .waitingRequestIds;
+      const [a, b, c, d] = requests as [ProtocolSignatureRequestRow, ...ProtocolSignatureRequestRow[]];
+      expect(await waiting()).toEqual([b!.id, c!.id, d!.id]);
+      await staff.invoke('protocol/record-signature', {
+        requestId: a.id,
+        signatory: { kind: 'external', ref: ulid() },
+        signedAt: later,
+        contentHash,
+      });
+      expect(await waiting()).toEqual([d!.id]);
+    });
+
+    it('lists nobody as waiting when no party carries an order', async () => {
+      await defineTemplate();
+      const inst = await instantiate();
+      await staff.invoke('protocol/request-signatures', {
+        instanceId: inst.id,
+        method: 'scrive',
+        parties: [
+          { label: 'A', kind: 'external', contact: { email: 'a@example.se' } },
+          { label: 'B', kind: 'external', contact: { email: 'b@example.se' } },
+        ],
+      });
+      const detail = await staff.invoke<{ waitingRequestIds: string[] }>('protocol/get', { instanceId: inst.id });
+      expect(detail.waitingRequestIds).toEqual([]);
+    });
+
     it('refuses a signing order that is not a positive integer', async () => {
       await defineTemplate();
       const inst = await instantiate();

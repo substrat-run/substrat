@@ -147,7 +147,8 @@ export async function chooseScopeConnection(
   // count as bound, and the install's checkout would be refused for two.
   try {
     const held = await host.connectionGrantsInScope(scope.tenantId, scope.id);
-    if (!held.some((g) => g.connectionId === connection.id && g.permission === landing.permission)) {
+    // #4857: held on the whole scope; a key on one entity of it is moved there by the grant.
+    if (!held.some((g) => g.connectionId === connection.id && g.permission === landing.permission && !g.entity)) {
       await host.admin.grantToConnection(actor, { connectionId: connection.id, permission: landing.permission, node, grantedBy: actor });
     }
   } catch (err) {

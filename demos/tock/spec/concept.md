@@ -798,15 +798,15 @@ counts for pacing; and per-listener lookup.
 
 ```mermaid
 erDiagram
-    e15 ||--o{ e5 : has
-    e12 ||--o{ e6 : has
-    e15 ||--o{ e7 : has
-    e12 ||--o{ e10 : has
-    e12 ||--o{ e11 : has
-    e15 ||--o{ e12 : has
-    e15 ||--o{ e14 : has
-    e12 ||--o{ e16 : has
-    e15 ||--o{ e17 : has
+    e16 ||--o{ e5 : has
+    e13 ||--o{ e6 : has
+    e16 ||--o{ e7 : has
+    e13 ||--o{ e11 : has
+    e13 ||--o{ e12 : has
+    e16 ||--o{ e13 : has
+    e16 ||--o{ e15 : has
+    e13 ||--o{ e17 : has
+    e16 ||--o{ e18 : has
     e1["field_history"] {
         string day PK
         string field PK
@@ -890,7 +890,19 @@ erDiagram
         string rule_hash
         string rules_json
     }
-    e9["rollup"] {
+    e9["provisional_measurement_count"] {
+        string campaign_id PK
+        number count
+        string creative_id PK
+        string day PK
+        string episode_id PK
+        string flight_id PK
+        string measurement_id
+        string metric PK
+        string rule_hash PK
+        string show_id PK
+    }
+    e10["rollup"] {
         string dim1 PK
         string dim2 PK
         string dim_set PK
@@ -903,7 +915,7 @@ erDiagram
         string source_key PK
         string unit
     }
-    e10["row"] {
+    e11["row"] {
         string dims_json
         string id PK
         string metrics_json
@@ -912,7 +924,7 @@ erDiagram
         string subject_key
         string variant_key
     }
-    e11["rule_state"] {
+    e12["rule_state"] {
         string captured_at
         string content_hash
         string id PK
@@ -920,7 +932,7 @@ erDiagram
         string rule_kind
         string run_id
     }
-    e12["run"] {
+    e13["run"] {
         number byte_size
         string content_hash
         string count_state_json
@@ -942,14 +954,14 @@ erDiagram
         string subject_field
         string time_field
     }
-    e13["salt"] {
+    e14["salt"] {
         string created_at
         string day PK
         string destroyed_at
         string salt_id
         string secret
     }
-    e14["schema"] {
+    e15["schema"] {
         string created_at
         string created_by
         string fields_json
@@ -958,14 +970,14 @@ erDiagram
         string variant_key
         number version
     }
-    e15["source"] {
+    e16["source"] {
         string created_at
         string discriminators
         string expected_cadence
         string key PK
         string title
     }
-    e16["source_file"] {
+    e17["source_file"] {
         number byte_size
         string content_hash
         string purge_after
@@ -973,7 +985,7 @@ erDiagram
         string storage_key
         string stored_at
     }
-    e17["variant"] {
+    e18["variant"] {
         string created_at
         string id PK
         string key
@@ -1015,3 +1027,9 @@ _No lifecycle is declared: nothing here moves through stages._
   producer's records may name `showId` and `campaignId`. No permission key or role changed.
 - 2026-12-07: PERMISSIONS.md re-emitted in D-75's words (app, published module): headings and
   prose only. No operation, key or role changed.
+- 2026-12-24: The pacing read-back (#3712). A provisional count may carry the same breakdown a final
+  does; the newest one per (rule, day) is kept in `provisional_measurement_count` (migration 0011),
+  replacing the one before it and holding impression rows only; recording the day's final deletes it. `tock/pacing-read` returns impressions so far by flight or campaign
+  on `report:read`, with final days and provisional days as two sets: a day with a final is never in
+  the provisional one, and the answer reads stored rows only, so a repeated read is the same. No
+  permission key or role changed.

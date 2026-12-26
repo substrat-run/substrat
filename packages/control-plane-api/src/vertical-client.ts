@@ -25,6 +25,18 @@ import {
   personLogins,
   type PersonLoginsRequest,
   platformRequestId,
+  SOURCE_READ_REDEEM_PATH,
+  SOURCE_READ_SETTLE_PATH,
+  SOURCE_UPLOAD_REDEEM_PATH,
+  SOURCE_UPLOAD_SETTLE_PATH,
+  sourceUploadRedeemed,
+  type SourceUploadRedeemBody,
+  type SourceUploadRedeemed,
+  type SourceUploadSettleBody,
+  sourceReadRedeemed,
+  type SourceReadRedeemBody,
+  type SourceReadRedeemed,
+  type SourceReadSettleBody,
 } from '@substrat-run/contracts';
 import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
@@ -119,9 +131,12 @@ import {
   removedStudioClient,
   MACHINE_CLIENT_PATH,
   ensuredMachineClient,
+  pausedMachineClient,
   removedMachineClient,
   type MachineClientEnsure,
   type EnsuredMachineClient,
+  type MachineClientPause,
+  type PausedMachineClient,
   type MachineClientRemove,
   type RemovedMachineClient,
   attachmentRecord,
@@ -188,6 +203,11 @@ import {
   CONNECTOR_ATTACHMENT_RECORD_HEADER,
   LOAD_STAMP_HEADER,
   PLATFORM_SECRET_HEADER,
+  STAFF_READ_ANSWER_MAX_BYTES,
+  STAFF_READ_DEADLINE_MS,
+  STAFF_READ_PATH,
+  STAFF_READ_RESERVED_QUERY,
+  staffReadName,
   WRITE_REVISION_HEADER,
   mergeDumpPages,
   scopeDumpChanges,
@@ -199,9 +219,10 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
 import { STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
 /**
  * A 404 the vertical's router answered because it has no such route: a non-empty body that is
@@ -523,6 +544,28 @@ export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
  */
 export const PAGE_CALL_DEADLINE_MS = 60_000;
 
+/** #5260: what `/internal/attachment-text` answers: a page of the source's text rows. */
+const attachmentTextPage = z.object({
+  rows: z.array(z.object({
+    attachmentId: z.string().min(1),
+    status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+    extractor: z.string().nullable(),
+    body: z.string().nullable(),
+    bodyBytes: z.number().int().nonnegative().nullable(),
+    truncated: z.boolean(),
+    detail: z.string().nullable(),
+    updatedAt: z.string().min(1),
+    sha256: z.string().nullable().optional(),
+  })),
+  next: z.string().nullable(),
+});
+const loadMarkerWire = z.object({ loadStamp: z.string().nullable(), revision: z.string().nullable() });
+/** #5260: what the take answers: the page taken and the store's marker after it, or a refusal. */
+const attachmentTextTaken = z.union([
+  z.object({ refused: z.literal('changed') }),
+  z.object({ taken: z.number().int().nonnegative(), queued: z.number().int().nonnegative().optional(), marker: loadMarkerWire }),
+]);
+
 /**
  * Run the WHOLE exchange `run` under one deadline (#2064): the request, its status, and the
  * body, whether that body is the answer or a refusal. A vertical that answers its headers in
@@ -545,6 +588,37 @@ async function withDeadline<T>(verb: string, ms: number, run: (signal: AbortSign
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** #4737: a response body read as text, refused (502) the moment it passes `maxBytes`. */
+async function boundedText(res: Response, maxBytes: number, verb: string): Promise<string> {
+  const tooLarge = () => new ControlPlaneError(502, `the app's answer to ${verb} is larger than ${maxBytes} bytes, so it was withheld`);
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 export interface VerticalClientOptions {
@@ -658,6 +732,8 @@ export interface ProvisionInstanceInput {
    * the field ignores it (its body parse strips unknown keys).
    */
   connectionGrants?: ProjectedConnectionGrant[];
+  /** #4857: narrowed to one entity each — a deployment built before it ignores them. */
+  connectionEntityGrants?: ProjectedConnectionGrant[];
   /**
    * Live connections' PUBLIC sealing keys for this scope's vertical (#687), on the same
    * trust line as everything above it: the platform gathers them itself
@@ -836,6 +912,8 @@ export interface ReconcileInstanceInput {
    *  ran, and the channel a grant AFTER provision rides. A revoked connection's grants are
    *  absent from the gather, so they stop being delivered. */
   connectionGrants?: ProjectedConnectionGrant[];
+  /** #4857: narrowed to one entity each — a deployment built before it ignores them. */
+  connectionEntityGrants?: ProjectedConnectionGrant[];
   /** Live connections' public sealing keys, gathered and re-delivered exactly as at provision
    *  (#687) — the back-fill for a scope provisioned before the connection existed, and the
    *  channel a connection made AFTER provision rides. A revoked connection's key is absent
@@ -906,10 +984,33 @@ export function connectionGrantsForScope(
 ): ProjectedConnectionGrant[] {
   if (!vertical) return [];
   return grants
-    .filter((g) => g.vertical === vertical && (g.scopeId === null || g.scopeId === scopeId))
+    // #4857: a grant narrowed to one entity never rides here — see `connectionEntityGrantsForScope`.
+    .filter((g) => !g.entity && g.vertical === vertical && (g.scopeId === null || g.scopeId === scopeId))
     .map((g) => ({
       connectionId: g.connectionId,
       permission: g.permission,
+      ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}),
+    }));
+}
+
+/**
+ * #4857: the tenant's connection grants narrowed to one entity of THIS scope, delivered as
+ * `connectionEntityGrants`, apart from {@link connectionGrantsForScope}'s. A deployment built before
+ * the field ignores it and seats nothing, where it would read an entity in `connectionGrants` as
+ * absent and seat the key on the whole scope. Always scope-targeted: an entity grant names a scope.
+ */
+export function connectionEntityGrantsForScope(
+  grants: ConnectionGrantRecord[],
+  vertical: string | null | undefined,
+  scopeId: ScopeId,
+): ProjectedConnectionGrant[] {
+  if (!vertical) return [];
+  return grants
+    .filter((g) => g.entity && g.vertical === vertical && g.scopeId === scopeId)
+    .map((g) => ({
+      connectionId: g.connectionId,
+      permission: g.permission,
+      entity: g.entity!,
       ...(g.expiresAt ? { expiresAt: g.expiresAt } : {}),
     }));
 }
@@ -1018,12 +1119,17 @@ export class VerticalClient {
    *
    * `deadlineMs` bounds the whole exchange and aborts it on expiry (504): a held sign-in delivery
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
+   *
+   * Answers what the instance says it enforces (`enforces`, #4395): a caller delivers what is safe
+   * only where it is enforced (an app's API resource, at a team auth-server) only when the instance
+   * names it. An instance that names nothing, as every older release does, answers `[]`.
    */
-  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+  async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<ConfigureAnswer> {
+    const ack = await this.postInternal<{ administratorReady?: boolean; enforces?: unknown }>('/internal/configure', input, 'configure', options.deadlineMs);
     if (input.installerSetup && ack?.administratorReady !== true) {
       throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
     }
+    return { enforces: enforcesOf(ack?.enforces) };
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
@@ -1937,6 +2043,22 @@ export class VerticalClient {
   }
 
   /**
+   * #4857: `connectorGrant` on ONE entity of the scope, on a route of its own. A deployment built
+   * before it answers 404 and seats nothing, where `/internal/connector-grant` would drop the entity
+   * and seat the key scope-wide, so a narrowed grant is never sent there.
+   */
+  async connectorEntityGrant(input: {
+    connectionId: ConnectionId;
+    scopeId: ScopeId;
+    permission: PermissionKey;
+    entity: EntityRef;
+    expiresAt?: string;
+    tenantId?: TenantId;
+  }): Promise<void> {
+    await this.postInternal<unknown>('/internal/connector-entity-grant', input, 'connector-entity-grant');
+  }
+
+  /**
    * Tombstone that tuple in the vertical's deployment (#2732), `connectorGrant`'s mirror: `true`
    * when one was live. A deployment built before the route refuses with 404 (or 501, a host that
    * cannot), which the caller reads as "cannot revoke here yet".
@@ -2280,6 +2402,11 @@ export class VerticalClient {
    */
   async ensureMachineClient(input: MachineClientEnsure): Promise<EnsuredMachineClient> {
     return this.previewClientCall('POST', MACHINE_CLIENT_PATH, input, ensuredMachineClient, 'machine-client ensure', input.scopeId, 'machine clients (#3134)');
+  }
+
+  /** Pause the app's machine client while the app is suspended, or resume it (#3134). */
+  async pauseMachineClient(input: MachineClientPause): Promise<PausedMachineClient> {
+    return this.previewClientCall('PATCH', MACHINE_CLIENT_PATH, input, pausedMachineClient, 'machine-client pause', input.scopeId, 'paused machine clients (#3134)');
   }
 
   async removeMachineClient(input: MachineClientRemove): Promise<RemovedMachineClient> {
@@ -2627,6 +2754,9 @@ export class VerticalClient {
       markCopy?: ScopeLineage;
       /** #1722: the copy move's lease, carried to the store; a load after `notAfter` is refused. */
       fence?: CopyRestoreFence;
+      /** #5260: the platform carries the scope's attachment text after the load (`takeAttachmentText`),
+       *  so the load queues no extraction for its attachments. A deployment built before it ignores it. */
+      carriesAttachmentText?: boolean;
     },
   ): Promise<{ tables: number; switchedOff?: SwitchedOffInUnit[]; moduleObjects: ModuleObjectsRecord }> {
     // `exact` vouches for a named source; the vertical refuses it without one, so say so here.
@@ -2651,6 +2781,7 @@ export class VerticalClient {
         ...(opts?.expect ? { expect: opts.expect } : {}),
         ...(opts?.markCopy ? { markCopy: opts.markCopy } : {}),
         ...(opts?.fence ? { fence: opts.fence } : {}),
+        ...(opts?.carriesAttachmentText ? { carriesAttachmentText: true } : {}),
       },
       'restore',
     );
@@ -2708,6 +2839,48 @@ export class VerticalClient {
       this.routeAnswer('stage', FENCED, () => this.postRaw('/internal/stage', { scopeId, stageId, seq, tables }, signal)));
     if (answer === PREDATES) return 'predates';
     return { staged: (answer as { staged?: unknown } | null)?.staged === true };
+  }
+
+  /**
+   * One page of the attachment text `scopeId` holds (#5260), after `after` (an attachment id), each row
+   * naming the digest of the bytes it was read from. No dump carries it. `'predates'` from a
+   * deployment that cannot serve it: the load then queues extraction as it always did.
+   */
+  async exportAttachmentTextPage(scopeId: ScopeId, after: string | null): Promise<AttachmentTextCarryPage | 'predates'> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const query = `scopeId=${encodeURIComponent(scopeId)}${after === null ? '' : `&after=${encodeURIComponent(after)}`}`;
+    const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('attachment-text', FENCED, () =>
+        this.options.fetch(`${base}/internal/attachment-text?${query}`, {
+          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          signal,
+        }),
+      ));
+    if (answer === PREDATES) return 'predates';
+    const page = attachmentTextPage.safeParse(answer);
+    if (!page.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a page of attachment text');
+    return page.data;
+  }
+
+  /**
+   * Take one page of the attachment text of a scope just loaded here (#5260). `first` replaces what the
+   * store held; `last` queues extraction for every attachment still without a row, which includes each
+   * one whose bytes are not the ones the text was read from. `expect` fences it on the marker the
+   * previous call answered. `'predates'` from a deployment that cannot take it (it queued extraction
+   * itself in its load, as it always did); `'changed'` when the store moved since `expect`.
+   */
+  async takeAttachmentText(
+    scopeId: ScopeId,
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
+  ): Promise<{ taken: number; queued: number; marker: LoadMarker } | 'changed' | 'predates'> {
+    const answer = await withDeadline('attachment-text', PAGE_CALL_DEADLINE_MS, (signal) =>
+      this.routeAnswer('attachment-text', FENCED, () =>
+        this.postRaw('/internal/attachment-text', { scopeId, rows, first: opts.first, last: opts.last, ...(opts.expect ? { expect: opts.expect } : {}) }, signal)));
+    if (answer === PREDATES) return 'predates';
+    const taken = attachmentTextTaken.safeParse(answer);
+    if (!taken.success) throw new ControlPlaneError(502, 'attachment-text: the app answered something that is not a take');
+    return 'refused' in taken.data ? 'changed' : { taken: taken.data.taken, queued: taken.data.queued ?? 0, marker: taken.data.marker };
   }
 
   /** Drop a stage a carry gave up on (#2450). Best effort: the next stage replaces it anyway. */
@@ -3211,6 +3384,57 @@ export class VerticalClient {
   }
 
   /**
+   * #4315: redeem a person's source read proof in the scope that minted it. `null` when the scope
+   * refused it (403: unknown, spent, expired, altered, or its minter lost the key); any other failure
+   * throws, so a deployment that cannot answer is never read as a refused proof's 404.
+   */
+  async sourceReadRedeem(body: SourceReadRedeemBody): Promise<SourceReadRedeemed | null> {
+    const verb = 'source-read-redeem';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const res = await this.reach(verb, () =>
+      this.options.fetch(`${base}${SOURCE_READ_REDEEM_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status === 403) return null;
+    if (!res.ok) throw await this.refusal(verb, res);
+    return sourceReadRedeemed.parse(await res.json());
+  }
+
+  /** #4315: settle a redeemed read's audit row with what became of it. */
+  async sourceReadSettle(body: SourceReadSettleBody): Promise<void> {
+    await this.postInternal<unknown>(SOURCE_READ_SETTLE_PATH, body, 'source-read-settle');
+  }
+
+  /**
+   * #4315: redeem an upload step's proof in the scope that minted it. `null` when the scope refused it
+   * (403, one refusal whatever was wrong: unknown, spent, expired, altered, another session's, or its
+   * minter lost the key); any other failure throws, so a deployment that cannot answer is never read
+   * as a refused proof.
+   */
+  async sourceUploadRedeem(body: SourceUploadRedeemBody): Promise<SourceUploadRedeemed | null> {
+    const verb = 'source-upload-redeem';
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const res = await this.reach(verb, () =>
+      this.options.fetch(`${base}${SOURCE_UPLOAD_REDEEM_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status === 403) return null;
+    if (!res.ok) throw await this.refusal(verb, res);
+    return sourceUploadRedeemed.parse(await res.json());
+  }
+
+  /** #4315: move an upload session on with what the platform did. */
+  async sourceUploadSettle(body: SourceUploadSettleBody): Promise<void> {
+    await this.postInternal<unknown>(SOURCE_UPLOAD_SETTLE_PATH, body, 'source-upload-settle');
+  }
+
+  /**
    * One scope's database size in bytes (#1524), for the on-demand storage reading.
    * Metadata only. A 200 without a number is a wire disagreement and throws, because a
    * missing size read as 0 would sit inside a sum and look like a real, small scope.
@@ -3226,6 +3450,54 @@ export class VerticalClient {
    */
   async attachmentSize(scopeId: ScopeId): Promise<number> {
     return this.internalSize('attachment-size', scopeId);
+  }
+
+  /**
+   * #4737: one read the app declares it serves to staff, for one scope. A GET of the one route that
+   * takes a name (`STAFF_READ_PATH`), so no other `/internal/*` route is reached, carrying the
+   * platform's credential and nothing of the caller's. The request and its whole answer are bounded
+   * (`deadlineMs`, 504 past it), and so is the answer's size (`maxBytes`, 502 over it). An answer that
+   * holds the platform's credential is withheld (502): the app's code wrote it, and staff are never
+   * handed a secret. A refusal says the status and never the app's body, for the same reason.
+   */
+  async staffRead(
+    input: { tenantId: TenantId; scopeId: ScopeId; name: string; query: Readonly<Record<string, string>> },
+    opts: { deadlineMs?: number; maxBytes?: number } = {},
+  ): Promise<unknown> {
+    const name = staffReadName.parse(input.name);
+    const maxBytes = opts.maxBytes ?? STAFF_READ_ANSWER_MAX_BYTES;
+    const q = new URLSearchParams({ tenantId: input.tenantId, scopeId: input.scopeId });
+    for (const [k, v] of Object.entries(input.query)) {
+      if ((STAFF_READ_RESERVED_QUERY as readonly string[]).includes(k)) throw new ControlPlaneError(400, `a staff read's query cannot set ${k}`);
+      q.append(k, v);
+    }
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    const verb = `staff read ${name}`;
+    return withDeadline(verb, opts.deadlineMs ?? STAFF_READ_DEADLINE_MS, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${STAFF_READ_PATH}${name}?${q}`, {
+          method: 'GET',
+          headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret },
+          signal,
+        }),
+      );
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        if (res.status === 404) throw new ControlPlaneError(404, `the app serves no staff read named ${name}`);
+        if (res.status === 501) throw new ControlPlaneError(501, `the app's deployment predates staff reads (#4737) — redeploy it`);
+        throw new ControlPlaneError(502, `the app refused ${verb} (${res.status})`);
+      }
+      const text = await boundedText(res, maxBytes, verb);
+      const secret = this.options.platformSecret;
+      if (secret && (text.includes(secret) || text.includes(JSON.stringify(secret).slice(1, -1)))) {
+        throw new ControlPlaneError(502, `the app's answer to ${verb} carried the platform's credential, so it was withheld`);
+      }
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        throw new ControlPlaneError(502, `the app answered ${verb} with something that is not JSON`);
+      }
+    });
   }
 
   /**
@@ -3268,7 +3540,7 @@ export class VerticalClient {
     );
   }
 
-  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  /** Withdraw a move registered on one scope, under way included, before its seal. Idempotent. */
   async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
     return this.facetMoveAnswer(
       'facet-move withdraw',
@@ -3402,12 +3674,13 @@ export class VerticalClient {
     const text = await res.text().catch(() => undefined);
     // The raw body rides along (#1524), so a caller can tell the vertical's own JSON error
     // envelope from a router's plain-text miss even where the two share a status.
-    const raw = { body: text, statusText: res.statusText };
+    // #4137: and its headers, so a caller can read which version refused (`RUNNING_VERSION_HEADER`).
+    const raw = { body: text, statusText: res.statusText, headers: res.headers };
     try {
-      const parsed = JSON.parse(text ?? '') as { error?: unknown };
-      if (typeof parsed?.error === 'string' && parsed.error !== '') {
-        return new ControlPlaneError(res.status, parsed.error, undefined, raw);
-      }
+      // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
+      const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
+      const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
+      if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
     }
@@ -3722,6 +3995,91 @@ export interface TransferState {
  * was built before captures (`predates`), or the destination was built before it could stage one's changes.
  */
 export type QuietReason = 'expressionIndex' | 'predates' | 'destination';
+
+/**
+ * The attachment text of a scope carried onto another script (#5260). No dump carries it, so a load
+ * queues extraction for every attachment it brings back: the text reads `pending`, out of the search
+ * index, until a job driver has re-read every attachment's bytes. The source holds that text already.
+ *
+ * `begin` runs before the load: it reads the source's first page (after the copy's final batch, so a
+ * text write after it moves the source's revision, which the wipe of the source is fenced on) and
+ * answers it, or `null` when the text is not carried: a source built before it, or one that cannot be
+ * read now. The caller then loads as it always did and the load queues extraction. Unsure is extracted
+ * again, never trusted.
+ *
+ * `finish` runs after a load that said `carriesAttachmentText`. It takes the pages onto the
+ * destination, which keeps a row only for an attachment holding the digest the row names, and on the
+ * last page queues extraction for every attachment left without one. A source page that fails
+ * midway ends the carry early the same way, so what was not carried is read again. A destination built
+ * before the take already queued its own, and nothing is left to do. A destination the store moved under
+ * is refused (409): nothing is bound after it, and the carry is tried again.
+ */
+export type TextCarryEnds = {
+  source: Pick<VerticalClient, 'exportAttachmentTextPage'>;
+  dest: Pick<VerticalClient, 'takeAttachmentText' | 'loadMarker'>;
+};
+
+export async function beginTextCarry(
+  source: TextCarryEnds['source'],
+  scopeId: ScopeId,
+  retry: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
+): Promise<AttachmentTextCarryPage | null> {
+  if (typeof source.exportAttachmentTextPage !== 'function') return null;
+  try {
+    const first = await retry(() => source.exportAttachmentTextPage(scopeId, null));
+    return first === 'predates' ? null : first;
+  } catch {
+    return null;
+  }
+}
+
+export async function finishTextCarry(
+  ends: TextCarryEnds,
+  scopeId: ScopeId,
+  first: AttachmentTextCarryPage,
+  retry: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
+): Promise<{ pages: number; rows: number; queued: number } | 'predates'> {
+  const { source, dest } = ends;
+  // The store as the load left it: each take answers the marker the next one is fenced on.
+  const loaded = await retry(() => dest.loadMarker(scopeId));
+  let expect: LoadMarker | undefined = loaded === 'unfenced' ? undefined : loaded;
+  let page: AttachmentTextCarryPage = first;
+  let pages = 0;
+  let rows = 0;
+  for (;;) {
+    const last = page.next === null;
+    const taken = await dest.takeAttachmentText(scopeId, page.rows, { first: pages === 0, last, ...(expect ? { expect } : {}) });
+    if (taken === 'predates') return 'predates';
+    if (taken === 'changed') {
+      throw new ControlPlaneError(
+        409,
+        `scope ${scopeId}'s store was loaded or written while its attachment text was carried into it, so nothing ` +
+          'was bound (#5260). Retry.',
+      );
+    }
+    pages++;
+    rows += taken.taken;
+    expect = taken.marker;
+    if (last) return { pages, rows, queued: taken.queued };
+    const after: string = page.next!;
+    let more: AttachmentTextCarryPage | 'predates' | 'failed';
+    try {
+      more = await retry(() => source.exportAttachmentTextPage(scopeId, after));
+    } catch {
+      more = 'failed';
+    }
+    if (more === 'predates' || more === 'failed') {
+      // The source went away part way: end the carry with what it brought, and read the rest again.
+      const ended = await dest.takeAttachmentText(scopeId, [], { first: false, last: true, expect });
+      if (ended === 'predates') return 'predates';
+      if (ended === 'changed') {
+        throw new ControlPlaneError(409, `scope ${scopeId}'s store moved while its attachment text was carried into it (#5260). Retry.`);
+      }
+      return { pages, rows, queued: ended.queued };
+    }
+    page = more;
+  }
+}
 
 /** A copy finished (`done`), or one still to move (`state`). */
 export type TransferProgress = { done: TransferredScope } | { state: TransferState };

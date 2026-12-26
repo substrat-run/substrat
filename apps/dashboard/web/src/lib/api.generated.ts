@@ -48,7 +48,7 @@ export interface ClientOptions {
    *
    * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
-   * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
+   * use — problem+json's `detail` first, then an app's own `{ error }`, then `title` — and an app that
    * answers something else says so here rather than being guessed at.
    */
   errorMessage?: (body: unknown, response: Response) => string | undefined;
@@ -57,7 +57,7 @@ export interface ClientOptions {
 function defaultErrorMessage(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const b = body as Record<string, unknown>;
-  for (const key of ['error', 'detail', 'title', 'message']) {
+  for (const key of ['detail', 'error', 'title', 'message']) {
     if (typeof b[key] === 'string') return b[key] as string;
   }
   return undefined;
@@ -931,7 +931,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/activity` — `dashboard/get-app-connection-activity`
    */
-  getAppConnectionActivity(input: { scopeId: string; provider: string; connectionId: string; live?: string; source?: string }): Promise<{ source: string; entries: ({ key: string; title: string; reference: string | null; status: string; at: string | null; facts?: { label: string; value: string }[] })[]; live: boolean; consent?: { granted: string[]; missing: string[]; checkedAt: string }; grants: string[]; credential: { key: string; label: string; value: string; masked: boolean }[]; certificate: { pem: string; thumbprint: string; notAfter: string; next?: { pem: string; thumbprint: string; notAfter: string }; supplied?: boolean } | null; mailSenders: string[]; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null }; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[]; intents: ({ id: string; status: string; attempts: number; lastError: string | null; failure: { origin: string; code: string | null; permission: string | null } | null; requestedAt: string; settledAt: string | null; eventType: string })[]; unreadableIntents: ({ id: string | null; status: string | null; requestedAt: string | null; decodeError: string })[] }>;
+  getAppConnectionActivity(input: { scopeId: string; provider: string; connectionId: string; live?: string; source?: string }): Promise<{ source: string; entries: ({ key: string; title: string; reference: string | null; status: string; at: string | null; facts?: { label: string; value: string }[] })[]; live: boolean; consent?: { granted: string[]; missing: string[]; checkedAt: string }; grants: string[]; credential: { key: string; label: string; value: string; masked: boolean }[]; certificate: { pem: string; thumbprint: string; notAfter: string; next?: { pem: string; thumbprint: string; notAfter: string }; supplied?: boolean } | null; mailSenders: string[]; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null }; uploads?: { mode: string; conditionalCreate: boolean; folder: string; holderOnly: boolean; mayAllowUploads: boolean; setAt: string | null } | null; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[]; intents: ({ id: string; status: string; attempts: number; lastError: string | null; failure: { origin: string; code: string | null; permission: string | null } | null; requestedAt: string; settledAt: string | null; eventType: string })[]; unreadableIntents: ({ id: string | null; status: string | null; requestedAt: string | null; decodeError: string })[] }>;
 
   /**
    * One page of this app's vertical versions, its channels, and the version the app runs
@@ -987,7 +987,7 @@ export interface DashboardClient {
    *
    * `GET /apps/{scopeId}/integrations/{provider}/activity` — `dashboard/get-app-integration-activity`
    */
-  getAppIntegrationActivity(input: { scopeId: string; provider: string; live?: string; source?: string }): Promise<{ source: string; entries: ({ key: string; title: string; reference: string | null; status: string; at: string | null; facts?: { label: string; value: string }[] })[]; live: boolean; consent?: { granted: string[]; missing: string[]; checkedAt: string }; grants: string[]; credential: { key: string; label: string; value: string; masked: boolean }[]; certificate: { pem: string; thumbprint: string; notAfter: string; next?: { pem: string; thumbprint: string; notAfter: string }; supplied?: boolean } | null; mailSenders: string[]; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null }; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[]; intents: ({ id: string; status: string; attempts: number; lastError: string | null; failure: { origin: string; code: string | null; permission: string | null } | null; requestedAt: string; settledAt: string | null; eventType: string })[]; unreadableIntents: ({ id: string | null; status: string | null; requestedAt: string | null; decodeError: string })[] }>;
+  getAppIntegrationActivity(input: { scopeId: string; provider: string; live?: string; source?: string }): Promise<{ source: string; entries: ({ key: string; title: string; reference: string | null; status: string; at: string | null; facts?: { label: string; value: string }[] })[]; live: boolean; consent?: { granted: string[]; missing: string[]; checkedAt: string }; grants: string[]; credential: { key: string; label: string; value: string; masked: boolean }[]; certificate: { pem: string; thumbprint: string; notAfter: string; next?: { pem: string; thumbprint: string; notAfter: string }; supplied?: boolean } | null; mailSenders: string[]; connection: { id: string; label: string; status: string; externalAccountRef: string | null; ownerScopeId: string | null; expiresAt: string | null; lastOkAt: string | null; lastError: string | null; lastErrorAt: string | null; createdAt: string; failing?: { since: string; attempts: number; lastSuccessAt: string | null; reason: string | null } | null }; uploads?: { mode: string; conditionalCreate: boolean; folder: string; holderOnly: boolean; mayAllowUploads: boolean; setAt: string | null } | null; sweepRuns: ({ id: string; outcome: string; at: string; error: string | null; elapsedMs: number | null })[]; intents: ({ id: string; status: string; attempts: number; lastError: string | null; failure: { origin: string; code: string | null; permission: string | null } | null; requestedAt: string; settledAt: string | null; eventType: string })[]; unreadableIntents: ({ id: string | null; status: string | null; requestedAt: string | null; decodeError: string })[] }>;
 
   /**
    * One app's declared providers and live connection metadata
@@ -1009,6 +1009,20 @@ export interface DashboardClient {
    * `GET /apps/{scopeId}/model` — `dashboard/get-app-model`
    */
   getAppModel(input: { scopeId: string }): Promise<{ running: { versionId: string | null; version: string | null; model: unknown }; update: { versionId: string | null; version: string | null; model: unknown } | null }>;
+
+  /**
+   * The install review of the newer major this app may move to, shown again before the move
+   *
+   * `GET /apps/{scopeId}/move-review` — `dashboard/get-app-move-review`
+   */
+  getAppMoveReview(input: { scopeId: string }): Promise<{ review: { versionId: string; version: string; major: number | null; digest: string; permissionDefs: { key: string; description: string; system: boolean }[]; roles: { key: string; permissions: string[] }[]; registry: { name: string; rows: string[] }[]; ownerGrants: string[]; outbound: string[]; connectors: string[]; publicReadMaxBytes: number | null; apps: string[]; dependencies: string[]; contracts: { name: string; rows: string[] }[]; migrations: number | null; unreadable: string[] } | null }>;
+
+  /**
+   * The outside apps this team lets reach one of its apps' API (#4395)
+   *
+   * `GET /apps/{scopeId}/outside-clients` — `dashboard/get-app-outside-clients`
+   */
+  getAppOutsideClients(input: { scopeId: string }): Promise<{ clientIds: string[]; updatedAt: string | null }>;
 
   /**
    * Migration, failure and stale markers over one app's traffic
@@ -1141,7 +1155,7 @@ export interface DashboardClient {
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string; slug?: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
+  githubRepoLink(input: { repo: string; slug?: string }): Promise<{ linked: boolean; slug: string | null; apps: ({ slug: string; path: string | null })[]; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses
@@ -1456,7 +1470,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/move-major` — `dashboard/move-installed-app-major`
    */
-  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
+  moveInstalledAppMajor(input: { scopeId: string; major: number; acknowledge?: { exportBreak?: boolean }; review: { versionId: string; digest: string } }): Promise<{ major: number; version: string | null; snapshot: string | null; alreadyOnMajor: boolean }>;
 
   /**
    * Rebind the chosen installs onto another of this team's verticals, stopping at the first refusal
@@ -1493,7 +1507,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; copySkipped?: string[]; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }>;
 
   /**
    * This team's public reads per app and host (D-86)
@@ -1587,11 +1601,11 @@ export interface DashboardClient {
   refreshBillingCard(): Promise<{ saved: boolean; hasCard: boolean }>;
 
   /**
-   * Delete one of this team's apps: deprovision its scope and take its hostname offline
+   * Delete one of this team's apps: deprovision its scope and take its hostname offline. A plugin's is refused (412, `plugin_export_not_offered`) unless `exportOffered` says the export was offered first
    *
    * `DELETE /apps/{id}` — `dashboard/remove-app`
    */
-  removeApp(input: { id: string }): Promise<{ removed: true; dataKept?: string }>;
+  removeApp(input: { id: string; exportOffered?: "true" | "false" }): Promise<{ removed: true; dataKept?: string }>;
 
   /**
    * Take this app off one of the team's connections; the connection, its other apps and what this app received stay
@@ -1748,6 +1762,13 @@ export interface DashboardClient {
   setAppAuth(input: { scopeId: string; choice: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string } }): Promise<{ delivered: boolean; note?: string }>;
 
   /**
+   * Choose whether this app may only read the connection's bound folder, or may also upload to it
+   *
+   * `PUT /apps/{scopeId}/integrations/{provider}/connections/{connectionId}/upload-mode` — `dashboard/set-app-connection-upload-mode`
+   */
+  setAppConnectionUploadMode(input: { scopeId: string; provider: string; connectionId: string; mode: "read" | "read-write" }): Promise<{ mode: string; conditionalCreate: boolean; folder: string; holderOnly: boolean; mayAllowUploads: boolean; setAt: string | null; changed: boolean }>;
+
+  /**
    * Enable or disable email sending across all installations of this team’s vertical
    *
    * `POST /apps/{scopeId}/email-sender` — `dashboard/set-app-email-sender`
@@ -1774,6 +1795,13 @@ export interface DashboardClient {
    * `POST /apps/{scopeId}/mail-in` — `dashboard/set-app-mail-in`
    */
   setAppMailIn(input: { scopeId: string; action: "request" | "rotate" | "revoke"; allowlist?: string[] }): Promise<{ address: { address: string; connectionId: string; tenantId: string; scopeId: string; vertical: string; operation: string; permission: string; allowlist: string[]; createdAt: string; createdBy: string; stats: { received: number; delivered: number; rejected: number; deadLettered: number; pending: number; lastReceivedAt: string | null; lastRejectedAt: string | null; lastRejectReason: string | null }; forwardingConfirmation?: { code: string; requestedBy: string | null; receivedAt: string } | null } | null }>;
+
+  /**
+   * Save the outside apps that may reach one of this team's apps' API, and deliver the list to its auth-server
+   *
+   * `PUT /apps/{scopeId}/outside-clients` — `dashboard/set-app-outside-clients`
+   */
+  setAppOutsideClients(input: { scopeId: string; clientIds: string[] }): Promise<{ clientIds: string[]; updatedAt: string | null; delivered: boolean; note?: string }>;
 
   /**
    * Choose or clear the instance this app calls for one peer vertical
@@ -1979,6 +2007,10 @@ export const reads = {
   getAppMailIn: read("dashboard/get-app-mail-in", "getAppMailIn"),
   /** The entity model of the version this app scope runs, and of an available update */
   getAppModel: read("dashboard/get-app-model", "getAppModel"),
+  /** The install review of the newer major this app may move to, shown again before the move */
+  getAppMoveReview: read("dashboard/get-app-move-review", "getAppMoveReview"),
+  /** The outside apps this team lets reach one of its apps' API (#4395) */
+  getAppOutsideClients: read("dashboard/get-app-outside-clients", "getAppOutsideClients"),
   /** Migration, failure and stale markers over one app's traffic */
   getAppOverlays: read("dashboard/get-app-overlays", "getAppOverlays"),
   /** The permission surface of the version this app runs, and of an available update */
@@ -2332,6 +2364,10 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "GET", undefined, omit(input, ["scopeId"])),
     getAppModel: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/model`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppMoveReview: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/move-review`, "GET", undefined, omit(input, ["scopeId"])),
+    getAppOutsideClients: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/outside-clients`, "GET", undefined, omit(input, ["scopeId"])),
     getAppOverlays: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/overlays`, "GET", undefined, omit(input, ["scopeId"])),
     getAppPermissions: (input: Args) =>
@@ -2542,6 +2578,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/send-test`, "POST", omit(input, ["scopeId","provider","connectionId"]), undefined),
     setAppAuth: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/auth`, "PUT", omit(input, ["scopeId"]), undefined),
+    setAppConnectionUploadMode: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/integrations/${encodeURIComponent(String(input.provider))}/connections/${encodeURIComponent(String(input.connectionId))}/upload-mode`, "PUT", omit(input, ["scopeId","provider","connectionId"]), undefined),
     setAppEmailSender: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/email-sender`, "POST", omit(input, ["scopeId"]), undefined),
     setAppEnv: (input: Args) =>
@@ -2550,6 +2588,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/environments/${encodeURIComponent(String(input.name))}/settings/${encodeURIComponent(String(input.key))}`, "PUT", omit(input, ["scopeId","name","key"]), undefined),
     setAppMailIn: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/mail-in`, "POST", omit(input, ["scopeId"]), undefined),
+    setAppOutsideClients: (input: Args) =>
+      send(`/apps/${encodeURIComponent(String(input.scopeId))}/outside-clients`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppPeerBinding: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/peers/binding`, "PUT", omit(input, ["scopeId"]), undefined),
     setAppTraceSampling: (input: Args) =>

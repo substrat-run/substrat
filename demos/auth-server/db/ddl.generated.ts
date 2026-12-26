@@ -349,11 +349,15 @@ export const SCHEMA_STATEMENTS: string[] = [
   // platform verb finds its client in this table and nowhere else, so none can reach a client
   // an operator registered in the console or one somebody registered dynamically. Cascades
   // with the client, so an operator removing it in the console leaves no row behind and the
-  // next ensure registers a new one.
+  // next ensure registers a new one. `paused_disabled_before` is set while the platform has the
+  // client PAUSED because its app is suspended, and holds what `disabled` was before, so a resume
+  // gives back exactly that and never enables a client an operator had disabled; NULL is not
+  // paused. Added to stores that predate it by `db/upgrade.ts`.
   `CREATE TABLE IF NOT EXISTS app_machine_client (
     app_scope_id TEXT PRIMARY KEY NOT NULL,
     client_id TEXT NOT NULL UNIQUE REFERENCES oauth_client(client_id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)))`,
+    created_at INTEGER NOT NULL DEFAULT (cast(unixepoch('subsecond') * 1000 as integer)),
+    paused_disabled_before INTEGER)`,
   // A MANAGED tenant's sign-in client (#3202, D-72, #3261, `src/managed-clients.ts`): the
   // client the platform registered here for a tenant a manager provisioned, keyed by that
   // tenant's scope, so a retried provision finds the client its first pass registered and the

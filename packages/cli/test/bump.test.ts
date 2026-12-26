@@ -385,6 +385,25 @@ describe('model.json — lifecycles', () => {
     expect(model((m) => (m.lifecycles.item.states.open.on['todo/drop'] = 'done')).bump).toBe('minor');
   });
 
+  it('an edge an event consumer performs is ranked as an operation edge is (#3824)', () => {
+    const edge = (m: Json, to?: string) => {
+      const st = m.lifecycles.item.states.open;
+      if (to === undefined) delete st.onEvent;
+      else st.onEvent = { 'job.run-ended': to };
+    };
+    const between = (base?: string, head?: string) => {
+      const b = clone(MODEL);
+      const h = clone(MODEL);
+      edge(b, base);
+      edge(h, head);
+      return classifyModel(JSON.stringify(b), JSON.stringify(h)).bump;
+    };
+    expect(between(undefined, 'done')).toBe('minor');
+    expect(between('done', undefined)).toBe('major');
+    expect(between('done', 'open')).toBe('major');
+    expect(between('done', 'done')).toBe('none');
+  });
+
   it('an operation no longer allowed in a state is major; newly allowed is minor', () => {
     expect(model((m) => (m.lifecycles.item.states.open.allow = [])).bump).toBe('major');
     expect(model((m) => (m.lifecycles.item.states.open.allow = ['todo/rename', 'todo/tag'])).bump).toBe('minor');

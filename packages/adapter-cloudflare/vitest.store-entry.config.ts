@@ -1,6 +1,7 @@
 /**
  * K-64's store call through a GENERATED entry, run in workerd as the platform uploads it (#3378) —
- * `store-entry/`, and nothing else.
+ * `store-entry/`, and nothing else. The same entry declares the MCP chain's master half (#4532), so
+ * `store-entry/mcp-apps.test.ts` runs that wiring as uploaded too.
  *
  * The fixture vertical (`store-entry/fixture`) declares one mint operation, a store's keys and a
  * routes module whose routes call `door.storeCall`. Its entry is not checked in: this config renders
@@ -44,7 +45,7 @@ writeFileSync(
   out,
   renderEntry({
     name: 'fixture-store-call-vertical',
-    sources: ['spec/model.ts', 'perms.ts', 'routes.ts'],
+    sources: ['spec/model.ts', 'perms.ts', 'routes.ts', 'mcp-apps.ts'],
     provision: '../perms.js',
     envSpec: false,
     operations: [{ from: '../spec/model.js', names: ['fixtureOperations'] }],
@@ -53,6 +54,8 @@ writeFileSync(
     // It declares a scope store and routes, so a route's store call follows the platform's switch
     // (K-67), which this suite leaves unset: every call here is the app's.
     storeCalls: true,
+    // The person's other apps at /api/mcp, over the fixture's register (#4532).
+    mcpApps: '../mcp-apps.js',
   }),
 );
 

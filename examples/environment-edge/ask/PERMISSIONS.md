@@ -12,7 +12,7 @@
 | Key | Description | Declared by |
 | --- | --- | --- |
 | `ask:ask` | Ask edge-answer, and read what came back | `@fixture/edge-ask` |
-| `ask:receive` | Record an answer.given event from edge-answer | `@fixture/edge-ask` |
+| `ask:receive` | Record a given event from the app bound for @edge-answer/answers@1 | `@fixture/edge-ask` |
 
 ## 2. Roles — as defined by this app's provisioning code
 
@@ -29,30 +29,27 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `ask:ask` | `operator` |
 | `ask:receive` | `operator` |
 
-## 4. Other apps — what each may do here
+## 4. Used through a binding — as whom this app calls, and what it receives
 
-Each is another app of the SAME tenant, calling through the platform as
-`vertical:<slug>`. It holds the permissions
-shown on every instance of this app from provisioning on, and no others: a key
-removed here stops being held on every instance at the first call after the promote
-(#2263). It may invoke only the operations shown (none: it may only receive). A tenant
-switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
-token this app verifies itself, runs as that person within the Delegations section
-below, and is admitted only while this app is admitted here and switched on (#3161).
+Each is a contract this app uses from the app a tenant binds it to, and what the use declares.
+**As the app**: a call is made as `vertical:<this app>`, holding what the other app's offer opens.
+**As the person**: a call is made for the person signed in here, within the offer's keys and what
+that person holds there. **Personal data**: whether the fields the offer marks as a person's data
+are to reach this app.
 
-| App | Declared by | May invoke | Holds |
+| Contract | Declared by | Acts as | Personal data |
 | --- | --- | --- | --- |
-| `edge-answer` | `@fixture/edge-ask` | — none (receive only) — | `ask:receive` |
+| `@edge-answer/answers@1` | `@fixture/edge-ask` | the app | withheld |
 
-## 5. Imported events — what this app receives from others
+## 5. Events through a use — what this app takes from the app a tenant binds
 
-Delivered from the named app's one instance in the same tenant, never across
-tenants. Declaring a type here is a request: the producer's own exports decide what
-arrives, and its grant to this app decides whether anything does.
+Delivered from the install a tenant's admin bound this app to for the contract, never from
+an app named here. The handler runs as this app, as its own consumers do: the offering app
+holds no key here, and its kill switch still stops the delivery.
 
-| From | Event type | Version | Handled by |
-| --- | --- | --- | --- |
-| `edge-answer` | `answer.given` | 1 | `@fixture/edge-ask` |
+| Contract | Event | Handled by |
+| --- | --- | --- |
+| `@edge-answer/answers@1` | `given` | `@fixture/edge-ask` |
 
 ## 6. Operations — which key each checks
 

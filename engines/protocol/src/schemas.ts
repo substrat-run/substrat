@@ -121,6 +121,8 @@ export const protocolDetail = z.object({
   /** Every row: the primary plus any counter-signatures. */
   signatures: z.array(protocolSignatureRow),
   requests: z.array(protocolSignatureRequestRow),
+  /** Pending requests whose signing step has not come (#4703); derived, never stored. */
+  waitingRequestIds: z.array(z.string()),
 });
 
 export const protocolSummary = z.object({

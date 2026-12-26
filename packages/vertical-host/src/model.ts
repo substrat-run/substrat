@@ -23,7 +23,7 @@
  * Nothing in `run` names a provider. Cloudflare's gateway extras (per-request
  * metadata, spend limits) are layered on that row by the provider package when the
  * host asks for them; the line this produces is the same for every row. `transcribe`
- * (#3321) runs on the Workers AI binding only, the one transport it has today.
+ * (#3321) and `decide` (#4821) run on the Workers AI binding only, the one transport they have today.
  */
 import {
   transcribe as transcribeAudio,
@@ -47,6 +47,8 @@ import {
   parseModelSpec,
   ProviderError,
   bindingGatewayFor,
+  DECISION_BYTES_PER_TOKEN,
+  decisionModelFor,
   requestHeadersFor,
   type CredentialEnv,
   type DirectFactories,
@@ -55,9 +57,30 @@ import {
 } from '@substrat-run/model-providers';
 import { createWorkersAI } from 'workers-ai-provider';
 import { modelAttribution, modelUsageLine, type ModelAttribution, type ModelUsageLine, type z } from '@substrat-run/contracts';
+import {
+  checkDecisionRequest,
+  clefQuestionsOf,
+  DecisionReplyError,
+  readClefAnswers,
+  type DecisionAnswers,
+  type DecisionQuestions,
+  type DecisionState,
+} from './decision.js';
 
 export type { HostingInfo, ModelAttribution, ModelUsageLine };
 export { ProviderError };
+export {
+  DecisionReplyError,
+  MAX_DECISION_QUESTIONS,
+  type ChoiceQuestion,
+  type DecisionAnswer,
+  type DecisionAnswers,
+  type DecisionQuestion,
+  type DecisionQuestions,
+  type DecisionState,
+  type ScoreQuestion,
+  type YesNoQuestion,
+} from './decision.js';
 
 /** What the guard sees before anything is sent: which model, on whose behalf. */
 export interface ModelIntent {
@@ -189,6 +212,34 @@ export interface Transcription {
   readonly line: ModelUsageLine;
 }
 
+/**
+ * A decision (#4821): a state and typed questions in, a probability per allowed answer out,
+ * governed like `run`. The line counts the input tokens the provider reports; output is free. A
+ * reply that reports none is a `request-byte` line: the bytes sent, priced as an estimate.
+ */
+export interface DecisionRequest<Q extends DecisionQuestions = DecisionQuestions> extends ModelIntent {
+  readonly state: DecisionState;
+  readonly questions: Q;
+  /** As `ModelRequest.abortSignal`: an aborted call records nothing, and may still be billed. */
+  readonly abortSignal?: AbortSignal;
+}
+
+export interface Decision<Q extends DecisionQuestions = DecisionQuestions> {
+  readonly answers: DecisionAnswers<Q>;
+  /**
+   * The input filled the model's context window, which is when the provider cuts a long text
+   * state to fit without saying so: the answers may be about part of it.
+   */
+  readonly mayBeTruncated: boolean;
+  /** `provider/modelId`. */
+  readonly label: string;
+  /** The one governance fact this call produced; already handed to `record`. */
+  readonly line: ModelUsageLine;
+}
+
+/** Input at or past this share of the context window is reported as possibly truncated. */
+const TRUNCATION_SHARE = 0.98;
+
 /** What a settings screen shows for a spec before anyone runs it. */
 export interface ModelStatus {
   readonly spec: string;
@@ -265,12 +316,26 @@ export interface ModelHost {
    * row before the guard, so nothing is spent on a call that could not have run.
    */
   transcribe(request: TranscriptionRequest): Promise<Transcription>;
+  /**
+   * A decision model's probabilities (#4821). Runs on the Workers AI binding only, and refuses a
+   * spec that is not a decision model, a malformed question and an aborted signal before the guard.
+   * A reply it cannot read throws `DecisionReplyError` after the line is recorded, carrying it.
+   */
+  decide<const Q extends DecisionQuestions>(request: DecisionRequest<Q>): Promise<Decision<Q>>;
 }
 
 const DESCRIBE_MISSING = (envVar: string) => `${envVar} is not set on the platform`;
 
 /** The row `aiBinding` is the transport of: the one whose `binding` is `workers-ai`. */
 const WORKERS_AI = 'cloudflare';
+
+/** A decision model answers `decide` only: refused before the guard anywhere else. */
+function refuseDecisionModel(spec: string): void {
+  const model = normalizeModelSpec(spec);
+  if (decisionModelFor(model)) throw new TypeError(`'${model}' is a decision model: ask it with decide`);
+}
+
+const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
 
 /** The AI SDK's usage shape → the rate card's, with "reported" kept honest. */
 export interface ReportedTokens extends StepTokens {
@@ -344,6 +409,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     // (and the five-key limit is the whole reason this schema is `.strict()`).
     const attribution = modelAttribution.parse(request.attribution);
     // The shape of the request, checked before anything billable too.
+    refuseDecisionModel(request.spec);
     if ((request.prompt === undefined) === (request.messages === undefined)) {
       throw new TypeError('a model request takes exactly one of `prompt` and `messages`');
     }
@@ -437,6 +503,7 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
         `transcription runs on the Workers AI binding, and ${options.aiBinding ? `'${provider}' is not that row` : 'this host has none'}`,
       );
     }
+    refuseDecisionModel(request.spec);
     const model = normalizeModelSpec(request.spec);
     await options.guard?.({ spec: model, attribution });
 
@@ -504,7 +571,84 @@ export function createModelHost(options: ModelHostOptions): ModelHost {
     };
   };
 
-  return { status, run, transcribe };
+  const decide = async <const Q extends DecisionQuestions>(request: DecisionRequest<Q>): Promise<Decision<Q>> => {
+    // The same order as `run`: everything that can be refused for free is refused before the guard.
+    const attribution = modelAttribution.parse(request.attribution);
+    checkDecisionRequest(request.state, request.questions);
+    const { provider, modelId } = parseModelSpec(request.spec);
+    if (provider !== WORKERS_AI || !options.aiBinding) {
+      throw new TypeError(
+        `decisions run on the Workers AI binding, and ${options.aiBinding ? `'${provider}' is not that row` : 'this host has none'}`,
+      );
+    }
+    const model = normalizeModelSpec(request.spec);
+    const decision = decisionModelFor(model);
+    if (!decision) throw new TypeError(`'${model}' is not a decision model`);
+    request.abortSignal?.throwIfAborted();
+    await options.guard?.({ spec: model, attribution });
+    request.abortSignal?.throwIfAborted();
+
+    // Through the gateway `run` uses (#3320): the five keys reach its analytics, and it keeps no log.
+    const gateway = bindingGatewayFor(WORKERS_AI, { attribution, env: options.env });
+    const binding = options.aiBinding as { run: (model: string, input: unknown, options: unknown) => Promise<unknown> };
+    const started = now();
+    // One request is one call: a retry could bill twice for one recorded line.
+    const input = { model: decision.wireModel, state: request.state, questions: clefQuestionsOf(request.questions) };
+    const reply = await binding.run(
+      modelId,
+      input,
+      { ...(gateway ? { gateway } : {}), ...(request.abortSignal ? { signal: request.abortSignal } : {}) },
+    );
+    const finished = now();
+
+    // The provider answered, so the call is spent: the line is recorded before the reply is read,
+    // and a reply the host cannot read still leaves exactly one line behind.
+    const usage = reply && typeof reply === 'object' ? (reply as { usage?: { input_tokens?: unknown; output_tokens?: unknown } }).usage : undefined;
+    const reported = isCount(usage?.input_tokens);
+    const inputTokens = reported ? (usage!.input_tokens as number) : 0;
+    const outputTokens = reported && isCount(usage?.output_tokens) ? usage!.output_tokens : 0;
+    // A reply that reports no tokens is still a call the provider billed. Its line counts the bytes
+    // of the request the host sent instead, as `transcribe` counts audio: an exact count, priced as
+    // an estimate at the basis the decision models' table states. Never free, never invented tokens.
+    // Capped at the context window at the same basis: the provider reads no more than that, so a
+    // longer request is never billed past what one call can cost.
+    const sent = reported ? 0 : new TextEncoder().encode(JSON.stringify(input)).byteLength;
+    const ceiling = decision.contextTokens * DECISION_BYTES_PER_TOKEN;
+    const bytes = Math.min(sent, ceiling);
+    const line = modelUsageLine.parse({
+      attribution,
+      model,
+      provider,
+      modelId,
+      reported: true,
+      inputTokens,
+      outputTokens,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      ...(reported
+        ? { listUsd: listCostOfSteps(model, [{ inputTokens, outputTokens }]) }
+        : {
+            unit: 'request-byte',
+            quantity: bytes,
+            listUsd: listCostOfUnits(model, 'request-byte', bytes),
+            listUsdPer1TUnits: listRateOfUnits(model, 'request-byte'),
+          }),
+      at: finished.toISOString(),
+      elapsedMs: Math.max(0, finished.getTime() - started.getTime()),
+    });
+    await options.record?.(line);
+
+    const read = readClefAnswers(request.questions, reply);
+    if ('problem' in read) throw new DecisionReplyError(read.problem, line);
+    return {
+      answers: read.answers,
+      mayBeTruncated: reported ? inputTokens >= decision.contextTokens * TRUNCATION_SHARE : sent >= ceiling,
+      label: `${provider}/${modelId}`,
+      line,
+    };
+  };
+
+  return { status, run, transcribe, decide };
 }
 
 /**

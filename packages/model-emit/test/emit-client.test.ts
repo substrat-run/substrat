@@ -577,6 +577,11 @@ describe('declared auth routes, substrat.client.authRoutes (#4651)', () => {
     });
   });
 
+  it("reads a refusal's `detail` before an app's own `error`", async () => {
+    const both = await load(() => Response.json({ error: 'the twin', detail: 'the detail' }, { status: 400 }));
+    await expect(both.client.claimOwner!({ token: 'x' })).rejects.toMatchObject({ message: 'the detail' });
+  });
+
   it('refuses a route whose method name an operation already takes', () => {
     const clash = defineAuthRoutes({ 'create-note': { method: 'POST', path: '/notes2', summary: 's', output: z.object({}) } });
     expect(() => renderClient('demos/demo', { ...config, authRoutes: 'authRoutes' }, 'model.ts', entities, operations, {}, clash)).toThrow(

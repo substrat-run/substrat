@@ -66,7 +66,7 @@ export interface ClientOptions {
    *
    * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
-   * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
+   * use — problem+json's `detail` first, then an app's own `{ error }`, then `title` — and an app that
    * answers something else says so here rather than being guessed at.
    */
   errorMessage?: (body: unknown, response: Response) => string | undefined;
@@ -75,7 +75,7 @@ export interface ClientOptions {
 function defaultErrorMessage(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const b = body as Record<string, unknown>;
-  for (const key of ['error', 'detail', 'title', 'message']) {
+  for (const key of ['detail', 'error', 'title', 'message']) {
     if (typeof b[key] === 'string') return b[key] as string;
   }
   return undefined;
@@ -289,6 +289,20 @@ export interface FinalMeasurementCount {
   count: number;
 }
 
+/** `tock_provisional_measurement_counts` — declared in spec/model.ts. */
+export interface ProvisionalMeasurementCount {
+  rule_hash: string;
+  day: string;
+  metric: "download" | "impression";
+  show_id: string;
+  episode_id: string;
+  campaign_id: string;
+  flight_id: string;
+  creative_id: string;
+  measurement_id: string;
+  count: number;
+}
+
 /** The signed-in person, as `GET /me` answers. */
 export interface Session {
   principal: string;
@@ -469,6 +483,13 @@ export interface TockClient {
   measurementReport(input: { ruleHash: string; from: string; to: string; by: "campaign" | "flight" | "creative" | "episode" | "show" }): Promise<{ ruleHash: string; from: string; to: string; by: "campaign" | "flight" | "creative" | "episode" | "show"; finalDays: string[]; undimensionedDays: string[]; rows: ({ day: string; key: string | null; downloads: number | null; impressions: number })[]; totals: { downloads: number; impressions: number } }>;
 
   /**
+   * Impressions so far by flight or campaign, final apart from provisional
+   *
+   * `GET /measurements/pacing` — `tock/pacing-read`
+   */
+  pacingRead(input: { ruleHash: string; from: string; to: string; by: "campaign" | "flight" }): Promise<{ ruleHash: string; from: string; to: string; by: "campaign" | "flight"; final: { undimensionedDays: string[]; rows: ({ day: string; key: string | null; impressions: number })[]; totals: { impressions: number }; days: string[] }; provisional: { undimensionedDays: string[]; rows: ({ day: string; key: string | null; impressions: number })[]; totals: { impressions: number }; days: { day: string; asOf: string }[] } }>;
+
+  /**
    * Download the file a run was made from
    *
    * `GET /runs/{runId}/file` — `tock/read-source-file`
@@ -580,6 +601,8 @@ export const reads = {
   listVariants: read("tock/list-variants", "listVariants"),
   /** Final ad-insertion counts by campaign, flight, creative, episode or show */
   measurementReport: read("tock/measurement-report", "measurementReport"),
+  /** Impressions so far by flight or campaign, final apart from provisional */
+  pacingRead: read("tock/pacing-read", "pacingRead"),
   /** Download the file a run was made from */
   readSourceFile: read("tock/read-source-file", "readSourceFile"),
   /** Counts for one grain and grouping over a period */
@@ -724,6 +747,8 @@ export function createClient(options: ClientOptions = {}): TockClient {
       send(`/runs/${encodeURIComponent(String(input.runId))}/map`, "POST", omit(input, ["runId"]), undefined),
     measurementReport: (input: Args) =>
       send("/measurements/final/report", "GET", undefined, input),
+    pacingRead: (input: Args) =>
+      send("/measurements/pacing", "GET", undefined, input),
     readSourceFile: (input: Args) =>
       send(`/runs/${encodeURIComponent(String(input.runId))}/file`, "GET", undefined, omit(input, ["runId"])),
     receiveRun: (input: Args) =>

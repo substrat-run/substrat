@@ -28,6 +28,7 @@ import {
   substratError,
   z,
   modelUsageLine,
+  SCHEDULE_PULSE_MINUTES,
 } from '@substrat-run/contracts';
 import {
   drainScopePlatformRequests,
@@ -143,6 +144,27 @@ describe('drainScopePlatformRequests — a backlog larger than the room (#3365)'
     const single = verticalWithBacklog(3, 8);
     expect(await drainScopePlatformRequests(single.client, ctx, { [single.KIND]: handler })).toEqual({ drained: 3, done: 3, failed: 0, pending: 0 });
     expect(single.refills()).toBe(0);
+  });
+
+  it('a refusal of the refill is logged with its scope and does not fail the pass; a deployment without the route is skipped quietly', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const run = async (refill: () => Promise<unknown>) => {
+        const v = verticalWithBacklog(3, 4);
+        const client = { ...v.client, routeDueDeliveries: refill };
+        const handler: PlatformRequestHandler = async () => ({ status: 'done' });
+        return drainScopePlatformRequests(client as never, ctx, { [v.KIND]: handler }, { rounds: 2 });
+      };
+      expect(await run(async () => { throw new ControlPlaneError(403, 'refused'); })).toMatchObject({ done: 3 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(warn.mock.calls[0]![0] as string)).toMatchObject({ event: 'route-due.failed', tenantId: ctx.tenantId, scopeId: ctx.scopeId, status: 403 });
+      // The client turns 404 and 501 into null before it reaches the drain: nothing to log.
+      warn.mockClear();
+      expect(await run(async () => null)).toMatchObject({ done: 3 });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('a failing endpoint is tried once per drain, gives up visibly at the ceiling, and a re-drive delivers it', async () => {
@@ -2323,7 +2345,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     version: '01JPASSVERSIONAAAAAAAAAAAA',
     entries: [
       { operation: 'sched/tick', outcome: 'ok', at: passAt(3) },
-      { operation: 'sched/rest', outcome: 'skipped', at: passAt(3) },
+      { operation: 'sched/rest', outcome: 'skipped', at: passAt(3), error: 'switched off or held on this scope' },
       { operation: 'sched/broken', outcome: 'failed', at: passAt(3), error: 'operation threw' },
     ],
   };
@@ -2421,6 +2443,34 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     });
   });
 
+  it('drops a reason-less skipped schedule entry from an older scope, keeping one pulse, a reasoned skip and a freshness row', async () => {
+    // Pulse starts are every SCHEDULE_PULSE_MINUTES from the epoch; the fixture sits on one, an hour back.
+    const period = SCHEDULE_PULSE_MINUTES * 60_000;
+    const pulse = new Date(Math.floor(PASS_BASE / period) * period - 3_600_000);
+    const idle = new Date(pulse.getTime() + 5 * 60_000).toISOString();
+    const only = scopeId.parse(ulid());
+    const handler = sweepRunsHandler({ host });
+    const outcome = await handler(
+      { ...ctx, scopeId: only },
+      request(
+        {
+          version: null,
+          entries: [
+            { operation: 'old/a', outcome: 'skipped', at: idle },
+            { operation: 'old/b', outcome: 'skipped', at: pulse.toISOString() },
+            { operation: 'old/c', outcome: 'skipped', at: pulse.toISOString() },
+            { operation: 'old/d', outcome: 'skipped', at: idle, error: 'switched off or held on this scope' },
+            { kind: 'freshness', eventType: 'old.e', outcome: 'skipped', at: idle, observedAt: null },
+          ],
+        },
+        '01JOLDSCOPEIDLEINTENTAAAA',
+      ),
+    );
+    expect(outcome).toMatchObject({ status: 'done', result: { recorded: 3 } });
+    const rows = await host.admin.listSweepRuns(staff, { scopeId: only });
+    expect(rows.map((r) => r.operation ?? r.eventType).sort()).toEqual(['old.e', 'old/b', 'old/d']);
+  });
+
   it('lands both rows when a schedule and a freshness entry of one batch derive the same unit (#1572)', async () => {
     // `orders.placed` is an ordinary spelling for an operation AND an event type, and
     // the two derived units carry nothing else to tell them apart. Every entry of a
@@ -2430,7 +2480,7 @@ describe('sweepRunsHandler — a CP-less pass lands its schedule outcomes, idemp
     const batch = {
       version: null,
       entries: [
-        { kind: 'schedule', operation: 'orders.placed', outcome: 'skipped', at: passAt(0) },
+        { kind: 'schedule', operation: 'orders.placed', outcome: 'skipped', at: passAt(0), error: 'switched off or held on this scope' },
         {
           kind: 'freshness',
           eventType: 'orders.placed',

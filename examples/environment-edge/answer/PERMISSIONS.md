@@ -29,20 +29,24 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `answer:give` | `operator` |
 | `answer:read` | `operator` |
 
-## 4. Other apps — what each may do here
+## 4. Offered to bound installs — what an app using a contract may do here
 
-Each is another app of the SAME tenant, calling through the platform as
-`vertical:<slug>`. It holds the permissions
-shown on every instance of this app from provisioning on, and no others: a key
-removed here stops being held on every instance at the first call after the promote
-(#2263). It may invoke only the operations shown (none: it may only receive). A tenant
-switches one off per scope with `revokeFromPeer`. A call it makes for a person, with a
-token this app verifies itself, runs as that person within the Delegations section
-below, and is admitted only while this app is admitted here and switched on (#3161).
+Each is a contract this app offers. Which app calls is not decided here: a tenant binds an
+install of an app that USES the contract to an instance of this one, and that install, calling
+as `vertical:<slug>`, then holds the permissions shown on that instance alone and may
+invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant
+switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
+An install whose use of a contract acts **as the person** holds none of them as itself and
+invokes nothing as itself: it acts here only for the person signed in to it, with the keys shown
+and within what that person holds here. It writes with them only when one owner holds both apps,
+or when this app takes its people from it. Where the delegations section names the contract, its
+keys stand instead.
+**Receives** lists the exported events that are the contract's members: a bound install
+receives them without holding the read key each export names, so each is a read granted here.
 
-| App | Declared by | May invoke | Holds |
-| --- | --- | --- | --- |
-| `edge-ask` | `@fixture/edge-answer` | `answer/give`, `answer/peek` | `answer:give`, `answer:read` |
+| Contract | Declared by | May invoke | Holds | Receives |
+| --- | --- | --- | --- | --- |
+| `@edge-answer/answers@1` | `@fixture/edge-answer` | `answer/give`, `answer/peek` | `answer:give`, `answer:read` | `answer.given` (without `answer:read`) |
 
 ## 5. Exported events — what leaves this app
 

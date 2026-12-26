@@ -83,8 +83,6 @@
 		// Off until set (D-88, #3186): BILLING_TEAM_LIMIT=on refuses a new team to a login that owns a
 		// team and has no `payment-method` entitlement on any team it owns (forbidden, reason
 		// payment_required). Switch it on with the control plane's BILLING_GATE, once cards can be added.
-		// Off until set (D-84): PLUGIN_CATALOG_HOST_FILTER=on lists a plugin in a team's install catalog
-		// only where an install offers every contract it uses.
 	},
 	// Cloudflare Email Service — transactional mail (team invites). The `send_email`
 	// binding needs no API key; onboard a dedicated SENDING SUBDOMAIN once with
@@ -143,7 +141,11 @@
 					{ "name": "CONTROL_PLANE", "class_name": "ControlPlaneDO" },
 					{ "name": "GITHUB_REPO_LINK", "class_name": "GithubRepoLinkDO" },
 					{ "name": "SWEEPER", "class_name": "SweeperDO" },
-					{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" }
+					{ "name": "ENDED_SESSIONS", "class_name": "EndedSessionsDO" },
+					// #1343 phases 3-6, TEST only: the shared directory's own object, the privileged path the
+					// team-record copy and the shadow read use (never a host). Inert until DASHBOARD_TEAM_RECORD_COPY
+					// or DASHBOARD_DIRECTORY is set. Production binds nothing: that is the owner's step.
+					{ "name": "SHARED_CONTROL_PLANE", "class_name": "ControlPlaneDO", "script_name": "substrat-control-plane-test" }
 				]
 			},
 			"migrations": [
