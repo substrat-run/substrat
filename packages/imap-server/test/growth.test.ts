@@ -4,7 +4,7 @@
  * Quadruple the input and the steps may not more than quintuple, and may never pass a fixed multiple of
  * the input. A new parser entry belongs in this table; docs in the pull request list what each one meets.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CommandReader,
   decodeMailboxName,
@@ -67,9 +67,10 @@ const FAMILIES: Record<string, (n: number) => number> = {
   'parseCommand: quotes inside a section': (n) => steps((m) => parseCommand([`a FETCH 1 BODY[HEADER.FIELDS ("${'\\"'.repeat(n / 2)}")]`], m)),
   'parseCommand: many atoms': (n) => steps((m) => parseCommand([`a X ${'a '.repeat(n / 2)}`], m)),
   'parseFetchItems: long names with escapes': (n) => {
-    const name = `"${'\\"'.repeat(n / 20)}"`;
-    return steps((m) => parseFetchItems({ t: 'atom', v: `BODY[HEADER.FIELDS (${Array(10).fill(name).join(' ')})]` }, m));
+    const name = `"${'\\"'.repeat(n / 120)}"`;
+    return steps((m) => parseFetchItems({ t: 'atom', v: `BODY[HEADER.FIELDS (${Array(60).fill(name).join(' ')})]` }, m));
   },
+  'parseFetchItems: a quoted name that never ends': (n) => steps((m) => parseFetchItems({ t: 'atom', v: `BODY[HEADER.FIELDS ("${'\\"'.repeat(n / 2)})]` }, m)),
   'parseFetchItems: more names than allowed': (n) => steps((m) => parseFetchItems({ t: 'atom', v: `BODY[HEADER.FIELDS (${'"\\"" '.repeat(n / 5)})]` }, m)),
   'decodeMailboxName: shifts': (n) => steps((m) => decodeMailboxName('&AOQ-'.repeat(n / 5), m)),
   'decodeMailboxName: a shift that never ends': (n) => steps((m) => decodeMailboxName('&' + 'A'.repeat(n), m)),
@@ -104,5 +105,40 @@ describe('hostile inputs of growing size cost about as much as they weigh', () =
     const cost = SIZES.map(run);
     for (let i = 1; i < SIZES.length; i++) expect(cost[i]!).toBeLessThanOrEqual(5 * Math.max(cost[i - 1]!, 1));
     expect(cost.at(-1)!).toBeLessThanOrEqual(MAX_MULTIPLE * SIZES.at(-1)!);
+  });
+});
+
+/**
+ * A pattern's cost cannot be counted from inside, so it is held from outside: how many times a run hands a
+ * pattern a long string. `exec` is spied on (`test`, `match`, `matchAll`, `replace` and `split` reach it
+ * too, and the spy keeps the engine off its unobservable fast path). A tokenizer written as a lazy pattern
+ * over the whole input, the old HEADER.FIELDS list, is handed the input once per name, or once and
+ * backtracks quadratically inside it; either way a run that hands more than a few patterns a long string
+ * is refused. Cutting by hand and testing only what was cut leaves every pattern a short string.
+ * Not held: the message model's own header and address patterns, which do meet strings as long as a
+ * header value by design (bounded by MAX_HEADER_VALUE and read one by one, see the pull request).
+ */
+const LONG = 1024;
+const longCalls = (run: (n: number) => number, n: number): number => {
+  let long = 0;
+  const real = RegExp.prototype.exec;
+  vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, s: string) {
+    if (String(s).length > LONG) long++;
+    return real.call(this, s);
+  });
+  try {
+    run(n);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  return long;
+};
+// How many long strings one run may hand to a pattern: the FETCH item's own `BODY[...]` match is one.
+const BUDGET = (name: string): number | null => (name.startsWith('parseMessage') || name.startsWith('parseAddresses') ? null : name.startsWith('parseFetchItems') ? 1 : 2);
+
+describe('a pattern is never handed a long hostile input more than a few times', () => {
+  afterEach(() => vi.restoreAllMocks());
+  it.each(Object.entries(FAMILIES).filter(([name]) => BUDGET(name) !== null))('%s', (name, run) => {
+    for (const n of SIZES) expect(longCalls(run, n)).toBeLessThanOrEqual(BUDGET(name)!);
   });
 });

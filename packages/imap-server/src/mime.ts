@@ -233,7 +233,7 @@ function splitMultipart(text: string, start: number, end: number, boundary: stri
     line = stop + 1;
   }
   const out: [number, number][] = [];
-  for (let k = 0; k < starts.length - 1 && out.length < MAX_PARTS; k++) {
+  for (let k = 0; k < starts.length - 1; k++) {
     // The line break before a delimiter belongs to the delimiter.
     let b = starts[k + 1]!.line;
     if (text[b - 1] === '\n') b--;

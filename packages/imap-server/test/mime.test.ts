@@ -200,6 +200,15 @@ describe('parseMessage on hostile multiparts', () => {
     expect(m.scanned).toBeLessThanOrEqual(4 * raw.byteLength);
   });
 
+  it('uses a boundary of 70 characters and no longer one, even when the message delimits with it', () => {
+    const parts = (len: number) => {
+      const b = 'a'.repeat(len);
+      return parseMessage(crlf(`Content-Type: multipart/mixed; boundary="${b}"\n\n--${b}\n\nx\n--${b}--\n`)).children.length;
+    };
+    expect(parts(MAX_BOUNDARY)).toBe(1);
+    expect(parts(MAX_BOUNDARY + 1)).toBe(0);
+  });
+
   it('takes a 70-character boundary that nearly matches on 60,000 lines for a few passes over the message', () => {
     const boundary = 'a'.repeat(MAX_BOUNDARY);
     const raw = crlf(`Content-Type: multipart/mixed; boundary="${boundary}"\n\n` + `--${boundary.slice(1)}x\n`.repeat(60000));
