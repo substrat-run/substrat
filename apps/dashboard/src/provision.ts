@@ -54,6 +54,7 @@ import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type Tea
 import { removeMachineClientAt, settleMachineClient } from './machine-clients.js';
 import { clearAppDelegations } from './delegations.js';
 import { settleClientRedirects } from './client-redirects.js';
+import { DELETE_UNFINISHED } from './rows.js';
 import { appByScopeId } from './walk-all.js';
 import { retryGroundOf, RetryRefused } from './retry-ground.js';
 
@@ -1194,6 +1195,8 @@ export async function settleIdentityStep(
   scope: { invoke(op: string, input: unknown): Promise<unknown> },
   appScopeId: ScopeId,
 ): Promise<boolean> {
+  // An app whose deletion has begun is left as it is: no install record is written for it.
+  if ((await appByScopeId(scope as Parameters<typeof appByScopeId>[0], appScopeId))?.provision_result === DELETE_UNFINISHED) return false;
   const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
   if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
     await installStepRecorder(scope, appScopeId)('identity', async () => undefined);

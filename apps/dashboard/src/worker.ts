@@ -84,9 +84,6 @@ import {
 } from './explain.js';
 import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswer, type BusinessUnavailable } from './business-volumes.js';
 import { retryGroundOf, RetryRefused } from './retry-ground.js';
-
-/** The mark an app's deletion leaves on its row once begun (the deletion work's own constant, same text). */
-const DELETE_UNFINISHED_MARK = 'delete_unfinished';
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
@@ -5271,7 +5268,7 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   // An install that failed at this step is finished by the choice: Retry then marks the app active.
   // Only once the choice truly reached the app, and never for an app whose deletion has begun. When that
   // leaves no install step open and the scope is running, the app is whole and is marked active here.
-  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED_MARK) {
+  if (delivered && appRow.status === 'failed' && appRow.provision_result !== DELETE_UNFINISHED) {
     const whole = await settleIdentityStep(dash, appScope).catch(() => false);
     if (whole && (await retryGroundOf(cp, appScope)).kind === 'in-place') {
       await dash.invoke('dashboard/mark-app-active', { appScopeId: appScope }).catch(() => {});

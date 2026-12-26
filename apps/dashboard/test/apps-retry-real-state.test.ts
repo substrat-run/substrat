@@ -6,7 +6,8 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { migrationDigestOf, PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
-import { retryApp } from '../src/provision.js';
+import { retryApp, settleIdentityStep } from '../src/provision.js';
+import { walkAll } from '../src/walk-all.js';
 import { RetryRefused } from '../src/retry-ground.js';
 import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
 import { dashboardMigrations } from '../src/module.js';
@@ -103,7 +104,7 @@ describe('Retry judges the app by what its scope really is', () => {
     });
 
   /** An app that came up: its scope is active and bound to a version, and the dashboard's row says `failed` after the given steps. */
-  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>, { activate = true } = {}) => {
+  const failedAfter = async (steps: Array<{ step: string; status: 'done' | 'failed' }>, { activate = true, deleting = false } = {}) => {
     const id = scopeId.parse(ulid());
     const version = ulid();
     await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
@@ -118,7 +119,7 @@ describe('Retry judges the app by what its scope really is', () => {
     for (const s of steps) {
       await dash.invoke('dashboard/record-install-step', { appScopeId: id, step: s.step, seq: ++seq, status: s.status, ...(s.status === 'failed' ? { error: 'interrupted' } : {}) });
     }
-    await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
+    await dash.invoke('dashboard/mark-app-failed', deleting ? { appScopeId: id, deleting: true } : { appScopeId: id, reason: 'interrupted' });
     await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
     if (activate) await host.admin.activateScope(staff, tenant, id);
     await host.admin.bindScopeVersion(staff, tenant, id, version);
@@ -225,5 +226,13 @@ describe('Retry judges the app by what its scope really is', () => {
     }) as unknown as Parameters<typeof retryApp>[1];
     await expect(retryApp({} as never, input(async () => ({ id, status: 'active', verticalVersionId: null })))).rejects.toBeInstanceOf(RetryRefused);
     await expect(retryApp({} as never, input(async () => { throw new Error('down'); }))).rejects.toBeInstanceOf(RetryRefused);
+  });
+
+  it('an app whose deletion has begun gets no install record from a saved sign-in', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'identity', status: 'failed' }], { deleting: true });
+    expect(await settleIdentityStep(dash, id)).toBe(false);
+    const steps = await walkAll(dash, 'dashboard/install-steps', { appScopeId: id });
+    expect(steps.find((x) => x.step === 'identity')).toMatchObject({ status: 'failed' });
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'failed']]);
   });
 });
