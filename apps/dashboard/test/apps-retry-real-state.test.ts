@@ -11,6 +11,7 @@ import { dashboardMigrations } from '../src/module.js';
 import { dashboardRoutes } from '../src/routes.js';
 import { exposedReads } from '../src/ask.js';
 import { patchRows, rewrittenPlane, SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
+import { createControlPlaneApi, serviceTokenAuth, tenantTokenAuth, type VerticalClient } from '@substrat-run/control-plane-api';
 
 /**
  * The Apps read routes, declared under `/api/teams/:teamId` (#2170).
@@ -142,6 +143,33 @@ describe('Retry judges the app by what its scope really is', () => {
     expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
     expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
     expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'active']]);
+  });
+
+  it('the sign-in chosen under Settings finishes what the install left: Retry then marks the same app active', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'identity', status: 'failed' }]);
+    await host.admin.bindHostname(staff, { hostname: 'first-desk.global.substrat.run', tenantId: tenant, scopeId: id, surface: 'app', region: null, canonical: true });
+    await host.admin.setHostnameStatus(staff, 'first-desk.global.substrat.run', 'active');
+    // A plane whose deployment takes the delivered settings.
+    const secret = 'test-tenant-token-secret';
+    const withVertical = createControlPlaneApi({
+      host, authenticate: serviceTokenAuth(SERVICE_TOKEN, staff), authenticateTenantService: tenantTokenAuth(secret, staff), tenantTokenSecret: secret,
+      verticals: { [slug]: { configureInstance: async () => ({}) } as unknown as VerticalClient },
+    });
+    env.CONTROL_PLANE_SVC = { fetch: (url: string | URL | Request, init?: RequestInit) => withVertical.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) };
+    const retry = () => request(`/api/teams/${tenant}/apps/${id}/retry`, 'POST');
+    const left = await retry();
+    expect(left.status).toBe(409);
+    expect(await left.text()).toMatch(/Settings/);
+    const saved = await app.request(`/api/teams/${tenant}/apps/${id}/auth`, {
+      method: 'PUT', headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ choice: { source: 'external', issuer: 'https://issuer.example', clientId: 'client-1', clientSecret: 'shh' } }),
+    }, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(await saved.json()).toMatchObject({ delivered: true });
+    const done = await retry();
+    expect(done.status, await done.clone().text()).toBe(201);
+    expect(await done.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+    expect((await liveScopes()).map((s) => s.id)).toEqual([id]);
   });
 
   it('a state that cannot be read changes nothing, and a scope that never became active is still replaced', async () => {

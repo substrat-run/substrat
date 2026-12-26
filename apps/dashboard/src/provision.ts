@@ -1025,6 +1025,21 @@ export async function resumeApp(
 }
 
 /**
+ * The identity a person has now set from the app's Settings, delivered to the running app: the install's
+ * `identity` step, which the install left undone, is done. Records nothing for an app with no such step
+ * or one already done, so a save on a healthy app changes no install record.
+ */
+export async function settleIdentityStep(
+  scope: { invoke(op: string, input: unknown): Promise<unknown> },
+  appScopeId: ScopeId,
+): Promise<void> {
+  const steps = await walkAll(scope as Parameters<typeof walkAll>[0], 'dashboard/install-steps', { appScopeId });
+  if (steps.some((s) => s.step === 'identity' && s.status !== 'done')) {
+    await installStepRecorder(scope, appScopeId)('identity', async () => undefined);
+  }
+}
+
+/**
  * An app whose scope is running, finished in place and still not whole: the steps named here are not done,
  * and this attempt could not do them. Nothing was replaced.
  */

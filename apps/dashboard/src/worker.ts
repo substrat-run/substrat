@@ -44,7 +44,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, OWNER_DELETES_TEAM, type AppAuthView, type OutsideClientsView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget, type GithubConnectionRow } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, DECLARED_ROLES, DECLARED_ENTITLEMENTS, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, finishFailedApp, InstallStepsLeft, settleIdentityStep, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, customDomainName, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileAwaitsIssuer, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -5264,6 +5264,8 @@ async function setAppAuthIn({ c, host, node }: TeamContext, appScopeId: string, 
   // it signs in now, which the delivery above recorded, so only once that landed.
   if (previousIssuer && previousIssuer !== nextIssuer) await removeMachineClientAt(cp, appScope, previousIssuer);
   if (delivered) await settleMachineClient(cp, appScope);
+  // An install that failed at this step is finished by the choice: Retry then marks the app active.
+  if (delivered && appRow.status === 'failed') await settleIdentityStep(dash, appScope).catch(() => {});
   return { delivered, ...(note ? { note } : {}) };
 }
 
@@ -5491,7 +5493,7 @@ async function retryAppIn(
       });
     } catch (e) {
       if (e instanceof InstallStepsLeft) {
-        throw new HTTPException(409, { message: `${e.message}. The app was not replaced; nothing was removed.` });
+        throw new HTTPException(409, { message: `${e.message}. The app was not replaced; nothing was removed.${e.steps.includes('identity') ? ' Choose its sign-in under Settings, Identity, then press Retry.' : ''}` });
       }
       throw e;
     }
