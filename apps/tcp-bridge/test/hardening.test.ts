@@ -60,7 +60,6 @@ describe('connections not yet signed in', () => {
     const signedIn = await raw();
     signedIn.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
     await until(() => signedIn.text().includes('a OK'));
-    await until(() => w.logs().some((l) => l.event === 'sign-in-signal'));
     expect((await health()).notSignedIn).toBe(0); // signed in: not counted in the share
 
     const strangers = await Promise.all([raw(), raw(), raw(), raw()]);
@@ -69,7 +68,7 @@ describe('connections not yet signed in', () => {
     const fifth = await raw();
     await fifth.ended; // refused before an upgrade is spent on it
     expect(fifth.text()).toBe('');
-    expect(refused('pre-auth')).toBe(1);
+    expect(refused('pre-auth')).toBe(1); // the one source holding the whole share is the one refused
 
     // The signed-in connection is unharmed, and the node still has 15 more places for others.
     signedIn.s.write('b NOOP\r\n');

@@ -22,16 +22,21 @@ export const PONG = '{"t":"pong"}';
 /**
  * Control frames. Data is always a binary frame. `auth` goes app to bridge, once a connection has
  * signed in: it carries nothing, and moves the connection out of the share the bridge limits for
- * connections not yet signed in (RFC §7). A bridge older than it reads it as a protocol error, so
- * a bridge is deployed before an app that sends it.
+ * connections not yet signed in (RFC §7). The app sends it only when the upgrade offered it
+ * (`x-bridge-features`), so there is no deploy order; a frame a side does not know is ignored.
  */
 export type Control =
   | { t: 'credit'; n: number }
   | { t: 'eof' }
   | { t: 'drain' }
   | { t: 'auth' }
+  /** A frame this version does not know: ignored and counted, so a later addition needs no deploy order. */
+  | { t: 'unknown' }
   | { t: 'ping' }
   | { t: 'pong' };
+
+/** What the bridge offers the app on every upgrade. */
+export const OFFERED_FEATURES = 'auth';
 
 export const HEADER = {
   keyId: 'x-bridge-key-id',
@@ -40,6 +45,8 @@ export const HEADER = {
   listener: 'x-bridge-listener',
   client: 'x-bridge-client',
   signature: 'x-bridge-signature',
+  /** Comma list of what the app may send beyond the basics. Not signed: it only offers. */
+  features: 'x-bridge-features',
 } as const;
 
 export interface Claim {
@@ -155,7 +162,8 @@ export function parseControl(text: string): Control | null {
       case 'pong':
         return { t: v.t };
       default:
-        return null;
+        // Valid JSON naming a frame this version does not know: ignored, not an error.
+        return typeof v.t === 'string' ? { t: 'unknown' } : null;
     }
   } catch {
     return null;

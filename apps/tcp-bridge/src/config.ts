@@ -4,6 +4,14 @@ export interface Listener {
   name: string;
   /** The app URL this listener's connections are carried to. Never taken from the client. */
   target: string;
+  /**
+   * `required` (the default): the app sends `{"t":"auth"}` when a connection signs in, and the share
+   * for connections not yet signed in is enforced from the first connection, so a restart under
+   * attack cannot fill the node before anyone has signed in. An app that never sends it is held
+   * within the share, and the bridge says so once. `none`: the app has no such signal; behaves as
+   * before, logged once.
+   */
+  signInSignal?: 'required' | 'none';
 }
 
 export interface Limits {
@@ -21,8 +29,9 @@ export interface Limits {
   newPerPrefixPerMinute: number;
   /**
    * The share of `total` connections not yet signed in may hold (0.05 to 1), so they can never fill
-   * the node for signed-in users. Enforced on a listener once its app has sent a first sign-in
-   * signal (`{"t":"auth"}`); an app that never sends one is treated as before, with a log line.
+   * the node for signed-in users, on listeners whose `signInSignal` is `required`. When it is full a
+   * newcomer makes room: the oldest not-signed-in connection of the source holding most is closed,
+   * unless the newcomer's own source holds most, which is refused.
    */
   preAuthShare: number;
   /**
@@ -63,7 +72,7 @@ export interface BridgeConfig {
 /**
  * The first values (docs/rfc/region-tcp-bridge.md §7). Per source they are generous on purpose:
  * an office behind one address reconnects all at once when a node drains for a release, and a
- * connection costs at most a minute before sign-in. The per-person bound is the app's.
+ * connection costs at most 15 seconds before sign-in (the app's deadline). The per-person bound is the app's.
  */
 export const DEFAULT_LIMITS: Limits = {
   perAddress: 200,

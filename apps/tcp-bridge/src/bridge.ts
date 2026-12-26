@@ -12,7 +12,7 @@
 import { Admission, type Ticket } from './admission.js';
 import { BufferBudget } from './budget.js';
 import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from './config.js';
-import { MAX_FRAME, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
+import { HEADER, MAX_FRAME, OFFERED_FEATURES, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
 
 export type { BridgeConfig, Limits, Listener } from './config.js';
 
@@ -21,7 +21,7 @@ interface Env {
   SIGNING_KEY: string;
 }
 
-type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol' | 'budget';
+type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol' | 'budget' | 'evicted';
 
 // One isolate serves every connection on the node, so module state is the node's state.
 /** Open connections by id → listener name, for /health. Counted from admission, as `admission` counts them. */
@@ -47,6 +47,9 @@ function nodeKey(env: Env): Promise<CryptoKey> {
   return signingKey;
 }
 let seq = 0;
+/** Frames from the app this version does not know, ignored. */
+let unknownFrames = 0;
+const loggedNone = new Set<string>();
 
 function log(fields: Record<string, unknown>): void {
   console.log(JSON.stringify({ at: new Date().toISOString(), ...fields }));
@@ -111,7 +114,18 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     lastSweep = now;
     admission.sweep(now);
   }
-  const ticket = admission.admit(address, now, listener.name);
+  const needsSignal = (listener.signInSignal ?? 'required') === 'required';
+  if (!needsSignal && !loggedNone.has(listener.name)) {
+    loggedNone.add(listener.name);
+    log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
+  }
+  const ticket = admission.admit(address, now, listener.name, needsSignal);
+  if (admission.takeWarning())
+    log({
+      event: 'sign-in-signal',
+      listener: listener.name,
+      warning: 'the share for connections not yet signed in is full and no app has ever sent a sign-in signal: connections beyond it are refused or close the oldest of the biggest source. If this app does not send {"t":"auth"}, set signInSignal to none for this listener, or fix the app',
+    });
   if (typeof ticket === 'string') {
     const refusal = ticket;
     log({ ...base, listener: listener.name, event: 'refused', reason: refusal });
@@ -137,7 +151,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     const upgrade = new AbortController();
     const timeout = setTimeout(() => upgrade.abort(), limits.upgradeMs);
     const res = await fetch(listener.target, {
-      headers: { ...headers, Upgrade: 'websocket' },
+      headers: { ...headers, [HEADER.features]: OFFERED_FEATURES, Upgrade: 'websocket' },
       signal: upgrade.signal,
     }).finally(() => clearTimeout(timeout));
     const ws = res.webSocket;
@@ -248,7 +262,7 @@ function pump(
         // already closed
       }
       reader.cancel().catch(() => {});
-      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget') {
+      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') {
         writer.abort(why).catch(() => {});
         return settle(why);
       }
@@ -265,6 +279,7 @@ function pump(
     const timer = setInterval(() => {
       const now = Date.now();
       if (evicted) return finish('budget', 1013);
+      if (ticket.evicted) return finish('evicted', 1013);
       if (draining && !drainSent) {
         drainSent = now;
         try {
@@ -297,6 +312,10 @@ function pump(
       if (typeof e.data === 'string') {
         const c = parseControl(e.data);
         if (!c) return finish('protocol', 1002);
+        if (c.t === 'unknown') {
+          unknownFrames++;
+          return;
+        }
         if (c.t === 'credit') {
           const before = inFlight;
           inFlight = Math.max(0, inFlight - c.n);
@@ -307,7 +326,7 @@ function pump(
           w?.();
         }
         if (c.t === 'auth') {
-          if (admission?.signIn(ticket)) log({ event: 'sign-in-signal', listener: ticket.listener, note: 'pre-auth share enforced from here' });
+          admission?.signIn(ticket);
           return;
         }
         // pong: nothing to do; drain and eof are frames the app receives, never sends (`auth` is the reverse: only the app sends it): the app
@@ -381,6 +400,9 @@ export default {
         listeners,
         sources: admission?.sources ?? 0,
         notSignedIn: admission?.notSignedIn ?? 0,
+        preAuthRefused: admission?.preAuthRefused ?? 0,
+        preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
+        unknownFrames,
         buffered: budget?.used ?? 0,
         bufferEvicted: budget?.evicted ?? 0,
         draining,

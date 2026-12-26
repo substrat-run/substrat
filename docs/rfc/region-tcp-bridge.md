@@ -151,7 +151,8 @@ without limit. So the bridge and the app run a **credit window**:
 
 - Data travels in binary frames of at most 64 KiB. Control travels in text frames
   (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`, and, from the app only,
-  `{"t":"auth"}`: §7).
+  `{"t":"auth"}`: §7). A frame a side does not know is ignored and counted (`unknownFrames` in
+  `/health`), never a reason to close, so a later addition has no deploy order.
 - **Client → app:** the bridge reads from the TCP socket only while the bytes it has sent and
   the app has not credited stay under the window (256 KiB). The app credits what it has
   processed. A slow app stops the bridge reading, the TCP receive window fills, and the client
@@ -173,7 +174,7 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
 | connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
 | new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
-| connections not yet signed in | 25 % of the total (`preAuthShare`, 0.05 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced on a listener once its app has said one connection signed in (below) |
+| connections not yet signed in | 25 % of the total (`preAuthShare`, 0.05 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
 | buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 1,000 | about 160 KB each, under the unit's 256 MB cap with room (§12) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
@@ -233,7 +234,7 @@ connection from a third namespace masqueraded through the node to the same port 
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
-(§14.1), and the trial IMAP handler uses it: a connection not signed in after 60 seconds is
+(§14.1), and the trial IMAP handler uses it: a connection not signed in after 15 seconds is
 closed, and so is a literal (or a chain of them) that moves less than 64 KiB in 60 seconds, so
 a client trickling a byte at a time cannot keep a held object awake and billed. Before sign-in, a literal may be
 at most 1 KiB (a user name or a password). Failed sign-ins and per-account connection counts are
@@ -242,17 +243,36 @@ connection, which is enough for one high-entropy test password, and the real app
 account.
 
 **Connections not yet signed in.** Only the app knows when a connection has signed in, so it says
-so: one text frame, `{"t":"auth"}`, app to bridge, once, with nothing in it. The inbound contract
-carries it as an optional `signedIn()` the handler calls on a successful sign-in (§14.1); the
-Durable Object host sends the frame, the Worker host has no bridge to tell. The bridge counts the
-connections that have not said it and refuses a new one, `pre-auth`, while they are at their share.
-An honest client that arrives while strangers hold all of that share is refused too, until one of
-them is closed by the app's 60-second sign-in deadline: the share bounds what a stranger can take
-from the node, not what a flood costs one person's first attempt. **An app that never sends the
-frame is treated as before**: a listener's share is enforced only after its first `auth` frame
-since the bridge started, and the bridge logs `sign-in-signal` once when that happens. A repeat is
-ignored. **Deploy the bridge first**: a bridge older than this reads the frame as a protocol error
-and closes the connection, so an app must not send it to one.
+so: one text frame, `{"t":"auth"}`, app to bridge, once, with nothing in it. The bridge **offers**
+it: every upgrade carries `x-bridge-features: auth` (not signed: it only tells the app what it may
+send), and the app sends the frame only when offered, right after a sign-in succeeds and before the
+OK is written. The inbound contract carries it as an optional `signedIn()` the handler calls; the
+Durable Object host sends the frame when offered (a repeat after a wake is ignored), the Worker host
+has no bridge to tell. Because it is offered and an unknown frame is ignored, **there is no deploy
+order**.
+
+Each listener says `signInSignal`: **`required`** (the default) counts every connection of the
+listener in the share from the first one, so a restart under attack cannot fill the node before
+anyone has signed in; **`none`** is for an app with no such signal, behaves as before and logs once.
+With `required` and an app that never sends the frame, every connection stays in the share, and the
+first time the share fills with no signal ever seen the bridge logs, once, a `sign-in-signal` line
+saying so, with the way out. No listener is in production, so the strict default harms nobody.
+
+**When the share is full a newcomer makes room**, so strangers cannot hold the door shut for someone
+about to sign in. The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48.
+The newcomer is admitted by closing the **oldest not-signed-in connection of the group that holds
+most**, unless the newcomer's own group is among those holding most, which is refused (`pre-auth`).
+So a flood from one place loses its own connections, and a person arriving from elsewhere gets in.
+Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own timer,
+within a second; it counts as gone at once. A simulation in `test/admission.test.ts` (a share of 10,
+a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers from 3 sources
+at 5 connections a second, **every** person gets in and signs in; with strangers from 5,000 sources at
+40 a second, a person is closed before signing in (the share turns over in a quarter of a second, and
+no source holds most, so the oldest, theirs, goes). **Where it stops helping:** strangers from more
+sources than the share has places, arriving faster than a person signs in, can still push the
+person out; what bounds that is the per-source and per-/48 rates and counts, the firewall, and the
+app's own sign-in deadline (15 seconds in the trial handler), not this rule. It makes the cheap case,
+one place or a few, harmless; it does not make a botnet harmless.
 
 **Buffered bytes.** Each side of a connection may hold a window of 256 KiB (§6): bytes the app has
 sent that the client has not read, and bytes the client sent that the app has not credited. The
@@ -470,7 +490,7 @@ clients and the stub app beside the bridge. **Not measured on a node.**
 | The same with the budget at 8 MB | peak 320 MB, no lower than at 32 MB: **the peak is not the buffered bytes**, so the budget bounds one part of the node's memory, not all of it | `readers --budget 8` |
 | 1,000 clients that each fetch 256 KiB (nothing stuck) | 1,020 open, peak 202 MB | `readers --msg 256` |
 | A source holding connections from many /64s of one /48 | a connection over the /48's count is refused `per-prefix` whichever /64 it comes from, another /48 is unaffected, and the /48's rate bucket empties across /64s (small numbers) | unit test |
-| Connections not yet signed in | at the share, the next is refused `pre-auth` and the signed-in connection's NOOP is answered; before the app's first signal, as before | real sockets, share of 4 of 20 |
+| Connections not yet signed in | the share full from one source: the next from it is refused `pre-auth`, the signed-in connection's NOOP is answered; from another source, the oldest of the biggest is closed to make room (and the simulation above) | real sockets (one source), unit |
 
 So the budget does what it was made for: the live buffered bytes stay under it, the slowest are
 closed and the others are not harmed. It does **not** keep the process under the old 256 MB unit
@@ -601,7 +621,8 @@ Protocol code implements a handler, and the host calls it for each event:
 | `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
 | `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
 | `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
-| `signedIn()` (optional) | the client has signed in; the bridge host tells the bridge, so the connection leaves the share it limits for those that have not (§7). Once, on the sign-in's success |
+| `signedIn()` (optional) | the client has signed in; the bridge host tells the bridge, so the connection leaves the share it limits for those that have not (§7). Called once, right after a sign-in succeeds and before its OK; sent only if the upgrade offered it |
+| handler `closed(c, reason)` (optional) | the connection has ended, for whatever cause. Both hosts call it **at most once**, after the last event. It is not a guarantee: an object or host that is lost calls nothing, so anything a handler counts from it (a session per account) is a claim with an **expiry of its own**, renewed while the connection lives. The bridge host marks "ended" in storage, so a close and an error that both arrive, or a wake, call it once |
 
 The contract is push-shaped because only that shape survives a sleep: a handler that pulled with
 `read()` would be holding a promise across the hibernation that ends it. Its one rule is

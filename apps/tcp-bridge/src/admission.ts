@@ -21,6 +21,22 @@ export interface Ticket {
   prefix?: string;
   listener: string;
   signedIn: boolean;
+  /** The source group (an IPv4 /24 or an IPv6 /48) that a share made room against, for the share's own accounting. */
+  group: string;
+  /** Whether this connection counts in the share for those not yet signed in. */
+  counted: boolean;
+  /** Closed to make room for another; the connection's own timer acts on it. */
+  evicted: boolean;
+  /** When admitted (ms), for the oldest-first order. */
+  at: number;
+}
+
+/** The group a source belongs to for the pre-sign-in share: an IPv4 /24, or the IPv6 /48. */
+export function groupKey(key: string): string {
+  const p = prefixKey(key);
+  if (p) return p;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/.exec(key);
+  return v4 ? `${v4[1]}.${v4[2]}.${v4[3]}.0/24` : key;
 }
 
 const MINUTE = 60_000;
@@ -55,9 +71,15 @@ export class Admission {
   private buckets = new Map<string, Bucket>();
   private perPrefixCount = new Map<string, number>();
   private prefixBuckets = new Map<string, Bucket>();
-  /** Connections not yet signed in, by listener; and the listeners whose app has sent a sign-in signal. */
-  private unsigned = new Map<string, number>();
+  /** Connections in the share (not yet signed in, on a listener that requires the signal), by source group, oldest first. */
+  private groups = new Map<string, Set<Ticket>>();
+  private inShare = 0;
   private signalled = new Set<string>();
+  private warned = false;
+  private pendingWarning = false;
+  /** Refused because the share was full and the newcomer's own source held most; and made room for. */
+  preAuthRefused = 0;
+  preAuthMadeRoom = 0;
   draining = false;
 
   constructor(private readonly limits: Limits) {}
@@ -67,13 +89,17 @@ export class Admission {
     return this.buckets.size;
   }
 
-  /** Admits a connection from `address` on `listener` and counts it at once, or says why not. */
-  admit(address: string, now: number, listener = ''): Ticket | Refusal {
+  /**
+   * Admits a connection from `address` on `listener` and counts it at once, or says why not.
+   * `needsSignal`: the listener's app sends a sign-in signal, so the connection counts in the share
+   * for those not yet signed in. When that share is full a newcomer makes room (below).
+   */
+  admit(address: string, now: number, listener = '', needsSignal = true): Ticket | Refusal {
     const key = addressKey(address);
     const prefix = prefixKey(key);
+    const group = groupKey(key);
     if (this.draining) return 'draining';
     if (this.active >= this.limits.total) return 'total';
-    if (this.signalled.has(listener) && this.unsignedOnSignalled() >= this.preAuthCap) return 'pre-auth';
     if ((this.perKey.get(key) ?? 0) >= this.limits.perAddress) return 'per-address';
     if (prefix && (this.perPrefixCount.get(prefix) ?? 0) >= this.limits.perPrefix) return 'per-prefix';
     const known = this.buckets.has(key) || this.perKey.has(key);
@@ -81,55 +107,93 @@ export class Admission {
     const knownPrefix = !prefix || this.prefixBuckets.has(prefix) || this.perPrefixCount.has(prefix);
     if (!knownPrefix && (this.prefixBuckets.size >= this.limits.sources || this.perPrefixCount.size >= this.limits.sources))
       return 'busy';
+    // The share, decided before any count changes: a refusal here costs nothing, and room is made
+    // only once the newcomer is certain to be admitted.
+    let victim: Ticket | undefined;
+    if (needsSignal && this.inShare >= this.preAuthCap) {
+      if (this.signalled.size === 0 && !this.warned) this.warned = this.pendingWarning = true;
+      victim = this.whoMakesRoom(group);
+      if (!victim) {
+        this.preAuthRefused++;
+        return 'pre-auth';
+      }
+    }
     const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
     const pb = prefix
       ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
       : undefined;
     if (bucket.tokens < 1 || (pb && pb.tokens < 1)) return 'rate';
+    if (victim) {
+      this.leaveShare(victim);
+      victim.evicted = true;
+      this.preAuthMadeRoom++;
+    }
     bucket.tokens--;
     if (pb) pb.tokens--;
     this.perKey.set(key, (this.perKey.get(key) ?? 0) + 1);
     if (prefix) this.perPrefixCount.set(prefix, (this.perPrefixCount.get(prefix) ?? 0) + 1);
-    this.unsigned.set(listener, (this.unsigned.get(listener) ?? 0) + 1);
     this.active++;
-    return { key, prefix, listener, signedIn: false };
+    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, at: now };
+    if (needsSignal) {
+      let set = this.groups.get(group);
+      if (!set) this.groups.set(group, (set = new Set()));
+      set.add(t);
+      this.inShare++;
+    }
+    return t;
   }
 
   /**
-   * The app says this connection has signed in. Returns true the first time a listener's app says
-   * so, which is when the share starts to be enforced there; a repeat for a connection is ignored.
+   * The oldest connection of the group that holds most of the share, unless the newcomer's own
+   * group is one that holds most: then there is no one to close, and it is refused. A source that
+   * has filled the share is the one that loses a connection, not a person who just arrived.
    */
+  private whoMakesRoom(own: string): Ticket | undefined {
+    const mine = this.groups.get(own)?.size ?? 0;
+    let best: Set<Ticket> | undefined;
+    for (const set of this.groups.values()) {
+      if (!best || set.size > best.size || (set.size === best.size && this.oldest(set).at < this.oldest(best).at)) best = set;
+    }
+    if (!best || mine >= best.size) return undefined;
+    return this.oldest(best);
+  }
+
+  private oldest(set: Set<Ticket>): Ticket {
+    return set.values().next().value as Ticket;
+  }
+
+  private leaveShare(t: Ticket): void {
+    if (!t.counted) return;
+    t.counted = false;
+    const set = this.groups.get(t.group);
+    if (set?.delete(t) && set.size === 0) this.groups.delete(t.group);
+    this.inShare--;
+  }
+
+  /** The app says this connection has signed in. A repeat is ignored. */
   signIn(t: Ticket): boolean {
     if (t.signedIn) return false;
     t.signedIn = true;
-    this.decrement(this.unsigned, t.listener);
-    const first = !this.signalled.has(t.listener);
     this.signalled.add(t.listener);
-    return first;
+    this.leaveShare(t);
+    return true;
   }
 
-  /** Connections not yet signed in, over every listener. */
+  /** True once, the first time the share was full while no app has ever sent the signal: the log line to find it by. */
+  takeWarning(): boolean {
+    const w = this.pendingWarning;
+    this.pendingWarning = false;
+    return w;
+  }
+
+  /** Connections in the share (not yet signed in, on a listener that requires the signal). */
   get notSignedIn(): number {
-    let n = 0;
-    for (const v of this.unsigned.values()) n += v;
-    return n;
+    return this.inShare;
   }
 
-  /** The most not-signed-in connections the node holds on listeners whose app sends the signal. */
+  /** The most connections the share holds. */
   get preAuthCap(): number {
     return Math.max(1, Math.floor(this.limits.total * this.limits.preAuthShare));
-  }
-
-  private unsignedOnSignalled(): number {
-    let n = 0;
-    for (const l of this.signalled) n += this.unsigned.get(l) ?? 0;
-    return n;
-  }
-
-  private decrement(m: Map<string, number>, k: string): void {
-    const left = (m.get(k) ?? 1) - 1;
-    if (left > 0) m.set(k, left);
-    else m.delete(k);
   }
 
   /** The connection admitted as `t` has ended, whether or not its upgrade succeeded. */
@@ -137,7 +201,13 @@ export class Admission {
     this.active--;
     this.decrement(this.perKey, t.key);
     if (t.prefix) this.decrement(this.perPrefixCount, t.prefix);
-    if (!t.signedIn) this.decrement(this.unsigned, t.listener);
+    this.leaveShare(t);
+  }
+
+  private decrement(m: Map<string, number>, k: string): void {
+    const left = (m.get(k) ?? 1) - 1;
+    if (left > 0) m.set(k, left);
+    else m.delete(k);
   }
 
   /** Forgets sources with nothing open whose bucket has refilled: they have not connected for a while. */

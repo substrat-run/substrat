@@ -32,7 +32,7 @@ export interface ImapDeps {
   store(user: string): MailStore;
   /** Checks an app-specific password; the app, never the bridge, decides. */
   checkLogin(user: string, password: string): Promise<boolean>;
-  /** How long a connection may stay unauthenticated. Default 60 s. */
+  /** How long a connection may stay unauthenticated. Default 15 s, as the app's own handler has it. */
   preAuthMs?: number;
   /** How long a literal may go without a byte arriving. Default 60 s. */
   literalMs?: number;
@@ -89,7 +89,7 @@ export class ImapHandler implements InboundHandler<ImapState> {
       log({ event: 'refused', reason: 'tls not ended', connection: c.id });
       return c.close('tls not ended');
     }
-    c.deadline(this.deps.preAuthMs ?? 60_000);
+    c.deadline(this.deps.preAuthMs ?? 15_000);
     await c.write('* OK substrat trial IMAP ready\r\n');
   }
 
@@ -127,6 +127,10 @@ export class ImapHandler implements InboundHandler<ImapState> {
 
   async end(c: Inbound<ImapState>): Promise<void> {
     c.close('client eof');
+  }
+
+  async closed(c: Inbound<ImapState>, reason: string): Promise<void> {
+    log({ event: 'handler-closed', connection: c.id, reason });
   }
 
   async timeout(c: Inbound<ImapState>): Promise<void> {
