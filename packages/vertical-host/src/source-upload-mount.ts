@@ -17,7 +17,9 @@
  * - anything but `Sec-Fetch-Site: same-origin`, a missing header included. A `GET` the person types may
  *   have no such header and take a one-use token; a `POST` from the app's own page always has one, and
  *   has no token to fall back on (403, `source_open_cross_site`);
- * - a body that is not JSON, or larger than `maxBodyBytes` (413);
+ * - a person who is not signed in (401), before the body is read, so an anonymous caller makes the host read nothing;
+ * - a body that is not JSON, or larger than `maxBodyBytes` (400 `validation_failed`, `body_too_large`), counted as
+ *   it is read, so a body sent in chunks with no length is stopped at the cap too;
  * - a `parts` or `complete` body outside the platform's schema, and an unknown step.
  *
  * The operations take `{ sessionId }` for every step but `start`, which takes the body the browser sent
@@ -38,6 +40,7 @@ import {
   type SourceUploadStep,
 } from '@substrat-run/contracts';
 import { uploadSourceItem, ConnectionRequestError, type ConnectionReadAccess } from './connections.js';
+import { reaching } from './platform-reach.js';
 import { problemFor, withRequestIdMember } from './errors.js';
 import type { SourceOpenPerson } from './source-open.js';
 
@@ -87,10 +90,11 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       if (!/^application\/json(\s*;|$)/i.test(c.req.header('content-type') ?? '')) {
         throw substratError('validation_failed', 'The body is JSON.');
       }
+      const person = await options.person(c);
+      if (!person) throw substratError('unauthenticated', 'Sign in to upload a file.');
       const declared = Number(c.req.header('content-length'));
       if (Number.isFinite(declared) && declared > maxBytes) throw substratError('validation_failed', 'The body is too large.', { reason: 'body_too_large' });
-      const raw = await c.req.arrayBuffer();
-      if (raw.byteLength > maxBytes) throw substratError('validation_failed', 'The body is too large.', { reason: 'body_too_large' });
+      const raw = await readCapped(c.req.raw, maxBytes);
       let body: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
@@ -109,16 +113,14 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       const etags = step.data === 'complete' && body.etags !== undefined ? sourceUploadRelayRequest.complete.shape.etags.safeParse(body.etags) : undefined;
       if (etags && !etags.success) throw substratError('validation_failed', 'etags is a list of part numbers and ETags.');
 
-      const person = await options.person(c);
-      if (!person) throw substratError('unauthenticated', 'Sign in to upload a file.');
       const proof = proofOf(await person.invoke<unknown>(options.operations[step.data], step.data === 'start' ? body : { sessionId }), step.data);
       const common = { ...options.access(c), tenantId: person.tenantId, scopeId: person.scopeId, proof: proof.proof, connectionId: proof.connectionId };
-      const answer = await relayStep(step.data, common, {
+      const answer = await reaching(() => relayStep(step.data, common, {
         sessionId: proof.sessionId,
         target: proof.target,
         parts: parts?.success ? parts.data : undefined,
         etags: etags?.success ? etags.data : undefined,
-      });
+      }));
       return c.json(answer as object, 200, headers);
     } catch (err) {
       // The platform's refusal is answered by its code and reason alone: no detail text, no link.
@@ -131,6 +133,31 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
       return c.body(JSON.stringify(withRequestIdMember(body, c)), status, { ...headers, 'content-type': PROBLEM_CONTENT_TYPE });
     }
   });
+}
+
+/** The request's body, read as it arrives and stopped at `max` bytes, with or without a declared length. */
+async function readCapped(request: Request, max: number): Promise<Uint8Array> {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw substratError('validation_failed', 'The body is too large.', { reason: 'body_too_large' });
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
 }
 
 type Common = ConnectionReadAccess & { tenantId: never; scopeId: never; proof: string; connectionId: string };

@@ -85,6 +85,28 @@ describe('mountSourceUpload: the rules of the route, one each', () => {
     expect(h.invoked).toEqual([]);
   });
 
+  it('stops a body sent in chunks with no length at the cap, and reads nothing from a caller who is not signed in', async () => {
+    const h = harness({ mount: { maxBodyBytes: 100 } });
+    const chunks = (n: number, pulled?: { count: number }) =>
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (pulled) pulled.count++;
+          c.enqueue(new TextEncoder().encode('x'.repeat(60)));
+          if (--n === 0) c.close();
+        },
+      }, { highWaterMark: 0 });
+    const chunked = (body: ReadableStream<Uint8Array>, app: Hono) =>
+      app.request('/api/upload/start', { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, body, duplex: 'half' } as RequestInit);
+    const over = await chunked(chunks(5), h.app);
+    expect(over.status).toBe(400);
+    expect(await over.json()).toMatchObject({ reason: 'body_too_large' });
+    expect(h.invoked).toEqual([]);
+    const pulled = { count: 0 };
+    const anonymous = harness({ signedIn: false });
+    expect((await chunked(chunks(5, pulled), anonymous.app)).status).toBe(401);
+    expect(pulled.count).toBe(0);
+  });
+
   it('answers 401 with no session, and 404 to a step that is not one', async () => {
     const h = harness({ signedIn: false });
     expect((await h.post('start')).status).toBe(401);
@@ -149,6 +171,17 @@ describe('mountSourceUpload: what each step does', () => {
     const body = await res.json();
     expect(body).toMatchObject({ reason: 'source_upload_expired' });
     expect(JSON.stringify(body)).not.toContain('secret detail');
+  });
+
+  it('answers a platform that could not be reached as 503 with fixed wording, never the raw error', async () => {
+    const down = controlPlane();
+    const dead = harness({ cp: { ...down, fetchImpl: (async () => { throw new TypeError('connect ECONNREFUSED 10.0.0.7:443 secret-host'); }) as unknown as typeof fetch } });
+    const res = await dead.post('start');
+    expect(res.status).toBe(503);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const text = await res.text();
+    expect(text).not.toMatch(/ECONNREFUSED|secret-host|10\.0\.0\.7/);
+    expect(JSON.parse(text)).toMatchObject({ code: 'unavailable' });
   });
 
   it('passes an operation\u2019s own refusal through, and fails a start that answers no proof', async () => {
