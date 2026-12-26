@@ -25,8 +25,14 @@ import { LABELLED_KINDS, ProviderError, RUN_LABEL, type ChildKind, type CloudPro
  *   half: it counts a run as live from the moment it is stored, and lets one live at a time.
  * - **A stopped run makes nothing more.** `advance` does not move a record that is `stopped`, and `undo`
  *   removes only from one. The storer's half: it stores the stop before it calls `undo`.
+ * - **Registering is written down before it happens.** The register step is stored `registering` through
+ *   `persist` before the fleet registry is written, and stays `registering` if the write throws, so a
+ *   stop stored first refuses it and a record never forgets that the region may be registered. `undo`
+ *   then asks the registry itself (`registered`) and settles on its answer: while the registry holds the
+ *   region as this run registered it, undo refuses (the region is removed instead); when it does not, a
+ *   `registering` step goes back to `waiting`; when it cannot be read, undo refuses rather than guess.
  */
-export type StepStatus = 'waiting' | 'creating' | 'uncertain' | 'done' | 'refused';
+export type StepStatus = 'waiting' | 'creating' | 'uncertain' | 'registering' | 'done' | 'refused';
 
 export interface StepRecord {
   readonly key: string;
@@ -35,7 +41,7 @@ export interface StepRecord {
   readonly id?: string;
   /** A step's outcome beyond an id: storage's endpoint, the token's fate for the last step. */
   readonly outcome?: string;
-  /** When the last create began: a `creating` or `uncertain` step settles from here. */
+  /** When the last create began (or the registry write, for `registering`): an unsure step settles from here. */
   readonly since?: string;
   readonly absentLists?: number;
   /** Creates of this step begun and not seen to succeed: at `UNCERTAIN_CAP` the step refuses and a person looks. */
@@ -179,7 +185,8 @@ async function attemptAt(record: RunRecord, key: string, deps: RunDeps, revs: { 
     if (error instanceof RecordChanged) throw error;
     const base = box.persisted ?? tried;
     const unsure = base.status === 'creating' || base.status === 'uncertain';
-    next = { ...base, status: unsure ? 'uncertain' : 'waiting', error: wordsOf(error, planned.kind) };
+    // A registry write that may have happened stays `registering`: only the registry's answer settles it.
+    next = { ...base, status: unsure ? 'uncertain' : base.status === 'registering' ? 'registering' : 'waiting', error: wordsOf(error, planned.kind) };
   }
   deps.log({ operation: 'regionProvision', runId: record.runId, step: key, status: next.status, attempts: next.attempts, ...(next.error ? { error: next.error } : {}) });
   return next;
@@ -218,6 +225,11 @@ async function stepOnce(c: StepContext): Promise<StepRecord> {
       const endpoint = record.steps.find((s) => s.key === 'storage')?.outcome;
       if (!endpoint) return refused(current, 'the object storage answered no endpoint');
       const { regionId, zone, baseDomain } = record.form;
+      // Written down before the registry is: a stop stored first refuses it, and nothing is registered.
+      const registering: StepRecord = { key: current.key, status: 'registering', attempts: current.attempts, since: deps.now().toISOString() };
+      await deps.persist({ ...withStep(record, registering), rev: c.box.revs.rev + 1 });
+      c.box.revs.rev += 1;
+      c.box.persisted = registering;
       const refusal = await deps.register({
         regionId, zone, baseDomain, runId: record.runId, endpoint,
         bucket: resourceName(record.runId, 'bucket'),
@@ -403,6 +415,11 @@ export interface UndoDeps {
   readonly provider: CloudProvider;
   /** Whether the region has apps placed on it. */
   serves(regionId: string): Promise<boolean>;
+  /**
+   * Whether the fleet registry holds the region as this run registered it (its bucket is the run's). Throws
+   * when the registry cannot be read: undo then refuses, never guessing.
+   */
+  registered(regionId: string, runId: string): Promise<boolean>;
   log(line: Record<string, unknown>): void;
   now(): Date;
   readonly settle?: Settle;
@@ -416,6 +433,41 @@ export interface UndoOptions {
   readonly revokeAnyway?: boolean;
   /** When the token handed to this undo expires, as the person states it. */
   readonly tokenExpiresAt: string;
+}
+
+/**
+ * The open steps whose resource a list shows now, by the run's label and the name it gave (a child under
+ * the run's listed storage or user). A list that fails shows nothing: that step is judged as before.
+ */
+async function listedSteps(open: readonly StepRecord[], planned: readonly PlannedStep[], runId: string, deps: UndoDeps): Promise<Set<string>> {
+  const found = new Set<string>();
+  if (open.length === 0) return found;
+  const nameOf = (key: string) => resourceName(runId, key);
+  const quietly = async <T>(call: () => Promise<readonly T[]>): Promise<readonly T[]> => call().catch(() => []);
+  const labelled = new Map<LabelledKind, readonly Resource[]>();
+  const mine = async (kind: LabelledKind) => {
+    if (!labelled.has(kind)) labelled.set(kind, (await quietly(() => deps.provider.labelled(kind, runId))).filter((r) => r.labels[RUN_LABEL] === runId));
+    return labelled.get(kind)!;
+  };
+  const storages = (await mine('storage')).filter((r) => r.name === nameOf('storage'));
+  const users: Resource[] = [];
+  for (const storage of storages) users.push(...(await quietly(() => deps.provider.children('user', storage.id))));
+  for (const s of open) {
+    const p = planned.find((x) => x.key === s.key);
+    if (!p) continue;
+    const name = nameOf(p.key);
+    if (p.kind === 'server' || p.kind === 'network' || p.kind === 'storage') {
+      if ((await mine(p.kind)).some((r) => r.name === name)) found.add(s.key);
+    } else if (p.kind === 'user') {
+      if (users.some((u) => u.name === name)) found.add(s.key);
+    } else if (p.kind === 'bucket') {
+      for (const storage of storages) if ((await quietly(() => deps.provider.children('bucket', storage.id))).some((b) => b.name === name)) found.add(s.key);
+    } else if (p.kind === 'access-key') {
+      // A key goes with its user: listed when the user it belongs to is.
+      if (users.some((u) => u.name === nameOf(p.parentKey!))) found.add(s.key);
+    }
+  }
+  return found;
 }
 
 /**
@@ -445,18 +497,44 @@ export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptio
     throw new UndoRefused('state when the token expires: a token that has expired, or lives longer than a day, is refused');
   }
   if (await deps.serves(regionId)) throw new UndoRefused(`region ${regionId} serves apps: take its placements away before removing it`);
-  const open = record.steps.filter((s) => unsure(s) && !s.accounted);
   const { ms } = deps.settle ?? UNCERTAIN_SETTLE;
-  for (const s of open) {
+  const planned = stepsOf(record.form);
+  const nameOf = (key: string) => resourceName(runId, key);
+
+  // The registry, not the record, says whether the region is registered: a record can be a write behind it.
+  const register = record.steps.find((s) => s.key === 'register');
+  let registerSettled: StepRecord | undefined;
+  if (register && (register.status === 'done' || register.status === 'registering')) {
+    if (register.status === 'registering') {
+      const until = Date.parse(register.since ?? '') + ms;
+      if (!(now >= until)) throw new UndoRefused(`the register step may still be writing the fleet registry until ${new Date(until).toISOString()}: undo after that`);
+    }
+    let held: boolean;
+    try {
+      held = await deps.registered(regionId, runId);
+    } catch {
+      throw new UndoRefused(`the fleet registry could not be read, so whether run ${runId} registered region ${regionId} is not known: undo again later`);
+    }
+    if (held) {
+      throw new UndoRefused(`the fleet registry holds region ${regionId} as run ${runId} registered it: undo would leave it pointing at removed machines, so remove the region instead`);
+    }
+    if (register.status === 'registering') {
+      registerSettled = { key: register.key, status: 'waiting', attempts: register.attempts, error: 'the fleet registry does not hold the region: it was not registered' };
+    }
+  }
+
+  // Look before judging: a step whose resource is listed now is dealt with by this undo, so it neither waits nor needs accepting.
+  const open = record.steps.filter((s) => unsure(s) && !s.accounted);
+  const listedNow = await listedSteps(open, planned, runId, deps);
+  const judged = open.filter((s) => !listedNow.has(s.key));
+  for (const s of judged) {
     const until = Date.parse(s.since ?? '') + ms;
     if (!(now >= until)) throw new UndoRefused(`step ${s.key} may still show what it made until ${new Date(until).toISOString()}: undo after that`);
   }
-  if (open.length > 0 && !options.acceptUnaccounted) {
-    throw new UndoRefused(`steps ${open.map((s) => s.key).join(', ')} may have made something no list shows: confirm the undo without them`);
+  if (judged.length > 0 && !options.acceptUnaccounted) {
+    throw new UndoRefused(`steps ${judged.map((s) => s.key).join(', ')} may have made something no list shows: confirm the undo without them`);
   }
 
-  const planned = stepsOf(record.form);
-  const nameOf = (key: string) => resourceName(runId, key);
   const servers = planned.filter((p) => p.kind === 'server').map((p) => nameOf(p.key));
   const names: Record<LabelledKind, Set<string>> = {
     server: new Set(servers),
@@ -594,7 +672,10 @@ export async function undo(record: RunRecord, deps: UndoDeps, options: UndoOptio
       default: return false;
     }
   }).map((s) => s.key);
-  const next: RunRecord = { ...record, steps: record.steps.map((s) => (accountedNow.includes(s.key) ? { ...s, accounted: true } : s)) };
+  const next: RunRecord = {
+    ...record,
+    steps: record.steps.map((s) => (s.key === registerSettled?.key ? registerSettled : accountedNow.includes(s.key) ? { ...s, accounted: true } : s)),
+  };
   const unaccounted = open.map((s) => s.key).filter((k) => !accountedNow.includes(k));
 
   const fate: { token: UndoOutcome['token'] } = { token: 'not-revoked' };
