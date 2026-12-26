@@ -3778,8 +3778,8 @@ function servingConnectorDeclaration(env: Env, actor: PlatformActorId): Vertical
 
 /**
  * #4315 (source-item-presign.md §11 Q3, Q4): the options of the one door to a bound folder's mode, read or
- * read-write, read the way the upload relay reads it, or `undefined` unless SOURCE_ITEM_UPLOAD=on, which no
- * environment sets. The dashboard's door and the credential form's question both take these. A switch to read, once written, ends the folder's open uploads (§5.8, §20), keeping one the
+ * read-write, read the way the upload relay reads it, or `undefined` unless SOURCE_ITEM_UPLOAD=on.
+ * The dashboard's door and the credential form's question both take these. A switch to read, once written, ends the folder's open uploads (§5.8, §20), keeping one the
  * storage refused for the alarm to retry.
  */
 function sourceBindingModesFor(env: Env, actor: PlatformActorId): SourceBindingModeOptions | undefined {
@@ -9205,7 +9205,7 @@ export default {
     );
     // #4315: one step of an upload straight to the customer's own storage (source-item-presign.md §5),
     // for the person whose operation minted the step's proof. The same gate as a read; every link is
-    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on, which no environment sets.
+    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on.
     app.post(`${SOURCE_UPLOAD_RELAY_PREFIX}:step`, async (c) => {
       if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
       const step = sourceUploadStep.safeParse(c.req.param('step'));

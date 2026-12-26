@@ -1487,7 +1487,7 @@ MCP mark; and platform signing, which §11 Q2 requires before uploads reach any 
 
 ## 17. What the fifth build PR made (the upload roles, the relay, landing and clean-up, §12 steps 10 to 12)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_UPLOAD` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`: off, the
 control plane's `/internal/connections/upload/{step}` answers 404 and nothing is started. Even with the
 switch on, every upload is refused `source_write_refused` until the tenant's door to choose `read-write`
 exists, because every folder reads as `read`.
@@ -1586,7 +1586,7 @@ takes the whole `s3-sigv4` scheme:
 
 ## 18. What the platform signing PR made (§17's proposal, steps 1 to 3)
 
-Part of #4315. **Built**, with `SOURCE_ITEM_UPLOAD` still unset in every environment, so nothing is signed
+Part of #4315. **Built**, off unless `SOURCE_ITEM_UPLOAD=on`; off, nothing is signed
 or sent. No new binding, entrypoint or deploy step.
 
 - **The signer** (step 1): `signSigV4Headers` and `presignSigV4` in `@substrat-run/contracts`
@@ -1671,7 +1671,7 @@ ever gets uploads (for now, it is refused at push).
 
 ## 19. What the tenant's door PR made (read or read-write per folder, §11 Q3 and Q4)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **The door** (`source-binding-mode.ts` in control-plane-api): `GET` and `PUT
   /tenants/:tenantId/connections/:id/bindings/:scopeId/mode`, tenant-callable on the same pin as taking
@@ -1733,7 +1733,7 @@ documentation (step 14), and platform signing (§11 Q2).
 ## 20. What the abort-on-revoke PR made (§12 step 13)
 
 Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and running only where
-`SOURCE_ITEM_UPLOAD=on`, which no environment sets. No migration, stored column, table or permission.
+`SOURCE_ITEM_UPLOAD=on`. No migration, stored column, table or permission.
 
 - **One hook on both hosts, `beforeConnectionsEnd`** (kernel `connections-ending.ts`, a host option on
   `SqliteScopeHost` and `CloudflareScopeHost`). A host runs it, outside any storage transaction and in
@@ -1801,7 +1801,7 @@ Part of #4315, `[CHECKPOINT]` because it touches the revoke path. **Built**, and
 
 ## 21. What the caps, MCP mark and documentation PR made (§12 steps 6 and 14, for uploads)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. **Built:**
 
 - **Caps on starts** (§4.14), by the read caps' own mechanism. Per person in a scope, counted at the mint
   from the session rows (ended ones too, which are kept 90 days): 60 a minute and 1 000 an hour. Per
@@ -1840,7 +1840,8 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
 
 ## 22. What the upload-mode PR made (the choice rides with the credential)
 
-Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. A folder is opened for uploads
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. Where it is on, this changes behaviour at release: a folder
+opened for uploads earlier stays open until the connection's first new key. A folder is opened for uploads
 only in a submit that carries the connection's credential, because a page an app can send a person to can
 also be driven by the app's own server. Cookies and the `Origin` defend against a third site, not against
 the app itself. **Built:**
@@ -1875,6 +1876,13 @@ the app itself. **Built:**
   sentence on overwriting comes from the connector's `upload.conditionalCreate`.
 - **The refusal says where to go.** `source_write_refused` names the credential form of the connection's own
   space, and that a new key sets every folder of the connection back to read.
+- **Turning it back.** `SOURCE_ITEM_UPLOAD` off stops every upload: the relay paths and the door answer 404, and
+  the form asks nothing. A release rolled back to the code before this one reads a mode written with a
+  `generation` as `read`, because its stored shape is strict; a mode written while the connection keeps no
+  generation is the shape it already knows and reads as before. It ignores `vc:credential-generation` and
+  `vc:root-label:<scopeId>`, and rotations it makes raise no generation, so a `read-write` choice written
+  before the rollback and never replaced counts again after a later roll forward, though a key may have
+  changed in between.
 
 **Not built here:** the dashboard's list of every scope's folders; the question at a connection's first bind;
 a choice inside a consent round. The door and the relay still build keys under `fileSourceRoot`, as before.

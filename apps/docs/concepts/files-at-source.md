@@ -17,9 +17,9 @@ the address the customer typed in. An app then reads it in one of two ways:
 Neither path copies the file to the platform, and neither trusts a name the caller sends. Every read
 starts with an operation that checks a key on the app's own entity, made by a person.
 
-::: warning Not switched on yet
-Both paths are built behind a platform switch that is off in every environment. Until it is turned on,
-the platform answers both routes with `404`. This page describes what an app declares so that it is
+::: warning Behind a switch
+Both paths are built behind platform switches that are off by default. Where a path's switch is off,
+the platform answers its routes with `404`. This page describes what an app declares so that it is
 ready when the switch goes on, and [what must hold first](#before-the-switch-goes-on).
 :::
 
