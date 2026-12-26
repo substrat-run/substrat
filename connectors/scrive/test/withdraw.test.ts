@@ -330,6 +330,52 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
       });
     });
 
+    it('leaves a row that moved to another document alone', async () => {
+      const { instanceId, docId } = await issue();
+      scrive.decline(docId!);
+      const key = `scrive:dispatch:${instanceId}`;
+      scrive.onRemind = async () => {
+        await host.admin.putConnectorState(connId, key, { ...(await row(key))!, documentId: 'a-newer-document' });
+      };
+      await remind(instanceId);
+      const after = (await row(key))!;
+      expect(after.documentId).toBe('a-newer-document');
+      expect(after.lastReminder).toBeUndefined();
+    });
+
+    it.each([
+      ['a withdrawn dispatch', (before: ScriveDispatchState, _ids: string[]) => ({ ...before, withdrawn: { at: 'x', by: 'protocol.voided', providerStatus: 'canceled' } })],
+      ['one where every party is recorded', (before: ScriveDispatchState, ids: string[]) => ({ ...before, recordedRequestIds: ids })],
+    ])('does not remind %s', async (_name, mark) => {
+      const { instanceId, requestIds } = await issue();
+      const key = `scrive:dispatch:${instanceId}`;
+      await host.admin.putConnectorState(connId, key, mark((await row(key))!, requestIds));
+      await remind(instanceId);
+      await host.drainDue(t, s);
+      expect(scrive.reminded).toEqual([]);
+      expect(await host.executorDeadLetters(t, s)).toEqual([]);
+    });
+
+    it('keeps a newer reminder note when a reconcile that was reading the provider writes the row', async () => {
+      const { instanceId, docId } = await issue();
+      const key = `scrive:dispatch:${instanceId}`;
+      scrive.sign(docId!, 1, '2026-07-21T09:00:00.000Z');
+      const note = { at: '2026-07-21T09:30:00.000Z', outcome: 'sent' as const };
+      let written = false;
+      const fetch: typeof scrive.fetch = async (...args) => {
+        const res = await scrive.fetch(...args);
+        if (!written) {
+          written = true;
+          await host.admin.putConnectorState(connId, key, { ...(await row(key))!, lastReminder: note });
+        }
+        return res;
+      };
+      await reconcileOn(host, connId, instanceId, { fetch, baseUrl: BASE });
+      const after = (await row(key))!;
+      expect(after.lastReminder).toEqual(note);
+      expect(after.recordedRequestIds?.length).toBeGreaterThan(0);
+    });
+
     it('retries what is not a race: a 5xx is attempted again and then reminds', async () => {
       const { instanceId, docId } = await issue();
       scrive.failOn.remind = 503;
