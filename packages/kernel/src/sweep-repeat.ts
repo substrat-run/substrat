@@ -51,15 +51,17 @@ const isSchedule = (e: SweepRepeatEntry): boolean => e.kind === 'schedule' && e.
  * - `schedule-skip`, twenty minutes: a schedule skipped with its reason (switched off, held by the scope's
  *   lifecycle, deferred). The scope's newest row is its liveness, and a pass carrying such an entry sends no
  *   pulse, so the row is renewed inside thirty-two with a pass or two to spare.
- * - `schedule-failure`, fifteen minutes: the newest failure is also the schedule's `lastRun`, called overdue
- *   at its cadence plus fifteen, and its finding reopens a resolved one only when a row is written. A
- *   failure's count on its finding is one per window, not one per pass.
+ * - `schedule-failure`, ten minutes: the newest failure is also the schedule's `lastRun`, called overdue at
+ *   the newest row plus its cadence plus fifteen. A held run's newest row can be the window plus a pass
+ *   old, so ten keeps even a one-minute schedule that keeps failing from reading as overdue. Its finding
+ *   reopens a resolved one only when a row is written, and a failure's count on its finding is one per
+ *   window, not one per pass.
  */
 const RULES: readonly SweepRepeatRule[] = [
   { name: 'connector-ok', windowMs: 60 * MIN, applies: (e) => e.kind === 'connector' && e.outcome === 'ok' && e.mayRepeat === true },
   { name: 'schedule-pulse', windowMs: 8 * MIN, applies: (e) => isSchedule(e) && e.outcome === 'skipped' && e.error == null },
   { name: 'schedule-skip', windowMs: 20 * MIN, applies: (e) => isSchedule(e) && e.outcome === 'skipped' && e.error != null },
-  { name: 'schedule-failure', windowMs: 15 * MIN, applies: (e) => isSchedule(e) && e.outcome === 'failed' },
+  { name: 'schedule-failure', windowMs: 10 * MIN, applies: (e) => isSchedule(e) && e.outcome === 'failed' },
 ];
 
 export const SWEEP_REPEAT = {
