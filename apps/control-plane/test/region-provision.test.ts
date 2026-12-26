@@ -114,6 +114,20 @@ describe('the plan', () => {
     expect(plan(form, PRICES, '26.208')).toMatchObject({ ok: false, refused: 'over-ceiling', totalMonthly: '83.624', ceilingMonthly: '60' });
   });
 
+  it('refuses a rate finer than the money helpers keep, rather than rounding it down', () => {
+    const items = { ...PRICES.items, 'disk-gb': { per: 'hour' as const, amount: '0.0001009' } };
+    expect(plan(form, { ...PRICES, items })).toEqual({ ok: false, refused: 'unpriced', items: ['disk-gb'] });
+  });
+
+  it('reserves what an earlier run\'s open step may have made that no list shows yet, and never counts it twice once listed', async () => {
+    const w = world();
+    const earlier = [{ runId: OTHER, form, open: ['server-1'] }];
+    expect(await stillCosting(w.provider, PRICES, earlier)).toEqual({ monthly: '26.208' });
+    w.cloud.plant({ kind: 'server', id: 'old-server', name: resourceName(OTHER, 'server-1'), labels: { [RUN_LABEL]: OTHER }, plan: '2xCPU-4GB' });
+    w.cloud.plant({ kind: 'disk', id: 'old-disk', name: diskName(resourceName(OTHER, 'server-1')), labels: { [RUN_LABEL]: OTHER }, parent: 'old-server', sizeGb: 50 });
+    expect(await stillCosting(w.provider, PRICES, earlier)).toEqual({ monthly: '26.208' });
+  });
+
   it('defaults to two nodes of the one named size', () => {
     expect(stepsOf(form).filter((s) => s.kind === 'server').map((s) => s.config.plan)).toEqual(Array(REGION_NODES_DEFAULT).fill(REGION_SERVER_PLAN_DEFAULT));
   });
@@ -208,6 +222,11 @@ describe('a run', () => {
     const hanging: ProviderClient = { ...world().cloud.as(TOKEN), create: () => new Promise(() => undefined) };
     await expect(guardedProvider(hanging, TOKEN, { createTimeoutMs: 5 }).create({ kind: 'network', name: 'n', labels: {}, config: {} }))
       .rejects.toMatchObject({ code: 'timeout' });
+    // A client that throws before it returns a promise: refused at once, and its timer cleared (no late rejection).
+    const throwing: ProviderClient = { ...world().cloud.as(TOKEN), create: () => { throw new Error('bad spec'); } };
+    await expect(guardedProvider(throwing, TOKEN, { createTimeoutMs: 5 }).create({ kind: 'network', name: 'n', labels: {}, config: {} }))
+      .rejects.toMatchObject({ code: 'failed' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
   });
 
   it('reads every page of a list, and meets a list not walked to the end as a failed one: never an absence (H)', async () => {

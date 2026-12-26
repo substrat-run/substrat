@@ -113,14 +113,20 @@ export interface PriceLine {
   readonly monthly: string;
 }
 
-/** Price billing lines from the list. An item the list does not price is returned, never counted as free. */
+/** The precision the money helpers keep: a rate finer than this would be rounded before it is multiplied. */
+const EXACT_RATE = /^\d{1,12}(\.\d{1,6})?$/;
+
+/**
+ * Price billing lines from the list. An item the list does not price is returned, never counted as free; so
+ * is one whose rate has more than six decimals, which the money helpers would round before multiplying.
+ */
 export function priceLines(step: string, billing: readonly BillingLine[], prices: PriceList): { lines: PriceLine[]; unpriced: string[] } {
   const list = completePrices(prices);
   const lines: PriceLine[] = [];
   const unpriced: string[] = [];
   for (const { item, quantity } of billing) {
     const price = list.items[item];
-    if (!price) {
+    if (!price || !EXACT_RATE.test(price.amount)) {
       unpriced.push(item);
       continue;
     }
@@ -188,13 +194,17 @@ export function plan(form: ProvisionForm, prices: PriceList, earlierMonthly = '0
 export interface EarlierRun {
   readonly runId: string;
   readonly form: ProvisionForm;
+  /** Its steps that may have made something no list shows yet (`stepOpen` when the plan was made): their cost is reserved. */
+  readonly open?: readonly string[];
 }
 
 /**
  * What earlier runs still cost a month, from what the provider still holds that carries each run's label
  * AND a name the run gave: a server by its plan (or the run's), each disk by its size (attached or not),
- * a network, an object storage service. The kinds without a label cost nothing of their own. An item the
- * list does not price makes the answer unknown, never zero.
+ * a network, an object storage service. The kinds without a label cost nothing of their own. A step of the
+ * run still open may have made something no list shows yet: its planned cost is counted instead of what
+ * is listed under its names, so a hidden machine is never priced as nothing. An item the list does not
+ * price makes the answer unknown, never zero.
  */
 export async function stillCosting(
   provider: CloudProvider,
@@ -209,8 +219,17 @@ export async function stillCosting(
     unpriced.push(...priced.unpriced);
   };
   for (const run of runs) {
+    const open = new Set(run.open ?? []);
+    const reserved = stepsOf(run.form).filter((s) => open.has(s.key) && s.billing.length > 0);
+    const reservedNames = new Set<string>();
+    for (const step of reserved) {
+      const name = resourceName(run.runId, step.key);
+      add(name, step.billing);
+      reservedNames.add(name);
+      if (step.kind === 'server') reservedNames.add(diskName(name));
+    }
     const mine = async (kind: 'server' | 'disk' | 'network' | 'storage') =>
-      (await provider.labelled(kind, run.runId)).filter((r) => r.labels[RUN_LABEL] === run.runId && namedByRun(run.runId, r.name));
+      (await provider.labelled(kind, run.runId)).filter((r) => r.labels[RUN_LABEL] === run.runId && namedByRun(run.runId, r.name) && !reservedNames.has(r.name));
     for (const server of await mine('server')) {
       add(server.name, [{ item: `server:${server.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'ipv4', quantity: 1 }]);
     }

@@ -205,7 +205,8 @@ export function guardedProvider(provider: ProviderClient, token: string, options
       const late = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new ProviderError('timeout')), createTimeoutMs);
       });
-      return Promise.race([provider.create(spec), late]).finally(() => clearTimeout(timer));
+      // A client that throws before it returns a promise still clears the timer.
+      return Promise.race([Promise.resolve().then(() => provider.create(spec)), late]).finally(() => clearTimeout(timer));
     }),
     setFirewall: (serverId, rules) => guard(() => provider.setFirewall(serverId, rules)),
     stopServer: (id) => guard(() => provider.stopServer(id)),
