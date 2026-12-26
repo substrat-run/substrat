@@ -1,7 +1,7 @@
 // The builder's held files (#4196): every file of the platform checkout this builder was deployed
-// from, kept by content so a push need not send it. Plain node with no dependencies, because the
-// image runs it straight after `COPY . .`, before `pnpm install` and `pnpm -r build` can change a
-// file in the tree.
+// from, kept by content so a push need not send it. Plain node with no dependencies. The image runs
+// it straight after `COPY . .`, before `pnpm -r build` can change a file in the tree; the install
+// before it wrote only under node_modules, which is never walked.
 //
 //   node held-store.mjs store <root> <dir>     the image: copy every file under <root> to <dir>/<sha256>
 //   node held-store.mjs index <root> <file>    the deploy: write the hashes the image will hold

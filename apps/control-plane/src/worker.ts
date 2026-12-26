@@ -399,6 +399,8 @@ import {
   openConnectCredentialForm,
   submitConnectCredentialForm,
   type ConnectCredentialDeps,
+  type ConnectCredentialStored,
+  type SourceBindingModeOptions,
   connectLinkSendHandler,
   connectLinkUrlOf,
   mintConnectLinkUrl,
@@ -3772,6 +3774,22 @@ function resolveVerticalVersionFor(
 function servingConnectorDeclaration(env: Env, actor: PlatformActorId): VerticalConnectorDeclarationOf {
   return (provider, { tenantId, vertical }) =>
     resolveVerticalConnectorTarget(verticalConnectorReadsOf(hostFor(env), actor), { tenantId, vertical, scopeId: null, provider });
+}
+
+/**
+ * #4315 (source-item-presign.md §11 Q3, Q4): the options of the one door to a bound folder's mode, read or
+ * read-write, read the way the upload relay reads it, or `undefined` unless SOURCE_ITEM_UPLOAD=on.
+ * The dashboard's door and the credential form's question both take these. A switch to read, once written, ends the folder's open uploads (§5.8, §20), keeping one the
+ * storage refused for the alarm to retry.
+ */
+function sourceBindingModesFor(env: Env, actor: PlatformActorId): SourceBindingModeOptions | undefined {
+  if (env.SOURCE_ITEM_UPLOAD !== 'on') return undefined;
+  return {
+    uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), actor)),
+    now: () => Date.now(),
+    abortOpenUploads: (connection, scopeId) =>
+      endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
+  };
 }
 
 /** #4806: who reads and renews an app-defined connector's OAuth token: the platform, never a person. */
@@ -9187,7 +9205,7 @@ export default {
     );
     // #4315: one step of an upload straight to the customer's own storage (source-item-presign.md §5),
     // for the person whose operation minted the step's proof. The same gate as a read; every link is
-    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on, which no environment sets.
+    // judged and the key built here. Off unless SOURCE_ITEM_UPLOAD=on.
     app.post(`${SOURCE_UPLOAD_RELAY_PREFIX}:step`, async (c) => {
       if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
       const step = sourceUploadStep.safeParse(c.req.param('step'));
@@ -9356,6 +9374,7 @@ export default {
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
+      const sourceModes = sourceBindingModesFor(env, CONNECTION_RELAY_ACTOR);
       return {
         host,
         actor: CONNECTION_RELAY_ACTOR,
@@ -9367,12 +9386,23 @@ export default {
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
         declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
         // Proven: the request was read out of the scope's own journal.
-        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
-          ...connectionUpsertOptionsFor(env, waitUntil, true),
-          // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
-          // server calls, is given none, so it is refused for a connector that declares such an address.
-          typedHosts: typedHostDoorFor(env),
-        }),
+        upsert: async (body) => {
+          // #4315: which credential generation this store made, and whether it holds only what was typed:
+          // told to the form alone, never in the relay's answer.
+          let credential: ConnectCredentialStored['credential'];
+          const stored = await relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
+            ...connectionUpsertOptionsFor(env, waitUntil, true),
+            // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
+            // server calls, is given none, so it is refused for a connector that declares such an address.
+            typedHosts: typedHostDoorFor(env),
+            onCredential: (c) => {
+              credential = c;
+            },
+          });
+          return { ...stored, ...(credential ? { credential } : {}) };
+        },
+        // #4315 (D1 b): a key rotating a connection bound here asks whether the app may upload to its folder.
+        ...(sourceModes ? { sourceModes } : {}),
       };
     };
     const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
@@ -10143,20 +10173,9 @@ export default {
           binders: connectionBindersFor(env),
           binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
-        // #4315 (source-item-presign.md §11 Q3, Q4): the tenant's door to a bound folder's mode, read
-        // or read-write, read the way the upload relay reads it. Off unless SOURCE_ITEM_UPLOAD=on, which
-        // no environment sets; off, its routes answer 404 as before. A switch to read, once written, ends
-        // the folder's open uploads (§5.8, §20), keeping one the storage refused for the alarm to retry.
-        ...(env.SOURCE_ITEM_UPLOAD === 'on'
-          ? {
-              sourceBindingModes: () => ({
-                uploader: verticalConnectorUploader(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR)),
-                now: () => Date.now(),
-                abortOpenUploads: (connection, scopeId) =>
-                  endSourceUploadsBefore(env, hostFor(env), { tenantId: connection.tenantId, connectionId: connection.id, scopeId, keep: true }),
-              }),
-            }
-          : {}),
+        // #4315: the tenant's door to a bound folder's mode (`sourceBindingModesFor`). Off unless
+        // SOURCE_ITEM_UPLOAD=on; off, its routes answer 404 as before.
+        ...(env.SOURCE_ITEM_UPLOAD === 'on' ? { sourceBindingModes: () => sourceBindingModesFor(env, SERVICE_ACTOR)! } : {}),
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),
         // #2343: a mail connection's send test, through the senders the email relay uses.

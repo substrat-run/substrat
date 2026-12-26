@@ -299,6 +299,8 @@ export { SPLIT_CASES } from './split-cases.js';
 export { migrationCommentsContractSuite } from './migration-comments-suite.js';
 export { commentedDdlMod } from './migration-comments.js';
 export { moduleObjectsContractSuite } from './module-objects-suite.js';
+export { generatedColumnsContractSuite } from './generated-columns-suite.js';
+export { generatedColumnsMod } from './generated-columns.js';
 export { moduleObjectsMod } from './module-objects.js';
 export { manyMigrationsContractSuite, overCapMigrationsContractSuite } from './many-migrations-suite.js';
 // #2993: a scope runs only its type's modules, and its type is fixed at provisioning.
