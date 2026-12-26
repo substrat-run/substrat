@@ -13,7 +13,8 @@ import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cl
 import { PLATFORM_SWEEP_ACTOR } from '@substrat-run/control-plane-api';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { CARRIED_RECORD_MS, PlatformDrainKickDO, drainScopeAnswer, takeCarriedRecord } from '../src/worker.js';
+import { PlatformDrainKickDO, drainScopeAnswer, takeCarriedRecord } from '../src/worker.js';
+import { CARRIED_RECORD_MS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
 

@@ -611,6 +611,7 @@ import {
   PLATFORM_DRAIN_PASS_SCOPE_BUDGET_MS,
   PLATFORM_DRAIN_KICK_ROUNDS,
   PLATFORM_DRAIN_KICK_WINDOW_MS,
+  CARRIED_RECORD_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
   DRAIN_ROW_ERROR_CHARS,
@@ -717,8 +718,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
 });
 
 /**
- * K-73: how old a record the door read may be when the drain object's run takes it instead of reading
- * the scope's record again. Each read is an access-log row, and at rest a scope's pulse asks for a drain
+ * K-73: the scope's record the door read, carried into the drain object's run so the run does not read
+ * it again. Each read is an access-log row, and at rest a scope's pulse asks for a drain
  * several times an hour, so the second read of the same record was a third of what the log took in.
  *
  * Why a carried record is not stale for what the run decides: the run already decides everything (the
@@ -730,9 +731,8 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  * still read by the run itself. A record past the bound, a run the coalescer starts again for what was
  * left (the first run took the record; only a kick since can have carried another, under the same bound),
  * and a return the object makes later on its own (`returns` > 0) read the record afresh. Memory only: the run in another instance, after an eviction, finds
- * nothing and reads, as before.
+ * nothing and reads, as before. The bound is `CARRIED_RECORD_MS`.
  */
-export const CARRIED_RECORD_MS = 3 * PLATFORM_DRAIN_KICK_WINDOW_MS;
 
 /** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
 const carriedRecords = new Map<string, { rec: Scope; at: number }>();
