@@ -336,7 +336,7 @@ export function findingsContractSuite(adapterName: string, makeFixture: () => Pr
     describe('the Invariant and Drift sources', () => {
       it('opens an Invariant finding for a failed schedule, and none for one that ran', async () => {
         const unit = `${sa}:findings/nightly`;
-        const run = (outcome: 'ok' | 'failed') =>
+        const run = (outcome: 'ok' | 'failed', error: string | null = null) =>
           host.admin.recordSweepRun({
             kind: 'schedule',
             unit,
@@ -344,12 +344,13 @@ export function findingsContractSuite(adapterName: string, makeFixture: () => Pr
             tenantId: ta,
             scopeId: sa,
             operation: 'findings/nightly',
-            error: outcome === 'failed' ? 'handler threw: secret detail' : null,
+            error,
           });
         await run('ok');
         expect((await host.admin.listFindings(staff, { tenantId: ta, kind: 'invariant' })).some((f) => f.subject === unit)).toBe(false);
-        await run('failed');
-        await run('failed');
+        // Two errors: the hosted directory writes one row for a failure repeating its newest unchanged (a window).
+        await run('failed', 'handler threw: secret detail');
+        await run('failed', 'handler threw: other secret detail');
         const [f] = (await host.admin.listFindings(staff, { tenantId: ta, kind: 'invariant' })).filter((x) => x.subject === unit);
         expect(f).toMatchObject({
           status: 'open',
