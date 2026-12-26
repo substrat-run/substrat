@@ -265,6 +265,10 @@ export function withoutCopyCommand(
   noCopy?: { installs: number; teams: number },
 ): string {
   const ack = opts.acknowledge;
+  // What the refusal asks for, and otherwise what the person already gave for the other refusal, so a
+  // release that meets both is not sent back and forth.
+  const skips = copySkipped ?? ack?.copySkipped;
+  const counts = noCopy ?? ack?.noCopy;
   return [
     `substrat promote ${idOf(opts.slug)} --version ${idOf(opts.versionId)}`,
     ...(ack?.permissionChange ? ['--ack-permissions'] : []),
@@ -274,8 +278,8 @@ export function withoutCopyCommand(
     ...(ack?.review ? [`--review ${idOf(reviewToken(ack.review))}`] : []),
     ...(opts.earlierMajor !== undefined ? [`--earlier-major ${opts.earlierMajor}`] : []),
     ...(ack?.withoutCopy || (!copySkipped && !noCopy) ? ['--without-copy'] : []),
-    ...(copySkipped ? [`--copy-skipped ${copySkipped.map(idOf).join(',')}`] : []),
-    ...(noCopy ? [`--no-copy ${noCopy.installs}:${noCopy.teams}`] : []),
+    ...(skips ? [`--copy-skipped ${skips.map(idOf).join(',')}`] : []),
+    ...(counts ? [`--no-copy ${counts.installs}:${counts.teams}`] : []),
   ].join(' ');
 }
 

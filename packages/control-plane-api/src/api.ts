@@ -2619,7 +2619,10 @@ class ReapBackupRefused extends ControlPlaneError {
 /** What a promote's copies may still use (`PLATFORM_COPY_BUDGET`), and the page count it keeps. */
 interface CopyBudget {
   spent(): boolean;
-  page(): void;
+  /** Count pages stored (one by default). */
+  count(pages?: number): void;
+  /** What is left, for a step with a budget of its own (a store move). */
+  left(): { pages: number; ms: number };
 }
 
 class CopyBudgetSpent extends ControlPlaneError {
@@ -12444,7 +12447,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...backup.dest,
         stageScopePage: async (...page: Parameters<typeof backup.dest.stageScopePage>) => {
           if (budget.spent()) throw new CopyBudgetSpent(scope.id);
-          budget.page();
+          budget.count();
           return backup.dest.stageScopePage(...page);
         },
       }
@@ -12455,7 +12458,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : null;
     const moved = transferred ? transferred.dump : hostTables;
     if (Array.isArray(moved)) {
-      opts.budget?.page();
+      opts.budget?.count();
       await backup.dest.stageScopePage(scope.id, ulid(), 0, moved);
     }
     // The scope, then its stores: two objects, so not one moment (D-69, question 3). With a job the
@@ -12499,6 +12502,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             return { job: started };
           }
           stores = step.moved;
+        } else if (opts.budget) {
+          // K-79: a promote's copy moves its stores inside what is left of the copies' shared budget, and
+          // a move that does not fit is given up like a page that does not.
+          const base = options.storeMoveBudget ?? STORE_REQUEST_BUDGET;
+          const left = opts.budget.left();
+          const step = await moveStoresOrHandOff(ends, reach.stores, { ...base, pages: Math.min(base.pages, left.pages), ms: Math.min(base.ms, left.ms) });
+          if ('plan' in step) {
+            await discardMoves(ends, movesOf(step.plan));
+            throw new CopyBudgetSpent(scope.id);
+          }
+          stores = step.moved;
+          opts.budget.count(stores.reduce((n, moved) => n + moved.pages, 0));
         } else {
           stores = await moveStores(ends, reach.stores, what, options.storeMoveBudget);
         }
@@ -18250,7 +18265,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const limit = options.platformCopyBudget ?? PLATFORM_COPY_BUDGET;
       const deadline = now() + limit.ms;
       let pages = 0;
-      const budget = budgeted ? { spent: () => now() >= deadline || pages >= limit.pages, page: () => void pages++ } : undefined;
+      const budget: CopyBudget | undefined = budgeted
+        ? {
+          spent: () => now() >= deadline || pages >= limit.pages,
+          count: (n = 1) => void (pages += n),
+          left: () => ({ pages: Math.max(0, limit.pages - pages), ms: Math.max(0, deadline - now()) }),
+        }
+        : undefined;
       const spent = budget?.spent;
       const budgetRefusal = (left: readonly Scope[]): Response | null => {
         const counts = countsOf([...uncopied, ...left]);

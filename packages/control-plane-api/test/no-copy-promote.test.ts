@@ -15,6 +15,7 @@ import {
 } from '../src/index.js';
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { fakeBucket } from './fake-r2-bucket.js';
+import { fakeStoreDriver, platformOver, storeObject } from './helpers/store-fakes.js';
 import { heldManifest } from './held-manifest.js';
 
 /**
@@ -38,6 +39,8 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const { bucket, objects } = fakeBucket();
+  /** A store driver that cuts a page at 10 rows, for the app that declares a store. */
+  const driver = fakeStoreDriver({ pageRows: 10 });
   const backups = createR2BackupStore(bucket);
   const scripts = new Map<string, Map<string, ScopeDumpTable[]>>();
   const at = (ref: string) => {
@@ -81,6 +84,9 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       scopeBackups: backups,
       platformCopyInstallCap: CAP,
       platformCopyBudget: budget,
+      platformScopeStores: platformOver(driver),
+      storeDrivers: [{ driver: 'graph', isolationBasis: { kind: 'writtenInRepo' }, dumpPageMaxBytes: 900_000 }],
+      ensureScopeStores: async () => ({ uploaded: 0 }),
       platformCopyClock: () => clock,
       humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
     });
@@ -93,7 +99,7 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
   const prodOf = async (slug: string) => (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
 
   /** A platform-owned app (a staff push with no team), served on prod at migration digest `g1`, and two teams. */
-  const world = async () => {
+  const world = async (opts: { store?: true } = {}) => {
     const slug = `shared-${ulid().slice(-8).toLowerCase()}`;
     const teams: TenantId[] = [];
     for (const name of ['a', 'b']) {
@@ -110,6 +116,7 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
         bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
         digests: { manifest: `m-${version}`, permission: 'p', migration },
         registry: { permissions: [], roles: [], entityGrants: [] },
+        ...(opts.store ? { scopeStores: [{ binding: 'GRAPH', driver: 'graph' }] } : {}),
       };
       const fd = new FormData();
       fd.set('manifest', JSON.stringify(await heldManifest(manifest)));
@@ -177,6 +184,9 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect(await grown.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
     expect(await w.version(b, first)).toBe(w.v1.id);
 
+    // Both counts are held: the installs right and the teams short is asked again.
+    const teamsShort = await w.promote(v2.id, { ...ack, noCopy: { installs: 5, teams: 1 } }, asPerson);
+    expect(teamsShort.status, await teamsShort.clone().text()).toBe(412);
     const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 5, teams: 2 } }, asPerson);
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { safetyCopies?: unknown; noCopyTaken?: unknown };
@@ -261,6 +271,27 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
       expect(await prodOf(w.slug)).toBe(w.v1.id);
     } finally {
       snapshotMs = 0;
+    }
+  });
+
+  // A store's pages are copied with its install, and count against the same budget.
+  it('an install’s store counts against the copies’ budget', async () => {
+    const w = await world({ store: true });
+    const [a, b] = w.teams as [TenantId, TenantId];
+    const installs = [[a, await w.install(a)], [b, await w.install(b)]] as const;
+    for (const [t, s] of installs) driver.put(storeObject(t, w.slug, s, 'GRAPH'), 25);
+    const v2 = await w.push('0.2.0', 'g2');
+    // Each install: two scope pages and three store pages. Seven fit the first and the second's scope only.
+    budget.pages = 7;
+    try {
+      const refused = await w.promote(v2.id, await w.acked(v2.id), asPerson);
+      expect(refused.status, await refused.clone().text()).toBe(412);
+      expect(await refused.json()).toMatchObject({ copiesDidNotFit: true, noCopy: { installs: 1, teams: 1 } });
+      expect((await backups.list({ tenantId: a, scopeId: installs[0][1] }))).toHaveLength(1);
+      expect((await backups.list({ tenantId: b, scopeId: installs[1][1] }))).toEqual([]);
+      expect(await prodOf(w.slug)).toBe(w.v1.id);
+    } finally {
+      budget.pages = 1000;
     }
   });
 });

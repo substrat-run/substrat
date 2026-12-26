@@ -38,11 +38,13 @@ import { retireScope } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
+  afterCopyRefusal,
   boundAcknowledgement,
   exportBreakAckNeeded,
   migrationReviewOf,
   promoteAckSatisfied,
   readReview,
+  type CopyGap,
   type ImpactState,
   type MigrationReview,
   type PermissionReview,
@@ -121,7 +123,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   const [ack, setAck] = useState<PromotionAcknowledgement>({});
   // K-79 (amended): what the last refusal said has no safety copy: installs that get none at all, in
   // counts, and installs whose copy would be skipped, by id. Each has a box that acknowledges exactly it.
-  const [copyGap, setCopyGap] = useState<{ none: PromoteNoCopy | null; skips: PromoteCopySkip[] | null } | null>(null);
+  const [copyGap, setCopyGap] = useState<CopyGap | null>(null);
   // #1705 PR 3: whom the promotion in the dialog breaks, re-read whenever its target changes.
   const [impact, setImpact] = useState<ImpactState>({ kind: 'loading' });
   useEffect(() => {
@@ -773,9 +775,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       const none = prePromoteNoCopyIn(body);
       const skips = prePromoteCopySkipsIn(body);
       if (none || skips) {
-        // Asked from scratch, so a tick given for an earlier list or count never carries over.
-        setCopyGap({ none, skips });
-        setAck(({ noCopy: _n, copySkipped: _s, ...rest }) => rest);
+        const next = afterCopyRefusal(ack, copyGap, { none, skips });
+        setCopyGap(next.gap);
+        setAck(next.ack);
         onToast('No safety copy', 'Read what this release takes no copy of, and acknowledge it to promote.', 'danger');
       } else if (promoteReviewReasonIn(body) !== undefined) {
         setCopyGap(null);

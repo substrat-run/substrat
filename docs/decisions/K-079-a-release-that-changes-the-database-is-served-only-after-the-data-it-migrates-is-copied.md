@@ -52,7 +52,7 @@ any skipped install was shown. An automatic release never carries either.
 app's installs are copied the same way, in every team they run in, up to 20 in one promote. The copies run in
 turn inside the promote's own request, and a copy's size is not known before it is taken, so the bound counts
 installs. Past it, no copy is tried. The copies also share one request's budget, two minutes and D-69's 300 pages,
-judged before each install and before each page is stored, since one large install can use a whole request by
+judged before each install and before each page is stored, a store's pages included, since one large install can use a whole request by
 itself; that keeps the request ending with the refusal rather than being cut off. If the budget runs out part way,
 the installs not yet copied are counted with those that get none, and nothing moves unless a person has
 acknowledged those counts; the refusal says the copies did not fit. Copies already taken keep their ordinary end. A listed app's installs (K-65 gives them none) and those on an earlier major's
