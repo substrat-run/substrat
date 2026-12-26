@@ -8191,6 +8191,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
+   * Whether a person, rather than a token, stands behind this request, as far as the platform can tell:
+   * a builder signed in to the CLI as a person (not a push token, a one-build credential or a studio
+   * scope builder), the dashboard's credential naming the person signed in to it, or a staff sign-in
+   * (not the service token). It cannot tell a person from an agent driving that person's own session.
+   */
+  const signedInPerson = async (c: ReqCtx): Promise<boolean> => {
+    const p = c.get('principal');
+    if (p.kind === 'builder') return p.person !== undefined && p.scope === undefined && p.build === undefined;
+    if (p.kind === 'tenant') return p.onBehalfOf !== undefined;
+    const person = options.humanStaffActor ? await options.humanStaffActor(c.req.raw) : null;
+    return person !== null && person === p.actor;
+  };
+
+  /**
    * K-79: copy one install before a promote migrates it. An R2 backup (paged and sealed, restorable at
    * any size), deleted 30 days on. A backup a person took of a living app has no end; a deleted app's
    * all have one (K-84). A scope pinned to a jurisdiction may not be copied into the platform's global
@@ -17893,6 +17907,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // prediction would let a promote through unjudged if an admit or a channel move landed between.
     // The read is paid only by a release declaring a system-held role, at most the cap.
     // `roleStateUnjudged` skips the read: staff only, and recorded with the promote's acknowledgements.
+    // K-79 (amended 2026-12-26): a skipped safety copy is acknowledged by a person, never by a token. Taken
+    // from a person's sign-in to the CLI, from the dashboard acting for the person signed in to it, or from
+    // a staff sign-in; refused from a push token, a service token, or a credential no person stands behind.
+    if (acknowledge?.copySkipped && !(await signedInPerson(c))) {
+      return refuse(
+        c,
+        'forbidden',
+        'acknowledge.copySkipped is given by a person: sign in to the CLI or the dashboard as yourself and promote from there. ' +
+          'A token acknowledges no install whose safety copy is skipped',
+      );
+    }
     if (acknowledge?.roleStateUnjudged && confinedTenant(p) !== null) {
       return refuse(c, 'forbidden', 'acknowledge.roleStateUnjudged is for staff: it skips the role-state read a promote judges its roles with');
     }

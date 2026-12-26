@@ -115,6 +115,8 @@ describe('a copy marked as carried away is refused as a source', () => {
       resolveVerticalRef: async (ref) => clientFor(ref),
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),
       scopeBackups: backups,
+      // A staff request is a person's sign-in only when it says so; any other is the service token.
+      humanStaffActor: async (req) => (req.headers.get('x-test-staff-person') === '1' ? platformActorId.parse(req.headers.get(DEV_ACTOR_HEADER)) : null),
     });
   });
   afterAll(async () => {
@@ -153,9 +155,11 @@ describe('a copy marked as carried away is refused as a source', () => {
     const v1 = await push('0.1.0', 'g1');
     const slug = v1.verticalSlug;
     const stable = stableDeploymentRefFor(slug);
-    const promote = (versionId: string, acknowledge?: object) =>
+    const promote = (versionId: string, acknowledge?: object, opts: { asToken?: boolean } = {}) =>
       app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
-        method: 'POST', headers: auth, body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
+        method: 'POST',
+        headers: opts.asToken ? auth : { ...auth, 'x-test-staff-person': '1' },
+        body: JSON.stringify({ versionId, ...(acknowledge ? { acknowledge } : {}) }),
       });
     const acked = async (versionId: string) => {
       const base = (await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId;
@@ -400,6 +404,10 @@ describe('a copy marked as carried away is refused as a source', () => {
       const plain = await w.install('plain');
       const v2 = await w.push('0.2.0', 'g2');
       const ack = { ...(await w.acked(v2.id)), copySkipped: [sealed.s, pinned.s] };
+      // A service token is not a person: the same acknowledgement from it is refused, with nothing changed.
+      const fromToken = await w.promote(v2.id, ack, { asToken: true });
+      expect(fromToken.status, await fromToken.clone().text()).toBe(403);
+      expect(await host.admin.getScopeRecord(staff, w.t, sealed.s)).toMatchObject({ verticalVersionId: w.v1.id });
       const res = await w.promote(v2.id, ack);
       expect(res.status, await res.clone().text()).toBe(200);
       const body = (await res.json()) as { safetyCopies?: PromoteSafetyCopy[]; safetyCopiesSkipped?: { scopeId: string }[] };

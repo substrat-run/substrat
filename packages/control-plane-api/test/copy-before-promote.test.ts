@@ -369,4 +369,15 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     // The same person who acknowledges the database change may go on without the copy.
     expect((await w.promote(v2.id, { ...ack, withoutCopy: true }, asBuilder)).status).toBe(200);
   });
+
+  // K-79 (amended): a skipped copy is acknowledged by a person; a push token signs in no one.
+  it('a push token may not acknowledge a skipped copy', async () => {
+    const w = await world();
+    const s = await w.install();
+    const v2 = await w.push('0.2.0', 'g2');
+    const token = await mintPushToken(SECRET, { actor: await pushActorFor(w.t), tenantId: w.t, tenantSlug: w.slug.split('/')[0]! });
+    const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
+    expect(refused.status, await refused.clone().text()).toBe(403);
+    expect(((await refused.json()) as { detail: string }).detail).toContain('given by a person');
+  });
 });
