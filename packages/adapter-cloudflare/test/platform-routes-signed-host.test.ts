@@ -1,0 +1,93 @@
+/**
+ * Each route the supervisor holds to the control plane's signed call (`PLATFORM_SIGNED_SCOPE_CALLS`) reaches
+ * its scope through the host made for that call (`withPlatformProof`), never through the plain host. The route
+ * table is read from the source by `platform-routes-gate.test.ts`; this one runs each held route, with the
+ * relay on, against a host that records which of the two answered, so a route that asks the plain host fails
+ * here whatever its source looks like. Every held route needs a request below: a held route with none fails.
+ */
+import { Hono } from 'hono';
+import { describe, expect, it } from 'vitest';
+import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
+import { PLATFORM_SECRET_HEADER, SUPERVISOR_SIGNED_PLATFORM_VAR } from '@substrat-run/contracts';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from '@substrat-run/contracts/wire-signing';
+import { ulid } from '@substrat-run/kernel';
+import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
+
+const SECRET = 'secret';
+const scopeId = ulid();
+const tenantId = ulid();
+const page = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
+const load = { tenantId, scopeId, sourceScopeId: scopeId, exact: true, loadStamp: 'l1' };
+
+/** One request per held route and method: the smallest one the route accepts. */
+const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?: unknown }>> = {
+  'GET /internal/export': { query: { scopeId } },
+  'POST /internal/restore': { body: { ...load, tables: [] } },
+  'POST /internal/rewind': { body: { scopeId, bookmark: 'b1' } },
+  'POST /internal/redact-subject': { body: { scopeId, subjectId: 'person-1' } },
+  'POST /internal/delete-scope': { body: { scopeId } },
+  'GET /internal/attachment-text': { query: { scopeId } },
+  'POST /internal/attachment-text': { body: { scopeId, rows: [], first: true, last: true } },
+  'GET /internal/export-page': { query: { scopeId } },
+  'POST /internal/export-changes': { body: { scopeId, copyId: 'cp1', seq: 1 } },
+  'POST /internal/stage': { body: { scopeId, stageId: 'st1', seq: 0, tables: [page] } },
+  'POST /internal/stage-changes': { body: { scopeId, stageId: 'st1', seq: 1, tables: [{ ...page, deleted: [] }] } },
+  'POST /internal/restore-staged': { body: { ...load, stageId: 'st1' } },
+  'GET /internal/load-marker': { query: { scopeId } },
+};
+
+/** What a host was asked, by which of the two hosts answered. */
+function recordingHost(): { host: VerticalScopeHost; plain: string[]; signed: string[]; proofs: unknown[] } {
+  const plain: string[] = [];
+  const signed: string[] = [];
+  const proofs: unknown[] = [];
+  const answering = (into: string[]) =>
+    new Proxy({} as Record<string, unknown>, {
+      get: (_t, name) => (name === 'then' || typeof name === 'symbol' ? undefined : (..._a: unknown[]) => (into.push(String(name)), Promise.resolve(name === 'roleSetRefusalLocal' ? null : {}))),
+    });
+  const signedHost = answering(signed);
+  const host = new Proxy({} as Record<string, unknown>, {
+    get: (_t, name) => {
+      if (name === 'then' || typeof name === 'symbol') return undefined;
+      if (name === 'withPlatformProof') return (proof: unknown) => (proofs.push(proof), signedHost);
+      return (..._a: unknown[]) => (plain.push(String(name)), Promise.resolve({}));
+    },
+  });
+  return { host: host as unknown as VerticalScopeHost, plain, signed, proofs };
+}
+
+describe('every held route reaches its scope through the host made for the control plane\'s call', () => {
+  const methodsOf = (route: string): string[] => {
+    const app = new Hono();
+    mountPlatformSurface(app, { platformSecret: () => SECRET, hostFor: () => ({}) as unknown as VerticalScopeHost, roles: [], ownerRoleKey: 'admin' });
+    return [...new Set(app.routes.filter((r) => r.path === route && r.method !== 'ALL').map((r) => r.method))];
+  };
+
+  it('has a request for every method of every held route, and for no other', () => {
+    const wanted = Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).flatMap((route) => methodsOf(route).map((m) => `${m} ${route}`)).sort();
+    expect(wanted).toEqual(Object.keys(REQUESTS).sort());
+  });
+
+  for (const [key, request] of Object.entries(REQUESTS)) {
+    it(`${key}: the proof of the call is handed to the host, and the plain host is not asked`, async () => {
+      const [method, route] = key.split(' ') as [string, string];
+      const recorded = recordingHost();
+      const app = new Hono<{ Bindings: Record<string, string> }>();
+      mountPlatformSurface(app, { platformSecret: (env) => env.PLATFORM_SECRET!, hostFor: () => recorded.host, roles: [], ownerRoleKey: 'admin' });
+      const url = `https://vertical.test${route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
+      const response = await app.fetch(
+        new Request(url, {
+          method,
+          headers: { [PLATFORM_SECRET_HEADER]: SECRET, [WIRE_ENVELOPE_HEADER]: 'envelope', [WIRE_SIGNATURE_HEADER]: 'signature', 'content-type': 'application/json' },
+          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }),
+        { PLATFORM_SECRET: SECRET, [SUPERVISOR_SIGNED_PLATFORM_VAR]: 'on' },
+      );
+      expect([response.status, await response.clone().text()], 'the route answered').toEqual([200, expect.any(String)]);
+      expect(recorded.proofs, 'the route made its host for the call').toHaveLength(1);
+      expect(recorded.proofs[0], 'with the call\'s proof').toMatchObject({ envelope: 'envelope', signature: 'signature' });
+      expect(recorded.plain, 'asked the plain host').toEqual([]);
+      expect(recorded.signed.length, 'asked the host made for the call').toBeGreaterThan(0);
+    });
+  }
+});
