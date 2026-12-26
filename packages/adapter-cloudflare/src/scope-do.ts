@@ -2010,6 +2010,8 @@ type StagedLoadState = {
 };
 /** How many rows one step of a load in pieces inserts at most. */
 export const STAGED_LOAD_PIECE_ROWS = 5_000;
+const FOREIGN_KEYS_OFF_REFUSAL =
+  'foreign keys are not on again yet after a piece of a load into this store; nothing ran, make the call again';
 const STAGED_LOAD_REFUSAL =
   'a load into this store is not finished (a scope move loads it in pieces); it serves nothing until the load ' +
   'finishes, or the copy is wiped';
@@ -2348,6 +2350,17 @@ class WriteRevision {
         return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
       },
     });
+  }
+
+  /**
+   * The foreign-key switch, set to `set` when given, then read back (1 on, 0 off). On the handle itself rather
+   * than through `sql`: it changes no row, so it is no write the revision has to see, and through `sql` it would
+   * count as one and its bump would open the very transaction SQLite ignores the pragma inside. This pragma alone.
+   */
+  foreignKeys(set?: 'ON' | 'OFF'): number {
+    if (set !== undefined) this.raw.exec(`PRAGMA foreign_keys = ${set}`);
+    const row = this.raw.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+    return Number(row?.foreign_keys);
   }
 
   /**
@@ -3274,6 +3287,11 @@ function scopeClass(
     private carriedAwayCopy = false;
     /** Track B: a move's load in pieces is begun here and not finished (`STAGED_LOAD_KEY`): serve nothing. */
     private loadInPieces = false;
+    /**
+     * Foreign keys were turned off on this object (`withForeignKeysOff`) and have not been read back on since.
+     * Set before the pragma, cleared only by `foreignKeysBackOn` reading 1. A new object starts with them on.
+     */
+    private foreignKeysOff = false;
     /** #1722: the write revision, and the one way this object opens a transaction. */
     private readonly revision: WriteRevision;
     /** #3316: this object's rows by origin, or undefined when the upload bound no dataset. */
@@ -11987,6 +12005,8 @@ function scopeClass(
     private ensureMigrations(): Promise<boolean> {
       // Track B: a store holding part of a load serves nothing, and runs no migration over it.
       if (this.loadInPieces) return Promise.reject(substratError('precondition_failed', STAGED_LOAD_REFUSAL));
+      // Nor does one whose foreign keys did not read back on after a load piece: no module code or erasure runs without them.
+      if (!this.foreignKeysBackOn()) return Promise.reject(substratError('unavailable', FOREIGN_KEYS_OFF_REFUSAL));
       if (!this.migrationPromise) {
         // K-69: read before the pass, so a scope with nothing applied yet reads as a provision.
         const upgrade = this.applied.size > 0;
@@ -15007,13 +15027,10 @@ function scopeClass(
       }
 
       if (state.phase === 'rows') {
-        // Off for the piece alone, and back on whatever it does: no other write here runs without them.
+        // Off for the piece alone, its writes in a transaction of their own, and on again once it has committed.
         this.revisionSuspended = true;
-        this.sql.exec('PRAGMA foreign_keys = OFF');
         try {
-          const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
-          if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a load piece; nothing more was loaded');
-          this.revision.transactionSync(() => {
+          await this.withForeignKeysOff(() => this.revision.transaction(async () => {
             if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
             const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
             let { table, after } = state;
@@ -15038,13 +15055,15 @@ function scopeClass(
               STAGED_LOAD_KEY,
               (table < defs.length ? { ...state, table, after } : { ...state, phase: 'check', table: 0, after: null }) satisfies StagedLoadState,
             );
-          });
+          }));
         } finally {
-          this.sql.exec('PRAGMA foreign_keys = ON');
           this.revisionSuspended = false;
         }
         return false;
       }
+
+      // A piece whose foreign keys did not read back on: the load goes no further until they do.
+      if (!this.foreignKeysBackOn()) throw substratError('unavailable', FOREIGN_KEYS_OFF_REFUSAL);
 
       if (state.phase === 'check') {
         this.revision.transactionSync(() => {
@@ -15103,6 +15122,38 @@ function scopeClass(
       onObjects(objects);
       await this.afterLoad();
       return true;
+    }
+
+    /**
+     * `run` with foreign keys off, and on again after it, each read back rather than trusted. SQLite ignores the
+     * pragma inside a transaction, and a call's own writes hold one open until the call ends; so `run` writes in
+     * a transaction of its own (`this.revision.transaction`), the pragma is set before it and after its commit,
+     * and both are asked before this call writes anything else. Through the revision's own switch
+     * (`WriteRevision.foreignKeys`): through `this.sql` the pragma counts as a write, and the revision bump
+     * written ahead of it would open that very transaction.
+     *
+     * No other call runs on this object while they are off: between the two pragmas only the storage
+     * transaction is awaited, and the input gate delivers no other event while a storage operation is pending.
+     * That holds only while nothing in `run` awaits a timer, a fetch or an RPC. A throw in `run` rolls its
+     * writes back and turns them on all the same; a new object starts with them on. Should they still read off,
+     * that is remembered (`foreignKeysOff`), and no module call, erasure or next step runs until a later call
+     * reads them on.
+     */
+    private async withForeignKeysOff<T>(run: () => Promise<T>): Promise<T> {
+      this.foreignKeysOff = true;
+      try {
+        if (this.revision.foreignKeys('OFF') !== 0) throw substratError('internal', 'foreign keys could not be turned off; nothing was written');
+        return await run();
+      } finally {
+        if (!this.foreignKeysBackOn()) console.error('scope: foreign keys still read off after a load piece; calls are refused until they read on');
+      }
+    }
+
+    /** Foreign keys on again after `withForeignKeysOff` left them off, read back: true once they read 1. */
+    private foreignKeysBackOn(): boolean {
+      if (!this.foreignKeysOff) return true;
+      if (this.revision.foreignKeys('ON') === 1) this.foreignKeysOff = false;
+      return !this.foreignKeysOff;
     }
 
     /** A whole load replaces a load begun in pieces (`loadStagedStep`), and its stage. In the load's transaction. */
