@@ -999,7 +999,11 @@ releases the version without one and is recorded with the acknowledgements. An i
 serves a copy that holds none of its data cannot be copied at all: the promote is refused, nothing has
 changed, and the refusal lists every such install and prints the command with `--copy-skipped <id,…>`
 that names them. Run it yourself, signed in as a person: the control plane refuses that flag from a
-push token, and `--without-copy` does not stand in for it. An install not named refuses the promote again. See
+push token, and `--without-copy` does not stand in for it. An install not named refuses the promote again.
+A release that takes no copy at all (a listed app's, one into an earlier major, or a platform app's past
+the number of installs one promote copies) is refused the same way when it changes the database. The
+refusal gives two counts, installs and teams, and prints the command with `--no-copy <installs>:<teams>`;
+if either count has grown when you run it, it asks again. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
 For a non-production environment — test, canary, a PR preview — you do **not** promote a second
