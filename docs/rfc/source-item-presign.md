@@ -1837,3 +1837,22 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   `SOURCE_ITEM_UPLOAD` or `SOURCE_ITEM_PRESIGN` is on (`typedHostSender`); only the latter also runs the
   header check at a bind or a test. `platformS3Host` was `sourceReadLinkHost` and is gone.
 - **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.
+
+## 22. What the folder check at completion made (§5.3)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:** the upload completes
+only into the folder it was started for, checked at completion.
+
+- **The key is fixed at the start** (`prefix/directory/name`, §5.3), so an upload that lasts hours completes
+  at that key whatever the app's folder is called by then. A `complete` proof may now carry the folder the app
+  derives at that moment (`SourceUploadProof.folder`, `{ directory, name }`); the mount hands the platform
+  what the app's operation answered, never a value from the browser.
+- **The relay judges it before it asks the provider**: the key must be under the root the binding names now,
+  and, when a folder is named, it must be the key that folder builds (or the platform's own `rename` of it).
+  Otherwise `source_upload_folder_changed` (code `conflict`), with nothing aborted and the session and its
+  record left open: the person's bytes are not the platform's to throw away, and the app may call `abort`.
+- **No folder named behaves as before.** The root check is new for every completion: until now the key was
+  judged inside the root only after the provider had written it.
+- **What remains:** the one provider round trip between the relay's check and the provider applying the
+  completion, and an app that derives the folder from a name instead of the folder's id.
+- No migration, stored column or permission: the record is unchanged, and the field is optional on the wire.

@@ -157,10 +157,13 @@ interface WorldOptions {
   land?: () => void;
   /** §4.14: the platform's counts of starts; `false` is a line reached. */
   caps?: { install?: boolean; person?: boolean };
+  /** The binding's stored root, which a test may move after a start. */
+  root?: { prefix: string };
 }
 
 function world(over: WorldOptions = {}) {
   const s3 = new FixtureS3(over.s3 ?? { conditionalCreate: true, uniformParts: true });
+  const root = over.root ?? { prefix: 'team' };
   const state = new Map<string, unknown>();
   const redeems: SourceUploadRedeemBody[] = [];
   const settled: SourceUploadSettleBody['event'][] = [];
@@ -188,7 +191,7 @@ function world(over: WorldOptions = {}) {
       ? { ok: false, why: over.prepared }
       : {
           ok: true,
-          binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
+          binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: root.prefix } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
           // The tenant's door (§19) writes `vc:mode:<scopeId>`; a world with none reads `over.mode`.
           mode: (state.get(sourceBindingModeKey(SCOPE)) as { mode?: 'read' | 'read-write' } | undefined)?.mode ?? over.mode ?? 'read-write',
           presign: { scheme: 's3-sigv4', urlStyle: 'path' },
@@ -464,6 +467,49 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
     const w = world();
     await w.start();
     expect(await reasonOf(w.step('complete'))).toBe('source_upload_incomplete');
+  });
+
+  describe('the upload completes only into the folder it was started for, checked at completion', () => {
+    const FOLDER = { directory: 'clips', name: 'a.mov' };
+    it('the folder the app names now is the one it started for: completes; no folder named: as before', async () => {
+      for (const more of [{ folder: FOLDER }, {}]) {
+        const w = world();
+        await w.start();
+        w.s3.put('team/clips/a.mov', 10 * MiB);
+        expect(await w.step('complete', more)).toEqual({ itemId: 'clips/a.mov' });
+      }
+    });
+
+    it('another directory or name is refused before the provider is asked, and the session stays open', async () => {
+      const w = world({ s3: { conditionalCreate: true, uniformParts: true } });
+      await w.start({ size: 40 * MiB });
+      for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
+      for (const folder of [{ directory: 'clips-moved', name: 'a.mov' }, { directory: 'clips', name: 'b.mov' }, { directory: '../x', name: 'a.mov' }]) {
+        expect(await reasonOf(w.step('complete', { folder }))).toBe('source_upload_folder_changed');
+      }
+      expect([w.s3.count('complete'), w.s3.count('abort'), ended(w), w.record() !== undefined]).toEqual([0, 0, [], true]);
+      // The same session still completes into the folder it was started for.
+      expect(await w.step('complete', { folder: FOLDER })).toEqual({ itemId: 'clips/a.mov' });
+    });
+
+    it("a `rename` upload is for the folder too: the platform's own name is recognised", async () => {
+      const w = world();
+      w.s3.put('team/clips/a.mov', 1);
+      await w.start({ conflict: 'rename' });
+      expect(await reasonOf(w.step('complete', { folder: { directory: 'clips-moved', name: 'a.mov' } }))).toBe('source_upload_folder_changed');
+      w.s3.put(w.record()!.key, 10 * MiB);
+      expect(await w.step('complete', { folder: FOLDER })).toMatchObject({ itemId: expect.stringContaining('clips/a (') });
+    });
+
+    it('a root the binding no longer holds the key under is refused before the provider is asked, with no folder named', async () => {
+      const root = { prefix: 'team' };
+      const w = world({ root, s3: { conditionalCreate: true, uniformParts: true } });
+      await w.start({ size: 40 * MiB });
+      for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
+      root.prefix = 'other';
+      expect(await reasonOf(w.step('complete'))).toBe('source_upload_folder_changed');
+      expect([w.s3.count('complete'), ended(w), w.record() !== undefined]).toEqual([0, [], true]);
+    });
   });
 
   it('source_item_gone: an upload resolved outside the folder lands nothing, deletes nothing, and records the refusal', async () => {
