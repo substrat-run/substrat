@@ -2339,6 +2339,7 @@ export {
 } from './directory-lake-keep.js';
 export {
   DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_UNSHIPPED_TEXT,
   DIRECTORY_LAKE_PROJECTION_VERSION,
   projectDirectoryLakeRow,
   projectLakeColumn,

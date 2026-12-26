@@ -2,7 +2,7 @@ import type { PlatformActorId } from '@substrat-run/contracts';
 import type { RedactionSql } from './subject-redaction.js';
 import type { HostAdmin } from './scope-host.js';
 import { assertRowLimit } from './retention.js';
-import { projectDirectoryLakeRow } from './directory-lake-projection.js';
+import { DIRECTORY_LAKE_UNSHIPPED_TEXT, projectDirectoryLakeRow } from './directory-lake-projection.js';
 import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive, verifyAdminArchive, type AdminArchiveUnverified } from './directory-lake-archive.js';
 
 /**
@@ -36,11 +36,13 @@ import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive, verifyAdminArchive, type Adm
  * latest captured version, and an erasure that redacted a row in place (ops failures, sweep runs)
  * reaches the lake as a later version, not as the removal of the earlier one.
  *
- * **Not every column, for two data sets.** The outbox holds the whole row, inside the directory
- * like its source. What leaves it for the lake does not: the admin log's `before`/`after` and the
- * access log's `params` are projected per action and per read method on the way out
- * (`directory-lake-projection.ts`, #3481), because they can carry names, external ids and typed text
- * that no erasure reaches in the lake. Both reads below (`readDirectoryOutbox`, the backfill's page)
+ * **Not every column, for four data sets.** The outbox holds the whole row of the admin and access
+ * logs, inside the directory like its source. What leaves it for the lake does not: the admin log's
+ * `before`/`after` and the access log's `params` are projected per action and per read method on the
+ * way out (`directory-lake-projection.ts`, #3481), because they can carry names, external ids and
+ * typed text that no erasure reaches in the lake. The two failure logs' free text (an ops failure's
+ * `message` and `reference`, a sweep run's `error`) is not even queued, and is dropped on the way out
+ * from a row queued before it was not. Both reads below (`readDirectoryOutbox`, the backfill's page)
  * project, so a shipper cannot send a whole row.
  */
 
@@ -58,7 +60,7 @@ export interface DirectoryLakeDatasetSpec {
   actor: string | null;
   /** Whether rows change after they are written, so an update is captured too. */
   updates: boolean;
-  /** Bookkeeping columns that are facts about the directory's copy, not the row. */
+  /** Columns the lake never gets: bookkeeping about the directory's copy, or free text that stays in it. */
   notShipped: readonly string[];
 }
 
@@ -73,14 +75,16 @@ export const DIRECTORY_LAKE_DATASETS = {
     table: '_substrat_access_log', key: ['id'], at: 'at', tenant: 'tenant_id', scope: 'scope_id',
     kind: 'method', actor: 'actor', updates: false, notShipped: ['drained_at'],
   },
-  // Updated in place by an erasure (`subject-redaction.ts`), so the redacted version ships too.
+  // Updated in place by an erasure (`subject-redaction.ts`), so the redacted version ships too. Their
+  // free text stays in the directory (`DIRECTORY_LAKE_UNSHIPPED_TEXT`, #3481), and the erasure's update
+  // still ships a version: in a lake that took the text before, the key's latest version then has none.
   ops_failures: {
     table: '_substrat_ops_failures', key: ['id'], at: 'at', tenant: 'tenant_id', scope: 'scope_id',
-    kind: 'operation', actor: 'actor', updates: true, notShipped: [],
+    kind: 'operation', actor: 'actor', updates: true, notShipped: DIRECTORY_LAKE_UNSHIPPED_TEXT.ops_failures,
   },
   sweep_runs: {
     table: '_substrat_sweep_runs', key: ['id'], at: 'at', tenant: 'tenant_id', scope: 'scope_id',
-    kind: 'kind', actor: null, updates: true, notShipped: [],
+    kind: 'kind', actor: null, updates: true, notShipped: DIRECTORY_LAKE_UNSHIPPED_TEXT.sweep_runs,
   },
   model_usage: {
     table: '_substrat_model_usage', key: ['id'], at: 'at', tenant: 'tenant_id', scope: 'scope_id',

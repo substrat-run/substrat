@@ -194,6 +194,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_LAKE_DDL',
   'DIRECTORY_LAKE_PROJECTED',
   'DIRECTORY_LAKE_PROJECTION_VERSION',
+  // #3481: the failure logs' text the lake never gets, named in the prune's refusal (control-plane-api).
+  'DIRECTORY_LAKE_UNSHIPPED_TEXT',
   // K-70: the window a history read splits at (control-plane-api) and the prune cuts at.
   'DIRECTORY_LAKE_WINDOW_DAYS',
   // #3139: download links, the table both adapters build and the lookup they redeem through.

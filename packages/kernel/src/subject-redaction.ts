@@ -759,6 +759,11 @@ export const ISSUE_EXEMPLAR_OWNER_BACKFILL_SQL = `UPDATE _substrat_issues
  * - `_substrat_sweep_runs.error` — a scheduled operation's throw, matched on the subject's
  *   id in this tenant's rows or the platform's own. There is no link to an event here.
  *
+ * None of the three columns reaches the directory lake: a failure's message and reference and a sweep
+ * run's error are not shipped (`DIRECTORY_LAKE_UNSHIPPED_TEXT`, #3481), and issues are not captured.
+ * The rewrite still queues a later version of a captured row, without the text, so in a lake that took
+ * the text before the key's latest version holds none; the earlier version is not removed.
+ *
  * Rows for another tenant are never touched. Free text that names the person but not their
  * id, on a row with no intent link, is not reached. Idempotent: the note names neither an
  * intent nor the subject.
