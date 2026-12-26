@@ -4,15 +4,18 @@
  * over a fake `ctx`: its storage, its alarm and a container whose `monitor()` the test settles.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { SubstratPassBox, SubstratPassEgress } from '../src/supplied-pass-box.js';
+import { SubstratPassBox, SubstratPassDoor, SubstratPassEgress } from '../src/supplied-pass-box.js';
 
 const HOST_KEY = Symbol.for('substrat.scope-due-host');
 const globals = globalThis as unknown as Record<symbol, unknown>;
 const failed: { runId: string; error: string }[] = [];
+const servedWhenCounted: number[] = [];
 const counted: { runId: string; host: string; bytes: number; requests?: number }[] = [];
 
 globals[HOST_KEY] = () => ({
   serveContainerPass: async (_tenant: string, _scope: string, ticket: { runId: string }, request: Request) => {
+    servedWhenCounted.push(counted.length);
+    if (new URL(request.url).pathname.endsWith('/commit')) return new Response('{}');
     failed.push({ runId: ticket.runId, ...((await request.json()) as { error: string }) });
     return new Response('{}');
   },
@@ -33,6 +36,7 @@ afterAll(() => {
 beforeEach(() => {
   failed.length = 0;
   counted.length = 0;
+  servedWhenCounted.length = 0;
 });
 
 const ticket = (runId: string) => ({ runId, moduleId: 'acme', job: 'encode', instance: 'i-1' });
@@ -179,9 +183,9 @@ describe('the pass box watches its container start (#3995)', () => {
 });
 
 describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
-  const exit = (records: string | undefined, maxBytes: number | null) => {
+  const exit = (records: string | undefined, maxBytes: number | null, timeoutMs?: number, runId = 'r6') => {
     const egress = Object.create(SubstratPassEgress.prototype) as SubstratPassEgress;
-    const props = { tenantId: 't', scopeId: 's', ticket: ticket('r6'), maxBytes };
+    const props = { tenantId: 't', scopeId: 's', ticket: ticket(runId), maxBytes, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
     Object.defineProperties(egress, {
       ctx: { value: { props, waitUntil: () => {} } },
       env: { value: records === undefined ? {} : { SUBSTRAT_PASS_RECORDS: records } },
@@ -257,6 +261,64 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
       { runId: 'r6', host: 'example.com', bytes: 0, requests: 1 },
       { runId: 'r6', host: 'example.com', bytes: 3 * 1024, requests: 0 },
     ]);
+  });
+
+  const open = (chunks: number) => async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < chunks; i++) c.enqueue(new Uint8Array(1024));
+        },
+      }),
+    );
+  const door = (runId: string) => {
+    const d = Object.create(SubstratPassDoor.prototype) as SubstratPassDoor;
+    Object.defineProperties(d, { ctx: { value: { props: { tenantId: 't', scopeId: 's', ticket: ticket(runId) } } }, env: { value: {} } });
+    return d;
+  };
+
+  it('writes what open bodies carried before the pass is closed, once per host however many are open', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const readers = [] as ReadableStreamDefaultReader<Uint8Array>[];
+    for (let i = 0; i < 3; i++) {
+      const r = (await exit('on', 1_000_000, undefined, 'r9').fetch(new Request('https://example.com/big'))).body!.getReader();
+      await r.read();
+      await r.read();
+      readers.push(r);
+    }
+    const before = counted.length; // the three requests
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await door('r9').fetch(new Request('https://door/commit', { method: 'POST', body: '{}' }));
+    // One write for the host, 3 x 2 KiB, and it is on the record before the commit reaches the host.
+    expect(counted.slice(before)).toEqual([{ runId: 'r9', host: 'example.com', bytes: 6 * 1024, requests: 0 }]);
+    expect(servedWhenCounted.at(-1)).toBe(before + 1);
+    // Ending a body afterwards adds nothing already written.
+    for (const r of readers) await r.cancel();
+    expect(counted).toHaveLength(before + 1);
+  });
+
+  it('writes a body nobody ends at the chain\'s time limit, which a test shrinks and production keeps at ten minutes', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, 30, 'r10').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r10', host: 'example.com', bytes: 2048, requests: 0 }]);
+    await r.cancel().catch(() => {});
+    expect(counted.filter((c) => c.requests === 0)).toHaveLength(1);
+
+    // The default is the contract's ten minutes.
+    const seen: number[] = [];
+    const timeout = AbortSignal.timeout;
+    AbortSignal.timeout = ((ms: number) => (seen.push(ms), timeout.call(AbortSignal, ms))) as typeof AbortSignal.timeout;
+    try {
+      globalThis.fetch = (async () => new Response('x')) as typeof fetch;
+      await (await exit('on', 1_000, undefined, 'r11').fetch(new Request('https://example.com/a'))).text();
+    } finally {
+      AbortSignal.timeout = timeout;
+    }
+    expect(seen).toEqual([600_000]);
   });
 
   it('still stops a body at its cap, counting in memory, and records once what was handed over', async () => {
