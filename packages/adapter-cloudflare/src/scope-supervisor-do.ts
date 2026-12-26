@@ -1121,8 +1121,10 @@ export function defineScopeSupervisorDO(
           reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
         } catch (err) {
           // A held method this scope's code does not have yet: its code predates the held transfer
-          // routes. Refused for now and retryable, and never sent again under the plain method's name.
-          if (PLATFORM_HELD_SCOPE_METHODS.has(method) && err instanceof Error && err.message.includes(noForwardedMethod(method))) {
+          // routes. Refused for now and retryable, and never sent again under the plain method's name. The
+          // whole message must be the facet's own for this very method: a held method runs no app code that
+          // could throw it, and a longer message that merely contains it is another failure.
+          if (PLATFORM_HELD_SCOPE_METHODS.has(method) && err instanceof Error && err.message === noForwardedMethod(method)) {
             throw substratError('unavailable', `scope supervisor: '${method}' is not served by this scope's code yet, which predates it; redeploy the app, then make the call again`);
           }
           throw err;
