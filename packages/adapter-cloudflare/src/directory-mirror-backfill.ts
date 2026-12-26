@@ -37,8 +37,9 @@
  *   is all of it;
  * - from a page the directory could not read (nothing is sent) or a range it did not finish.
  * One page removes at most `MIRROR_REMOVE_MAX` keys; an object with more says so (`rangesCut`), and the
- * page is sent again before its cursor moves. The keys removed are counted in the mirror status
- * (`removed`), and 3d's comparison shows the extra keys by table before and after (`extraByTable`). A page
+ * page is sent again before its cursor moves. Each object counts the keys it removed, per table, in the
+ * transaction of each removal (`directory_mirror_removed`, its mirror status's `removed`), and 3d's comparison
+ * carries that count into the owner's result (`removedByTable`); its comparison shows the extra keys by table before and after (`extraByTable`). A page
  * with ranges and no rows still takes a version and makes the call: one row in the directory per page.
  *
  * **Which rows are an owner's.** `? IN (<the table's targets>)`, the same SQL the triggers and the flush
@@ -87,7 +88,6 @@ import {
   mirrorTargetsSql,
   objectKindOfOwner,
   quoteIdent,
-  countMirrorRemoved,
   takeMirrorVersion,
   type DirectoryMirror,
   type MirrorRange,
@@ -354,10 +354,10 @@ export interface DirectoryBackfillOptions {
   removes?: boolean;
 }
 
-/** `DIRECTORY_REFILL_REMOVE`: `on`, or off (unset, `off`, or anything else, which is logged). */
+/** `DIRECTORY_REFILL_REMOVE`: exactly `on`, or off (unset, `off`, or anything else, which is logged). */
 export function parseDirectoryRefillRemove(value: unknown): boolean {
-  const text = typeof value === 'string' ? value.trim() : '';
-  if (text === 'on') return true;
+  if (value === 'on') return true;
+  const text = typeof value === 'string' ? value : '';
   if (text !== '' && text !== 'off') console.error(`directory backfill: DIRECTORY_REFILL_REMOVE=${JSON.stringify(text)} is not on or off; nothing is removed`);
   return false;
 }
@@ -730,7 +730,6 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
       out.rowsWrittenDirectory += page.version > 0 ? 1 : 0; // the version
       let parked = 0;
       let claims = false;
-      let removed = 0;
       let cut = false;
       if (page.version > 0) {
         try {
@@ -738,7 +737,6 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
             version: page.version, changes: page.changes, ...firstFieldsOf('first' in read ? read.first ?? null : null), ...(page.ranges.length > 0 ? { ranges: page.ranges } : {}),
           });
           parked = applied.parked;
-          removed = applied.removed ?? 0;
           cut = applied.rangesCut === true;
           claims = !!applied.claims && (applied.claims.crossings.length > 0 || applied.claims.releases.length > 0);
           out.rowsWrittenObjects += applied.rowsWritten;
@@ -754,16 +752,13 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
       const done = transaction(() => {
         const held = this.runRow();
         const fill = this.fillRow(owner);
-        const counted = countMirrorRemoved(this.sql, removed);
-        if (!held || held.run !== run.run || !fill || fill.run !== run.run || fill.started_at !== read.startedAt) return counted > 0 ? { rows: counted, filled: false, stale: true } : null;
+        if (!held || held.run !== run.run || !fill || fill.run !== run.run || fill.started_at !== read.startedAt) return null;
         // A range held more than one page removes: the same page again, its cursor where it was.
-        if (cut) return { rows: counted, filled: false, again: true };
-        const acked = this.acknowledge(run, owner, fill.started_at, page, parked, claims);
-        return { ...acked, rows: acked.rows + counted };
+        if (cut) return { rows: 0, filled: false, again: true as const };
+        return this.acknowledge(run, owner, fill.started_at, page, parked, claims);
       });
       if (!done) break;
       out.rowsWrittenDirectory += done.rows;
-      if ('stale' in done) break;
       if ('again' in done) {
         out.claims ||= claims;
         continue;

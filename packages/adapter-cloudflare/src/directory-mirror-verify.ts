@@ -77,6 +77,8 @@ export interface MirrorCompareResult {
   parked: string[];
   /** The object held more rows in the range than one answer carries. */
   truncated: boolean;
+  /** The copies of this table 3c's ranges removed in the object, by its own count (absent: none, or an older build). */
+  removed?: number;
 }
 
 /** Rows of a range the object reads at most, so a range a restore left full of extras stays bounded. */
@@ -200,6 +202,11 @@ export interface VerifyTally {
    * against, one run before and one after. Absent from a tally an older build wrote.
    */
   extraByTable?: Record<string, number>;
+  /**
+   * The copies 3c's ranges removed in the object, per table, by the object's own count as its answers gave it
+   * (`directory_mirror_removed`): the number staff read, never a sum of the backfill's answers.
+   */
+  removedByTable?: Record<string, number>;
   /** The read model fed from the objects: entries compared, how many differ, which. Null until the rows verify. */
   entries: { checked: number; differ: number; inFlight: boolean; sample: string[]; truncated: boolean } | null;
   /** The backfill had filled this owner when its comparison started (null: the backfill is not on). */
@@ -293,7 +300,7 @@ const previousTenantOf = (sql: SqlStorage, tenantId: string): string =>
 const tenantPrefix = tenantOwnerOf('');
 
 const emptyTally = (filled: boolean | null): VerifyTally => ({
-  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], extraByTable: {}, entries: null, filled, error: null,
+  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], extraByTable: {}, removedByTable: {}, entries: null, filled, error: null,
 });
 
 const verified = (t: VerifyTally): boolean =>
@@ -430,6 +437,8 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     const answer = await this.options.sender.compare(owner, { table, after: row.after, upTo, rows: [...digests].map(([key, digest]) => ({ key, digest })) });
     tally.rows += page.changes.length;
     if (answer.truncated) tally.truncated += 1;
+    // Every range of a table answers the same count: set, never added.
+    if (answer.removed) (tally.removedByTable ??= {})[table] = answer.removed;
     const queued = this.queued(owner, table);
     const parked = new Set(answer.parked);
     const named: { key: string; kind: DifferenceKind }[] = [

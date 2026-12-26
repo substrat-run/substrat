@@ -24,6 +24,8 @@ const roleChange = (t: string, role: string, permissions = '["a:read"]'): Mirror
 const deleted = (t: string, role: string): MirrorChange => ({ table: ROLES, key: keyOf(t, role), row: null });
 const apply = (t: string, batch: MirrorBatch) => tenantObject(t).applyMirror(`tenant:${t}`, 'global', batch);
 const whole = (table = ROLES): MirrorRange => ({ table, after: null, upTo: null });
+/** The object's own count of the copies its ranges removed, per table. */
+const removedIn = async (t: string) => (await tenantObject(t).mirrorStatus()).removed;
 const rolesOf = async (t: string, stub: DurableObjectStub = tenantObject(t)) =>
   (await runInDurableObject(stub, (_i, state) =>
     state.storage.sql.exec(`SELECT role_key FROM ${ROLES} WHERE tenant_id = ? ORDER BY role_key`, t).toArray() as { role_key: string }[])).map((r) => r.role_key);
@@ -43,6 +45,11 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     expect(r).toMatchObject({ removed: 2 });
     expect(r.rangesCut).toBeUndefined();
     expect(await rolesOf(t)).toEqual(['a', 'd']);
+    expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
+    // The same page again (its answer lost on the way back, and the directory resending it) removes and counts nothing more.
+    const again = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [{ table: ROLES, after: null, upTo: keyOf(t, 'c') }] });
+    expect(again.removed).toBeUndefined();
+    expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
     // A tombstone at the page's version: an older copy of a removed key arriving late does not bring it back.
     expect(await apply(t, { version: 5, changes: [roleChange(t, 'b')] })).toMatchObject({ applied: 0, stale: 1 });
     expect(await rolesOf(t)).toEqual(['a', 'd']);
@@ -79,6 +86,7 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     const r = await apply(t, { version: 10, changes: [], first: true, firstTables: [ROLES], ranges: [whole()] });
     expect(r.removed).toBeUndefined();
     expect(await rolesOf(t)).toEqual(['a', 'b']);
+    expect(await removedIn(t)).toEqual({});
   });
 
   it('the shared registry ignores ranges', async () => {
@@ -134,6 +142,8 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     expect(Object.fromEntries(Object.entries(report).filter(([k]) => k.startsWith('tenant-object')))).toEqual({
       'tenant-object _substrat_roles': 1,
       'tenant-object directory_mirror_rows': 2,
+      // The object's own count of what it removed, in the same transaction.
+      'tenant-object directory_mirror_removed': 1,
     });
   });
 });
@@ -191,31 +201,58 @@ describe('the refill after a resume removes a row deleted while the dual-write w
     await runInDurableObject(tenantObject(t), (_i, state) => {
       for (let i = 0; i < planted; i++) insertOf(state.storage.sql, ROLES, { tenant_id: t, role_key: `x${String(i).padStart(4, '0')}`, permissions: '[]', source: 'vertical', holder: 'person' });
     });
+    // Roles the directory still holds, written while stopped: the comparison reads the roles over several pages.
+    const kept = ['k1', 'k2', 'k3', 'k4', 'k5'];
+    await runInDurableObject(directory, (_i, state) => {
+      for (const role of kept) insertOf(state.storage.sql, ROLES, { tenant_id: t, role_key: role, permissions: '[]', source: 'vertical', holder: 'person' });
+    });
     expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
     // Before the refill: the comparison names the table the extra keys are in.
     expect(await compared(directory, t)).toMatchObject({ extra: planted + 2, extraByTable: { [ROLES]: planted + 2 } });
     await refilled(directory);
-    expect(await rolesOf(t)).toEqual([]);
-    expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: planted + 2 });
-    expect(await compared(directory, t)).toMatchObject({ verified: true, extra: 0, extraByTable: {} });
+    expect(await rolesOf(t)).toEqual(kept);
+    expect(await removedIn(t)).toEqual({ [ROLES]: planted + 2 });
+    // The comparison carries the object's own count, not a sum of the backfill's answers.
+    expect(await compared(directory, t)).toMatchObject({ verified: true, extra: 0, extraByTable: {}, removedByTable: { [ROLES]: planted + 2 } });
   });
 
   it('is off unless DIRECTORY_REFILL_REMOVE is on', () => {
-    expect([undefined, '', 'off', 'yes', 'ON'].map(parseDirectoryRefillRemove)).toEqual([false, false, false, false, false]);
-    expect(parseDirectoryRefillRemove(' on ')).toBe(true);
+    expect([undefined, '', 'off', 'yes', 'ON', ' on', 'on ', true].map(parseDirectoryRefillRemove)).toEqual(Array(8).fill(false));
+    expect(parseDirectoryRefillRemove('on')).toBe(true);
   });
 
-  it('with the switch off, the refill removes nothing, and the comparison reads what it would remove (the dry reading)', async () => {
+  it('with the switch off, no refill removes anything, after a stop and resume, a table added or a restore, and the comparison reads what one would (the dry reading)', async () => {
     const { directory, t } = await deletedWhileStopped();
     await runInDurableObject(directory, (instance) => {
       (instance as unknown as { directoryBackfill: { options: { removes: boolean } } }).directoryBackfill.options.removes = false;
     });
     expect(await directory.directoryBackfillStatus()).toMatchObject({ removes: false });
-    expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
-    await refilled(directory);
+    const sent: MirrorBatch[] = [];
+    const proto = DirectoryBackfill.prototype as unknown as { readPage: (...args: unknown[]) => { ranges: MirrorRange[] } };
+    const readPage = proto.readPage;
+    proto.readPage = function (this: unknown, ...args: unknown[]) {
+      const page = readPage.apply(this, args);
+      sent.push(page as unknown as MirrorBatch);
+      return page;
+    };
+    try {
+      // A stop and resume.
+      expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
+      await refilled(directory);
+      // The roles' table switched off and on (a new `since`), then a restore of the directory: each a new run.
+      const later = () => new Date(Date.now() + 1).toISOString();
+      await runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(`UPDATE directory_mirror_tables SET since = ? WHERE tbl = ?`, later(), ROLES));
+      await refilled(directory);
+      await runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(`UPDATE directory_mirror_state SET restored_at = ? WHERE id = 1`, later()));
+      await refilled(directory);
+    } finally {
+      proto.readPage = readPage;
+    }
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.flatMap((p) => p.ranges ?? [])).toEqual([]);
     expect(await rolesOf(t)).toEqual(['editor', 'viewer']);
-    expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: 0 });
-    expect(await compared(directory, t)).toMatchObject({ extra: 2, extraByTable: { [ROLES]: 2 } });
+    expect(await removedIn(t)).toEqual({});
+    expect(await compared(directory, t)).toMatchObject({ extra: 2, extraByTable: { [ROLES]: 2 }, removedByTable: {} });
   });
 
   it('a page the directory fails to read removes nothing, and the next one does', async () => {
@@ -231,7 +268,7 @@ describe('the refill after a resume removes a row deleted while the dual-write w
       expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
       for (let i = 0; i < 5; i++) await directory.settleDirectoryBackfill();
       expect(await rolesOf(t)).toEqual(['editor', 'viewer']);
-      expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: 0 });
+      expect(await removedIn(t)).toEqual({});
     } finally {
       proto.readPage = readPage;
     }
@@ -243,6 +280,6 @@ describe('the refill after a resume removes a row deleted while the dual-write w
     });
     await refilled(directory);
     expect(await rolesOf(t)).toEqual([]);
-    expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: 2 });
+    expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
   });
 });

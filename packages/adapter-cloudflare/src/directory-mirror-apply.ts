@@ -56,6 +56,13 @@ export const MIRROR_TARGET_DDL = [
   // The retry after every batch that applied reads the oldest parked changes. Without this it read and
   // sorted the whole table on every call, so its cost grew with the queue rather than with `MIRROR_PARKED_RETRY`.
   `CREATE INDEX IF NOT EXISTS directory_mirror_parked_oldest ON directory_mirror_parked (version, tbl, row_key)`,
+  // The copies a 3c page's ranges removed, per table, counted in the transaction of each removal: the number
+  // staff read, never a sum of the answers the directory received (a lost answer, or a page sent again, would
+  // miscount it). Bookkeeping: no export carries it and no restore loads or clears it.
+  `CREATE TABLE IF NOT EXISTS directory_mirror_removed (
+     tbl     TEXT PRIMARY KEY,
+     removed INTEGER NOT NULL
+   ) WITHOUT ROWID`,
 ];
 
 /** How long a tombstone is kept, and how many one batch prunes. */
@@ -107,6 +114,8 @@ export interface MirrorTargetStatus {
   version: number | null;
   /** The oldest parked changes, for 3d's report and staff. */
   parkedSample: { table: string; key: string; version: number; error: string }[];
+  /** The copies 3c's ranges removed here, per table, since the object began counting (`directory_mirror_removed`). */
+  removed: Record<string, number>;
 }
 
 type Outcome = { kind: 'applied' | 'stale'; rowsWritten: number } | { kind: 'parked'; rowsWritten: number; error: string };
@@ -162,8 +171,11 @@ function heldVersion(sql: SqlStorage, change: MirrorChange): number | null {
   return held ? Number(held.version) : null;
 }
 
-/** One change, at `version`, in its own transaction; refused writes are parked in another. */
-function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Outcome {
+/**
+ * One change, at `version`, in its own transaction; refused writes are parked in another. A `removal` (a copy
+ * 3c's ranges found the directory no longer holds) that applies is counted in the same transaction.
+ */
+function applyOne(target: MirrorTarget, sent: MirrorChange, version: number, removal = false): Outcome {
   const { sql } = target;
   // A change keyed before its table took a declared key (a directory on the previous build, or one parked
   // then): keyed as the table is now, or, for a delete, nothing left to apply.
@@ -192,6 +204,11 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number): Ou
         change.table, change.key, version, change.row === null ? 1 : 0, new Date(target.now()).toISOString(),
       ).rowsWritten;
       rowsWritten += sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version <= ?', change.table, change.key, version).rowsWritten;
+      if (removal) {
+        rowsWritten += sql.exec(
+          `INSERT INTO directory_mirror_removed (tbl, removed) VALUES (?, 1) ON CONFLICT (tbl) DO UPDATE SET removed = removed + 1`, change.table,
+        ).rowsWritten;
+      }
       return { kind: 'applied', rowsWritten };
     });
   } catch (err) {
@@ -262,7 +279,7 @@ function removeOutsideRanges(target: MirrorTarget, batch: MirrorBatch, out: Mirr
           break;
         }
         // `applyOne` judges the key in its own transaction: held at the page's version or a newer one, it is stale.
-        const r = applyOne(target, { table: range.table, key, row: null }, batch.version);
+        const r = applyOne(target, { table: range.table, key, row: null }, batch.version, true);
         out.rowsWritten += r.rowsWritten;
         if (r.kind === 'applied') removed += 1;
         else if (r.kind === 'parked') out.parked += 1;
@@ -348,7 +365,9 @@ export function mirrorTargetStatus(sql: SqlStorage): MirrorTargetStatus {
   const sample = sql
     .exec('SELECT tbl, row_key, version, error FROM directory_mirror_parked ORDER BY version LIMIT 20')
     .toArray() as { tbl: string; row_key: string; version: number; error: string }[];
+  const removed = sql.exec('SELECT tbl, removed FROM directory_mirror_removed ORDER BY tbl').toArray() as { tbl: string; removed: number }[];
   return {
+    removed: Object.fromEntries(removed.map((r) => [r.tbl, Number(r.removed)])),
     rows: Number(rows.n) - Number(rows.d),
     tombstones: Number(rows.d),
     parked,

@@ -309,7 +309,7 @@ const SOURCE_DDL = [
   `CREATE TABLE IF NOT EXISTS ${OUTBOX} (id INTEGER PRIMARY KEY, tbl TEXT NOT NULL, row_key TEXT NOT NULL, target TEXT NOT NULL)`,
   // `version` only grows: a flush batch (or a 3c backfill page) takes the next one. Kept across a
   // restore (it describes the objects, not the directory), so a version is never handed out twice.
-  `CREATE TABLE IF NOT EXISTS ${STATE} (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, restored_at TEXT, removed INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS ${STATE} (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, restored_at TEXT)`,
   // Which tables mirror, and since when: a row written before `since` reached no object (3c fills it).
   `CREATE TABLE IF NOT EXISTS ${TABLES} (tbl TEXT PRIMARY KEY, since TEXT NOT NULL)`,
   // Owners whose object handed back registry claim work (part 2): drained after the rows, page by
@@ -469,11 +469,6 @@ export function takeMirrorVersion(sql: SqlStorage): number {
   return Number((sql.exec(`SELECT version FROM ${STATE} WHERE id = 1`).one() as { version: number }).version);
 }
 
-/** Count keys an object removed for a 3c page's `ranges`, in the caller's transaction (`MirrorStatus.removed`). */
-export function countMirrorRemoved(sql: SqlStorage, removed: number): number {
-  return removed > 0 ? sql.exec(`UPDATE ${STATE} SET removed = removed + ? WHERE id = 1`, removed).rowsWritten : 0;
-}
-
 /** A column value as the directory stores it. The directory holds no BLOB column (checked on read). */
 export type MirrorValue = string | number | null;
 
@@ -540,7 +535,10 @@ export interface MirrorApplyResult {
   rowsWritten: number;
   /** A tenant object's open claim work (part 2, `directory-mirror-claims.ts`), retried after every send. */
   claims?: MirrorClaimWork;
-  /** A 3c page's `ranges`: keys the object removed because the directory no longer held them. */
+  /**
+   * A 3c page's `ranges`: keys the object removed for this answer, for the pass's own report only. What staff
+   * read is the object's own count (`MirrorTargetStatus.removed`): an answer can be lost after the removal.
+   */
   removed?: number;
   /** A range held more than one page removes or reads: the page must be sent again before its cursor moves. */
   rangesCut?: true;
@@ -609,8 +607,6 @@ export interface MirrorStatus {
   oldestQueuedId: number | null;
   /** Owners whose registry claim work is not drained yet. */
   claimsDue: number;
-  /** Keys the objects removed because the directory no longer held them (3c's `ranges`), ever. */
-  removed: number;
 }
 
 /** Who stopped the mirror, and when. */
@@ -764,10 +760,6 @@ export class DirectoryMirror {
    */
   install(): { enabled: string[]; disabled: string[] } {
     for (const stmt of SOURCE_DDL) this.sql.exec(stmt);
-    // A directory whose state row predates the count of keys the refill removed (3c's `ranges`).
-    if (this.sql.exec(`SELECT 1 FROM pragma_table_info('${STATE}') WHERE name = 'removed'`).toArray().length === 0) {
-      this.sql.exec(`ALTER TABLE ${STATE} ADD COLUMN removed INTEGER NOT NULL DEFAULT 0`);
-    }
     this.sql.exec(`INSERT OR IGNORE INTO ${STATE} (id, version, restored_at) VALUES (1, 0, NULL)`);
     if (this.readStop()) {
       uninstallDirectoryMirror(this.sql);
@@ -814,7 +806,7 @@ export class DirectoryMirror {
   }
 
   status(): MirrorStatus {
-    const state = this.sql.exec(`SELECT version, restored_at, removed FROM ${STATE} WHERE id = 1`).one() as { version: number; restored_at: string | null; removed: number };
+    const state = this.sql.exec(`SELECT version, restored_at FROM ${STATE} WHERE id = 1`).one() as { version: number; restored_at: string | null };
     const q = this.sql.exec(`SELECT COUNT(*) AS n, MIN(id) AS oldest FROM ${OUTBOX}`).one() as { n: number; oldest: number | null };
     return {
       enabled: true,
@@ -824,7 +816,6 @@ export class DirectoryMirror {
       queued: Number(q.n),
       oldestQueuedId: q.oldest === null ? null : Number(q.oldest),
       claimsDue: Number((this.sql.exec(`SELECT COUNT(*) AS n FROM ${CLAIMS_DUE}`).one() as { n: number }).n),
-      removed: Number(state.removed),
     };
   }
 
