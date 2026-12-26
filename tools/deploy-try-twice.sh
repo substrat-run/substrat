@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Runs a deploy command with a time limit per try, and tries once more only when that limit was
+# reached. A command that ends on its own, failing or not, ends the script with its own status,
+# so a deploy that fails for a real reason still fails at once.
+#
+#   bash tools/deploy-try-twice.sh <seconds> <command> [args…]
+#
+# Used by the builder's deploy step in ci.yml (deploy-test) and release.yml. That deploy pushes the
+# builder's container image to the registry, and the push has stalled with no error and no
+# progress, holding the step until the job's own limit and every deploy after it.
+#
+# The limit stops the whole process tree of the try, found before anything is signalled: wrangler
+# starts `docker build` and `docker push` in their own process group and does not stop them when
+# it is stopped itself, so a signal to the try's process group, or to wrangler alone, would leave
+# the push running.
+#
+# A second try after a stopped first one is safe. `wrangler deploy` uploads the Worker before it
+# pushes the image, so after a stopped push the new Worker runs with the container application's
+# previous image, as it does for the seconds between those two steps in every deploy. The second
+# try builds from the runner's image cache, uploads the Worker again, finds the layers the first
+# try pushed already in the registry, and moves the container applications to the new image.
+set -uo pipefail
+
+if [ "$#" -lt 2 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
+  echo "usage: deploy-try-twice.sh <seconds> <command> [args...]" >&2
+  exit 2
+fi
+limit="$1"
+shift
+grace=20
+
+# The process ids under $1, deepest first.
+tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    tree "$child"
+    echo "$child"
+  done
+}
+
+# One try. Returns the command's own status, or 124 when the limit stopped it.
+try_once() {
+  local marker pid watchdog status sleeper
+  marker="$(mktemp)"
+  rm -f "$marker"
+  "$@" &
+  pid=$!
+  (
+    sleep "$limit"
+    : >"$marker"
+    procs="$(tree "$pid") $pid"
+    # shellcheck disable=SC2086 # one word per process id
+    kill -TERM $procs 2>/dev/null
+    sleep "$grace"
+    # shellcheck disable=SC2086
+    kill -KILL $procs 2>/dev/null
+  ) &
+  watchdog=$!
+  wait "$pid"
+  status=$?
+  if [ "$status" -ne 0 ] && [ -e "$marker" ]; then
+    # Stopped by the limit: the watchdog finishes, killing whatever ignored the first signal,
+    # before the next try starts.
+    wait "$watchdog" 2>/dev/null
+    rm -f "$marker"
+    return 124
+  fi
+  # Ended on its own (or succeeded at the limit): the watchdog and its sleep go, so nothing of
+  # the try outlives it.
+  # The shell first, so it cannot go on to signal anything; then its sleep.
+  sleeper="$(pgrep -P "$watchdog" 2>/dev/null)"
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+  # shellcheck disable=SC2086
+  [ -z "$sleeper" ] || kill $sleeper 2>/dev/null
+  rm -f "$marker"
+  return "$status"
+}
+
+for try in 1 2; do
+  try_once "$@"
+  status=$?
+  [ "$status" -eq 124 ] || exit "$status"
+  echo "::warning::try $try of '$*' reached its limit of ${limit}s and was stopped"
+done
+exit 124
