@@ -2549,11 +2549,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SECRET_BOX_KEY?: string;
   SECRET_BOX_KEY_ID?: string;
-  /**
-   * Service bindings to vertical deployments, `VERTICAL_<SLUG>` with dashes as
-   * underscores — the same convention and the same static-map shape the router
-   * carries, with the same Workers-for-Platforms swap later.
-   */
+  /** Every other binding or var, read by name. */
   [binding: string]: unknown;
 }
 
@@ -3492,7 +3488,7 @@ export function staleScopesLogOf(stale: StaleScopeSweepReport | null | undefined
 /**
  * Resolve a pushed vertical for provisioning: slug → its `prod` channel version →
  * `env.DISPATCH.get(deploymentRef)` (orchestration.md §5.4). The mirror of the router's
- * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ only static VERTICAL_ bindings work.
+ * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ no vertical is reached.
  */
 function resolveVerticalFor(
   env: Env,
@@ -3900,31 +3896,6 @@ function parseNonNegativeInteger(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 0 ? n : undefined;
-}
-
-/**
- * The verticals this control plane can provision into (K-31).
- *
- * Discovered from the bindings rather than listed in code, so adding a vertical is a
- * wrangler change and not a code change. Empty without `PLATFORM_SECRET`: a vertical
- * refuses an unauthenticated provisioning call anyway, and an empty map makes the
- * route answer "no deployment bound" instead of failing at the far end.
- */
-function verticalsFor(env: Env): Record<string, VerticalClient> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) return {};
-  const out: Record<string, VerticalClient> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith('VERTICAL_')) continue;
-    const binding = value as { fetch?: typeof fetch };
-    if (typeof binding?.fetch !== 'function') continue;
-    const slug = key.slice('VERTICAL_'.length).toLowerCase().replace(/_/g, '-');
-    out[slug] = new VerticalClient({
-      fetch: binding.fetch.bind(binding),
-      platformSecret: secret,
-    });
-  }
-  return out;
 }
 
 /**
@@ -4355,7 +4326,6 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
-    verticals: verticalsFor(env),
     resolveVertical: resolveVerticalFor(env),
     resolveVerticalVersion: resolveVerticalVersionFor(env),
     resolveVerticalRef: resolveVerticalRefFor(env),
@@ -7320,7 +7290,7 @@ export default {
           admin: host.admin,
           actor: SWEEP_ACTOR,
           now: new Date().toISOString(),
-          // The API's own ladder: static `VERTICAL_*` bindings, then the dispatch rungs, in its order.
+          // The API's own ladder: the dispatch rungs, in its order.
           erase: erasePersonAtScope({
             admin: host.admin,
             actor: SWEEP_ACTOR,
@@ -8929,8 +8899,7 @@ export default {
         {
           host,
           actor: CONNECTION_RELAY_ACTOR,
-          // The API's one ladder (serving script, bound version, slug), which also reaches a
-          // deployment served through a `VERTICAL_*` binding rather than the dispatch namespace.
+          // The API's one ladder: the serving script, the bound version, the slug.
           clientFor: async (rec) => (await scopeDeployment(scopeDeploymentLadderFor(c.env), CONNECTION_RELAY_ACTOR, rec))?.client,
           options: {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
@@ -9609,7 +9578,9 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
-        verticals: verticalsFor(env),
+        // Every scope that names an app lives in that app's deployment, reached through the dispatch rungs below;
+        // one that no rung resolves is a failed read, never the co-located host's empty database.
+        delegatesToVerticals: true,
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so
         // every reconcile heals a connection toward it. Wired from the connector's own
         // exported constant rather than a list here — a second copy is how the dashboard

@@ -934,6 +934,14 @@ export interface ControlPlaneApiOptions {
    */
   verticals?: Record<string, VerticalClient>;
   /**
+   * Whether this plane's scopes that name a vertical live in that vertical's deployment, whether or not one
+   * resolves right now. The hosted control plane says `true`: a read for a scope no deployment resolves
+   * then FAILS for that scope (`/meters/storage`) instead of answering from the co-located host's
+   * placeholder. Absent, it is inferred from the resolvers given: a plane with none keeps its scopes in
+   * its own host.
+   */
+  delegatesToVerticals?: boolean;
+  /**
    * The standing grants each connector declares, by provider (#726 gap 2) — e.g.
    * `{ scrive: SCRIVE_CONNECTION_GRANTS }`.
    *
@@ -5219,9 +5227,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // read FAILS for that scope rather than falling back to the co-located host. On the
   // hosted plane that host's namespace is a module-less placeholder, and waking it would
   // create an empty database and report its size as the scope's.
-  const delegatesToVerticals = Boolean(
-    options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef,
-  );
+  const delegatesToVerticals =
+    options.delegatesToVerticals ??
+    Boolean(options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef);
   app.get('/meters/storage', async (c) => {
     const q = z
       .object({
