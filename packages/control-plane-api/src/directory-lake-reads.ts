@@ -26,6 +26,7 @@ import {
   DIRECTORY_LAKE_DATASET_NAMES,
   DIRECTORY_LAKE_ARCHIVED,
   DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_UNSHIPPED_TEXT,
   DIRECTORY_LAKE_WINDOW_DAYS,
   directoryLakeWindowStart,
   ulidFloor,
@@ -419,6 +420,11 @@ export interface DirectoryHistorySpec<E, F extends DirectoryHistoryFilter> {
    * a filter may relate rows to each other (`referenceInText` finds a pair). None: every row passes.
    */
   select?(filter: F, rows: readonly Record<string, unknown>[]): readonly Record<string, unknown>[];
+  /**
+   * Whether the filter reads a column the lake row does not hold (`DIRECTORY_LAKE_UNSHIPPED_TEXT`), so
+   * the lake cannot be asked for it and the directory answers alone, without a `compare`. None: never.
+   */
+  lakeCannot?(filter: F): boolean;
   entryOf(row: Record<string, unknown>): E;
   idOf(entry: E): string;
   atOf(entry: E): string;
@@ -530,7 +536,7 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   const wanted = directoryLakeReadsFor(deps.mode, spec.dataset);
   const mode = wanted === 'on' && projected ? 'compare' : wanted;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
-  if (mode === 'off' || !lake) return whole();
+  if (mode === 'off' || !lake || spec.lakeCannot?.(filter)) return whole();
   const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs, own);
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
@@ -613,7 +619,9 @@ export function opsFailureEntryOfLakeRow(row: Record<string, unknown>): OpsFailu
   return opsFailureEntry.parse({
     id: row['id'], actor: row['actor'], operation: row['operation'], stage: row['stage'] ?? null,
     tenantId: row['tenant_id'] ?? null, scopeId: row['scope_id'] ?? null, vertical: row['vertical'] ?? null,
-    version: row['version'] ?? null, status: row['status'] ?? null, message: row['message'],
+    // The lake never gets the text (`DIRECTORY_LAKE_UNSHIPPED_TEXT`), so a lake row reads as having none. The lake
+    // answers no page of this data set (`DIRECTORY_LAKE_PROJECTED`): a `compare` read only checks its ids.
+    version: row['version'] ?? null, status: row['status'] ?? null, message: row['message'] ?? '',
     reference: row['reference'] ?? null, origin: row['origin'] ?? null, code: row['code'] ?? null,
     fingerprint: row['fingerprint'] ?? null, at: row['at'],
   });
@@ -646,6 +654,8 @@ export const OPS_FAILURE_HISTORY: DirectoryHistorySpec<OpsFailureEntry, OpsFailu
     const tests = [eq('vertical', f.vertical), eq('version', f.version), eq('code', f.code), eq('fingerprint', f.fingerprint)];
     return rows.filter((r) => tests.every((t) => t(r)) && (references === null || references.has(r['reference'])));
   },
+  // The reference and the message it is matched in never reach the lake (#3481 step 5).
+  lakeCannot: (f) => given(f.reference),
   entryOf: opsFailureEntryOfLakeRow,
   idOf: (e) => e.id,
   atOf: (e) => e.at,
@@ -763,6 +773,9 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  *   readers ask for days (the connection-health and backlog counts, the digest, the refile checks).
  * - `sweep_runs`: `GET /sweep-runs` (#3425). The cadence guards read the last outcome per unit, and
  *   the table is already pruned on write at `SWEEP_RUN_RETENTION_DAYS`, inside the window.
+ *   Both are refused all the same since #3481 step 5: their lake rows leave out the text
+ *   (`DIRECTORY_LAKE_UNSHIPPED_TEXT`), so they are projected (`DIRECTORY_LAKE_PROJECTED`) and the
+ *   directory keeps them, the lake answering none of their reads (`on` reads them as `compare`).
  *
  * - `model_usage`: the ledger list, and every sum or walk over a window that can start before the
  *   directory's (`model-usage-history.ts`). The readers left on the directory look back 30 days at
@@ -870,7 +883,13 @@ export function prunableDirectoryDatasets(
       if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
       else allowed.push(dataset);
     }
-    else if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
+    else if (dataset === 'ops_failures' || dataset === 'sweep_runs') {
+      // #3481 step 5: the lake gets these rows without their text, and only the access log is windowed on a
+      // copy that is not whole (the owner's decision of 2026-12-08). Refused whoever names it, so nothing is lost.
+      const columns = DIRECTORY_LAKE_UNSHIPPED_TEXT[dataset];
+      const text = `${columns.join(' and ')} never ${columns.length > 1 ? 'reach' : 'reaches'}`;
+      refused.push({ dataset, reason: `its ${text} the lake, and only the access log is pruned on a copy that is not whole (owner's decision of 2026-12-08), so the directory keeps every ${dataset} row (#3481)` });
+    } else if ((DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(dataset)) {
       refused.push({ dataset, reason: 'its lake row is a projection, so the directory keeps the whole record (#3481)' });
     } else if (!DIRECTORY_LAKE_HISTORY_READ.includes(dataset)) refused.push({ dataset, reason: 'its history readers do not read the lake yet' });
     else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads} for it, not on` });
