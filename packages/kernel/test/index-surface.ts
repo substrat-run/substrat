@@ -1755,6 +1755,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scopeMembershipFence',
   'scopeMembershipStateIn',
   'scopeMembershipTakenIn',
+  'scopeRetentionDays',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
