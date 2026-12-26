@@ -545,7 +545,7 @@ export const INDEX_VALUE_EXPORTS = [
   'SUPPORT_GRANT_LIVE_MAX',
   'SWEEP_NET_BINDING',
   'SWEEP_NET_MODES',
-  // PR B: the sweep-run repeat rule, one for both hosts (a held entry writes no row).
+  // The connector sweep marker: the sweep-run repeat rule, one for both hosts (a held entry writes no row).
   'SWEEP_REPEAT',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
@@ -1540,7 +1540,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readStudioAdmission',
   'readStudioAdmittedScopes',
   'readSubjectPage',
-  // PR B: the connection's sweep-attempt marker, read where an OK sweep's row may be held back (a binding's last OK).
+  // The connector sweep marker: the connection's sweep-attempt marker, read where an OK sweep's row may be held back (a binding's last OK).
   'readSweepMarker',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',

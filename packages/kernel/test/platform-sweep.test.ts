@@ -1683,7 +1683,7 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
         runs: [{ operation: 'p/purge', outcome: 'skipped' as const, reason: 'deferred' as const }, { operation: 'p/tick', outcome: 'skipped' as const, reason: 'lifecycle' as const }],
       }),
     });
-    await runPlatformSweep(host, opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    await runPlatformSweep(host, opts({ recordSweepRun: async (e) => void recorded.push(e) }));
     expect(Object.fromEntries(recorded.map((e) => [e.operation, e.error]))).toEqual({
       'p/purge': 'deferred: the platform-request queue is full',
       'p/tick': "held by the scope's lifecycle",
