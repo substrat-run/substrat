@@ -1106,6 +1106,17 @@ async function remindScriveDispatch(ctx: ScriveDeliveryContext, event: DomainEve
   if (state.parties.length > 0 && state.parties.every((p) => recorded.has(p.requestId))) return;
   const api = new ScriveApi(ctx, baseUrl);
   const key = dispatchKey(instanceId);
+  /**
+   * Written onto the row as it is NOW: a callback's reconcile or a withdrawal may have written it while the
+   * provider was being called (the 409 is exactly when the last party has just signed), and the snapshot
+   * read before the call must not erase that. A row that is gone or has moved to a newer request set is
+   * not this reminder's to write.
+   */
+  const note = async (lastReminder: NonNullable<ScriveDispatchState['lastReminder']>): Promise<void> => {
+    const fresh = (await ctx.state.get(key)) as ScriveDispatchState | undefined;
+    if (!fresh || fresh.documentId !== state.documentId) return;
+    await ctx.state.put(key, { ...fresh, lastReminder });
+  };
   try {
     await api.remind(state.documentId);
   } catch (err) {
@@ -1114,10 +1125,10 @@ async function remindScriveDispatch(ctx: ScriveDeliveryContext, event: DomainEve
     // other refusal (4xx) and every 5xx or transport failure is thrown, as every call of this connector is.
     if (!(err instanceof ScriveApiError) || err.status !== 409) throw err;
     const doc = await api.get(state.documentId);
-    await ctx.state.put(key, { ...state, lastReminder: { at: event.occurredAt, outcome: 'not-pending', providerStatus: doc.status } });
+    await note({ at: event.occurredAt, outcome: 'not-pending', providerStatus: doc.status });
     return;
   }
-  if (state.lastReminder) await ctx.state.put(key, { ...state, lastReminder: { at: event.occurredAt, outcome: 'sent' } });
+  if (state.lastReminder) await note({ at: event.occurredAt, outcome: 'sent' });
 }
 
 /** The provider statuses a withdrawal settles on. Any other is retried. */
@@ -1632,10 +1643,13 @@ export async function reconcileScriveRecord(
     : undefined;
   if (changed && (!latest || latest.documentId === state.documentId)) {
     const withdrawn = state.withdrawn ?? latest?.withdrawn;
-    const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, ...rest } = state;
+    // A reminder's note (#5268) written while the provider was being read is the newer one.
+    const lastReminder = latest?.lastReminder ?? state.lastReminder;
+    const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, lastReminder: _note, ...rest } = state;
     await ctx.state.put(key, {
       ...rest,
       ...(withdrawn ? { withdrawn } : {}),
+      ...(lastReminder ? { lastReminder } : {}),
       parties,
       recordedRequestIds: [...done],
       ...(needsAttention.length ? { needsAttention } : {}),

@@ -312,6 +312,24 @@ describe('scrive connector — a withdrawn request set is cancelled at Scrive (#
       expect((await activity()).entries[0]!.facts).toContainEqual({ label: 'Last reminder', value: 'not sent — the document was rejected at Scrive' });
     });
 
+    it('keeps what was written to the row while the reminder was in flight', async () => {
+      // The 409 is when the last party has just signed, so a reconcile is running at the same time.
+      const { instanceId, docId, requestIds } = await issue();
+      scrive.decline(docId!);
+      const key = `scrive:dispatch:${instanceId}`;
+      scrive.onRemind = async () => {
+        const before = (await row(key))!;
+        await host.admin.putConnectorState(connId, key, { ...before, recordedRequestIds: requestIds, sealedAttachmentId: 'sealed-1', withdrawn: { at: 'x', by: 'protocol.voided', providerStatus: 'canceled' } });
+      };
+      await remind(instanceId);
+      expect(await row(key)).toMatchObject({
+        recordedRequestIds: requestIds,
+        sealedAttachmentId: 'sealed-1',
+        withdrawn: { by: 'protocol.voided' },
+        lastReminder: { outcome: 'not-pending', providerStatus: 'rejected' },
+      });
+    });
+
     it('retries what is not a race: a 5xx is attempted again and then reminds', async () => {
       const { instanceId, docId } = await issue();
       scrive.failOn.remind = 503;

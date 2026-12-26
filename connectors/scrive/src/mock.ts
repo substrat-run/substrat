@@ -120,6 +120,8 @@ export class ScriveMock {
   readonly failOn: Partial<Record<string, number>> = {};
   /** The documents a reminder was queued for (#5268), one entry per accepted `remind` call. */
   readonly reminded: string[] = [];
+  /** Runs inside a `remind` call before Scrive answers it: a test's way of making something else write while the call is in flight. */
+  onRemind: ((documentId: string) => Promise<void>) | undefined;
   private readonly onCallback: ScriveMockOptions['onCallback'];
   private readonly strictDelivery: boolean;
 
@@ -389,11 +391,13 @@ export class ScriveMock {
       if (action === 'remind') {
         // Scrive's documented rule (#5268): "all signatories that have not yet signed", queued with a 202,
         // and a 409 unless the document is pending. It takes no signatory.
-        if (doc.status !== 'pending') {
-          return respond(409, { error_message: `mock: document is ${doc.status}, not pending`, error_type: 'document_state_error', http_code: 409 });
-        }
-        this.reminded.push(doc.id);
-        return respond(202, {});
+        return (this.onRemind?.(doc.id) ?? Promise.resolve()).then(() => {
+          if (doc.status !== 'pending') {
+            return respond(409, { error_message: `mock: document is ${doc.status}, not pending`, error_type: 'document_state_error', http_code: 409 });
+          }
+          this.reminded.push(doc.id);
+          return respond(202, {});
+        });
       }
       if (action === 'cancel') {
         // Scrive's documented rule (#3127): only a PENDING document can be cancelled, and
