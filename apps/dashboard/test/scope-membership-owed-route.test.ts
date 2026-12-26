@@ -37,7 +37,7 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
           if (key === 'registerModule') return () => undefined;
           if (key === 'declaresOwnRoles') return () => options.ownRoles === true;
           if (key === 'registerExecutor') return (id: string) => void mounted.add(id);
-          if (key === 'retryExecutorDeliveryLocal') return shared.redrive;
+          if (key === 'retryOwnExecutorDeliveryLocal') return shared.redrive;
           const v = Reflect.get(t, key) as unknown;
           if (typeof v !== 'function') return v;
           return (...a: unknown[]) => {

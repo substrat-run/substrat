@@ -105,16 +105,19 @@ it('one kicked drain of a pulse writes its rows, per table, within budget', asyn
 });
 
 it.each([
-  ['a return the object makes on its own', 1, 0, false],
-  ['a record past the bound', 0, CARRIED_RECORD_MS + 1, false],
-  ["a kick's run inside the bound", 0, CARRIED_RECORD_MS, true],
-])('a carried record is read afresh by %s', async (_name, returns, age, taken) => {
+  ['a return the object makes on its own', 1, 0, false, false],
+  ['a record past the bound', 0, CARRIED_RECORD_MS + 1, false, false],
+  // The warm-up after a promote kicks with no record: the record carried before the re-pin is not the run's.
+  ['a kick without a record after one with it', 0, 0, true, false],
+  ["a kick's run inside the bound", 0, CARRIED_RECORD_MS, false, true],
+])('a carried record is read afresh by %s', async (_name, returns, age, bareKickAfter, taken) => {
   const s = scopeId.parse(ulid());
   const rec = { ...(await host().admin.getScopeRecord(staff, t, scopeId.parse(ulid()))), tenantId: t, id: s } as never;
   await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
     const drain = new PlatformDrainKickDO(state, bindings() as never);
     const before = Date.now();
     await drain.kick(t, s, ['intents'], rec);
+    if (bareKickAfter) await drain.kick(t, s, ['intents']);
     expect(takeCarriedRecord(t, s, returns, before + age) !== undefined).toBe(taken);
     // Taken once: the run after it reads.
     expect(takeCarriedRecord(t, s, 0, before)).toBeUndefined();
