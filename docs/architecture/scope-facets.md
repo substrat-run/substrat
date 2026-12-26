@@ -1430,8 +1430,8 @@ none (the egress gate is off in every environment): there is no `CONTROL_PLANE_U
 refused by the runtime. The `@substrat-run/vertical-host` helpers for the platform's relay each make one `fetch`
 to it, on the caller the egress proves, so in a routes facet they fail at the first request: `listBindings`,
 `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks`, `mailInAddress`,
-`presignSourceItem`, `processSourceItem`, `uploadSourceItem`, `bindConnectionOnEntity` and the two mounts over
-them, `mountSourceUpload` and `mountSourceItemOpen`. What an
+`presignSourceItem`, `processSourceItem`, `uploadSourceItem` and `bindConnectionOnEntity`, and the two mounts over
+them, `mountSourceUpload` and `mountSourceItemOpen`, unless they are given a `relay` (below). What an
 operation can do instead needs no route: a bind, unbind, revoke, connect-link revoke and a request to change the
 mail-in address are intents (`requestConnectionBind` and the others in `@substrat-run/kernel`), and the proof
 a source call redeems is minted in the scope (`ctx.sourceItems`); only the call that redeems it, and the reads, are
@@ -1444,14 +1444,22 @@ facet.
 The reads have one: `door.platform`, a group of calls on the door handle, answered in the script, which holds
 `CONTROL_PLANE_URL` and makes the one `fetch` the app's own worker would (`routes-platform.ts` in `vertical-host`,
 the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
-`requestCheckout`, `listConnectLinks` and `mailInAddress`: a fixed list, each with a strict schema, no path or URL
-to name, and arguments bounded to 64 KiB. The tenant is the handle's, pinned when the platform made it, and the
+`requestCheckout`, `listConnectLinks`, `mailInAddress` and the source calls `presignSourceItem`,
+`processSourceItem` and `uploadSourceItem` (one of its five steps): a fixed list, each with a strict schema, no path or URL
+to name, and arguments bounded to 64 Ki characters, and 1 Mi characters (and a margin) for an upload step, whose completion may report 10 000 ETags; the bound counts characters of the JSON, not bytes. Only control
+data crosses: the file's bytes go from the browser to the customer's own storage by the links the platform signs, never
+through the host or the handle. The tenant is the handle's, pinned when the platform made it, and the
 scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
 platform takes the call from the caller the dispatch proves, as for an app's own worker, and an unproven one is
 refused: the bindings relay, the connect-link list, the checkout and the sync each refuse a call with neither a
 proven caller nor a credential, and the mail-in address reads only on a proven one. A host older than the verb
-answers that the call is not available, so the group is additive. The source calls (the upload steps, the open,
-the presign and the process) and the call that redeems a proof are not in it yet.
+answers that the call is not available, so the group is additive. The mounts take the source calls as `relay`:
+`mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })` and
+`mountSourceItemOpen(app, { …, relay: door.platform.presignSourceItem })`; they answer a refusal in the
+platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text. A `Retry-After` survives the handle for a `rate_limited` refusal, the one code with a field for it; a `503`'s does not, and the caller sees the plain refusal.
+A mount given neither `relay` nor `access` refuses when it is set up, so it fails as the app starts. One given an `access` that reads
+`CONTROL_PLANE_URL` from a facet's env cannot be told from one on a worker, neither by the mount nor by the build check, so it
+fails at the first request with the helper's own error ("none was given").
 What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
 upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
 and app. An active sibling scope of the same tenant and app is admitted for a proven caller, by the relay's existing

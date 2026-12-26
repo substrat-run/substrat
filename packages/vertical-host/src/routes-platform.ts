@@ -31,15 +31,19 @@ import {
   connectionCheckoutRequest,
   connectionSyncRequest,
   connectLinkListRelayRequest,
+  sourceItemPresignRequest,
+  sourceItemProcessRequest,
+  sourceUploadRelayRequest,
+  sourceUploadStep,
   substratError,
   z,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { ConnectionRequestError, listBindings, listOwnConnections, requestCheckout, syncConnections } from './connections.js';
+import { ConnectionRequestError, listBindings, listOwnConnections, presignSourceItem, processSourceItem, requestCheckout, syncConnections, uploadSourceItem } from './connections.js';
 import { ConnectLinkRequestError, listConnectLinks } from './connect-link.js';
 import { MailInAddressError, mailInAddress } from './mail-in.js';
-import { ROUTES_PLATFORM_CALLS, ROUTES_PLATFORM_MAX_ARGS_BYTES, type RoutesPlatformCall } from './routes-wire.js';
+import { ROUTES_PLATFORM_CALLS, ROUTES_PLATFORM_MAX_ARGS_CHARS, ROUTES_PLATFORM_UPLOAD_ARGS_MAX_CHARS, type RoutesPlatformCall } from './routes-wire.js';
 
 /** What the handle's script holds: where the platform is, as the vertical's own worker has it. */
 export interface RoutesPlatformEnv {
@@ -61,11 +65,34 @@ const bindingsInput = connectionBindingsRequest.omit(NO_NODE).strict();
 const syncInput = connectionSyncRequest.omit(NO_NODE).strict();
 const checkoutInput = connectionCheckoutRequest.omit(NO_NODE).strict();
 const connectLinksInput = connectLinkListRelayRequest.omit(NO_NODE).strict();
+const presignInput = sourceItemPresignRequest.omit(NO_NODE).strict();
+const processInput = sourceItemProcessRequest.omit(NO_NODE).strict();
+/** An upload step's arguments: `step` names one of five, and the rest is that step's own request. */
+const uploadInput = z.object({ step: sourceUploadStep }).passthrough();
+const SOURCE_CALLS: ReadonlySet<string> = new Set(['presignSourceItem', 'processSourceItem', 'uploadSourceItem']);
 
-/** The platform's refusal, as the refusal the routes' own `door` calls raise. */
-function refusedAs(err: unknown): never {
+/**
+ * The platform's refusal, as the refusal the routes' own `door` calls raise. A source call's refusal
+ * carries its code and `source_*` reason alone, in fixed words: never the platform's detail text, which
+ * could name a link or an item.
+ */
+function refusedAs(err: unknown, source: boolean): never {
   if (err instanceof ConnectionRequestError || err instanceof ConnectLinkRequestError || err instanceof MailInAddressError) {
-    throw substratError(codeForRefusalStatus(err.status) ?? 'unavailable', err.message);
+    const code = codeForRefusalStatus(err.status) ?? 'unavailable';
+    if (!source || !(err instanceof ConnectionRequestError)) throw substratError(code, err.message);
+    const message = 'The platform refused the call.';
+    const extensions = {
+      ...(err.problemReason !== undefined ? { reason: err.problemReason } : {}),
+      ...(code === 'rate_limited' && err.retryAfterSeconds !== undefined ? { retryAfter: Math.ceil(err.retryAfterSeconds) } : {}),
+    };
+    // An extension the code does not take (a reason on a code with none) is dropped, the code stands alone.
+    let refusal: Error;
+    try {
+      refusal = substratError(code, message, extensions as never);
+    } catch {
+      refusal = substratError(code, message);
+    }
+    throw refusal;
   }
   throw err;
 }
@@ -78,7 +105,7 @@ export async function platformCall(env: RoutesPlatformEnv, tenant: TenantId, sco
   if (typeof name !== 'string' || !(ROUTES_PLATFORM_CALLS as readonly string[]).includes(name)) {
     throw substratError('validation_failed', 'routes door: that is not a platform call a route can make');
   }
-  if (JSON.stringify(input ?? null).length > ROUTES_PLATFORM_MAX_ARGS_BYTES) {
+  if (JSON.stringify(input ?? null).length > (name === 'uploadSourceItem' ? ROUTES_PLATFORM_UPLOAD_ARGS_MAX_CHARS : ROUTES_PLATFORM_MAX_ARGS_CHARS)) {
     throw substratError('validation_failed', 'routes door: the arguments of a platform call are too large');
   }
   const controlPlaneUrl = env.CONTROL_PLANE_URL;
@@ -103,8 +130,17 @@ export async function platformCall(env: RoutesPlatformEnv, tenant: TenantId, sco
       case 'mailInAddress':
         inputOf(noInput, input);
         return await mailInAddress({ ...access, ...node });
+      case 'presignSourceItem':
+        return await presignSourceItem({ ...access, ...node, ...inputOf(presignInput, input) });
+      case 'processSourceItem':
+        return await processSourceItem({ ...access, ...node, ...inputOf(processInput, input) });
+      case 'uploadSourceItem': {
+        const { step, ...rest } = inputOf(uploadInput, input) as { step: keyof typeof sourceUploadRelayRequest } & Record<string, unknown>;
+        const request = inputOf((sourceUploadRelayRequest[step] as z.ZodObject<z.ZodRawShape>).omit(NO_NODE).strict(), rest);
+        return await uploadSourceItem(step, { ...access, ...node, ...request } as never);
+      }
     }
   } catch (err) {
-    return refusedAs(err);
+    return refusedAs(err, SOURCE_CALLS.has(name));
   }
 }
