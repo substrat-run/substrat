@@ -81,7 +81,12 @@ const provider = async (request: Request): Promise<Response> => {
   return new Response('not a Bolagsverket route', { status: 404 });
 };
 
-export default defineConfig(async () => ({
+/**
+ * The suite's world, under the `wrangler.jsonc` environment named (none: the top level, production's
+ * vars) and over the test files named. `vitest.test-env.config.ts` runs `test-env/` under `test`, TEST's
+ * own vars, for what depends on its switches (the directory split's rows written, #5289's follow-up).
+ */
+export const controlPlaneTestConfig = (opts: { environment?: string; include: string[] }) => defineConfig(async () => ({
   define: {
     __REGION_DDL__: JSON.stringify(['0004_regions.sql', '0005_region_credentials.sql']
       .map(file => readFileSync(fileURLToPath(new URL('./migrations/' + file, import.meta.url).href), 'utf8')).join('\n')),
@@ -183,14 +188,14 @@ export default defineConfig(async () => ({
           },
         ],
       },
-      wrangler: { configPath: './wrangler.jsonc' },
+      wrangler: { configPath: './wrangler.jsonc', ...(opts.environment ? { environment: opts.environment } : {}) },
     }),
   ],
   test: {
     ...workerdTestTimeout,
     // vitest 5.0.4+ turns the module cache on by default, which crashes the workerd pool (WebSocket 1009).
     fsModuleCache: false,
-    include: ['test/**/*.test.ts'],
+    include: opts.include,
     // When the pool reloads the shared worker between test files, the first in-flight
     // Durable Object fetch can fail with "…invalidating this Durable Object. Please
     // retry" — a transient the runtime explicitly tells you to retry. One retry absorbs
@@ -202,3 +207,5 @@ export default defineConfig(async () => ({
     setupFiles: ['../../tools/vitest/workerd-rejections.mjs'],
   },
 }));
+
+export default controlPlaneTestConfig({ include: ['test/**/*.test.ts'] });
