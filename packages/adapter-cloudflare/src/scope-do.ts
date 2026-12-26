@@ -11991,7 +11991,7 @@ function scopeClass(
       // The guard triggers' versions are the kernel's own format: a kernel that builds them differently names them differently.
       const guards = [...plans.state.values()].map((p) => entityStateGuardVersion(p)).sort();
       const fp = await migrationDigest(
-        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search), guards.map((g) => [g, 0] as const)] }),
+        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', storageId: this.ctx.id.toString(), steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search), guards.map((g) => [g, 0] as const)] }),
       );
       // No version id (a worker deployed by hand) names no script, so nothing can tell this one from
       // an older or newer one over the same journal: no stamp is trusted, and none is written.

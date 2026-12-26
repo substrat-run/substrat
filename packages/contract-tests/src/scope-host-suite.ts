@@ -90,6 +90,7 @@ import {
   type OperationHandler,
   type ScopeHost,
   type ScopeWalkPage,
+  STORE_LOCAL_META_KEYS,
 } from '@substrat-run/kernel';
 import {
   billedMod,
@@ -4479,13 +4480,27 @@ export function scopeHostContractSuite(
         // Same tables and row counts as the source (the spine came across too), but for the one
         // row every copy adds: where it came from, and the mark (#1686, and #2005: an empty copy
         // holds it too, which is how a host with no directory knows a copy).
-        const srcTables = await host.admin.listScopeTables(staff, t1, s1);
-        const src = srcTables
-          .map((t) => (t.name === '_substrat_copy_origin' ? `${t.name}:1` : `${t.name}:${t.rowCount}`))
-          .sort();
-        const dst = (await host.admin.listScopeTables(staff, t1, copy))
-          .map((t) => `${t.name}:${t.rowCount}`)
-          .sort();
+        // Nor does a store-local `_substrat_meta` key count (`STORE_LOCAL_META_KEYS`): a fact about the
+        // storage it is in (a host that binds a version id stamps its migration proof on wake, in the
+        // source and not in a copy), which no dump carries.
+        const tablesOf = async (scope: typeof s1, isCopy: boolean) => {
+          const tables = await host.admin.listScopeTables(staff, t1, scope);
+          let local = 0;
+          if (tables.some((t) => t.name === '_substrat_meta')) {
+            const meta = await host.admin.readScopeTable(staff, t1, scope, { table: '_substrat_meta', limit: 200, offset: 0 });
+            const keyCol = meta.columns.indexOf('key');
+            local = meta.rows.filter((r) => STORE_LOCAL_META_KEYS.includes(String(r[keyCol]))).length;
+          }
+          return tables
+            .map((t) =>
+              t.name === '_substrat_copy_origin' && !isCopy ? `${t.name}:1`
+              : t.name === '_substrat_meta' ? `${t.name}:${t.rowCount - local}`
+              : `${t.name}:${t.rowCount}`,
+            )
+            .sort();
+        };
+        const src = await tablesOf(s1, false);
+        const dst = await tablesOf(copy, true);
         expect(dst).toEqual(src);
 
         // The vertical's data is present in the copy.

@@ -158,6 +158,17 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     expect(await exists()).toBe(true);
   });
 
+  it('a stamp copied from another object never holds: the whole pass runs and repairs', async () => {
+    // The same script, the same journal head, an hour not yet gone: only the storage it was written in differs.
+    const source = await stamped();
+    const target = await stamped();
+    const lost = await lose(target);
+    const foreign = await stampOf(source);
+    await setStamp(target, () => foreign);
+    expect(await wake(target), 'the pass runs').toMatchObject({ catalogueRead: true });
+    expect(await has(target, lost), 'and puts back what the copy lacked').toBe(true);
+  });
+
   it('a script with no version id trusts no stamp and writes none', async () => {
     const s = await stamped();
     expect((await wake(s, null)).catalogueRead).toBe(true);

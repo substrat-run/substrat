@@ -40,10 +40,12 @@ export interface MigrationProofStamp {
 /** What the digest covers, as text: a pure function of the registration, so two wakes of one script agree. */
 export function proofDigestInput(parts: {
   readonly versionId: string;
+  /** The object whose storage this stamp is about: a stamp copied into another storage names another object, so it never holds there. */
+  readonly storageId: string;
   readonly steps: readonly string[];
   readonly plans: readonly (readonly [string, unknown])[][];
 }): string {
-  return JSON.stringify([PROOF_FORMAT, parts.versionId, parts.steps, parts.plans]);
+  return JSON.stringify([PROOF_FORMAT, parts.versionId, parts.storageId, parts.steps, parts.plans]);
 }
 
 /** The stamp as stored, or null when it is absent, unreadable or from another format. */
