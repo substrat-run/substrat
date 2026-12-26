@@ -212,6 +212,18 @@ export type { PreviewAuthDeps, WirePreviewAuthInput } from './preview-auth.js';
 export type { ScopeDeployment, ScopeDeploymentLadder, ScopeDeploymentVia } from './scope-deployment.js';
 // #2995: a parent's children, reaped before it by every path that reaps it.
 export { childrenFirst, unreapedChildrenOf } from './child-scopes.js';
+// A platform request pending long past what its kind waits for: filed once per scope and kind.
+export {
+  fileStaleIntents,
+  shownIntentKind,
+  staleIntentAfterMs,
+  staleIntentOperation,
+  STALE_INTENT_AFTER_MS,
+  STALE_INTENT_AFTER_MS_BY_KIND,
+  STALE_INTENT_KIND_CHARS,
+  STALE_INTENT_MARGIN_MS,
+  type StaleIntentsFiled,
+} from './stale-intents.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.
@@ -228,6 +240,7 @@ export {
   runIntentStep,
   type IntentStep,
   type IntentStepWhere,
+  type StaleIntentKind,
   ENVIRONMENT_PEER_UNPAIRED,
   type EnvironmentPeerCallOutcome,
   provisionTenantHandler,
@@ -486,6 +499,7 @@ export {
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { EXECUTOR_FIRST_DUE_SETTING, SWEEP_NET_SETTING, executorFirstDueApps, sweepNetApps, type SweepNetSelection } from './alarm-net-settings.js';
 export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export { FACET_EGRESS_SETTING, facetEgressApps } from './facet-egress-setting.js';
 export type { AppSelection } from './app-selection.js';
@@ -786,6 +800,8 @@ export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
+  type DirectoryLakeRetention,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,

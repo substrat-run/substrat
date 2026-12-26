@@ -1215,7 +1215,9 @@ import {
   type ExportRow,
   WIRE_NONCE_DDL,
   WIRE_NONCE_FULL,
+  carryWireNoncesIn,
   claimWireNonceIn,
+  type WireNonceMemo,
   isWireNonceTable,
   JOB_RUN_DDL,
   JOB_RUN_DUE_AT,
@@ -3134,6 +3136,8 @@ export class SqliteScopeHost implements ScopeHost {
     };
   }
   private readonly scopes = new Map<string, ScopeRuntime>();
+  /** #5385: whether each open scope's nonce store has been carried from the one before the ledger. */
+  private readonly wireNonceCarried = new WeakMap<ScopeRuntime, WireNonceMemo>();
   private readonly scopesById = new Map<string, ScopeRuntime>();
   /** The runtimes holding an open `reader` (#1624), least recently read first — `READER_CAP`'s LRU. */
   private readonly readers = new Map<string, ScopeRuntime>();
@@ -8232,15 +8236,33 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * RFC wire-signing §4: spend a signed call's nonce in this scope's own store, the hosted
    * object's `claimWireNonce` here: `true` once, `false` for a nonce already spent or a claim after
-   * `until`, and a throw when the store is at its cap (after its purge committed). Judged against
-   * this host's clock. No provisioned check, as on the hosted object: the call that provisions a
-   * scope spends its nonce there too.
+   * `until`, and a throw when the store is at its cap. Judged against this host's clock. No memo of
+   * the row count: several processes may open one scope's file, so each claim that adds a row
+   * counts. No provisioned check, as on the hosted object: the call that provisions a scope spends
+   * its nonce there too.
    */
   async claimWireNonceLocal(tenantId: TenantId, scopeId: ScopeId, nonce: string, until: number): Promise<boolean> {
     const rt = this.runtime(tenantId, scopeId);
-    const answer = await rt.actor.enqueue(() =>
-      rt.db.transaction(() => claimWireNonceIn(switchSqlOf(rt.db), nonce, until, Math.floor(Date.parse(this.clock()) / 1000)))(),
-    );
+    const answer = await rt.actor.enqueue(() => {
+      const sql = switchSqlOf(rt.db);
+      const now = Math.floor(Date.parse(this.clock()) / 1000);
+      // #5385: a store from before the nonce ledger has its live rows carried into it by the first
+      // claim after the scope is opened, in the claim's transaction. Only `carried` is remembered: the
+      // row count is not, since several processes may open one file.
+      const carry = this.wireNonceCarried.get(rt) ?? {};
+      try {
+        return rt.db.transaction(() => {
+          carryWireNoncesIn(sql, now, carry);
+          return claimWireNonceIn(sql, nonce, until, now);
+        })();
+      } catch (err) {
+        // Rolled back, the carry with it: the next claim carries again.
+        delete carry.carried;
+        throw err;
+      } finally {
+        this.wireNonceCarried.set(rt, carry);
+      }
+    });
     if (answer === 'full') throw substratError('unavailable', WIRE_NONCE_FULL);
     return answer;
   }

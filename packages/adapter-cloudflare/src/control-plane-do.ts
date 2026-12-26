@@ -762,6 +762,7 @@ import {
 } from './directory-tenant-connect-links.js';
 /** A cut-over unit's result that does not carry the answer its op asks for. */
 const NOT_ANSWERED: unique symbol = Symbol('not answered');
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { durableCutoverSender, registryStub, tenantDirectoryStub, type DirectoryRegistryDO, type DirectorySummaryRequestOutcome, type TenantDirectoryDO } from './directory-objects.js';
 // D-78: point-in-time restore of a directory object, the first recovery tool.
 import { DIRECTORY_OBJECT_RESTORE_REFUSED, erasedSubjectsIn, type DirectoryObjectRestored, type DirectoryObjectRestoreInput, type DirectoryRefill } from './directory-object-restore.js';
@@ -2677,6 +2678,8 @@ const installCloseMarginMs = (leaseMs: number): number => Math.ceil(leaseMs / 6)
 
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
+  /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
+  private readonly objectWork: PlatformObjectWork | undefined;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
   private readonly kernelSql: ReturnType<typeof switchSqlOver>;
   /** Settles once the constructor's #1764 backfill check has run (awaited by the tests). */
@@ -2823,7 +2826,8 @@ export class ControlPlaneDO extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
-    this.sql = ctx.storage.sql;
+    this.objectWork = platformObjectWork(ctx, env, 'ControlPlaneDO');
+    this.sql = this.objectWork?.sql ?? ctx.storage.sql;
     this.kernelSql = switchSqlOver(this.sql);
     this.applyDirectorySchema();
     this.installRouteReadModel(routeKvWriterOf(Reflect.get(env as object, 'ROUTES')));
@@ -4308,6 +4312,8 @@ export class ControlPlaneDO extends DurableObject {
     }
     // A full page that ended on the last row of the last table still says `next`; the page after
     // it is empty, and is the one that drops the snapshot.
+    // Read before the last page drops the snapshot: a copy of one page is both its first and its last.
+    const referenceTables = taken && mode === 'on' ? this.referenceTables() : undefined;
     let referenceCheck: DirectoryCopyReferenceCheck[] | undefined;
     if (next === null) {
       if (mode === 'verify') referenceCheck = this.checkReferences();
@@ -4318,8 +4324,17 @@ export class ControlPlaneDO extends DurableObject {
       tables,
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
+      ...(referenceTables ? { referenceTables } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
+  }
+
+  /** #3389: each table this copy reads by reference, with the rows it held at the copy's instant. */
+  private referenceTables(): { table: string; kind: 'append-only' | 'log'; rows: number }[] {
+    const defs = this.sql
+      .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE reference IS NOT NULL ORDER BY ord`)
+      .toArray() as unknown as CopiedTableDef[];
+    return defs.map((d) => ({ table: d.name, kind: d.reference!, rows: Number(d.row_count) }));
   }
 
   /** The storage's PITR bookmark now, or null where there is no PITR (local dev, tests) or it failed. */
@@ -12295,6 +12310,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgersCutOver(query.tenantId) ? this.ledgerRead(query.tenantId, { kind: 'modelUsageMeter', query }) : modelUsageMeterIn(this.sql, query);
   }
 }
+
+meterPlatformEntries(ControlPlaneDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /** K-68 step 3f, option A: register an install of scope `scopeId` in `tenantId` before the row that adds it commits. */
 type InstallIntentRegister = (tenantId: string, scopeId: string) => Promise<void>;

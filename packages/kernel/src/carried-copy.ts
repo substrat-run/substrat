@@ -153,6 +153,13 @@ export function isCopyMarkInsert(sql: string): boolean {
 export interface CarriedAway {
   to: string;
   at: string;
+  /**
+   * The load this store's rows went to, where the store that took them knows it (a scope class move's
+   * rollback: the object form's load marker once its copy was loaded and checked). The route back is held
+   * to it, so it never points at another copy than the one this tombstone sealed toward. Absent from a
+   * tombstone written before it, and from every other carry.
+   */
+  loaded?: LoadMarker;
 }
 
 /** The `_substrat_meta` value under `key` in a dump or a table page's rows, or null. */
@@ -177,7 +184,7 @@ export function carriedAwayDump(record: CarriedAway): ScopeDumpTable[] {
       name: '_substrat_meta',
       ddl: 'CREATE TABLE _substrat_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
       columns: ['key', 'value'],
-      rows: [[CARRIED_AWAY_KEY, JSON.stringify({ to: record.to, at: record.at })]],
+      rows: [[CARRIED_AWAY_KEY, JSON.stringify({ to: record.to, at: record.at, ...(record.loaded ? { loaded: { loadStamp: record.loaded.loadStamp, revision: record.loaded.revision } } : {}) })]],
     },
   ];
 }
