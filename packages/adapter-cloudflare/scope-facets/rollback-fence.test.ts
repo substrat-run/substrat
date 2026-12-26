@@ -15,11 +15,15 @@ import { CloudflareScopeHost } from '../src/host.js';
 import {
   classMoveTarget,
   copyAndSeal,
+  FACET_ROLLBACK_REQUEST_KEY,
   FacetMovePaused,
+  SCOPE_CLASS_KEY,
   SCOPE_TRANSITION_KEY,
   type FacetMoveCopyProgress,
   type FacetMoveSide,
   type FacetRollbackFence,
+  type FacetRollbackRequest,
+  type ScopeClassRecord,
 } from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { bound } from './move-sides.js';
@@ -290,6 +294,29 @@ it('refuses to route back to a whole load other than the one the seal names', as
   // Nor the platform's next call, which finds the facet sealed and has only its route left to move.
   await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(other-load\)/);
   expect([await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual(['supervised', 20]);
+});
+
+it('refuses, on a rollback by wakes, to route back to a whole load other than the one the seal names', async () => {
+  // The same state, reached by a rollback registered to run on the scope's own wakes: the wake finds the
+  // facet sealed, and has only its route left to move, to the load the seal names and no other.
+  const { t, s } = await moved();
+  const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, (p) => p.loaded !== undefined, side(e.SCOPE, s), false));
+  expect(race.tombstone).toBe(true);
+  const sealedLoad = unwrapReply(await side(e.SCOPE, s).moveCheck()).carriedAwayLoaded!;
+  expect((await side(e.OBJECT_SCOPE, s).loadMarker()).revision).not.toBe(sealedLoad.revision);
+  await runInDurableObject(stub(s), async (_i, state) => {
+    const record = (await state.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))!;
+    state.storage.kv.put(FACET_ROLLBACK_REQUEST_KEY, {
+      scopeId: s, requestedAt: new Date().toISOString(), attempts: 0,
+      move: { since: record.since, ...(record.under !== undefined ? { under: record.under } : {}) },
+    } satisfies FacetRollbackRequest);
+    await state.storage.delete(SCOPE_TRANSITION_KEY);
+    await state.storage.setAlarm(Date.now() + 3_600_000);
+  });
+  await runDurableObjectAlarm(stub(s));
+  expect(await routed.scopeClassLocal(s)).toBe('supervised');
+  const request = await runInDurableObject(stub(s), (_i, state) => state.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY));
+  expect(request?.lastError).toEqual(expect.stringMatching(/did not move back \(other-load\)/));
 });
 
 it('never drops a stage beside an object form that holds no whole store, under a seal that names no load', async () => {
