@@ -45,11 +45,23 @@ export interface PulseRow {
 export const isPulse = (row: Pick<PulseRow, 'kind' | 'outcome' | 'error' | 'scope_id'>): boolean =>
   row.kind === 'schedule' && row.outcome === 'skipped' && row.error == null && row.scope_id != null;
 
-/** Hold the pulse. True when it wrote, false when the held value is recent enough. */
-export function recordPulse(kv: SyncKvStorage, row: PulseRow): boolean {
+/**
+ * Hold the pulse. True when it wrote. False when:
+ * - it is not newer than the held one (a pulse arriving late, from whichever version, never moves the
+ *   stamp back or makes a sweeper that has gone quiet look alive);
+ * - the held one is under `PULSE_REFRESH_MS` old and names the same vertical and version (a move to
+ *   another vertical or version replaces the value at once);
+ * - the scope is not in the directory, or is reaped (`scopeLive`, asked only when a write is due).
+ */
+export function recordPulse(kv: SyncKvStorage, row: PulseRow, scopeLive: () => boolean): boolean {
   const key = PULSE_KEY_PREFIX + row.scope_id;
   const held = kv.get<PulseStamp>(key);
-  if (held && Date.parse(row.at) - Date.parse(held.at) < PULSE_REFRESH_MS) return false;
+  if (held) {
+    const age = Date.parse(row.at) - Date.parse(held.at);
+    if (age <= 0) return false;
+    if (age < PULSE_REFRESH_MS && held.vertical === row.vertical && held.version === row.version) return false;
+  }
+  if (!scopeLive()) return false;
   kv.put<PulseStamp>(key, {
     at: row.at,
     unit: row.unit,
@@ -98,7 +110,9 @@ export function pulseEntries(kv: SyncKvStorage, query: PulseQuery): Record<strin
       (!query.since || s.at >= query.since) &&
       (!query.until || s.at < query.until))
     .map((s) => ({
-      id: ulidFloor(Date.parse(s.at)),
+      // The instant, then the scope's own random half: every scope of a pass shares the pass's `at`, and a
+      // cursor over ids needs each stamp its own.
+      id: ulidFloor(Date.parse(s.at)).slice(0, 10) + s.scopeId.slice(-16).toUpperCase().padStart(16, '0'),
       kind: 'schedule', unit: s.unit, outcome: 'skipped', tenantId: s.tenantId, scopeId: s.scopeId,
       vertical: s.vertical, version: s.version, operation: s.operation, connectionId: null, error: null,
       elapsedMs: null, eventType: null, observedAt: null, platformRequests: null, at: s.at,
@@ -116,11 +130,19 @@ export function mergePulses<T extends { id: string }>(rows: T[], pulses: T[], qu
   return query.limit === undefined ? all : all.slice(0, query.limit);
 }
 
-/** Drop the stamps older than the sweep-run retention, as the rows they replace would be. */
-export function prunePulses(kv: SyncKvStorage, nowMs: number): number {
+/**
+ * Drop the stamps older than the sweep-run retention, as the rows they replace would be, and those of a
+ * scope the directory no longer holds (or has reaped) once the stamp is an hour old: a live scope's is
+ * renewed every ten minutes, so the lookup is made only for a stamp that has stopped being renewed.
+ * Reads only; nothing is written when nothing is dropped.
+ */
+export function prunePulses(kv: SyncKvStorage, nowMs: number, scopeLive: (scopeId: string) => boolean): number {
   const horizon = new Date(nowMs - SWEEP_RUN_RETENTION_DAYS * 86_400_000).toISOString();
+  const hour = new Date(nowMs - 3_600_000).toISOString();
   const gone: string[] = [];
-  for (const [k, v] of kv.list<PulseStamp>({ prefix: PULSE_KEY_PREFIX })) if (v.at < horizon) gone.push(k);
+  for (const [k, v] of kv.list<PulseStamp>({ prefix: PULSE_KEY_PREFIX })) {
+    if (v.at < horizon || (v.at < hour && !scopeLive(v.scopeId))) gone.push(k);
+  }
   for (const k of gone) kv.delete(k);
   return gone.length;
 }

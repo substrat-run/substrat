@@ -11940,10 +11940,15 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
   }
 
+  /** A scope the directory holds and has not reaped: the one lookup a pulse's stamp is judged by. */
+  private scopeIsLive(scopeId: string): boolean {
+    return this.sql.exec(`SELECT 1 FROM scopes WHERE scope_id = ? AND status <> 'reaped' LIMIT 1`, scopeId).toArray().length > 0;
+  }
+
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
     // A liveness pulse is a held stamp, not a row (`sweep-pulse.ts`). A cut-over tenant keeps its rows.
     if (isPulse(row) && !this.ledgersCutOver(row.tenant_id)) {
-      recordPulse(this.ctx.storage.kv, row);
+      recordPulse(this.ctx.storage.kv, row, () => this.scopeIsLive(row.scope_id!));
       return;
     }
     if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
@@ -11966,10 +11971,10 @@ export class ControlPlaneDO extends DurableObject {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
-    pruned.sweepRuns += prunePulses(this.ctx.storage.kv, Date.now());
     for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
     }
+    pruned.sweepRuns += prunePulses(this.ctx.storage.kv, Date.now(), (id) => this.scopeIsLive(id));
     // A cut-over tenant's rows are pruned by its object, which prunes on write; one with no write since is
     // found here by its copy's expired rows, so a tenant with nothing to prune is not asked.
     const due = this.expiredElsewhere('telemetry', EXPIRING_LEDGERS.map(({ table, days }) => ({ table, where: 'at < ?', params: [daysBefore(days)] })));
