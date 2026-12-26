@@ -14,7 +14,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import {
@@ -78,19 +78,22 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
 
 const ADAPTER_PACKAGE = '@substrat-run/adapter-cloudflare';
 
-/** The numeric `major.minor.patch` of a version, or null when it has none. */
+/** The `major.minor.patch` of a plain release, or null: a prerelease or build version is not judged. */
 function releaseOf(version: string): [number, number, number] | null {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 
 /**
  * A host release newer than the app's own `@substrat-run/adapter-cloudflare` is refused at push: the app's
  * scopes run the adapter it pins, beside a host of the release it ships, and the two are written to be of one
- * release. An app that does not resolve the adapter, or a version either side does not state, is not judged.
+ * release. Not judged, never refused: an app that does not resolve the adapter, one that declares it as a
+ * workspace, link, file or portal dependency (a checkout, whose version is the working tree's), and a version either
+ * side does not state as a plain `major.minor.patch`.
  */
 async function refuseNewerHost(dir: string, hostVersion: string | undefined): Promise<void> {
   const host = hostVersion === undefined ? null : releaseOf(hostVersion);
+  if (host !== null && (await declaresCheckout(dir))) return;
   const file = host === null ? null : await resolveFromApp(dir, ADAPTER_PACKAGE);
   const adapterVersion = file === null ? undefined : versionAt(pathToFileURL(file).href, ADAPTER_PACKAGE);
   const adapter = adapterVersion === undefined ? null : releaseOf(adapterVersion);
@@ -99,8 +102,20 @@ async function refuseNewerHost(dir: string, hostVersion: string | undefined): Pr
   if (newer !== -1 && host[newer]! > adapter[newer]!) {
     throw new Error(
       `substrat.entry.platformHost: ${PLATFORM_HOST_PACKAGE}@${hostVersion} is newer than the app's ${ADAPTER_PACKAGE}@${adapterVersion}.\n` +
-        `  Remedy: raise ${ADAPTER_PACKAGE} to ${hostVersion} or later, install, and push again.`,
+        `  Remedy: run \`npm install ${ADAPTER_PACKAGE}@${hostVersion}\` (or your package manager's equivalent) in the app, then push again.`,
     );
+  }
+}
+
+/** Whether the app's package.json declares the adapter as a checkout: a workspace, link, file or portal spec. */
+async function declaresCheckout(dir: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    return ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].some((k) =>
+      /^(workspace|link|file|portal):/.test(pkg[k]?.[ADAPTER_PACKAGE] ?? ''),
+    );
+  } catch {
+    return false;
   }
 }
 
