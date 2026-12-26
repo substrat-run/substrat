@@ -60,7 +60,15 @@ import {
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
 import { assertPlatformCall, PlatformCallError } from '@substrat-run/contracts/wire-auth';
-import { wirePersonActor, wireVerifiedCallerOf, type WireVerifiedCaller } from '@substrat-run/contracts/wire-signing';
+import {
+  wirePersonActor,
+  wireStateOf,
+  wireVerifiedCallerOf,
+  WIRE_PLATFORM_KEYS_VAR,
+  WIRE_ROUTER_KEYS_VAR,
+  WIRE_STATE_VAR,
+  type WireVerifiedCaller,
+} from '@substrat-run/contracts/wire-signing';
 import { platformSweeperOf, registerScopeSweepHost } from './scope-sweep-host.js';
 import { isVerticalConnectors, mountConnectorCalls, type VerticalConnectors } from './connectors.js';
 import {
@@ -2166,6 +2174,45 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   // ── Generic host-delegating routes: zero vertical-specific behaviour, cannot drift ──
+
+  /**
+   * The routes the platform calls that make several scope calls, run the app's own function or reach no scope
+   * method. A per-call proof cannot hold them, so the check is the route's own: with the signed platform switch
+   * on, they ask for the platform's verified caller, which the entry records from the envelope it verified
+   * (method, path, body, audience, tenant and scope, with a nonce spent for a call that changes state, issuer
+   * and actor both `platform`). Off, which is the default, every one is admitted as before.
+   */
+  const platformSwitchOn = (env: Env): boolean => supervisorSignedRelayOn((env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR]);
+  let unverifiable = false;
+  const platformCallOnly = async (c: Context<{ Bindings: Env }>, next: () => Promise<void>): Promise<void> => {
+    if (platformSwitchOn(c.env)) {
+      const caller = wireVerifiedCallerOf(c.req.raw);
+      if (caller?.iss !== 'platform' || caller.actor !== 'platform') {
+        // A deployment that verifies no platform envelope at all can never admit these: say so, once, in its
+        // log, rather than leaving each route to fail on its own.
+        const e = c.env as Record<string, unknown>;
+        const verifies = wireStateOf({ routerKeys: e[WIRE_ROUTER_KEYS_VAR], platformKeys: e[WIRE_PLATFORM_KEYS_VAR], state: e[WIRE_STATE_VAR] }) !== 'legacy-only';
+        if (!verifies && !unverifiable) {
+          unverifiable = true;
+          console.warn(JSON.stringify({ host: 'platform-call-unverifiable', detail: 'the signed platform switch is on and this deployment verifies no control plane envelope (no platform keys, or wire state legacy-only): the routes that need a signed call refuse every call' }));
+        }
+        throw substratError(
+          'forbidden',
+          verifies ? 'this route answers only a call the control plane signed' : 'this route answers only a call the control plane signed, and this deployment verifies none (no platform keys)',
+        );
+      }
+    }
+    await next();
+  };
+  for (const path of [
+    SERVICE_ACCOUNTS_PATH, '/internal/owner-claim', BROKER_DEAD_LETTERS_PATH, BROKER_DEAD_LETTER_RESEND_PATH,
+    BROKER_DEAD_LETTER_DISCARD_PATH, BROKER_QUEUE_PATH, BROKER_RECEIVER_RESUME_PATH, BROKER_SEND_NOW_PATH,
+    '/internal/owner-transfer', '/internal/platform-contract', '/internal/connector-invoke', '/internal/snapshot',
+    `${STAFF_READ_PATH}*`, '/internal/provision', '/internal/environment-seat', '/internal/reconcile',
+    '/internal/attachment-sweep', '/internal/people/erase',
+  ]) {
+    app.use(path, platformCallOnly);
+  }
 
   // The full dump behind a governed `scope pull` (preview-and-snapshots.md §8): the one
   // /internal verb that deliberately moves scope bytes out; the control plane is the gate.
