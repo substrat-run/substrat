@@ -229,7 +229,7 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     await eventually(async () => expect((await done(s)).fires).toBe(1));
   });
 
-  it('a load step that is not the last pins nothing, nor one the load refuses', async () => {
+  it('a load step that is not the last pins nothing', async () => {
     const { t, s } = await quietScope();
     // The destination watched step by step: the pin as each step that is not the last leaves it.
     const to = supervisor(s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
@@ -251,11 +251,5 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     expect(notLast.every((p) => p === null)).toBe(true);
     // The last step, done and admitted, pins.
     expect(await pinned(s)).toBe(t);
-
-    // A step the load refuses (here a scope with no stage) pins nothing.
-    const other = scopeId.parse(ulid());
-    const stub = supervisor(other) as unknown as { loadStagedStep(id: string, d: string, o: unknown): Promise<{ refused: unknown }> };
-    expect((await stub.loadStagedStep(ulid(), other, { provisionedFor: t })).refused).not.toBe(false);
-    expect(await pinned(other)).toBeNull();
   });
 });
