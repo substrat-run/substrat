@@ -1370,7 +1370,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // A second delete wipes nothing: the copies are gone and the scope is already a tombstone.
     calls.length = 0;
     await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
-    expect(calls).toEqual([`unbind ${appScopeId}`]);
+    // (the names are released again before the record goes, as a delete that raced a list load needs)
+    expect(calls).toEqual([`unbind ${appScopeId}`, `unbind ${appScopeId}`]);
   });
 
   it('an app too large to copy in one request goes offline, is copied by the plane, and is deleted by a second Delete: the record and the names go only after the wipe', async () => {
@@ -1432,7 +1433,7 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     calls.length = 0;
     expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
     // The app's forks are its own recovery copies: they go only after the wipe, never while it is copied.
-    expect(calls).toEqual(['reap-job', 'unbind', 'reap-job', 'delete-fork']);
+    expect(calls).toEqual(['reap-job', 'unbind', 'reap-job', 'delete-fork', 'unbind']);
     expect(await listed()).toBe(0);
   });
 
@@ -1447,12 +1448,18 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     let named = true;
     let forks = true;
     let forkFails = true;
+    const unbinds: string[] = [];
     const cp = {
       tenantId: acme.tenantId,
       scopeStatus: async () => ({ status }),
       listVerticals: async () => [],
       assertNothingBoundTo: async () => {},
-      unbindScopeHostnames: async () => { named = false; },
+      unbindScopeHostnames: async () => {
+        // The record is marked before any name goes, and is still there at every unbind, the last included.
+        const row = (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).find((a) => a.app_scope_id === appScopeId);
+        unbinds.push(row ? `${row.status}/${row.provision_result}` : 'no record');
+        named = false;
+      },
       listSnapshots: async () => (forks ? [{ id: ulid() }] : []),
       deleteSnapshot: async () => {
         if (forkFails) throw new ControlPlaneError(503, 'down');
@@ -1470,6 +1477,8 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     // The names_bound path: the wipe landed, a copy did not go, and the app is still listed.
     expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(said);
     expect([status, await listed(), forks]).toEqual(['reaped', 1, true]);
+    const row = (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).find((a) => a.app_scope_id === appScopeId);
+    expect([row?.status, row?.provision_result]).toEqual(['failed', 'delete_unfinished']);
     // The repeat of a wiped app fails the same way and keeps the record.
     expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(said);
     expect([await listed(), forks]).toEqual([1, true]);
@@ -1477,6 +1486,9 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     forkFails = false;
     expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
     expect([await listed(), forks]).toEqual([0, false]);
+    // Every release of the names saw the marked record, and the registrations were cleared again with the record still there.
+    expect(unbinds.length).toBeGreaterThanOrEqual(3);
+    expect(unbinds.every((u) => u === 'failed/delete_unfinished')).toBe(true);
   });
 
   it.each([

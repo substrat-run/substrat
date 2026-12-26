@@ -827,10 +827,11 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
     if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
     if (cur?.status === 'reaped') {
       // Wiped by an earlier press whose last steps did not finish: the snapshot copies go, then the record.
+      await markDeleteUnfinished(host, input);
       await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
       const left = await wipeApp(input, cp, async () => undefined, { copying: () => false });
       if (left !== null) return left;
-      await removeAppRecord(host, input);
+      await finishDeletion(host, input);
       return null;
     }
     try {
@@ -852,6 +853,25 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   const cur = await host.admin.getScopeRecord(staff, tenantId, input.appScopeId);
   if (cur?.status === 'archived') await host.admin.reapScope(staff, tenantId, input.appScopeId);
   return null;
+}
+
+/**
+ * Deletion has truly begun: the app's names and sign-in are about to go. The record is marked first, so
+ * nothing that acts on active rows touches it from here and the list says so; a mark that fails stops the
+ * delete with nothing released. It is set again by every press, which changes nothing.
+ */
+async function markDeleteUnfinished(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  await scope.invoke('dashboard/mark-app-failed', { appScopeId: input.appScopeId, deleting: true, reason: 'deletion not finished' });
+}
+
+/**
+ * The last steps of a delete that kept its record: the registrations are cleared once more (a list load
+ * that raced the mark may have made them again), then the record goes.
+ */
+async function finishDeletion(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<void> {
+  await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
+  await removeAppRecord(host, input);
 }
 
 /** The team's record of the app goes: the last step of a delete that kept it (`keepRecord`). */
@@ -938,6 +958,7 @@ async function deleteArchivedApp(
   if (namesBound && asked === null) {
     // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
     // the wipe's), then wipe on that copy.
+    await markDeleteUnfinished(host, input);
     await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
     deprovisioned = true;
     asked = await wipeApp(input, cp, ask, { copying: () => copying });
@@ -945,7 +966,7 @@ async function deleteArchivedApp(
   if (copying) return COPYING_TEXT;
   if (asked !== null) return asked;
   // Wiped and its snapshot copies gone: the record and the rest of the delete go last, once.
-  if (deprovisioned) await removeAppRecord(host, input);
+  if (deprovisioned) await finishDeletion(host, input);
   else await deprovisionApp(host, { ...input, backupFirst: true });
   return null;
 }

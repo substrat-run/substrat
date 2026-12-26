@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { OUTSIDE_CLIENTS_KEY, outsideClientIds } from './outside-clients.js';
-import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, explanationRow, installStep, memberRow } from './rows.js';
+import { CONNECT_LINK_MAX_TTL_MS, DELETE_UNFINISHED, appEvent, appRow, explanationProvenance, explanationRow, installStep, memberRow } from './rows.js';
 import {
   CURSOR_FIELD_SEPARATOR,
   defineOperations,
@@ -1052,6 +1052,11 @@ const markAppFailedInput = z.object({
   appScopeId: z.string().min(1),
   /** Why it failed — recorded on the app's audit trail (e.g. "no deployment is bound"). */
   reason: z.string().optional(),
+  /**
+   * Mark an app whose deletion has begun and did not finish (`DELETE_UNFINISHED`), from `active` or
+   * `provisioning`: it keeps its record, and is skipped by everything that acts on active rows.
+   */
+  deleting: z.literal(true).optional(),
 });
 
 /**
@@ -1064,10 +1069,19 @@ const markAppFailedInput = z.object({
 const markAppFailedOp: OperationHandler<z.infer<typeof markAppFailedInput>, DashboardAppRow> = async (ctx, raw) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = markAppFailedInput.parse(raw);
-  ctx.sql.exec("UPDATE dashboard_apps SET status = 'failed' WHERE app_scope_id = ? AND status = 'provisioning'", [
-    input.appScopeId,
-  ]);
-  recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? null);
+  if (input.deleting) {
+    // Once: a repeat finds the mark and writes neither the row nor a second event.
+    const changed = ctx.sql.exec(
+      "UPDATE dashboard_apps SET status = 'failed', provision_result = ? WHERE app_scope_id = ? AND status IN ('provisioning','active') AND deleted_at IS NULL",
+      [DELETE_UNFINISHED, input.appScopeId],
+    );
+    if (changed.changes > 0) recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? 'deletion not finished');
+  } else {
+    ctx.sql.exec("UPDATE dashboard_apps SET status = 'failed' WHERE app_scope_id = ? AND status = 'provisioning'", [
+      input.appScopeId,
+    ]);
+    recordAppEvent(ctx, input.appScopeId, 'failed', input.reason ?? null);
+  }
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
     input.appScopeId,
   ])[0];

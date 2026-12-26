@@ -313,6 +313,22 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
   });
 
   describe('the status guards of the cookie routes still hold', () => {
+    it('an app whose deletion did not finish is marked once, shows as such, and is never retried or resumed', async () => {
+      const dash = handle[tenant]!;
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: mine.active, deleting: true });
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: mine.active, deleting: true });
+      const row = await byScope(tenant, mine.active);
+      expect([row?.status, row?.provision_result]).toEqual(['failed', 'delete_unfinished']);
+      const events = (await dash.invoke('dashboard/app-events', { appScopeId: mine.active, limit: 50 })) as { entries: { kind: string }[] };
+      expect(events.entries.filter((e) => e.kind === 'failed')).toHaveLength(1);
+      const before = await appsOf(tenant);
+      const retried = await send('POST', `/api/teams/${tenant}/apps/${mine.active}/retry`);
+      expect(retried.status).toBe(409);
+      expect(await retried.text()).toMatch(/press Delete/);
+      expect((await send('POST', `/api/teams/${tenant}/apps/${mine.active}/resume`)).status).toBe(409);
+      expect(await appsOf(tenant)).toEqual(before);
+    });
+
     it('retry takes only a failed app, resume only one stuck provisioning (409, nothing written)', async () => {
       const before = await appsOf(tenant);
       for (const s of [mine.active, mine.stuck]) {
