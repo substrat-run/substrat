@@ -12841,7 +12841,7 @@ function scopeClass(
       // dropped report never moves the mark. Nothing left to file files nothing. The marks are written
       // after the report's row, in one transaction with it: a row that is not filed moves no mark.
       const now = instant.parse(new Date().toISOString());
-      const id = this.ctx.storage.transactionSync(() => {
+      const id = this.revision.transactionSync(() => {
         const filed = this.holdIdleRuns(payload);
         if (filed === null) return null;
         const id = platformRequestId.parse(this.mintIntentId());
