@@ -8,7 +8,8 @@
  *   scope's alarm, a grace after its event, rather than by the next pass.
  * - `VERTICAL_SWEEP_NET`: `compare:` or `on:` followed by `all` or the same list. Their scripts get
  *   `SUBSTRAT_SWEEP_NET` with that mode, so the sweeper becomes the net under the alarms. It proves a
- *   scope only where the first-attempt switch is bound too, so naming an app here alone leaves nothing.
+ *   scope where the first-attempt switch is bound too, or where the app's script registers no executor
+ *   (no connector events), so it has no first attempts to make.
  *
  * Unset selects none, and the upload is exactly what it was without these settings. Anything else that
  * does not parse is refused and also selects none.

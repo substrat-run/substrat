@@ -259,7 +259,8 @@ export interface WfpUploaderOptions {
   /**
    * K-69: the mode and the apps (exact registry IDs, or `all`) whose pushed scripts get
    * `SUBSTRAT_SWEEP_NET` bound, so their sweeper becomes the net under the alarms (`sweepNetApps`). It
-   * proves a scope only where `executorFirstDueApps` names the app too. Undefined, or an app not in it,
+   * proves a scope where `executorFirstDueApps` names the app too, or where the script registers no
+   * executor. Undefined, or an app not in it,
    * binds nothing: every pass visits every scope. Plain text, so it follows the setting at each upload
    * and serve.
    */

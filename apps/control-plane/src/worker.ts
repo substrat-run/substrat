@@ -2339,7 +2339,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
    * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
-   * scope only where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too. Unset ⇒ none: every pass visits
+   * scope where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too, or where its script registers no executor. Unset ⇒ none: every pass visits
    * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
    */
   VERTICAL_SWEEP_NET?: string;
