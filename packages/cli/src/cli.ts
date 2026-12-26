@@ -102,7 +102,7 @@ import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { defineEnvironment, deleteDataLines, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -589,9 +589,11 @@ Usage:
                                               an environment (create it first with
                                               'substrat preview create --tag <name> --ttl none')
   substrat environment rm <name> [--slug <s>]  take the name off; the preview stays
-                    [--delete-data]           with --delete-data, reap the preview first: the
+                    [--delete-data [--yes]]   with --delete-data, reap the preview first: the
                                               way to remove one serving from its own script,
-                                              which is then deleted too
+                                              which is then deleted too. It says what it will
+                                              delete and asks for the name; --yes (scripts) skips
+                                              the question, never the list
   substrat environment serve <name> --version <id> [--slug <s>]
                     [--ack-permissions] [--ack-migrations] [--review <token>]
                                               serve a version on the environment's own script,
@@ -2315,7 +2317,7 @@ async function cmdEnvironment(): Promise<void> {
   const usage =
     'usage: substrat environment ls [dir] [--slug <slug>]\n' +
     '       substrat environment add <name> [--slug <slug>]\n' +
-    '       substrat environment rm <name> [--slug <slug>] [--delete-data]\n' +
+    '       substrat environment rm <name> [--slug <slug>] [--delete-data [--yes]]\n' +
     '       substrat environment serve <name> --version <id> [--ack-permissions] [--ack-migrations] [--review <token>] [--slug <slug>]\n' +
     '       substrat environment effects <name> own-connections|recorded-connections|none [--slug <slug>]\n' +
     '       substrat environment record <name> <app> <file>|--remove [--slug <slug>]\n' +
@@ -2513,6 +2515,23 @@ async function cmdEnvironment(): Promise<void> {
     return;
   }
   const deleteData = argv.includes('--delete-data');
+  if (deleteData) {
+    // The data goes with no copy and no way back: say what, and ask for the name. `--yes` is for scripts.
+    const env = (await listEnvironments({ controlPlaneUrl, header, slug }).catch(() => [])).find((e) => !e.production && e.name === name);
+    if (env) {
+      for (const line of deleteDataLines(slug, env)) console.log(line);
+      if (!argv.includes('--yes')) {
+        if (!process.stdin.isTTY) {
+          console.error(`nothing was deleted: type its name at a terminal, or pass --yes to delete '${name}' and its data without asking`);
+          process.exit(1);
+        }
+        if ((await ask(`Type '${name}' to delete it and its data: `)) !== name) {
+          console.error('nothing was deleted');
+          process.exit(1);
+        }
+      }
+    }
+  }
   const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
   if (deleteData) {
     console.log(r.removed

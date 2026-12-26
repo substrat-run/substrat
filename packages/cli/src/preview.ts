@@ -518,6 +518,21 @@ export async function listEnvironments(opts: {
   );
 }
 
+/**
+ * What `environment rm --delete-data` will delete, said before it asks: the environment's preview with
+ * all its data (no copy is taken, and none can restore it), and the scripts that go with it.
+ */
+export function deleteDataLines(slug: string, env: AppEnvironmentView): string[] {
+  const earlier = env.earlierMajors?.length ?? 0;
+  return [
+    `Deleting the environment '${env.name}' of ${slug} deletes, for good:`,
+    `  - its preview${env.url ? ` (${env.url})` : ''} and every row of data in it; no copy is taken, and nothing can restore it`,
+    ...(env.serving?.ref ? [`  - its own script (${env.serving.ref})`] : []),
+    ...(earlier > 0 ? [`  - ${earlier} script${earlier === 1 ? '' : 's'} it left for a newer major, where nothing else holds them`] : []),
+    `Production is not touched.`,
+  ];
+}
+
 /** Name the app's preview tagged `name` an environment. Idempotent: a name already one is no change. */
 export async function defineEnvironment(opts: {
   controlPlaneUrl: string;
