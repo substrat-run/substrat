@@ -108,7 +108,9 @@ const CODE_OF: Record<SourceUploadRefusal, 'forbidden' | 'conflict' | 'not_found
 };
 
 const SAID: Record<SourceUploadRefusal, string> = {
-  source_write_refused: 'this folder is connected to read only; its owner has not allowed uploads to it',
+  // #4315: where uploads are allowed, and why a new key ended them, so nobody is left guessing.
+  source_write_refused:
+    "this folder is connected to read only. Uploads are allowed when the connection's key is entered on the platform's credential form, in the space the connection belongs to; a new key sets every folder of the connection back to read, a shared one's in other spaces included",
   source_upload_refused: 'source upload refused: the proof is not a live one this scope minted for this upload',
   source_upload_expired: 'the upload has ended, or passed its life; start it again',
   source_name_refused: 'the directory or the name is not one the platform writes',

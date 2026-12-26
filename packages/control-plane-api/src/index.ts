@@ -75,7 +75,10 @@ export {
   connectCredentialDrainHandler,
   connectCredentialExpiry,
 } from './connect-credential.js';
-export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
+export type { ConnectCredentialAnswer, ConnectCredentialDeps, ConnectCredentialStored, ConnectCredentialUploadQuestion } from './connect-credential.js';
+export { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD } from './connect-credential.js';
+export { raiseCredentialGeneration } from './credential-generation.js';
+// #4315: a person's upload choice for a scope's bound folder, asked for by writing, made on the platform's page.
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
 // K-58 step 6 (#3374 (d)(1)): the relay writes, drained from the scope that asked for them.
 export {

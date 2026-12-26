@@ -193,6 +193,30 @@ MCP surface can neither start, continue nor complete an upload. A call made for 
 app or an agent is refused `source_link_delegation`, and the MCP mount withholds an answer that carries
 an upload proof, as it does a read proof.
 
+### Letting a person allow uploads with the key
+
+A folder starts at read. Besides the connection's page in the dashboard, a folder is opened for uploads
+in the one place that takes the connection's key: the platform's credential form. Send the person there
+as you do to connect (`requestConnectCredential`). When the key they type replaces the key of a connection
+already bound in your app's space, the form shows the folder (in the connector's own words: the text its
+`bindLabel` gives for a binding, or the binding's options otherwise) and asks whether the app may upload,
+with **read only** checked. Whoever types the key may answer yes. The form also has a button that sets the
+folder back to read only without a key.
+
+A new key ends uploads unless the person typing it allows them on that same form. Any other new key (one
+your server sends through the connection relay, a consent round, or a form left at read) sets every folder
+of the connection back to read, in every space it is bound in. A token the platform refreshes on its own is
+not a new key. A connection shared into a space from another space is answered in its own space, and its new
+key sets the sharing spaces' folders back to read too. A connector whose consent round writes part of the
+key cannot be opened for uploads from the typed form. Whether an upload can replace a file follows the
+connector's `upload` declaration. An upload refused with `source_write_refused` says where to go.
+
+A consent round asks nothing: the folder reads read after it, and is opened again from the connection's
+details in the dashboard, or from the key form. Connecting again from the dashboard is a new key too, and its
+dialog says so. Two new keys for one connection are written one at a time: while one is being stored,
+another is refused and can be tried again a moment later. If setting read-write fails after the key was
+stored, the form's answer says the folder stays read only.
+
 ### What the storage key must be allowed
 
 The key the connection holds needs, on the connected prefix only: `s3:PutObject`,

@@ -60,6 +60,16 @@ function world(over: { conn?: Connection; prepared?: 'disconnected' | 'unsupport
         order.push('write');
         state.set(key, value);
       },
+      // The directory's compare-and-set, as both hosts keep it: the JSON the row holds against the expected one.
+      putConnectorStateFenced: async (_c: string, fence: { key: string; expected: unknown }, writes: { key: string; value: unknown }[]) => {
+        if (over.writeFails) throw new Error('the directory is down');
+        if (JSON.stringify(state.get(fence.key)) !== JSON.stringify(fence.expected)) return false;
+        for (const w of writes) {
+          order.push('write');
+          state.set(w.key, w.value);
+        }
+        return true;
+      },
       recordConnectionBindingChange: async (_a: unknown, entry: ConnectionBindingAudit) => {
         audit.push(entry);
       },

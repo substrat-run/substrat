@@ -1837,3 +1837,44 @@ Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset everywhere. **Built:**
   `SOURCE_ITEM_UPLOAD` or `SOURCE_ITEM_PRESIGN` is on (`typedHostSender`); only the latter also runs the
   header check at a bind or a test. `platformS3Host` was `sourceReadLinkHost` and is gone.
 - **Every number is a named constant**, so the owner may raise it: the start caps (`SOURCE_UPLOAD_STARTS_PER_PERSON_PER_MINUTE`, `…_PER_HOUR` in the kernel; `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR`, `…_PERSON_PER_HOUR` in contracts) and the two above.
+
+## 22. What the upload-mode PR made (the choice rides with the credential)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. A folder is opened for uploads
+only in a submit that carries the connection's credential, because a page an app can send a person to can
+also be driven by the app's own server. Cookies and the `Origin` defend against a third site, not against
+the app itself. **Built:**
+
+- **The question on the platform's credential form.** When the form takes a key that rotates a connection
+  bound in the scope it was asked from, it shows the folder and its mode and asks whether the app may
+  upload, with read checked. The connector must declare `upload` and `presign.signing`. Not in a preview or
+  a fork, and not for an impersonated requester (the form refuses those already). Not in a scope a tenant
+  connection is shared into from another space (D-99); that connection is answered in its own space.
+  Whoever types the key in that submit may choose `read-write`, whoever connected the account first; the
+  connection's `createdBy` does not move. A button sets the folder to read only without a key. It only
+  narrows, so anyone the app sends may press it. It spends nothing.
+- **A mode belongs to a binding and a credential.** Every rotation a person or an app makes (the relay's
+  rotation, which the form, the relay route and a consent round all go through) raises the connection's
+  credential generation, `vc:credential-generation`, before the new credential is written
+  (`raiseCredentialGeneration`, a compare-and-set). A stored mode carries the generation it was chosen for, and
+  `sourceBindingModeOf` reads `read` for any other. So a rotation without an answer leaves every folder of the
+  connection read, a shared one's in other spaces included, and they stay read until a later design says who
+  opens them. A token refresh writes the credential naming no one who rotated it, and raises nothing. A mode row
+  written before generations existed has none, and counts while the connection keeps none, so it works until
+  the first rotation.
+- **The choice is recorded for the credential its own store wrote.** The relay tells the form (and nothing
+  else: not the relay's HTTP answer) the generation it wrote. The mode write is fenced on exactly that value
+  (`putConnectorStateFenced`), so a rotation in between wins and a late write from an earlier submit is never
+  recorded for a later key. The dashboard's door fences on the generation it reads.
+- **Only a whole key.** `read-write` is recorded only when every field the stored credential holds came from
+  that submit. A connector connected by its consent round keeps the token half when a person types its webhook
+  secret (#5269), so its typed form offers no upload. A choice inside a consent round is not built.
+- **The folder in the connector's words.** A connector may give `bindLabel(options)`, a short text for where a
+  binding points. The bind path keeps it at `vc:root-label:<scopeId>` with the binding's `boundAt`. Without one,
+  or for an earlier binding, the form shows the binding's own options in key order (`sourceBindingRootText`). The
+  sentence on overwriting comes from the connector's `upload.conditionalCreate`.
+- **The refusal says where to go.** `source_write_refused` names the credential form of the connection's own
+  space, and that a new key sets every folder of the connection back to read.
+
+**Not built here:** the dashboard's list of every scope's folders; the question at a connection's first bind;
+a choice inside a consent round. The door and the relay still build keys under `fileSourceRoot`, as before.
