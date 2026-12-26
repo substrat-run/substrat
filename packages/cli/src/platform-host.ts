@@ -64,6 +64,7 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
   const content = readFileSync(file);
   const digest = createHash('sha256').update(content).digest('hex');
   const version = versionAt(url, PLATFORM_HOST_PACKAGE);
+  await refuseNewerHost(dir, version);
   return {
     modules: [
       { name: PLATFORM_HOST_MODULE, content, type: 'application/javascript+module' },
@@ -73,6 +74,34 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
     state: platformHostBuildState(digest),
     version,
   };
+}
+
+const ADAPTER_PACKAGE = '@substrat-run/adapter-cloudflare';
+
+/** The numeric `major.minor.patch` of a version, or null when it has none. */
+function releaseOf(version: string): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/**
+ * A host release newer than the app's own `@substrat-run/adapter-cloudflare` is refused at push: the app's
+ * scopes run the adapter it pins, beside a host of the release it ships, and the two are written to be of one
+ * release. An app that does not resolve the adapter, or a version either side does not state, is not judged.
+ */
+async function refuseNewerHost(dir: string, hostVersion: string | undefined): Promise<void> {
+  const host = hostVersion === undefined ? null : releaseOf(hostVersion);
+  const file = host === null ? null : await resolveFromApp(dir, ADAPTER_PACKAGE);
+  const adapterVersion = file === null ? undefined : versionAt(pathToFileURL(file).href, ADAPTER_PACKAGE);
+  const adapter = adapterVersion === undefined ? null : releaseOf(adapterVersion);
+  if (host === null || adapter === null) return;
+  const newer = host.findIndex((n, i) => n !== adapter[i]);
+  if (newer !== -1 && host[newer]! > adapter[newer]!) {
+    throw new Error(
+      `substrat.entry.platformHost: ${PLATFORM_HOST_PACKAGE}@${hostVersion} is newer than the app's ${ADAPTER_PACKAGE}@${adapterVersion}.\n` +
+        `  Remedy: raise ${ADAPTER_PACKAGE} to ${hostVersion} or later, install, and push again.`,
+    );
+  }
 }
 
 /** The file `specifier` names when imported from `dir` under the `node` and `import` conditions, or null. */

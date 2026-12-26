@@ -716,6 +716,19 @@ export const moreOperations = { 'desk/more': {} };\n`);
     expect(JSON.parse(new TextDecoder().decode(host.modules[1]!.content))).toEqual((await emitEntry(root)).hostData);
     expect(host).toMatchObject({ digest: createHash('sha256').update(HOST).digest('hex'), state: 'unknown', version: '6.6.6' });
     expect(formatPlatformHost(host)).toMatch(/platform-host@6\.6\.6 \(sha256 [0-9a-f]{12}…\): a build this CLI does not know the platform published/);
+    // The host's release against the app's own adapter: older or equal passes, newer is refused naming the package.
+    const adapter = (version: string) => write(root, 'node_modules/@substrat-run/adapter-cloudflare/package.json',
+      JSON.stringify({ name: '@substrat-run/adapter-cloudflare', version, type: 'module', exports: { '.': './index.js' } }));
+    write(root, 'node_modules/@substrat-run/adapter-cloudflare/index.js', 'export {};\n');
+    adapter('6.6.5');
+    await expect(platformHostRelease(root)).rejects.toThrow(/platform-host@6\.6\.6 is newer than the app's @substrat-run\/adapter-cloudflare@6\.6\.5[^]*raise @substrat-run\/adapter-cloudflare to 6\.6\.6/);
+    adapter('6.6.6');
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    adapter('6.7.0');
+    expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    adapter('5.9.9');
+    await expect(platformHostRelease(root)).rejects.toThrow(/is newer than/);
+    rmSync(join(root, 'node_modules/@substrat-run/adapter-cloudflare'), { recursive: true });
     write(root, 'src/worker.generated.ts', '// edited by hand\n');
     await expect(platformHostRelease(root)).rejects.toThrow(/is not what the app's declarations render[^]*run `substrat entry`/);
   });
