@@ -656,7 +656,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
+import { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { StoreMoveOverBudget, discardMoves, moveStores, moveStoresOrHandOff, movesOf, STORE_REQUEST_BUDGET, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -2610,11 +2610,15 @@ export async function wholeCopySinceArchive(
   tenantId: TenantId,
   scope: Pick<Scope, 'id' | 'archivedAt' | 'verticalVersionId'>,
   until?: string,
+  /** An earlier try of a reap marked the scope's stores (or `until` is that mark): its ended copy may be the only one left. */
+  marked = until !== undefined,
 ): Promise<ScopeBackup | null> {
   const since = scope.archivedAt;
   if (!since) return null;
   const key = { tenantId, scopeId: scope.id };
-  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  // A copy with an end of its own stands only while it would outlast the end a reap gives (30 days; K-79, K-84).
+  const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
   const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
   if (!newest || !held) return null;
   if (scope.verticalVersionId === null) return newest;
@@ -3908,6 +3912,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     (await c.var.admin.scopeStoresFencedAt(c.get('actor'), scope.tenantId, scope.id)) === null
       ? undefined
       : new ControlPlaneError(409, storesFencedRefusal(scope.id));
+
+  /** Whether an earlier try of a reap marked this scope's stores (D-71), so its copies were ended before the wipe began. */
+  const storesMarked = async (c: ReqCtx, scope: Scope): Promise<boolean> =>
+    (await c.var.admin.scopeStoresFencedAt(c.get('actor'), scope.tenantId, scope.id)) !== null;
 
   /**
    * A reap asked again on a family an earlier try of it marked: a backup now would hold the marked
@@ -12463,16 +12471,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           e.mark,
         );
       }
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, await storesMarked(c, scope)) : null;
       if (earlier) return { backup: earlier };
       throw e;
     }
   };
 
-  /** The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data. */
-  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string): Promise<ScopeBackup | null> => {
+  /**
+   * The newest backup taken since `scope` was archived (and by `until`), if it holds the scope's data.
+   *
+   * A copy with an end of its own (K-79, K-84) stands only while it would outlast the end a reap gives (30 days),
+   * unless the scope's stores are already marked by an earlier try of a reap (`marked`, or `until`, which is that
+   * mark): that try ended its copies before it began, and its copy may be the only one left.
+   */
+  const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
-    return store ? wholeCopySinceArchive(store, tenantId, scope, until) : null;
+    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked) : null;
   };
 
   /**
@@ -13707,7 +13721,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           }
           // Before any copy stands in: a kept copy in another script is wiped by a reap, whoever took the copy.
           await refuseKeptCopies(c, tenantId, member);
-          const whole = await backupSinceArchive(tenantId, member);
+          const whole = await backupSinceArchive(tenantId, member, undefined, await storesMarked(c, member));
           if (whole) {
             backups.set(member.id, whole);
             continue;

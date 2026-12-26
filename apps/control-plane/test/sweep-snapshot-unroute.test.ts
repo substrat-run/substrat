@@ -150,6 +150,26 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
   });
 
+  it('a copy with an end of its own is not the whole copy a retention reap needs, unless an earlier try of the reap marked the scope', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `end-${t.slice(-8).toLowerCase()}`, name: 'End Co' });
+    const app = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: app });
+    await host.admin.activateScope(staff, t, app);
+    await host.admin.archiveScope(staff, t, app);
+    const ended = [{ capturedAt: new Date(Date.now() + 1000).toISOString(), expiresAt: new Date(Date.now() + 86_400_000).toISOString() }];
+    const backups = { endAll: async () => undefined, list: async () => ended, get: async () => ({ entries: 0 }) as never };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+    // Taken after the archive, but ended by an earlier reap that failed before its wipe: the copy would be deleted a day on.
+    await expect(reapRetainedScope(deps, t, app)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
+    // An earlier try that marked the scope ended its copies first, and may have wiped the rest: that copy stands.
+    await host.admin.markScopeStoresFenced(staff, t, app);
+    await reapRetainedScope(deps, t, app);
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
+  });
+
   it('a retention reap of an app and its child checks every copy first, so the child is not reaped while the parent waits', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const t = tenantId.parse(ulid());

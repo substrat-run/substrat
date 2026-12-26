@@ -5790,7 +5790,9 @@ async function requireRetentionCopies(
   const rec = await deps.host.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
   if (rec?.status !== 'archived' || !isPrimaryScope(rec)) return;
   if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
-  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec))) throw new RetentionNeedsCopy(scopeId);
+  // A scope an earlier try of this reap marked had its copies ended before that try began: its copy may be the only one.
+  const marked = (await deps.host.admin.scopeStoresFencedAt(SWEEP_ACTOR, tenantId, scopeId)) !== null;
+  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec, undefined, marked))) throw new RetentionNeedsCopy(scopeId);
 }
 
 /**
