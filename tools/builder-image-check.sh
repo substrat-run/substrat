@@ -17,7 +17,8 @@
 #    boundary-lint), and of the template, materialized as the gates materialize it, is bundled
 #    without running anything, so a member or a dependency left out of the install is named here;
 #    and from a studio project's directory, each workspace package the root lends through
-#    /workspace/node_modules resolves.
+#    /workspace/node_modules resolves. ci.yml runs the PR job on a change to these entries or to what
+#    they import (tools/builder-image-corner.test.mjs holds that).
 set -euo pipefail
 
 image="${1:?usage: builder-image-check.sh <image>}"

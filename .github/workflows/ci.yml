@@ -112,8 +112,10 @@ jobs:
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
           corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
           # On main, deploy-test builds and checks the builder image itself; this job is the PR's.
+          # The image installs only some members, so it also runs on a change to what the image check's
+          # step 5 bundles (tools/builder-image-corner.test.mjs holds this pattern to that list).
           if [ "$EVENT" = "pull_request" ]; then
-            corner builder_image '^(builder\.Dockerfile|\.dockerignore|apps/builder/src/(install-inputs|held-store)\.mjs|tools/builder-(deploy|image-check)\.sh|tools/builder-image-layers\.mjs|pnpm-(lock|workspace)\.yaml)$'
+            corner builder_image '^(builder\.Dockerfile|\.dockerignore|apps/builder/src/(install-inputs|held-store)\.mjs|apps/builder/src/.+\.ts|tools/(model-diff|migrations-emit|permission-diff|api-diff|reserved-keys)\.mts|tools/(template-sync|repo-path)\.mjs|tools/builder-(deploy|image-check)\.sh|tools/builder-image-(layers|corner)\.m?js|pnpm-(lock|workspace)\.yaml)$'
           else
             echo "builder_image=false" | tee -a "$GITHUB_OUTPUT"
           fi
@@ -246,6 +248,8 @@ jobs:
           # The builder's deploy held for one version by BUILDER_DEPLOY_HELD_FOR (tools/builder-hold.mjs): held only
           # for the exact version, and the toolchain wait stops at once under the hold.
           node --test tools/builder-hold.test.mjs
+          # The builder image's PR job runs on a change to anything its check's step 5 bundles.
+          node --test tools/builder-image-corner.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET

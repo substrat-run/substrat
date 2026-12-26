@@ -30,12 +30,13 @@ WORKDIR /workspace/substrat
 # installs are reused from the cache while they are unchanged.
 #
 # Only the members the image runs or copies from are installed: the root (whose node_modules is
-# /workspace/node_modules), the toolchain a gate runs from here (cli, boundary-lint, model-emit and
-# what they build on), the builder and its workspace packages, and the references the generator
-# copies (demos/todo, portal-starter, the template through template-check). The docs, the
-# dashboard, the console and the other platform apps and demos are not, so neither are their
-# dependencies. A studio project and a source build install their own dependencies from the
-# registry, in their own directories.
+# /workspace/node_modules), every package, engine and connector, the builder, and demos/todo, which
+# the generator copies from. The selection is by directory, and what it leaves out is named: the
+# three packages below, which the builder does not use. So a new package, engine or connector is
+# installed without an edit here, and one the builder needs is never left out by omission. The docs,
+# the dashboard, the console and the other platform apps and demos are not installed, and so neither
+# are their dependencies. A studio project and a source build install their own dependencies from
+# the registry, in their own directories.
 #
 # The installs come in four steps, each its own layer and each selecting everything the one
 # before it did, so a later step adds packages and takes none away. A push that stops part way
@@ -44,8 +45,8 @@ WORKDIR /workspace/substrat
 COPY --from=install-inputs /inputs/ ./
 ARG INSTALL_1="--filter @substrat-run/kernel..."
 ARG INSTALL_2="${INSTALL_1} --filter @substrat-run/adapter-sqlite..."
-ARG INSTALL_3="${INSTALL_2} --filter @substrat-run/adapter-cloudflare... --filter ./engines/*... --filter ./connectors/*... --filter @substrat-run/cli... --filter @substrat-run/control-plane-api..."
-ARG INSTALL_4="${INSTALL_3} --filter @substrat-run/builder... --filter @substrat-run/demo-todo... --filter @substrat-run/portal-starter... --filter @substrat-run/template-check... --filter @substrat-run/ui... --filter @substrat-run/elements... --filter @substrat-run/dev-issuer... --filter @substrat-run/platform-host..."
+ARG INSTALL_3="${INSTALL_2} --filter ./packages/*... --filter ./engines/*... --filter ./connectors/*... --filter !./packages/adapter-email --filter !./packages/console-data --filter !./packages/imap-server"
+ARG INSTALL_4="${INSTALL_3} --filter @substrat-run/builder... --filter @substrat-run/demo-todo..."
 # `set -f`: the selections are pnpm's patterns, not the shell's.
 RUN set -f && pnpm install --frozen-lockfile ${INSTALL_1}
 RUN set -f && pnpm install --frozen-lockfile ${INSTALL_2}
