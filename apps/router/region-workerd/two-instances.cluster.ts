@@ -237,8 +237,9 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       expect(refused.status, name).not.toBe(200);
       console.log(`${name}: ${JSON.stringify(refused)}`);
     }
-    // Undeclared, an address, and a port other than 443: refused before any connect.
-    for (const u of ['https://example.org/', 'https://93.184.216.34/', `https://${PUBLIC}:8443/`, `http://${PUBLIC}/`]) {
+    // Undeclared, an address, and a port other than 443: refused before any connect. The last two are a declared name answering this
+    // machine's own address, on each node's cluster port: neither the port nor the address is reachable from an app.
+    for (const u of ['https://example.org/', 'https://93.184.216.34/', `https://${PUBLIC}:8443/`, `http://${PUBLIC}/`, `https://localtest.me:${a.cluster}/`, `https://localtest.me:${b.cluster}/`]) {
       const r = await egress(u);
       expect(r.status === 200 ? 'reached' : 'refused', u).toBe('refused');
     }
