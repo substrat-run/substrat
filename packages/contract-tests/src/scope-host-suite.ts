@@ -6242,9 +6242,12 @@ export function scopeHostContractSuite(
         const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
         const times = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => r.at);
         await pulse(0);
+        const [first] = await host.admin.listSweepRuns(staff, { unit });
         await pulse(3); // inside the window: held
         await pulse(9); // past it, nothing later: the row's time moves on
         expect(await times()).toEqual([at(9)]);
+        // The move changes the time and nothing else: the same id, unit, tenant, scope, app and version.
+        expect(await host.admin.listSweepRuns(staff, { unit })).toEqual([{ ...first!, at: at(9) }]);
         await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(20) }); // a real run: a later row
         await pulse(30); // a row of its own: the newest by id must still be a pulse
         expect(await times()).toEqual([at(30), at(20), at(9)]);
