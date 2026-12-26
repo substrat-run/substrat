@@ -17574,7 +17574,8 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
-        const now = new Date().toISOString();
+        // The host's clock, so the window the line is written on is judged as the rest of this host's time.
+        const now = this.clock();
         if (outcome.ok) {
           // Written on change (the kernel's CONNECTION_USE_WINDOW), as the Durable-Object host does.
           this.directory

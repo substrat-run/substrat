@@ -64,19 +64,21 @@ describe('a connection use and a connector state write are written on change', (
     expect(await use(null, CONNECTION_USE_WINDOW.ms + 1)).toEqual({ rows: 1, touches: 1 }); // the window passed
     expect(await use('HTTP 500', CONNECTION_USE_WINDOW.ms + 2)).toEqual({ rows: 1, touches: 1 }); // an error, at once
     expect(await use('HTTP 500', CONNECTION_USE_WINDOW.ms + 3)).toEqual({ rows: 0, touches: 0 }); // the same error again
-    expect(await use('HTTP 503', CONNECTION_USE_WINDOW.ms + 4)).toEqual({ rows: 1, touches: 1 }); // a different error
-    expect(await use(null, CONNECTION_USE_WINDOW.ms + 5)).toEqual({ rows: 1, touches: 1 }); // first OK after an error
+    expect(await use('HTTP 500', 2 * CONNECTION_USE_WINDOW.ms + 1)).toEqual({ rows: 0, touches: 0 }); // still inside its window
+    expect(await use('HTTP 500', 2 * CONNECTION_USE_WINDOW.ms + 3)).toEqual({ rows: 1, touches: 1 }); // the same error, its window past
+    expect(await use('HTTP 503', 2 * CONNECTION_USE_WINDOW.ms + 4)).toEqual({ rows: 1, touches: 1 }); // a different error
+    expect(await use(null, 2 * CONNECTION_USE_WINDOW.ms + 5)).toEqual({ rows: 1, touches: 1 }); // first OK after an error
     // A held-back use still answers the row's identity (the call's data point is recorded from it), and
     // an id with no row still answers null: neither depends on whether the UPDATE wrote.
     const identity = await counted((store) => {
-      const held = recordConnectionUseIn(store, id, null, at(CONNECTION_USE_WINDOW.ms + 6));
-      const gone = recordConnectionUseIn(store, ulid(), null, at(CONNECTION_USE_WINDOW.ms + 6));
+      const held = recordConnectionUseIn(store, id, null, at(2 * CONNECTION_USE_WINDOW.ms + 6));
+      const gone = recordConnectionUseIn(store, ulid(), null, at(2 * CONNECTION_USE_WINDOW.ms + 6));
       if (held?.provider !== 'scrive' || gone !== null) throw new Error(`identity: ${JSON.stringify({ held, gone })}`);
     });
     expect(identity).toEqual({ rows: 0, touches: 0 });
     const line = await runInDurableObject(directory(), (_i, state) =>
       state.storage.sql.exec('SELECT status, last_ok_at, last_error FROM _substrat_connections WHERE id = ?', id).one());
-    expect(line).toEqual({ status: 'active', last_ok_at: at(CONNECTION_USE_WINDOW.ms + 5), last_error: null });
+    expect(line).toEqual({ status: 'active', last_ok_at: at(2 * CONNECTION_USE_WINDOW.ms + 5), last_error: null });
   });
 
   /**

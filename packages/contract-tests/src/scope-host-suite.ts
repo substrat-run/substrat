@@ -6466,6 +6466,10 @@ export function scopeHostContractSuite(
           after(refused.lastErrorAt!);
           await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 401 from provider' });
           expect(await line(id)).toMatchObject({ status: 'revoked', lastErrorAt: refused.lastErrorAt });
+          // An OK inside the window still clears the error: the line says an error, so it is a change,
+          // although a revoked status is not 'error'. Held back, the error would stand for good.
+          await host.admin.recordConnectionUse(id, { ok: true });
+          expect(await line(id)).toMatchObject({ status: 'revoked', lastError: null, lastErrorAt: null });
           await expect(host.admin.recordConnectionUse(connectionId.parse(ulid()), { ok: true })).resolves.toBeUndefined();
         });
       });
