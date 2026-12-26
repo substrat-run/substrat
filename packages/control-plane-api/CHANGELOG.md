@@ -1,5 +1,19 @@
 # @substrat-run/control-plane-api
 
+## 0.299.0
+
+### Minor Changes
+
+- d5989a4: The wire readiness report's first page shows what the relay's caller requirement covers (route names only) and, per relay route, the calls that arrived with no proven caller, by app.
+
+### Patch Changes
+
+- 9855f17: A path is judged in one normal form. A credential binding that names paths admits a path only if it stays inside them as written and once normalised (percent-decoding repeated to a fixed bound, a backslash read as a slash, `;` parameters stripped, dot segments resolved), each reading of the path compared with the same reading of the bound path; a bound path that does not settle admits only a path written the same way under it. A binding that names none is unchanged. The invocation log decodes a path to the same bound before it redacts, and leaves out the segments past one that does not settle. The normal form is `@substrat-run/contracts/path-normal-form`.
+- ef00fd1: The control plane no longer builds a client for a `VERTICAL_*` service binding: no config binds one, and every call to an app goes through the dispatch namespace's signed client. It says outright that its scopes live in the apps' deployments (`delegatesToVerticals`), so a storage reading for a scope no deployment resolves still fails for that scope.
+- 7db3541: The routes dispatcher judges a request path in one normal form, the one the router matches: escapes decoded, empty and dot segments collapsed, in any letter case. A path whose escapes do not decode is the platform's.
+- dd6af8f: When a scope refuses the delivery refill a drain asks for, the control plane now writes one log line with the scope and the status, instead of dropping it silently. A deployment that predates the route is still skipped without a line, and the pass carries on either way.
+  - @substrat-run/kernel@0.299.0
+
 ## 0.298.0
 
 ### Minor Changes
