@@ -351,7 +351,15 @@ hour. The progress of a wave shows it as `stopped`. A script built on an older a
 know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
 backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
 before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
-only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). A paused copy
+that gets no further is a failed try too. Each page boundary writes `progressAt` on the registration, and a wake
+that finds its paused copy unchanged for `FACET_MOVE_STALL_MS` (15 minutes, ten times the wake's 90 s lease) ends
+the copy, wipes what the facet holds and backs off. The clock runs only while a copy is paused, never during a
+backoff. A record from before the clock starts it at the first wake that reads it. A second stall in a row stops the
+move (`tries`, its detail saying so). Each stop writes one `facet-move-stopped` error line with the reason, the
+scope's size, the tries and the last error, never a row. A wake after the stop writes nothing. And a registered move
+that no alarm covers is armed by the next call into the object (`migrate`), so a lost alarm delays a move but does
+not strand it. Shown in local workerd (`move-stall.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
