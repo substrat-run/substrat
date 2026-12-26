@@ -21,7 +21,7 @@
  * tenant-level grant's record, ride the object's write there (`CarriedWrite`).
  */
 import { MAIL_IN_PROVIDER } from '@substrat-run/contracts';
-import { CONNECTION_ERROR_CHANGES_SQL, CONNECTION_OK_CHANGES_SQL, connectionUseRestampBefore } from '@substrat-run/kernel';
+import { CONNECTION_USE_WINDOW } from '@substrat-run/kernel';
 import type { ConnectionDoRow, ConnectionGrantDoRow } from './control-plane-do.js';
 
 export const CONNECTIONS = '_substrat_connections';
@@ -485,10 +485,10 @@ export function insertConnectionKeyIn(store: ConnectionStore, row: ConnectionKey
 /**
  * Settle the health line, and answer with the row's identity (#1691), read from the ROW rather than
  * from anything the caller handed in. `null` when no row has that id. Written on change (the kernel's
- * `CONNECTION_USE_STAMP_MS`): a use the line already says, stamped within the window, writes nothing.
+ * `CONNECTION_USE_WINDOW`): a use the line already says, stamped within the window, writes nothing.
  */
 export function recordConnectionUseIn(store: ConnectionStore, id: string, error: string | null, at: string): ConnectionIdentity | null {
-  const restampBefore = connectionUseRestampBefore(at);
+  const restampBefore = CONNECTION_USE_WINDOW.restampBefore(at);
   const message = error?.slice(0, 2000) ?? null;
   const written =
     message === null
@@ -496,7 +496,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
           `UPDATE _substrat_connections
            SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-           WHERE id = ? AND ${CONNECTION_OK_CHANGES_SQL}`,
+           WHERE id = ? AND ${CONNECTION_USE_WINDOW.okChanges}`,
           at,
           id,
           restampBefore,
@@ -505,7 +505,7 @@ export function recordConnectionUseIn(store: ConnectionStore, id: string, error:
           `UPDATE _substrat_connections
            SET last_error = ?, last_error_at = ?,
                status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-           WHERE id = ? AND ${CONNECTION_ERROR_CHANGES_SQL}`,
+           WHERE id = ? AND ${CONNECTION_USE_WINDOW.errorChanges}`,
           message,
           at,
           id,

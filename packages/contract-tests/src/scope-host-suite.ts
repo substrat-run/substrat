@@ -6411,6 +6411,65 @@ export function scopeHostContractSuite(
         expect(after!.lastOkAt).not.toBeNull();
       });
 
+      // #5412: the health line is written on change, inside CONNECTION_USE_WINDOW. A run records one use
+      // per provider fetch, so a run of twenty OKs must not rewrite the same line twenty times.
+      describe('the health line is written on change (#5412)', () => {
+        const line = async (id: ConnectionId) =>
+          (await host.admin.listConnections(staff, { tenantId: t1, includeRevoked: true })).find((c) => c.id === id)!;
+        /** Each case its own app: a tenant holds one live connection per app and provider. */
+        const fresh = async () => {
+          const id = connectionId.parse(ulid());
+          await host.admin.createConnection(staff, { id, tenantId: t1, vertical: `health-${id.toLowerCase()}`, provider: 'scrive', label: 'health', secret: { apiToken: 'x' } });
+          return id;
+        };
+        /** Past the stamp's millisecond, so a use that wrote would show a different stamp. */
+        const after = (stamp: string) => { while (Date.now() <= Date.parse(stamp) + 1) { /* a millisecond or two */ } };
+
+        it('a run of twenty OK uses writes the line once', async () => {
+          const id = await fresh();
+          await host.admin.recordConnectionUse(id, { ok: true });
+          const first = (await line(id)).lastOkAt!;
+          after(first);
+          for (let i = 1; i < 20; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          expect(await line(id)).toMatchObject({ status: 'active', lastOkAt: first, lastError: null });
+        });
+
+        it('an error in the middle of a run is kept at once, a repeat of it is not, and the first OK after it is', async () => {
+          const id = await fresh();
+          for (let i = 0; i < 10; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          const okBefore = (await line(id)).lastOkAt!;
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 503 from provider' });
+          const failed = await line(id);
+          expect(failed).toMatchObject({ status: 'error', lastError: 'HTTP 503 from provider', lastOkAt: okBefore });
+          after(failed.lastErrorAt!);
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 503 from provider' });
+          expect((await line(id)).lastErrorAt).toBe(failed.lastErrorAt); // the same error again: held back
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 502 from provider' });
+          const changed = await line(id);
+          expect(changed).toMatchObject({ status: 'error', lastError: 'HTTP 502 from provider' });
+          after(changed.lastErrorAt!);
+          for (let i = 0; i < 9; i++) await host.admin.recordConnectionUse(id, { ok: true });
+          const healed = await line(id);
+          expect(healed).toMatchObject({ status: 'active', lastError: null, lastErrorAt: null });
+          expect(healed.lastOkAt! > changed.lastErrorAt!).toBe(true);
+        });
+
+        it('a revoked connection stays revoked through an OK and an error, and still takes the error once', async () => {
+          const id = await fresh();
+          await host.admin.recordConnectionUse(id, { ok: true });
+          await host.admin.revokeConnection(staff, id);
+          await host.admin.recordConnectionUse(id, { ok: true });
+          expect((await line(id)).status).toBe('revoked');
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 401 from provider' });
+          const refused = await line(id);
+          expect(refused).toMatchObject({ status: 'revoked', lastError: 'HTTP 401 from provider' });
+          after(refused.lastErrorAt!);
+          await host.admin.recordConnectionUse(id, { ok: false, error: 'HTTP 401 from provider' });
+          expect(await line(id)).toMatchObject({ status: 'revoked', lastErrorAt: refused.lastErrorAt });
+          await expect(host.admin.recordConnectionUse(connectionId.parse(ulid()), { ok: true })).resolves.toBeUndefined();
+        });
+      });
+
       it('revoking destroys the credential but keeps the record as evidence', async () => {
         const [row] = await host.admin.listConnections(staff, {
           tenantId: t1,

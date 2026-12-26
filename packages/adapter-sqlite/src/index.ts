@@ -1338,9 +1338,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
   versionRetirementJudgement,
-  CONNECTION_ERROR_CHANGES_SQL,
-  CONNECTION_OK_CHANGES_SQL,
-  connectionUseRestampBefore,
+  CONNECTION_USE_WINDOW,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -17578,15 +17576,15 @@ export class SqliteScopeHost implements ScopeHost {
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
         const now = new Date().toISOString();
         if (outcome.ok) {
-          // Written on change (the kernel's CONNECTION_USE_STAMP_MS), as the Durable-Object host does.
+          // Written on change (the kernel's CONNECTION_USE_WINDOW), as the Durable-Object host does.
           this.directory
             .prepare(
               `UPDATE _substrat_connections
                SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                    status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-               WHERE id = ? AND ${CONNECTION_OK_CHANGES_SQL}`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.okChanges}`,
             )
-            .run(now, id, connectionUseRestampBefore(now));
+            .run(now, id, CONNECTION_USE_WINDOW.restampBefore(now));
         } else {
           const message = outcome.error.slice(0, 2000);
           this.directory
@@ -17594,9 +17592,9 @@ export class SqliteScopeHost implements ScopeHost {
               `UPDATE _substrat_connections
                SET last_error = ?, last_error_at = ?,
                    status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-               WHERE id = ? AND ${CONNECTION_ERROR_CHANGES_SQL}`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.errorChanges}`,
             )
-            .run(message, now, id, message, connectionUseRestampBefore(now));
+            .run(message, now, id, message, CONNECTION_USE_WINDOW.restampBefore(now));
         }
         // #1691: the line is settled — now the data point, off the row's own identity
         // (never the caller's input), fire-and-forget. With the no-op default there is

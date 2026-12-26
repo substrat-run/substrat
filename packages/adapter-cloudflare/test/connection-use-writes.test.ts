@@ -1,14 +1,14 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { connectionId, platformActorId, scopeId, tenantId, type DomainEvent } from '@substrat-run/contracts';
-import { CONNECTION_USE_STAMP_MS, ulid, webCryptoSecretBox, type FetchLike } from '@substrat-run/kernel';
+import { CONNECTION_USE_WINDOW, ulid, webCryptoSecretBox, type FetchLike } from '@substrat-run/kernel';
 import { putConnectorStateIn, recordConnectionUseIn, type ConnectionStore } from '../src/directory-tenant-connections.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
  * What a connector call and a sweep write in the directory, by the Durable Object's own rows-written
- * counter. The health line is written on change (the kernel's CONNECTION_USE_STAMP_MS): an OK the line
+ * counter. The health line is written on change (the kernel's CONNECTION_USE_WINDOW.ms): an OK the line
  * already says, stamped within the window, writes nothing; a first OK after an error, a new error and
  * an OK after the window write at once. Connector state is written only when the value differs.
  */
@@ -17,7 +17,10 @@ describe('a connection use and a connector state write are written on change', (
 
   const staff = platformActorId.parse(ulid());
   const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
-  const provider: FetchLike = async () => new Response('{}', { status: 200 });
+  const provider: FetchLike = async (input) => {
+    const failing = /\/fail\/(\d+)/.exec(new URL(String(input)).pathname);
+    return new Response('{}', { status: failing ? Number(failing[1]) : 200 });
+  };
 
   const world = async () => {
     const host = new CloudflareScopeHost({
@@ -57,52 +60,68 @@ describe('a connection use and a connector state write are written on change', (
     const use = (error: string | null, ms: number) => counted((store) => { recordConnectionUseIn(store, id, error, at(ms)); });
     expect(await use(null, 0)).toEqual({ rows: 1, touches: 1 }); // first OK
     expect(await use(null, 1_000)).toEqual({ rows: 0, touches: 0 }); // the same OK, inside the window
-    expect(await use(null, CONNECTION_USE_STAMP_MS - 1)).toEqual({ rows: 0, touches: 0 });
-    expect(await use(null, CONNECTION_USE_STAMP_MS + 1)).toEqual({ rows: 1, touches: 1 }); // the window passed
-    expect(await use('HTTP 500', CONNECTION_USE_STAMP_MS + 2)).toEqual({ rows: 1, touches: 1 }); // an error, at once
-    expect(await use('HTTP 500', CONNECTION_USE_STAMP_MS + 3)).toEqual({ rows: 0, touches: 0 }); // the same error again
-    expect(await use('HTTP 503', CONNECTION_USE_STAMP_MS + 4)).toEqual({ rows: 1, touches: 1 }); // a different error
-    expect(await use(null, CONNECTION_USE_STAMP_MS + 5)).toEqual({ rows: 1, touches: 1 }); // first OK after an error
+    expect(await use(null, CONNECTION_USE_WINDOW.ms - 1)).toEqual({ rows: 0, touches: 0 });
+    expect(await use(null, CONNECTION_USE_WINDOW.ms + 1)).toEqual({ rows: 1, touches: 1 }); // the window passed
+    expect(await use('HTTP 500', CONNECTION_USE_WINDOW.ms + 2)).toEqual({ rows: 1, touches: 1 }); // an error, at once
+    expect(await use('HTTP 500', CONNECTION_USE_WINDOW.ms + 3)).toEqual({ rows: 0, touches: 0 }); // the same error again
+    expect(await use('HTTP 503', CONNECTION_USE_WINDOW.ms + 4)).toEqual({ rows: 1, touches: 1 }); // a different error
+    expect(await use(null, CONNECTION_USE_WINDOW.ms + 5)).toEqual({ rows: 1, touches: 1 }); // first OK after an error
     // A held-back use still answers the row's identity (the call's data point is recorded from it), and
     // an id with no row still answers null: neither depends on whether the UPDATE wrote.
     const identity = await counted((store) => {
-      const held = recordConnectionUseIn(store, id, null, at(CONNECTION_USE_STAMP_MS + 6));
-      const gone = recordConnectionUseIn(store, ulid(), null, at(CONNECTION_USE_STAMP_MS + 6));
+      const held = recordConnectionUseIn(store, id, null, at(CONNECTION_USE_WINDOW.ms + 6));
+      const gone = recordConnectionUseIn(store, ulid(), null, at(CONNECTION_USE_WINDOW.ms + 6));
       if (held?.provider !== 'scrive' || gone !== null) throw new Error(`identity: ${JSON.stringify({ held, gone })}`);
     });
     expect(identity).toEqual({ rows: 0, touches: 0 });
     const line = await runInDurableObject(directory(), (_i, state) =>
       state.storage.sql.exec('SELECT status, last_ok_at, last_error FROM _substrat_connections WHERE id = ?', id).one());
-    expect(line).toEqual({ status: 'active', last_ok_at: at(CONNECTION_USE_STAMP_MS + 5), last_error: null });
+    expect(line).toEqual({ status: 'active', last_ok_at: at(CONNECTION_USE_WINDOW.ms + 5), last_error: null });
   });
 
-  it('two provider requests inside the window write one health row where they wrote two', async () => {
-    const { host, t, s } = await world();
-    const before = await runInDurableObject(directory(), (_i, state) =>
-      (state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_connections WHERE last_ok_at IS NOT NULL`).one() as { n: number }).n);
-    let rows = 0;
+  /**
+   * The health-line writes one run of provider fetches makes, by the workerd counter: each UPDATE of the
+   * line that wrote, with whether the line said OK after it. A run records one use per fetch.
+   */
+  const runWrites = async (paths: readonly string[]) => {
+    const { host, t, s, id } = await world();
+    const writes: string[] = [];
     await runInDurableObject(directory(), (_i, state) => {
       const sql = state.storage.sql;
       const exec = sql.exec.bind(sql);
       (sql as { exec: SqlStorage['exec'] }).exec = ((query: string, ...b: unknown[]) => {
         const c = exec(query, ...b);
-        if (/UPDATE _substrat_connections\s+SET last_ok_at/.test(query)) rows += c.rowsWritten;
+        if (/UPDATE _substrat_connections\s+SET last_(ok_at|error)/.test(query) && c.rowsWritten > 0) {
+          writes.push(/SET last_ok_at/.test(query) ? 'ok' : `error ${String(b[0])}`);
+        }
         return c;
       }) as SqlStorage['exec'];
     });
     try {
       await host.dispatchConnector(t, s, async (ctx) => {
         const conn = await ctx.connection('scrive');
-        await conn.fetch('https://provider.invalid/a');
-        await conn.fetch('https://provider.invalid/b');
+        for (const path of paths) await conn.fetch(`https://provider.invalid${path}`);
       }, { id: ulid(), type: 'doc.send-requested', payload: {} } as unknown as DomainEvent);
     } finally {
       await runInDurableObject(directory(), (_i, state) => { delete (state.storage.sql as { exec?: unknown }).exec; });
     }
-    expect(rows).toBe(1);
-    const after = await runInDurableObject(directory(), (_i, state) =>
-      (state.storage.sql.exec(`SELECT COUNT(*) AS n FROM _substrat_connections WHERE last_ok_at IS NOT NULL`).one() as { n: number }).n);
-    expect(after).toBe(before + 1);
+    const line = await runInDurableObject(directory(), (_i, state) =>
+      state.storage.sql.exec('SELECT status, last_error, last_ok_at IS NOT NULL AS ok_stamped FROM _substrat_connections WHERE id = ?', id).one());
+    return { writes, line };
+  };
+
+  it('a run of twenty OK fetches writes the health line once, where it wrote it twenty times', async () => {
+    const { writes, line } = await runWrites(Array.from({ length: 20 }, (_, i) => `/ok/${i}`));
+    expect(writes).toEqual(['ok']);
+    expect(line).toEqual({ status: 'active', last_error: null, ok_stamped: 1 });
+  });
+
+  it('a run of twenty with errors in the middle keeps every change, in order, and ends right', async () => {
+    const paths = [...Array.from({ length: 8 }, () => '/ok'), '/fail/500', '/fail/500', '/fail/503', ...Array.from({ length: 9 }, () => '/ok')];
+    const { writes, line } = await runWrites(paths);
+    // 20 writes before: OK, the 500, the changed 503, and the first OK after them. The repeats are held back.
+    expect(writes).toEqual(['ok', 'error HTTP 500 from scrive', 'error HTTP 503 from scrive', 'ok']);
+    expect(line).toEqual({ status: 'active', last_error: null, ok_stamped: 1 });
   });
 
   it('writes connector state only when the value differs', async () => {
