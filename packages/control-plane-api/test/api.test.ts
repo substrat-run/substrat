@@ -4269,6 +4269,12 @@ describe('control-plane API', () => {
 
       expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
 
+      // A copy stored not whole: the note never tells a person to turn the switch off.
+      await put('2026-12-25T00:00:00.000Z', { whole: false, problems: ['tenants lost 1 row(s)'], tables: [{ table: 'tenants', kind: 'append-only', expected: 2, read: 1 }] });
+      const notWhole = await read();
+      expect(notWhole.verdict).toBe('not-whole');
+      expect(notWhole.note).toContain('Leave the switch as it is and report the copy');
+      expect(notWhole.note).not.toMatch(/switch off/);
       await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
       expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
 
