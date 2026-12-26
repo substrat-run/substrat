@@ -394,6 +394,25 @@ export const redactUploadLinkSecret = (pathname: string): string =>
     .replace(SECRET_SHAPED_SEGMENT, '$1[redacted]');
 
 /**
+ * The path in the one normal form the router matches routes on, so the redaction above reads the
+ * segments the routes read: each segment decoded as Hono's `getPath` decodes it (`decodeURI`, with
+ * `%25` kept escaped). A segment whose escapes do not decode, and every segment after it, is left out
+ * (`/…` in its place): which route it reached is not certain, and it is what a secret spelled to pass
+ * the redaction would be.
+ */
+function routedPathOf(pathname: string): string {
+  const kept: string[] = [];
+  for (const segment of pathname.split('/')) {
+    try {
+      kept.push(decodeURI(segment.replace(/%25/g, '%2525')));
+    } catch {
+      return `${kept.join('/')}/…`;
+    }
+  }
+  return kept.join('/');
+}
+
+/**
  * The path, with the query string DISCARDED.
  *
  * Not a tidiness choice. A vertical that speaks OIDC carries `code`, `state` and
@@ -406,7 +425,7 @@ export const redactUploadLinkSecret = (pathname: string): string =>
  */
 function pathOf(url: string): string {
   try {
-    return redactUploadLinkSecret(new URL(url).pathname);
+    return redactUploadLinkSecret(routedPathOf(new URL(url).pathname));
   } catch {
     // A URL the runtime accepted but `URL` will not parse is not worth failing over.
     return '/';

@@ -22,6 +22,7 @@
 import {
   CREDENTIAL_REF_HEADER,
   credentialBindingAdmits,
+  credentialPathRefusal,
   credentialResolution,
   injectedHeader,
   parseCredentialRef,
@@ -89,6 +90,12 @@ export async function inject(
   const url = new URL(request.url);
   if (url.protocol !== 'https:') {
     return { ok: false, code: 'forbidden', detail: `a credential is injected only into an https request; this one is ${url.protocol.replace(/:$/, '')} (#3476)` };
+  }
+  // A path the binding and the server it reaches could read two ways gets no credential (D-81):
+  // refused before the resolver is asked, so nothing is opened for it.
+  const shape = credentialPathRefusal(url.pathname);
+  if (shape !== null) {
+    return { ok: false, code: 'forbidden', detail: `a credential is injected only into a path in one normal form; this one has ${shape} (D-81)` };
   }
   if (!env.CREDENTIALS) {
     return {

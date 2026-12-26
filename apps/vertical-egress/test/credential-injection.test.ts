@@ -118,6 +118,11 @@ describe('credential injection in the fence', () => {
     ['a platform host', 'https://acme-t1.substrat.run/api', {}, 403, false],
     ['the relay', 'https://console.substrat.net/internal/email/send', {}, 403, false],
     ['an undeclared host', 'https://evil.example.net/v1', {}, 403, false],
+    ['a path under the binding with an encoded slash', 'https://api.crm.example/v1/..%2fadmin', {}, 403, false],
+    ['a path under the binding with an encoded backslash', 'https://api.crm.example/v1/x%5C..%5Cadmin', {}, 403, false],
+    ['a path under the binding with a twice-escaped dot segment', 'https://api.crm.example/v1/%252e%252e/admin', {}, 403, false],
+    ["a path under the binding with a ';' in a segment", 'https://api.crm.example/v1/..;/admin', {}, 403, false],
+    ["a path under the binding with an escaped ';'", 'https://api.crm.example/v1/contacts%3Bx', {}, 403, false],
   ])('refuses %s and sends nothing', async (_name, url, init, status, resolved) => {
     const s = setup();
 
