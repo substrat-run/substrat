@@ -196,8 +196,10 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
     // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
     // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
     // The unary plus keeps the planner on the tenant's own (tenant_id, id) index: it seeks to the pulse's id and reads
-    // what the tenant wrote after it, which is a few rows, not the scope's whole fourteen days. A row with no tenant has
-    // no such index to use, and takes the unit's range.
+    // what the tenant wrote after it, which is a few rows, not the scope's whole fourteen days. Do not simplify it to the unit's
+    // range with `id > ?`: id is the index's third column, so that read walks every row of the scope (301 at 300 rows,
+    // measured), and never stops early when there is no later row, which is the moving case. A row with no tenant has
+    // no such index to use, and takes that range read (tests only).
     const laterRow = newest
       ? (row.tenant_id !== null
           ? store.sql

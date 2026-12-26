@@ -105,13 +105,13 @@ it('a scope with a tenant that pulses on after one real run is never read as sil
   expect(out.at).toBe(new Date(HOUR_START + 6 * 3_600_000 + 40 * 60_000).toISOString());
 });
 
-it('the look for a later row of the scope (the statement `recordSweepRunIn` runs, written out here) reads one row however many schedule rows the scope has', async () => {
+it.each([300, 900])('the look for a later row of the scope (the statement `recordSweepRunIn` runs, written out here) reads one row whatever the scope\'s history: %i rows in several operations', async (history) => {
   const out = await inCp(async (cp, state) => {
-    const scope = '01SCOPEBUSY00000000000001';
+    const scope = `01SCOPEBUSY${history}00000000000`.slice(0, 26);
     const t = HOUR_START + 7 * 3_600_000;
     // A few hundred runs of the scope's, all older than the pulse: its newest row is still the pulse.
-    for (let i = 0; i < 300; i++) {
-      await cp.recordSweepRun({ ...pulse(scope, t - (400 - i) * 60_000), tenant_id: 't1', id: `${t - (400 - i) * 60_000}-${scope}-run`, outcome: 'ok', unit: `${scope}:other${i % 5}`, operation: 'other' });
+    for (let i = 0; i < history; i++) {
+      await cp.recordSweepRun({ ...pulse(scope, t - (history + 100 - i) * 60_000), tenant_id: 't1', id: `${t - (history + 100 - i) * 60_000}-${scope}-run`, outcome: 'ok', unit: `${scope}:other${i % 3}`, operation: 'other' });
     }
     await cp.recordSweepRun({ ...pulse(scope, t), tenant_id: 't1' });
     const sql = `SELECT 1 FROM _substrat_sweep_runs WHERE tenant_id = ? AND id > ? AND +kind = 'schedule' AND +unit >= ? AND +unit < ? LIMIT 1`;
@@ -125,5 +125,5 @@ it('the look for a later row of the scope (the statement `recordSweepRunIn` runs
   });
   expect(out.found).toBe(0);
   expect(out.plan).toMatch(/_substrat_sweep_runs_tenant/);
-  expect(out.rowsRead, `the scope's own 300 rows are not read; the scope-wide read the pulse used to make read ${out.oldRows}`).toBeLessThanOrEqual(2);
+  expect(out.rowsRead, `the scope's own rows are not read; the scope-wide read the pulse used to make read ${out.oldRows}`).toBeLessThanOrEqual(2);
 });
