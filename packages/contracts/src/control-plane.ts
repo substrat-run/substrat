@@ -3322,10 +3322,11 @@ export const R2_ANALYTICS_DAYS = 31;
  */
 export const R2_ACCOUNT_BUCKET = '(account)';
 /**
- * What a usage row carries where Cloudflare answered an EMPTY name (a script, namespace, object, container
- * application or instance, an R2 action): the platform's own, never a tenant's. Parentheses are in no
- * script, bucket or id name, so the label cannot be a real one. An unnamed R2 action is counted as class A,
- * like any unlisted action.
+ * The label a usage row carries where Cloudflare answered an EMPTY name (a script, namespace, object,
+ * container application or instance, an R2 action). Parentheses are in no script, bucket or id name, so the
+ * label cannot be a real one. Attribution does not come from the label: an unnamed script, object or
+ * container is the platform's, while an unnamed R2 action is counted as class A, like any unlisted action,
+ * and keeps its bucket's attribution (a tenant's own bucket stays that tenant's).
  */
 export const COST_UNNAMED_LABEL = '(unnamed)';
 export const R2_UNNAMED_ACTION = COST_UNNAMED_LABEL;
