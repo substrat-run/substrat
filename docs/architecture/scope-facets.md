@@ -308,7 +308,15 @@ so a facet that is sealed, or loaded and not yet routed to, refuses the call bef
 caller goes back to the record. The delivery broker (as an object and behind its supervisor),
 its relay and the lake writer address a scope the same way (`servingScopeStub`), wherever the script
 binds the supervisor class as `SCOPE_SUPERVISED`. The host runs a move (`moveScopeIntoFacetLocal`) or a rollback
-(`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
+(`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load. A
+rollback's seal is written in the facet, not where its claim is issued, so a rollback shows its claim's token to
+the facet before anything else (`fenceRollback`), as an erasure and a deletion do before they wipe a copy left
+in the object form: the facet answers that it is sealed toward the object form already, or admits the token, and
+from then on refuses a tombstone under a lower one. The facet's tombstone names the load it hands the scope to
+(`CarriedAway.loaded`), and the route moves back only to a whole store holding that load: never to a tombstone or
+an empty object (`no-rows`), a copy still loading (`loading`) or another load (`other-load`), each refusal saying
+in words what state the scope is left in (`ROUTE_BACK_STATE`). A stage left beside the load is dropped. A tombstone
+written before it names no load, so there the whole store is the only check, as it was.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
 platform registers a move on one scope (`requestFacetMoveLocal`), which arms its alarm. The object

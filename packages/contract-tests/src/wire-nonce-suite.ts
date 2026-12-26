@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { platformActorId, scopeId as scopeIdSchema, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { WIRE_NONCE_CAP, ulid } from '@substrat-run/kernel';
+import { WIRE_NONCE_CAP, WIRE_NONCE_LEDGER, ulid } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 
 /**
@@ -8,7 +8,7 @@ import type { ScopeHostFixture } from './scope-host-suite.js';
  * the claim the platform's entry makes in the scope a verified envelope names, after every other
  * check passed. Held alike on both adapters: a nonce is spent once per scope, and the store is the
  * scope's own and no dump's, so a copy carries none and a restore empties it. The claim's own rules
- * (the window, the purge, the cap) are the kernel's, tested there.
+ * (the window, the reuse of expired rows, the cap) are the kernel's, tested there.
  */
 export function wireNonceContractSuite(
   adapterName: string,
@@ -66,10 +66,29 @@ export function wireNonceContractSuite(
       expect(await claim(s, a)).toBe(true);
     });
 
-    it('a dump that does carry the nonce tables (a full count, spent nonces) loads without them', async () => {
+    it('two claims of one nonce at the same moment: exactly one is admitted', async () => {
+      const a = nonce();
+      const answers = await Promise.all([claim(s, a), claim(s, a)]);
+      expect(answers.filter((x) => x === true)).toHaveLength(1);
+    });
+
+    it('a claim after `until` by the store\'s clock is refused and spends nothing', async () => {
+      const a = nonce();
+      const past = Math.floor(Date.now() / 1000) - 120;
+      expect(await fixture.claimWireNonceLocal(t, s, a, past)).toBe(false);
+      expect(await claim(s, a)).toBe(true);
+    });
+
+    it('a dump that does carry the nonce tables (the ledger, and the tables before it) loads without them', async () => {
       const spent = nonce();
       const dump = await fixture.host.admin.exportScope(staff, t, s);
       dump.tables.push(
+        {
+          name: WIRE_NONCE_LEDGER,
+          ddl: `CREATE TABLE ${WIRE_NONCE_LEDGER} (until_s INTEGER NOT NULL, nonce TEXT NOT NULL, PRIMARY KEY (until_s, nonce)) WITHOUT ROWID`,
+          columns: ['until_s', 'nonce'],
+          rows: [[until, spent]],
+        },
         {
           name: '_substrat_wire_nonce_count',
           ddl: 'CREATE TABLE _substrat_wire_nonce_count (slot TEXT PRIMARY KEY, live INTEGER NOT NULL) WITHOUT ROWID',
