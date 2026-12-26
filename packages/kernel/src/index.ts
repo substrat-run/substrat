@@ -1110,12 +1110,17 @@ export {
   WIRE_NONCE_CAP,
   WIRE_NONCE_DDL,
   WIRE_NONCE_FULL,
+  WIRE_NONCE_LEDGER,
+  WIRE_NONCE_LEGACY_TABLE_NAMES,
   WIRE_NONCE_PURGE_BATCH,
   WIRE_NONCE_TABLE_NAMES,
+  carryWireNoncesIn,
+  claimCarryingWireNonceIn,
   claimWireNonceIn,
   isWireNonceTable,
   isWireNonceWrite,
   type WireNonceClaim,
+  type WireNonceMemo,
 } from './wire-nonce.js';
 export { ALLOWANCE_PAUSE_REASON, allowancePauseWriteRefusal, backgroundPauseRefusal, isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, pausedSql, pausedUntilAt, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, unknownScopeRefusal, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';

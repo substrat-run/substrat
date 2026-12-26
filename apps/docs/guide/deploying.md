@@ -625,6 +625,11 @@ It is taken only from a person signed in to the CLI or the dashboard. A push tok
 or a deploy from CI is refused, so such a deploy goes red and prints the command a person runs. The
 installs named are recorded with the acknowledgements.
 
+A listed app's installs get no copy at a release, and neither do those on an earlier major. A release
+of either that changes the database is refused until a person acknowledges how many installs, in how
+many teams, go without a copy (`--no-copy <installs>:<teams>`). The refusal gives counts only and names
+no team, and it asks again if either count has grown.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must

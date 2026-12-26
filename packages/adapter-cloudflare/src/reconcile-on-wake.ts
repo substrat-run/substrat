@@ -45,6 +45,7 @@ import {
   provisionReconcileResult,
 } from '@substrat-run/contracts';
 import { CONNECTOR_DISPATCH_REQUESTED_BY, IS_COPY_SQL } from '@substrat-run/kernel';
+import { tableExists } from './table-exists.js';
 
 /** The `_substrat_meta` key holding the version this scope last asked a reconcile for. */
 export const RECONCILE_ASKED_KEY = 'reconcile_asked_for';
@@ -214,5 +215,5 @@ function parseJson(text: string | null): unknown {
 }
 
 function hasTable(sql: WakeSql, name: string): boolean {
-  return sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+  return tableExists(sql, name);
 }

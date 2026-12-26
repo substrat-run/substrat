@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
-import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, PromotionWaiting, pushResultBody, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
+import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, PromotionWaiting, pushResultBody, reviewToken, safetyCopyLines, waitingLine, withoutCopyCommand } from '../src/promote.js';
 
 /**
  * `substrat promote` refusing with the two diffs (#1677), not only the digests. The plane is
@@ -610,6 +610,15 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(text).not.toContain('--without-copy');
   });
 
+  it('installs that get no copy at all are counted, and the promote naming both counts is printed', async () => {
+    const digest = 'd'.repeat(64);
+    plane({ refusal: 'nothing was changed: no safety copy is taken of 7 installs in 3 teams', reason: 'pre_promote_no_copy', migrations: diff(), review: { base: 'v1', digest }, extra: { noCopy: { installs: 7, teams: 3 } } });
+    const text = await promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge: { migrationChange: true } })
+      .then(() => '', (e: Error) => e.message);
+    expect(text).toContain(`substrat promote desk --version v2 --ack-migrations --review v1:${digest} --no-copy 7:3`);
+    expect(text).not.toContain('--without-copy');
+  });
+
   describe('a promote whose answer is lost says what prod says, and never more', () => {
     /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
     const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}, servingVersionId?: string) => {
@@ -711,5 +720,16 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
         'its data is not lost, it is held where it went. The release is live, and the installs that could move did. ' +
         'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
     ]);
+  });
+});
+
+describe('substrat promote — the command printed for a release that takes no copy (K-79)', () => {
+  // A release that meets both refusals: the command for one carries what was given for the other.
+  it('echoes the acknowledgement already given for the other refusal', () => {
+    const opts = { slug: 'acme/board', versionId: 'v2' };
+    expect(withoutCopyCommand({ ...opts, acknowledge: { copySkipped: ['s1'] } }, undefined, { installs: 2, teams: 1 }))
+      .toBe('substrat promote acme/board --version v2 --copy-skipped s1 --no-copy 2:1');
+    expect(withoutCopyCommand({ ...opts, acknowledge: { noCopy: { installs: 2, teams: 1 } } }, ['s1']))
+      .toBe('substrat promote acme/board --version v2 --copy-skipped s1 --no-copy 2:1');
   });
 });

@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, connectorNote, issuerScopeNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, prePromoteCopySkipsIn, prePromoteNoCopyIn, promoteReviewReasonIn, promotionNeeds, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry, type PromoteCopySkip, type PromoteNoCopy } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -38,11 +38,13 @@ import { retireScope } from '../lib/retire';
 import { afterWrite } from '../lib/write-cycle';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
+  afterCopyRefusal,
   boundAcknowledgement,
   exportBreakAckNeeded,
   migrationReviewOf,
   promoteAckSatisfied,
   readReview,
+  type CopyGap,
   type ImpactState,
   type MigrationReview,
   type PermissionReview,
@@ -119,6 +121,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // row records what was read, and the control plane refuses it if the version's rows moved since.
   const [admit, setAdmit] = useState<AdmitState | null>(null);
   const [ack, setAck] = useState<PromotionAcknowledgement>({});
+  // K-79 (amended): what the last refusal said has no safety copy: installs that get none at all, in
+  // counts, and installs whose copy would be skipped, by id. Each has a box that acknowledges exactly it.
+  const [copyGap, setCopyGap] = useState<CopyGap | null>(null);
   // #1705 PR 3: whom the promotion in the dialog breaks, re-read whenever its target changes.
   const [impact, setImpact] = useState<ImpactState>({ kind: 'loading' });
   useEffect(() => {
@@ -479,7 +484,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   const breaks = exportBreakAckNeeded(impact);
   // #1677: the diffs the digests only hint at. A changed digest needs the review binding.
   const [review, setReview] = useState<ReviewState>({ kind: 'loading' });
-  const ackSatisfied = promoteAckSatisfied({ permission: permChanged, migration: migChanged, exportBreak: breaks }, ack, review);
+  const ackSatisfied = promoteAckSatisfied({ permission: permChanged, migration: migChanged, exportBreak: breaks }, ack, review) &&
+    (!copyGap?.none || ack.noCopy !== undefined) && (!copyGap?.skips || ack.copySkipped !== undefined);
   const reviewFrom = current?.id;
   const reviewTo = target?.id;
   useEffect(() => {
@@ -765,7 +771,16 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       // #2333: the review these boxes were ticked against is no longer what the promote would apply
       // (or an acknowledgement went without one). Reload what the channel points at, which
       // re-reads the review in this same dialog, and ask again from scratch.
-      if (promoteReviewReasonIn((e as { body?: unknown }).body) !== undefined) {
+      const body = (e as { body?: unknown }).body;
+      const none = prePromoteNoCopyIn(body);
+      const skips = prePromoteCopySkipsIn(body);
+      if (none || skips) {
+        const next = afterCopyRefusal(ack, copyGap, { none, skips });
+        setCopyGap(next.gap);
+        setAck(next.ack);
+        onToast('No safety copy', 'Read what this release takes no copy of, and acknowledge it to promote.', 'danger');
+      } else if (promoteReviewReasonIn(body) !== undefined) {
+        setCopyGap(null);
         setAck({});
         await loadDetail(vertical.slug);
         onToast('Review again', 'The channel changed while you were reviewing — this is what the promotion would apply now.', 'danger');
@@ -780,6 +795,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     toastAfter(await loadDetail(vertical.slug), `Promoted ${promote.channel}`, versionById(promote.versionId)?.version);
     setPromote(null);
     setAck({});
+    setCopyGap(null);
   }
 
   return (
@@ -1366,6 +1382,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         onCancel={() => {
           setPromote(null);
           setAck({});
+          setCopyGap(null);
         }}
       >
         {promote && (
@@ -1373,7 +1390,11 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
             <Select
               label="Version"
               value={promote.versionId}
-              onChange={(e) => setPromote({ ...promote, versionId: e.target.value })}
+              onChange={(e) => {
+                setPromote({ ...promote, versionId: e.target.value });
+                setCopyGap(null);
+                setAck(({ noCopy: _n, copySkipped: _s, ...rest }) => rest);
+              }}
               options={newestFirst
                 .filter(promotable)
                 .map((v) => ({ value: v.id, label: `${v.version} — ${v.createdAt.slice(0, 16).replace('T', ' ')}` }))}
@@ -1435,6 +1456,32 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                 Could not read which installed apps this promotion affects ({impact.message}). The registry still refuses one
                 that breaks an import.
               </span>
+            )}
+            {copyGap?.skips && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  No safety copy can be taken of these installs: the copy their script serves holds none of their data.
+                </span>
+                {copyGap.skips.map((x) => (
+                  <span key={x.scopeId} style={{ fontSize: 12.5 }}>
+                    <Tag mono>{x.scopeId}</Tag> {x.reason}
+                  </span>
+                ))}
+                <Checkbox
+                  label={`Release without a copy of ${copyGap.skips.length === 1 ? 'this install' : `these ${copyGap.skips.length} installs`}`}
+                  description="Releasing it is how such an install is served from its data again. An install not listed here refuses the promote again."
+                  checked={ack.copySkipped !== undefined}
+                  onChange={(v) => setAck((a) => ({ ...a, copySkipped: v ? copyGap.skips!.map((x) => x.scopeId) : undefined }))}
+                />
+              </div>
+            )}
+            {copyGap?.none && (
+              <Checkbox
+                label={`Release without a copy of ${copyGap.none.installs} install(s) in ${copyGap.none.teams} team(s)`}
+                description="This version changes the database, and no safety copy is taken of these installs. If either count grows before the promote lands, it asks again."
+                checked={ack.noCopy !== undefined}
+                onChange={(v) => setAck((a) => ({ ...a, noCopy: v ? copyGap.none! : undefined }))}
+              />
             )}
             {!ackSatisfied && (
               <span style={{ fontSize: 12, color: 'var(--status-warning-fg, var(--text-tertiary))' }}>
