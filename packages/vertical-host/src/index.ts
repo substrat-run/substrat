@@ -685,6 +685,13 @@ export interface VerticalScopeHost {
    * reason: a host built before it answers 501 here, and the platform skips the scope.
    */
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
+  /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
+  pruneDrainedEventsComparedLocal?(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: unknown }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -715,7 +722,7 @@ export interface VerticalScopeHost {
    * interface without them, and each route answers 501.
    */
   requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
-  facetMoveStateLocal?(scopeId: ScopeId): Promise<FacetMoveStateWire>;
+  facetMoveStateLocal?(scopeId: ScopeId, opts?: { wakeRoute?: boolean }): Promise<FacetMoveStateWire>;
   withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
   rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
@@ -2772,6 +2779,12 @@ export function mountPlatformSurface<Env extends object>(
     if (!host.pruneDrainedEventsLocal) {
       return refuseStatus(c, 501, 'this deployment cannot prune its outbox (#1334) — redeploy it');
     }
+    // #3540: a pass that compares asks for the scope's alarm prune beside its own (`alarmCompare`). The
+    // kernel's parse drops the field, so it is read here; a deployment older than it prunes plainly.
+    if ((raw as { alarmCompare?: unknown }).alarmCompare === true && host.pruneDrainedEventsComparedLocal) {
+      const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
+      return c.json({ pruned, alarm });
+    }
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
   });
   // The stamp's inverse. No audit here, as with the stamp: the platform's `redrainEvents`
@@ -2926,7 +2939,8 @@ export function mountPlatformSurface<Env extends object>(
     const scope = scopeIdOf.parse(c.req.query('scopeId'));
     const read = facetMoveHost(c.env, 'facetMoveStateLocal');
     if (!read) return refuseStatus(c, 501, noFacetMoves);
-    return c.json(facetMoveAnswer(facetMoveState, await read(scope)));
+    // The staff read: with the route's last move by the scope's own wake, which no admin log entry records.
+    return c.json(facetMoveAnswer(facetMoveState, await read(scope, { wakeRoute: true })));
   });
   app.post('/internal/facet-move', async (c) => {
     const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());

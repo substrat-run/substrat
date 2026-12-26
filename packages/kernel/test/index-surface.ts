@@ -118,6 +118,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many scopes one comparison read covers.
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
+  // #5412: the health line's write-on-change rule, one for both hosts (the SQL and the window).
+  'CONNECTION_USE_WINDOW',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
   // #4141: the text of the row a connection gets when no scope it lands in is active.
   'CONNECTOR_SWEEP_SCOPES_INACTIVE',
@@ -327,6 +329,9 @@ export const INDEX_VALUE_EXPORTS = [
   'MODEL_USAGE_RETENTION_DAYS',
   // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
   'MODULE_DECLARATION_FORMAT',
+  // The module intents' count toward the cap, the same on both hosts: reports and routed deliveries have their own rooms.
+  'MODULE_INTENT_ROOM_PARAMS',
+  'MODULE_INTENT_ROOM_SQL',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -349,6 +354,9 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_LAKE_COLUMNS',
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
+  // #3540: the pass's prune batch and retention, which the scope's alarm judges by too.
+  'OUTBOX_PRUNE_BATCH',
+  'OUTBOX_RETENTION_DAYS',
   // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
   'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
@@ -542,6 +550,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SUPPORT_GRANT_LIVE_MAX',
   'SWEEP_NET_BINDING',
   'SWEEP_NET_MODES',
+  // The connector sweep marker: the sweep-run repeat rule, one for both hosts (a held entry writes no row).
+  'SWEEP_REPEAT',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
@@ -689,6 +699,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2430: both adapters' `registerModule` and `defineScopeDO` hold a module to the declared surface.
   'assertModuleDeclared',
   'assertModuleEnqueueableKind',
+  // A module may not take the routing's system name as its id: its requests would pass for routed ones.
+  'assertModuleIdNotReserved',
   'assertNoCallerPurge',
   'assertNoSecret',
   'assertPermissionKey',
@@ -1056,6 +1068,8 @@ export const INDEX_VALUE_EXPORTS = [
   'exclusiveLandingsOf',
   'executableSqlStatements',
   'executorOutcomeOf',
+  // #5413: the executor drain's daily walk stamps and first-attempt reads, which both scope hosts read through.
+  'executorWalks',
   'expiredScopeCopiesQuery',
   'exportBreakRefusal',
   'exportBreaksOf',
@@ -1363,6 +1377,14 @@ export const INDEX_VALUE_EXPORTS = [
   'orgChangeBound',
   'orphanSweepLicensedAt',
   'orphanSweepVersionRefusal',
+  // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
+  'outboxPruneAlarmAnswer',
+  'outboxPruneHour',
+  'outboxPruneHourStart',
+  'outboxPruneLapOpen',
+  'outboxPruneSummary',
+  'outboxPruneSummaryOf',
+  'outboxSubscriberDigest',
   'outboxSubscribersOf',
   'outsideCeiling',
   'outsideConnectorStartsPendingIn',
@@ -1460,6 +1482,8 @@ export const INDEX_VALUE_EXPORTS = [
   'provisionedScopeType',
   'provisionedVersionsParams',
   'provisioningChain',
+  // #3540: the prune's judgement with nothing written, the scope alarm's dry run beside the pass's prune.
+  'prunableOutbox',
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
   'pruneDirectoryLakeWindow',
@@ -1508,6 +1532,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readDirectoryLakeCapture',
   'readDirectoryLakeCensus',
   'readDirectoryOutbox',
+  // #5413: an executor drain's due rows, the last day's first attempts and the journal's due retries, for both scope hosts.
+  'readDueExecutorRows',
   'readExecutorDelivery',
   'readHistory',
   'readInvocation',
@@ -1533,6 +1559,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readStudioAdmission',
   'readStudioAdmittedScopes',
   'readSubjectPage',
+  // The connector sweep marker: the connection's sweep-attempt marker, read where an OK sweep's row may be held back (a binding's last OK).
+  'readSweepMarker',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
   'readTenantRequestMeterRows',

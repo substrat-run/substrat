@@ -55,6 +55,7 @@ export type {
   OperationEntitlement,
   ScheduleRegistration,
   ScheduleRunReport,
+  ScheduleSkipReason,
   ScheduleTick,
   ScopeAttachments,
   ScopedSql,
@@ -766,6 +767,7 @@ export {
 export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
+export { executorWalks, readDueExecutorRows, type ExecutorWalkStamps } from './executor-first-window.js';
 export {
   copyServicePrincipal,
   personaPrincipal,
@@ -812,12 +814,15 @@ export {
 } from './platform-request-query.js';
 export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
 } from './platform-request-cap.js';
 export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
@@ -957,10 +962,22 @@ export { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from './entity-seq.js
 export { repointScopeGrants, type RepointSource } from './scope-repoint.js';
 export {
   OUTBOX_PRUNED_DDL,
+  OUTBOX_PRUNE_BATCH,
+  OUTBOX_RETENTION_DAYS,
+  outboxPruneAlarmAnswer,
+  outboxPruneSummary,
+  outboxPruneSummaryOf,
+  outboxSubscriberDigest,
   outboxSubscribersOf,
   pruneDrainedOutbox,
+  prunableOutbox,
+  outboxPruneHour,
+  outboxPruneHourStart,
+  outboxPruneLapOpen,
   pruneInputOf,
   WatermarkPruned,
+  type OutboxPruneAlarmAnswer,
+  type OutboxPruneSummary,
   type OutboxPruneInput,
   type OutboxSubscriber,
   type PruneDrainedEventsInput,
@@ -1805,6 +1822,8 @@ export {
   NO_BINDING,
   CONNECTOR_SWEEP_SCOPES_INACTIVE,
 } from './platform-sweep.js';
+export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
+export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 // K-69 (#3650): when a reap is due, for the pass and for the owner whose alarm runs it instead.
 export {
   OWNED_REAP_HORIZON_MS,
@@ -1830,6 +1849,7 @@ export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snap
 export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, ExclusiveLandings, LandingOutcome } from './connection-landings.js';
 // #2732: a scope binding its own connection, held to the landing pass's own reading of a version.
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
+export { CONNECTION_USE_WINDOW } from './connection-use.js';
 export { SCHEDULE_CLAIM_MS, SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, ScheduleClaims, scheduleStateHasKind } from './schedule-state.js';
 export {
   CADENCE_DUE_BINDING,

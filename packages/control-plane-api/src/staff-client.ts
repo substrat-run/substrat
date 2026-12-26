@@ -666,7 +666,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * ever deliver, because provision runs at install and never again.
    */
   reprovisionScope = (t: TenantId, s: ScopeId): Promise<ReprovisionedScope> => this.post(`/tenants/${t}/scopes/${s}/provision`);
-  archiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/archive`);
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean }): Promise<Scope> =>
+    this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
   unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a

@@ -1852,11 +1852,12 @@ export const SWEEP_RUNS_KIND = 'sweep-runs';
 
 /**
  * How many `sweep-runs` intents may sit pending in one scope before the sweeper
- * DROPS the next report instead of enqueuing it. Telemetry gets its own low
- * sub-cap so it can never starve the shared 32-slot journal a
- * `provision-sibling` needs — and a drop is silent by design: a pass must never
- * fail, or even slow, because its record could not be queued. The next drained
- * pass reports again, and the gap reads as exactly what it was.
+ * DROPS the next report instead of enqueuing it. Telemetry has a room of its own,
+ * apart from the module intents' `MAX_PENDING_PLATFORM_REQUESTS`: a report never
+ * takes a place a `provision-sibling` needs, and a scope whose module intents fill
+ * theirs still reports how its schedules ran. A drop is silent by design: a pass
+ * must never fail, or even slow, because its record could not be queued. The next
+ * drained pass reports again, and the gap reads as exactly what it was.
  */
 export const MAX_PENDING_SWEEP_RUNS = 8;
 
