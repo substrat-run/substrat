@@ -343,6 +343,15 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/load-marker': ['loadMarkerPlatform'],
 });
 
+/**
+ * A method answered to its platform name alone once the relay is on: the plain name is refused to every
+ * caller, so no call reaches the method by it. Nothing but the door's own host method calls the plain
+ * name of these, and it calls the platform's.
+ */
+export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  commitStagedDumpJudged: 'commitStagedDumpJudgedPlatform',
+});
+
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
 export const PLATFORM_HELD_SCOPE_METHODS: ReadonlySet<string> = new Set(Object.values(PLATFORM_SIGNED_SCOPE_CALLS).flat());
 

@@ -15,169 +15,36 @@
  * the plain name would pass every other test.
  */
 import { describe, expect, it } from 'vitest';
-import { recordedOffFromWire, type SwitchCarryWire } from '@substrat-run/kernel';
-import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from './signed-support.js';
+// @ts-expect-error a Vite raw import, which the typecheck has no type for
+import hostSource from '../src/host.ts?raw';
+import { at, ROWS, type Args, type Row } from './signed-rows.js';
 
-type Args = unknown[];
-
-interface Row {
-  readonly method: string;
-  /** The door call as the control plane signs it, for scope `s` of tenant `t`. */
-  readonly call: (t: string, s: string) => Call;
-  /** The arguments that call asks for. */
-  readonly args: (t: string, s: string) => Args;
-  /** One change per compared field of the signed call, each answering the arguments with that field changed. */
-  readonly vary: Readonly<Record<string, (args: Args, t: string, s: string) => Args>>;
-  /** Arguments the scope judges itself and the supervisor leaves free: the role repair's own roles. */
-  readonly free?: readonly number[];
+/** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, and empty ones. */
+function leafPaths(value: unknown, prefix: string[] = []): string[] {
+  const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : value !== null && typeof value === 'object' ? Object.entries(value) : undefined;
+  if (entries === undefined || entries.length === 0) return prefix.length === 0 ? [] : [prefix.join('.')];
+  return entries.flatMap(([key, v]) => leafPaths(v, [...prefix, key]));
 }
 
-const get = (target: (s: string) => string) => (_t: string, s: string): Call => ({ method: 'GET', target: target(s) });
-const posted = (target: string, body: (t: string, s: string) => Record<string, unknown>) => (t: string, s: string): Call => post(target, body(t, s));
-const at = (args: Args, index: number, value: unknown): Args => args.map((a, i) => (i === index ? value : a));
-const within = (args: Args, index: number, key: string, value: unknown): Args =>
-  at(args, index, { ...(args[index] as object), ...(value === undefined ? {} : { [key]: value }), ...(value === undefined ? { [key]: undefined } : {}) });
-const without = (args: Args, index: number, key: string): Args => {
-  const { [key]: _gone, ...rest } = args[index] as Record<string, unknown>;
-  return at(args, index, rest);
-};
-
-const TABLE = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
-const OTHER_TABLE = { ...TABLE, name: 'other' };
-const SAMPLE = { fraction: 0.5 };
-const MARKER = { loadStamp: 'l1', revision: 'r1' };
-
-/** The restore's signed options (`loadLocal`'s), and the arguments the door builds from them. */
-const load = (t: string) => ({
-  sourceScopeId: 'source-1',
-  exact: true,
-  loadStamp: 'l1',
-  markCopy: true,
-  expect: MARKER,
-  fence: 'fence-1',
-  carriesAttachmentText: true,
-  switchedOff: ['module-a'],
-  tenantHeld: ['module-a'],
-  tenantId: t,
-});
-const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
-  sourceScopeId: body.sourceScopeId,
-  exact: body.exact,
-  loadStamp: body.loadStamp,
-  markCopy: true,
-  provisionedFor: t,
-  expect: body.expect,
-  fence: body.fence,
-  carriesAttachmentText: true,
-  switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: '2026-01-01T00:00:00.000Z' },
-});
-/** The changes that hold for a load's options at `index` (and for the tenant of the role repair, when judged). */
-const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
-  sourceScopeId: (a) => within(a, index, 'sourceScopeId', 'source-2'),
-  exact: (a) => within(a, index, 'exact', false),
-  loadStamp: (a) => within(a, index, 'loadStamp', 'l2'),
-  markCopy: (a) => within(a, index, 'markCopy', false),
-  expect: (a) => within(a, index, 'expect', { ...MARKER, revision: 'r2' }),
-  fence: (a) => within(a, index, 'fence', 'fence-2'),
-  carriesAttachmentText: (a) => without(a, index, 'carriesAttachmentText'),
-  switchedOff: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, moduleIds: ['module-b'] }),
-  tenantHeld: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, tenantHeld: ['module-b'] }),
-  tenantId: (a, t) => (judged ? at(within(a, index, 'provisionedFor', 'other-tenant'), index + 1, { tenantId: 'other-tenant' }) : within(a, index, 'provisionedFor', `${t}x`)),
-});
-
-const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: [TABLE] });
-const stageRow = (method: string, route: string): Row => ({
-  method,
-  call: posted(route, stageBody),
-  args: () => ['stage-1', 0, [TABLE]],
-  vary: {
-    stageId: (a) => at(a, 0, 'stage-2'),
-    seq: (a) => at(a, 1, 1),
-    tables: (a) => at(a, 2, [OTHER_TABLE]),
-  },
-});
-const stagedRestore = (method: string, judged: boolean): Row => ({
-  method,
-  call: posted('/internal/restore-staged', (t, s) => ({ scopeId: s, stageId: 'stage-1', ...load(t) })),
-  args: (t, s) => ['stage-1', s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
-  vary: { stageId: (a) => at(a, 0, 'stage-2'), ...varyLoad(2, judged) },
-  ...(judged ? { free: [3] } : {}),
-});
-const wholeRestore = (method: string, judged: boolean): Row => ({
-  method,
-  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: [], ...load(t) })),
-  args: (t, s) => [null, s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
-  vary: {
-    // The dump travels once, in the body: a call carrying one of its own is refused.
-    tables: (a) => at(a, 0, []),
-    ...varyLoad(2, judged),
-  },
-  ...(judged ? { free: [3] } : {}),
-});
-
-const ROWS: readonly Row[] = [
-  { method: 'exportDump', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
-  { method: 'exportDumpStamped', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
-  { method: 'destroyStorage', call: posted('/internal/delete-scope', (t, s) => ({ scopeId: s, tenantId: t })), args: () => [], vary: {} },
-  {
-    method: 'redactSubject',
-    call: posted('/internal/redact-subject', (_t, s) => ({ scopeId: s, subjectId: 'person-a' })),
-    args: () => ['person-a'],
-    vary: { subjectId: (a) => at(a, 0, 'person-b') },
-  },
-  {
-    method: 'rewindToBookmark',
-    call: posted('/internal/rewind', (t, s) => ({ scopeId: s, tenantId: t, bookmark: 'bm-1', force: true })),
-    args: () => ['bm-1', { force: true }],
-    vary: { bookmark: (a) => at(a, 0, 'bm-2'), force: (a) => at(a, 1, {}) },
-  },
-  {
-    method: 'exportAttachmentTextPlatform',
-    call: get((s) => `/internal/attachment-text?scopeId=${s}&after=a1&maxBytes=100`),
-    args: () => ['a1', { maxBytes: 100 }],
-    vary: { after: (a) => at(a, 0, 'a2'), maxBytes: (a) => at(a, 1, { maxBytes: 5 }) },
-  },
-  {
-    method: 'takeAttachmentTextPlatform',
-    call: posted('/internal/attachment-text', (_t, s) => ({ scopeId: s, rows: [], first: true, last: true, expect: MARKER })),
-    args: () => [[], { first: true, last: true, expect: MARKER }],
-    vary: {
-      rows: (a) => at(a, 0, [{ attachmentId: 'x' }]),
-      first: (a) => within(a, 1, 'first', false),
-      last: (a) => within(a, 1, 'last', false),
-      expect: (a) => without(a, 1, 'expect'),
-    },
-  },
-  {
-    method: 'exportDumpPagePlatform',
-    call: get((s) => `/internal/export-page?scopeId=${s}&cursor=c1&stamp=1&capture=cp1&sample=${encodeURIComponent(JSON.stringify(SAMPLE))}`),
-    args: () => ['c1', { stamp: true, capture: 'cp1', sample: SAMPLE }],
-    vary: {
-      cursor: (a) => at(a, 0, 'c2'),
-      stamp: (a) => within(a, 1, 'stamp', false),
-      capture: (a) => within(a, 1, 'capture', 'cp2'),
-      sample: (a) => within(a, 1, 'sample', { fraction: 0.1 }),
-    },
-  },
-  {
-    method: 'exportDumpChangesPlatform',
-    call: posted('/internal/export-changes', (_t, s) => ({ scopeId: s, copyId: 'cp1', seq: 1, sample: SAMPLE })),
-    args: () => ['cp1', 1, { sample: SAMPLE }],
-    vary: {
-      copyId: (a) => at(a, 0, 'cp2'),
-      seq: (a) => at(a, 1, 2),
-      sample: (a) => at(a, 2, { sample: { fraction: 0.1 } }),
-    },
-  },
-  stageRow('stageDumpPagePlatform', '/internal/stage'),
-  stageRow('stageDumpChangesPlatform', '/internal/stage-changes'),
-  stagedRestore('commitStagedDumpCheckedPlatform', false),
-  stagedRestore('commitStagedDumpJudgedPlatform', true),
-  { method: 'loadMarkerPlatform', call: get((s) => `/internal/load-marker?scopeId=${s}`), args: () => [], vary: {} },
-  wholeRestore('importDumpChecked', false),
-  wholeRestore('importDumpJudged', true),
-];
+/** The arguments with the leaf at `path` changed to another value of its kind. */
+function changeLeaf(args: Args, path: string[]): Args {
+  const change = (value: unknown, rest: string[]): unknown => {
+    if (rest.length === 0) {
+      if (typeof value === 'string') return `${value}~`;
+      if (typeof value === 'number') return value + 1;
+      if (typeof value === 'boolean') return !value;
+      if (Array.isArray(value)) return [...value, 'changed'];
+      if (value !== null && typeof value === 'object') return { ...value, changed: 1 };
+      return 'changed';
+    }
+    const [head, ...tail] = rest;
+    if (Array.isArray(value)) return value.map((v, i) => (String(i) === head ? change(v, tail) : v));
+    return { ...(value as object), [head!]: change((value as Record<string, unknown>)[head!], tail) };
+  };
+  return change(args, path) as Args;
+}
 
 /** Where a call that does not reach a row's method is signed instead: any route but the ones that do. */
 const elsewhere = (row: Row): string => {
@@ -214,12 +81,18 @@ describe("every argument of the control plane's signed calls, changed once", () 
       const proof = await signed(t, s, row.call(t, s));
       const asked = row.args(t, s);
       const refused = async (label: string, args: Args) => {
-        await expect(() => supervisor.serveSigned(row.method, args, null, proof), `${row.method}: ${label}`).rejects.toThrow(FINALLY);
+        const outcome = await supervisor.serveSigned(row.method, args, null, proof).then(() => 'was admitted', (error: unknown) => String((error as Error).message));
+        expect(outcome, `${row.method}: ${label}`).toMatch(FINALLY);
       };
       for (const [field, change] of Object.entries(row.vary)) await refused(field, change(asked, t, s));
       await refused('an extra argument', [...asked, 'extra']);
       for (const [i, a] of asked.entries()) {
-        if (!row.free?.includes(i) && a !== null && typeof a === 'object' && !Array.isArray(a)) await refused(`an unlisted key in argument ${i}`, at(asked, i, { ...(a as object), unlisted: 1 }));
+        if (row.free?.[`${i}+`] === undefined && a !== null && typeof a === 'object' && !Array.isArray(a)) await refused(`an unlisted key in argument ${i}`, at(asked, i, { ...(a as object), unlisted: 1 }));
+      }
+      // Every leaf of every argument, nested ones too, changed once: the comparator holds it, or the row names why not.
+      for (const path of leafPaths(asked)) {
+        if (Object.keys(row.free ?? {}).some((free) => path === free || path.startsWith(`${free}.`))) continue;
+        await refused(`${path} changed`, changeLeaf(asked, path.split('.')));
       }
       // The same proof, on a route that does not reach the method, is refused.
       const other = await signed(t, s, post(elsewhere(row), {}));
@@ -249,5 +122,28 @@ describe("every argument of the control plane's signed calls, changed once", () 
     // A door added to the table without a line here is not tested as held.
     const older = new Set(['/internal/export', '/internal/restore', '/internal/rewind', '/internal/redact-subject', '/internal/delete-scope', '/internal/attachment-text']);
     expect(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS).filter((r) => !(r in doors) && !older.has(r)).sort()).toEqual([]);
+  });
+
+  it('refuses the plain name of a method held under a name of its own, from every caller', async () => {
+    const { s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveCall(method: string, args: unknown[], routedUnder: number): Promise<unknown>;
+    };
+    for (const plain of Object.keys(PLATFORM_ONLY_NAMES)) {
+      await expect(() => supervisor.serveCall(plain, [], 0), plain).rejects.toThrow(/answered only through the control plane's signed call/);
+    }
+  });
+
+  it('sends every held method that has a name of its own from the host, and never the plain judged restore', () => {
+    // A door that fell back to the plain name would pass every other test: the plain name is refused only at run
+    // time, or not held at all. A held method named `…Platform` is the host's own call for its route.
+    const held = [...PLATFORM_HELD_SCOPE_METHODS].filter((m) => m.endsWith('Platform'));
+    expect(held.length).toBeGreaterThan(0);
+    for (const method of held) {
+      expect([...(hostSource as string).matchAll(new RegExp(`\\.${method}\\(`, 'g'))].length, `${method} is sent by the host`).toBeGreaterThanOrEqual(1);
+    }
+    for (const plain of Object.keys(PLATFORM_ONLY_NAMES)) {
+      expect([...(hostSource as string).matchAll(new RegExp(`\\.${plain}\\(`, 'g'))].length, `${plain} is never sent by the host`).toBe(0);
+    }
   });
 });

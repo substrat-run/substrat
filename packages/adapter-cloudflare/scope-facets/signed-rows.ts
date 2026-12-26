@@ -1,0 +1,177 @@
+/**
+ * The rows `signed-arguments.test.ts` holds the supervisor to: for each held method, the signed door call,
+ * the arguments that call asks for, and one change per compared field (see that file).
+ */
+import { recordedOffFromWire, type SwitchCarryWire } from '@substrat-run/kernel';
+import { post, type Call } from './signed-support.js';
+
+export type Args = unknown[];
+
+export interface Row {
+  readonly method: string;
+  /** The door call as the control plane signs it, for scope `s` of tenant `t`. */
+  readonly call: (t: string, s: string) => Call;
+  /** The arguments that call asks for. */
+  readonly args: (t: string, s: string) => Args;
+  /** One change per compared field of the signed call, each answering the arguments with that field changed. */
+  readonly vary: Readonly<Record<string, (args: Args, t: string, s: string) => Args>>;
+  /**
+   * What the supervisor leaves free, by path into the arguments (`3.tenantId`), each with its reason: the suite
+   * changes every other leaf of the baseline arguments once, so a compared field nobody names here is held or the
+   * row fails. A path ending in `+` leaves a key nobody listed under it free (the app's own role repair).
+   */
+  readonly free?: Readonly<Record<string, string>>;
+}
+
+export const get = (target: (s: string) => string) => (_t: string, s: string): Call => ({ method: 'GET', target: target(s) });
+export const posted = (target: string, body: (t: string, s: string) => Record<string, unknown>) => (t: string, s: string): Call => post(target, body(t, s));
+export const at = (args: Args, index: number, value: unknown): Args => args.map((a, i) => (i === index ? value : a));
+export const within = (args: Args, index: number, key: string, value: unknown): Args =>
+  at(args, index, { ...(args[index] as object), ...(value === undefined ? {} : { [key]: value }), ...(value === undefined ? { [key]: undefined } : {}) });
+export const without = (args: Args, index: number, key: string): Args => {
+  const { [key]: _gone, ...rest } = args[index] as Record<string, unknown>;
+  return at(args, index, rest);
+};
+
+const TABLE = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id'], rows: [] };
+const OTHER_TABLE = { ...TABLE, name: 'other' };
+const SAMPLE = { fraction: 0.5 };
+const MARKER = { loadStamp: 'l1', revision: 'r1' };
+
+/** The restore's signed options (`loadLocal`'s), and the arguments the door builds from them. */
+const load = (t: string) => ({
+  sourceScopeId: 'source-1',
+  exact: true,
+  loadStamp: 'l1',
+  markCopy: true,
+  expect: MARKER,
+  fence: 'fence-1',
+  carriesAttachmentText: true,
+  switchedOff: ['module-a'],
+  tenantHeld: ['module-a'],
+  tenantId: t,
+});
+const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
+  sourceScopeId: body.sourceScopeId,
+  exact: body.exact,
+  loadStamp: body.loadStamp,
+  markCopy: true,
+  provisionedFor: t,
+  expect: body.expect,
+  fence: body.fence,
+  carriesAttachmentText: true,
+  switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: '2026-01-01T00:00:00.000Z' },
+});
+/** The changes that hold for a load's options at `index` (and for the tenant of the role repair, when judged). */
+const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
+  sourceScopeId: (a) => within(a, index, 'sourceScopeId', 'source-2'),
+  exact: (a) => within(a, index, 'exact', false),
+  loadStamp: (a) => within(a, index, 'loadStamp', 'l2'),
+  markCopy: (a) => within(a, index, 'markCopy', false),
+  expect: (a) => within(a, index, 'expect', { ...MARKER, revision: 'r2' }),
+  fence: (a) => within(a, index, 'fence', 'fence-2'),
+  carriesAttachmentText: (a) => without(a, index, 'carriesAttachmentText'),
+  switchedOff: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, moduleIds: ['module-b'] }),
+  tenantHeld: (a) => within(a, index, 'switchOff', { ...(a[index] as { switchOff: object }).switchOff, tenantHeld: ['module-b'] }),
+  tenantId: (a, t) => within(a, index, 'provisionedFor', `${t}x`),
+});
+
+/** What a load's arguments leave to the scope: the time the host took the carried switch-off at, and the app's own role repair. */
+const loadFree = (judged: boolean): Record<string, string> => ({
+  '2.switchOff.at': "the time the host took the carried switch-off at: the scope records it, and no signed fact says it",
+  ...(judged ? { '3+': "the role repair is the app's own roles, which the scope judges" } : {}),
+});
+
+const stageBody = (_t: string, s: string) => ({ scopeId: s, stageId: 'stage-1', seq: 0, tables: [TABLE] });
+const stageRow = (method: string, route: string): Row => ({
+  method,
+  call: posted(route, stageBody),
+  args: () => ['stage-1', 0, [TABLE]],
+  vary: {
+    stageId: (a) => at(a, 0, 'stage-2'),
+    seq: (a) => at(a, 1, 1),
+    tables: (a) => at(a, 2, [OTHER_TABLE]),
+  },
+});
+const stagedRestore = (method: string, judged: boolean): Row => ({
+  method,
+  call: posted('/internal/restore-staged', (t, s) => ({ scopeId: s, stageId: 'stage-1', ...load(t) })),
+  args: (t, s) => ['stage-1', s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
+  vary: { stageId: (a) => at(a, 0, 'stage-2'), ...varyLoad(2, judged) },
+  free: loadFree(judged),
+});
+const wholeRestore = (method: string, judged: boolean): Row => ({
+  method,
+  call: posted('/internal/restore', (t, s) => ({ scopeId: s, tables: [], ...load(t) })),
+  args: (t, s) => [null, s, loadOptions(t, load(t)), ...(judged ? [{ tenantId: t }] : [])],
+  vary: {
+    // The dump travels once, in the body: a call carrying one of its own is refused.
+    tables: (a) => at(a, 0, []),
+    ...varyLoad(2, judged),
+  },
+  free: loadFree(judged),
+});
+
+export const ROWS: readonly Row[] = [
+  { method: 'exportDump', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
+  { method: 'exportDumpStamped', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
+  { method: 'destroyStorage', call: posted('/internal/delete-scope', (t, s) => ({ scopeId: s, tenantId: t })), args: () => [], vary: {} },
+  {
+    method: 'redactSubject',
+    call: posted('/internal/redact-subject', (_t, s) => ({ scopeId: s, subjectId: 'person-a' })),
+    args: () => ['person-a'],
+    vary: { subjectId: (a) => at(a, 0, 'person-b') },
+  },
+  {
+    method: 'rewindToBookmark',
+    call: posted('/internal/rewind', (t, s) => ({ scopeId: s, tenantId: t, bookmark: 'bm-1', force: true })),
+    args: () => ['bm-1', { force: true }],
+    vary: { bookmark: (a) => at(a, 0, 'bm-2'), force: (a) => at(a, 1, {}) },
+  },
+  {
+    method: 'exportAttachmentTextPlatform',
+    call: get((s) => `/internal/attachment-text?scopeId=${s}&after=a1&maxBytes=100`),
+    args: () => ['a1', { maxBytes: 100 }],
+    vary: { after: (a) => at(a, 0, 'a2'), maxBytes: (a) => at(a, 1, { maxBytes: 5 }) },
+  },
+  {
+    method: 'takeAttachmentTextPlatform',
+    call: posted('/internal/attachment-text', (_t, s) => ({ scopeId: s, rows: [], first: true, last: true, expect: MARKER })),
+    args: () => [[], { first: true, last: true, expect: MARKER }],
+    vary: {
+      rows: (a) => at(a, 0, [{ attachmentId: 'x' }]),
+      first: (a) => within(a, 1, 'first', false),
+      last: (a) => within(a, 1, 'last', false),
+      expect: (a) => without(a, 1, 'expect'),
+    },
+  },
+  {
+    method: 'exportDumpPagePlatform',
+    call: get((s) => `/internal/export-page?scopeId=${s}&cursor=c1&stamp=1&capture=cp1&sample=${encodeURIComponent(JSON.stringify(SAMPLE))}`),
+    args: () => ['c1', { stamp: true, capture: 'cp1', sample: SAMPLE }],
+    vary: {
+      cursor: (a) => at(a, 0, 'c2'),
+      stamp: (a) => within(a, 1, 'stamp', false),
+      capture: (a) => within(a, 1, 'capture', 'cp2'),
+      sample: (a) => within(a, 1, 'sample', { fraction: 0.1 }),
+    },
+  },
+  {
+    method: 'exportDumpChangesPlatform',
+    call: posted('/internal/export-changes', (_t, s) => ({ scopeId: s, copyId: 'cp1', seq: 1, sample: SAMPLE })),
+    args: () => ['cp1', 1, { sample: SAMPLE }],
+    vary: {
+      copyId: (a) => at(a, 0, 'cp2'),
+      seq: (a) => at(a, 1, 2),
+      sample: (a) => at(a, 2, { sample: { fraction: 0.1 } }),
+    },
+  },
+  stageRow('stageDumpPagePlatform', '/internal/stage'),
+  stageRow('stageDumpChangesPlatform', '/internal/stage-changes'),
+  stagedRestore('commitStagedDumpCheckedPlatform', false),
+  stagedRestore('commitStagedDumpJudgedPlatform', true),
+  { method: 'loadMarkerPlatform', call: get((s) => `/internal/load-marker?scopeId=${s}`), args: () => [], vary: {} },
+  wholeRestore('importDumpChecked', false),
+  wholeRestore('importDumpJudged', true),
+];
+

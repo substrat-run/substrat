@@ -106,6 +106,7 @@ import {
   admitSignedPlatform,
   admitSignedRelay,
   PLATFORM_HELD_SCOPE_METHODS,
+  PLATFORM_ONLY_NAMES,
   supervisorPlatformKeys,
   supervisorRouterKeys,
 } from './supervisor-identity.js';
@@ -1086,6 +1087,10 @@ export function defineScopeSupervisorDO(
     async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      // A method the platform holds under a name of its own is not served by its plain name while the relay is on.
+      if (Object.hasOwn(PLATFORM_ONLY_NAMES, method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
+        throw substratError('forbidden', `scope supervisor: '${method}' is answered only through the control plane's signed call (${PLATFORM_ONLY_NAMES[method]})`);
+      }
       if (PLATFORM_HELD_SCOPE_METHODS.has(method)) {
         // A held restore's dump travels once, in the proof's body (`SIGNED_DUMP_METHODS`): read back after
         // the proof is verified, or, with the switch off, as the arguments were trusted before.
