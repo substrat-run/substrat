@@ -14459,8 +14459,18 @@ function scopeClass(
      * table without a rowid is replaced whole each round, generated columns computed again, so it is not judged.
      */
     private roundsRefusalOf(): string | null {
-      for (const { table: t } of this.stagedTableDefs()) {
-        if (isRuntimeTable(t.name) || isSearchIndexTable(t.name.toLowerCase()) || isWireNonceTable(t.name) || !hasRowid(t)) continue;
+      return this.roundsRefusalAmong(
+        this.stagedTableDefs()
+          .map((d) => d.table)
+          .filter((t) => !isRuntimeTable(t.name) && !isSearchIndexTable(t.name.toLowerCase()) && !isWireNonceTable(t.name) && hasRowid(t))
+          .map((t) => t.name),
+      );
+    }
+
+    /** `roundsRefusalOf` over the tables named, each one with a rowid a round names its rows by. */
+    private roundsRefusalAmong(names: readonly string[]): string | null {
+      for (const name of names) {
+        const t = { name };
         const generated = new Set(
           (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name.toLowerCase()),
         );
@@ -15740,6 +15750,8 @@ function scopeClass(
           markedCopy: this.markedCopy(),
           lifecycle: lifecycleKey(readLifecycle(this.switchSql())),
           attachmentText: attachmentTextCensus(doSpineSql(this.sql)),
+          // Track B: whether a move can follow this store round by round, by the rule its load applies when it opens.
+          ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
         };
       });
     }
