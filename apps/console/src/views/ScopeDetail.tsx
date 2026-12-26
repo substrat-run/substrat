@@ -403,8 +403,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         {eff === 'reaped' && (
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
             Storage reaped — this scope's Durable Object was wiped (§4.4). The row is kept
-            as a tombstone for the audit trail and to keep its slug burned. The copy taken
-            before the wipe is kept for up to 30 days and restores into a new scope.
+            as a tombstone for the audit trail and to keep its slug burned. A copy may exist
+            (see Backups): one taken before the wipe is kept for up to 30 days and restores into a new
+            scope. A reap by the retention sweep takes none.
           </p>
         )}
         {scope.migrationFailure && (
