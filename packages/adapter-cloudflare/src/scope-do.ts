@@ -497,6 +497,10 @@ import {
   FACET_COPY_KEY,
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_STALLS,
+  FACET_MOVE_STALL_MS,
+  FacetMoveStalled,
+  facetMoveStalledFor,
+  noteFacetMoveStopped,
   FACET_ROLLBACK_KEY,
   FACET_ROLLBACK_REQUEST_KEY,
   FACET_ROUTE_BY_WAKE_KEY,
@@ -3731,9 +3735,27 @@ function scopeClass(
      */
     async migrate(): Promise<number | null> {
       const applied = await this.ensureMigrations();
+      await this.armDueFacetMove();
       if (!applied || this.schemaVersionReported) return null;
       this.schemaVersionReported = true;
       return this.applied.size;
+    }
+
+    /**
+     * A registered move that no alarm covers is woken by whatever reaches this object next: a sweeper's
+     * visit and every call migrate it first (`migrate`). Arms only earlier, at the move's due time (now, or
+     * the end of its back-off), so with an alarm in place it writes nothing; a move that stopped by itself
+     * is a person's to ask again, and arms nothing. One kv read where no move is registered.
+     */
+    private async armDueFacetMove(): Promise<void> {
+      if (runtime === 'facet') return;
+      const registration = this.ctx.storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (!registration || registration.stopped) return;
+      // The wake's own gate: with the switch off (the kill switch) or no tenant, its wake gives up at once,
+      // and arming it on every call would cost an alarm write and an empty run per call. The registration
+      // stays, so the first call after the switch is on again arms it.
+      if (!this.facetMoveRunnable()) return;
+      await this.armAlarmBy(Math.max(facetMoveDueAt(registration), Date.now()));
     }
 
     /**
@@ -16722,7 +16744,7 @@ function scopeClass(
         const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
         if (held?.copy) {
           await this.endPausedCopy(held.scopeId, held.copy);
-          const { copy: _ended, ...rest } = held;
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
           await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
         return none;
@@ -16744,7 +16766,7 @@ function scopeClass(
         const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
         if (held?.copy) {
           await this.endPausedCopy(held.scopeId, held.copy);
-          const { copy: _ended, ...rest } = held;
+          const { copy: _ended, progressAt: _clock, ...rest } = held;
           await this.ctx.storage.put(FACET_MOVE_KEY, rest satisfies FacetMoveRegistration);
         }
         const wipe = await this.wipeFacetCopyUnder(claimed.fence);
@@ -16823,6 +16845,17 @@ function scopeClass(
     }
 
     /**
+     * Whether a registered move can run here: the switch on, the supervisor class bound, and the tenant this
+     * object was provisioned for. The one gate for the wake that runs a move and the call that arms one
+     * (`armDueFacetMove`), so the two cannot part: an arm the wake would refuse is an alarm run for nothing.
+     */
+    private facetMoveRunnable(): { target: DurableObjectNamespace; tenant: string } | null {
+      const target = this.facetMoveTarget();
+      const tenant = this.provisionedFor();
+      return target && tenant ? { target, tenant } : null;
+    }
+
+    /**
      * The alarm's first step on the object form. True when this object has nothing of its own to do:
      * a facet serves the scope (moved, or a rollback still running), or this wake just moved it. A
      * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
@@ -16840,9 +16873,9 @@ function scopeClass(
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       // A move that stopped by itself waits for a person: nothing is armed for it.
       if (!registration || registration.stopped) return false;
-      const target = this.facetMoveTarget();
-      const tenant = this.provisionedFor();
-      if (!target || !tenant) return false;
+      const runnable = this.facetMoveRunnable();
+      if (!runnable) return false;
+      const { target, tenant } = runnable;
       // The alarm is shared: a wake the live reaper, the scope's wake or a handoff armed earlier is not
       // this move's retry. Not due yet, it re-arms for its own time and the ordinary work runs.
       const dueAt = facetMoveDueAt(registration);
@@ -16855,15 +16888,16 @@ function scopeClass(
       const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
       if (tooLarge) {
         if (registration.copy) await this.endPausedCopy(scope, registration.copy);
-        const { copy: _ended, ...rest } = registration;
+        const { copy: _ended, progressAt: _clock, ...rest } = registration;
         const stopped = await this.facetMoveStopped('too-large', tooLarge);
         const { storage } = this.ctx;
         // Only over the registration this wake read: a withdrawal while the copy was ended stands.
-        storage.transactionSync(() => {
-          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt === registration.requestedAt) {
-            storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
-          }
+        const recorded = storage.transactionSync(() => {
+          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt !== registration.requestedAt) return false;
+          storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
+          return true;
         });
+        if (recorded) noteFacetMoveStopped(scope, stopped, { attempts: registration.attempts });
         await this.wipeFacetCopy().catch(() => undefined);
         return false;
       }
@@ -16887,16 +16921,21 @@ function scopeClass(
       let copied = resume !== undefined;
       try {
         if (resume) {
-          if (stalledOut(resume)) {
-            // Continued from the same point as often as it may and no further: ended, and counted below
-            // as a failed attempt, so the next try copies from the start after its backoff.
+          // Paused and no further for longer than any pause a move that goes on takes (`FACET_MOVE_STALL_MS`).
+          const stalledMs = facetMoveStalledFor(registration, Date.now());
+          if (stalledOut(resume) || stalledMs > FACET_MOVE_STALL_MS) {
+            // Continued from the same point as often as it may and no further, or paused that long: ended,
+            // and counted below as a failed attempt, so the next try copies from the start after its backoff.
             await this.endPausedCopy(scope, resume);
+            if (!stalledOut(resume)) throw new FacetMoveStalled(stalledMs, resume);
             throw new Error(
               `the paused copy was continued ${FACET_MOVE_MAX_STALLS} times from the same point and got no further ` +
                 `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
             );
           }
-          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume })) throw new FacetMoveClaimLost();
+          // A record from before the clock starts it here, never as already stalled.
+          const progressAt = registration.progressAt ?? new Date().toISOString();
+          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume, progressAt })) throw new FacetMoveClaimLost();
         }
         await copyAndSeal({
           scopeId: scope,
@@ -16913,7 +16952,8 @@ function scopeClass(
           // Only while this wake still holds the scope: one that lost it stops here (`FacetMoveClaimLost`).
           onProgress: async (copy) => {
             if (copy.pages > 0) copied = true;
-            if (!this.putWakeRegistration(claim, registration, { ...registration, copy })) throw new FacetMoveClaimLost();
+            // Every boundary is the copy getting further: the stall clock starts again (`progressAt`).
+            if (!this.putWakeRegistration(claim, registration, { ...registration, copy, progressAt: new Date().toISOString() })) throw new FacetMoveClaimLost();
           },
           ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
@@ -16935,7 +16975,7 @@ function scopeClass(
       } catch (err) {
         if (err instanceof FacetMovePaused) {
           // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
-          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress })) await this.armAlarmBy(Date.now());
+          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress, progressAt: new Date().toISOString() })) await this.armAlarmBy(Date.now());
           return false;
         }
         // A failed attempt ended its capture and discarded its stage, a continuation that failed before
@@ -16944,12 +16984,15 @@ function scopeClass(
         // no retry: what took the scope decides what follows. Its copy in the facet is still wiped below.
         // After as many failed tries that copied as it may, the move stops by itself rather than copy
         // (and write the scope's rows again) after every backoff, for ever.
-        const { copy: _dropped, ...rest } = registration;
+        // No copy is held from here, so no stall clock either: a back-off is never counted as a stall.
+        const { copy: _dropped, progressAt: _clock, ...rest } = registration;
         const attempts = registration.attempts + 1;
         const copiedTries = (registration.copiedTries ?? 0) + (copied ? 1 : 0);
         const lastError = err instanceof Error ? err.message : String(err);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
-        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError)) : undefined;
+        // A stall right after a stall stops the move: the try from the start got stuck again.
+        const stalledTwice = err instanceof FacetMoveStalled && FacetMoveStalled.was(registration.lastError);
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice;
+        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError, stalledTwice)) : undefined;
         const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,
@@ -16959,6 +17002,8 @@ function scopeClass(
           ...(stopped ? { stopped } : {}),
         });
         if (recorded && !stop) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+        // Said once: only the wake that records the stop gets here with it.
+        if (recorded && stopped) noteFacetMoveStopped(scope, stopped, { attempts, copiedTries, lastError });
         failed = true;
         return false;
       } finally {
