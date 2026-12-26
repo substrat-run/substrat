@@ -1080,6 +1080,8 @@ export function defineScopeSupervisorDO(
         }
         return;
       }
+      // The full settle sets the alarm to what is wanted: no pre-arm stands for anything after it.
+      this.#prearmed = null;
       if (target === null) {
         if (current !== null) await this.ctx.storage.deleteAlarm();
       } else if (current !== target) {

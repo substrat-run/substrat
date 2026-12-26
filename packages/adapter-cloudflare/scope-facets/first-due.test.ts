@@ -207,11 +207,12 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect(await attempts(s, lost)).toMatchObject({ attempts: 1, error: null });
   });
 
-  it('a wake a pre-arm already covers is no lost alarm: the next pass finds it covered, not overdue', async () => {
+  it.each(['no alarm', 'an alarm a day out'] as const)('a wake a pre-arm over %s already covers is no lost alarm: the next pass finds it covered, not overdue', async (before) => {
     const s = await handedOver();
     await unarm(s);
-    // Its grace ends ten seconds out: due soon enough to be judged, later than the pass's pre-arm over no
-    // alarm, so the alarm is not moved for it.
+    if (before === 'an alarm a day out') await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + DAY));
+    // Its grace ends ten seconds out: due soon enough to be judged, later than the pass's pre-arm, so the
+    // alarm is not moved for it. The alarm a day out stands for less than this wake does: the wake replaces it.
     const fresh = await lose(s, GRACE - 10_000);
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).overdue).toBeUndefined();
     // The next pass inside the pre-arm's window judges the wake against the alarm as it stands without the
@@ -266,6 +267,8 @@ describe("a facet's first attempts run from its supervisor's alarm (K-69, K-74)"
     expect((await host.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
     expect(await held(s)).toMatchObject({ firstAttempts: { 'executor:ticked-out': 'sched.ticked' } });
     await age(s, fresh, 2 * GRACE);
+    // A call's short pre-arm still stands and would run the alarm first: held a day out, so the pass comes first.
+    await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + DAY));
     // A pass that drains every delivery itself (as one from before the alarm's work does) comes first.
     expect(await host.drainDue(tenant, s)).toMatchObject({ attempted: 1, delivered: 1 });
     await fire(s);
