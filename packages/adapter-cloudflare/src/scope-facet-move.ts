@@ -1027,7 +1027,8 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
   // S5: compared in a move's window (facts only), where each side read its counters.
   if (a.sequences && b.sequences && JSON.stringify(a.sequences) !== JSON.stringify(b.sequences)) return false;
-  return countsAgree(a.tables, b.tables);
+  // S4: counts are compared only where both sides counted (a window's check counts on neither).
+  return a.uncounted === true || b.uncounted === true || countsAgree(a.tables, b.tables);
 }
 
 /** The same rows per table on both sides (an empty table is no table). */
@@ -1044,7 +1045,7 @@ function countsAgree(a: { name: string; rows: number }[], b: { name: string; row
 function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
   const names = [...new Set([...a.tables.map((t) => t.name), ...b.tables.map((t) => t.name)])].sort();
   const at = (c: FacetMoveCheck, n: string) => c.tables.find((t) => t.name === n)?.rows ?? 0;
-  const tables = names.filter((n) => at(a, n) !== at(b, n)).map((n) => `${n} ${at(a, n)}→${at(b, n)}`);
+  const tables = a.uncounted || b.uncounted ? [] : names.filter((n) => at(a, n) !== at(b, n)).map((n) => `${n} ${at(a, n)}→${at(b, n)}`);
   const outbox = a.newestOutbox !== b.newestOutbox ? [`newest outbox ${a.newestOutbox}→${b.newestOutbox}`] : [];
   const type = a.scopeType !== b.scopeType ? [`scope type ${a.scopeType}→${b.scopeType}`] : [];
   const parent = a.parentScope !== b.parentScope ? [`parent ${a.parentScope}→${b.parentScope}`] : [];
@@ -1134,6 +1135,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         );
       }
     };
+    /** The answer of the attempt that sealed, returned once its hold is released. */
+    let sealedAs: CopyAndSealAnswer | undefined;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       // A busy scope (`holdCallsMs`): the calls at the source's door wait through the window to the seal. Following
       // rounds, from the first attempt, and only from a round that came back drained (it left the capture's log empty),
@@ -1567,11 +1570,16 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         );
         if (sealed) {
           if (input.afterSeal) await input.afterSeal();
-          return { attempt, pages, batches, check: b, ...(frozenWhy !== null ? { frozen: frozenWhy } : {}) };
+          sealedAs = { attempt, pages, batches, check: b, ...(frozenWhy !== null ? { frozen: frozenWhy } : {}) };
+        } else {
+          copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
         }
-        copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
       } finally {
         if (holdUntil > 0) await settle(() => from.releaseCalls?.(holdId));
+      }
+      if (sealedAs) {
+        // A window's check counted nothing (S4): the answer's counts are the sealed target's, read once the hold is off.
+        return sealedAs.check.uncounted ? { ...sealedAs, check: unwrapReply(await to.moveCheck()) } : sealedAs;
       }
     }
     throw new FacetMoveError(`the scope was not sealed after ${attempts} attempts (${lastReason}); the source still serves it`);
