@@ -841,6 +841,10 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+/** What a delete says when the app's data is wiped but a snapshot copy of it could not be deleted. */
+const FORK_KEPT_TEXT =
+  'The app and its data are deleted. One snapshot copy of it could not be deleted yet and remains. Press Delete again to remove it.';
+
 /** Delete the forks of an app, and wipe it when it is archived. A refusal is answered as why the data is kept. */
 async function wipeApp(
   input: Parameters<typeof deprovisionApp>[1],
@@ -862,7 +866,16 @@ async function wipeApp(
   try {
     if (!forksAfter) await deleteForks();
     await wipe();
-    if (forksAfter && !forksAfter.copying()) await deleteForks();
+    if (forksAfter && !forksAfter.copying()) {
+      // The wipe happened: a fork that will not go is not "data kept", and the words must not say so.
+      try {
+        await deleteForks();
+      } catch (e) {
+        if (!(e instanceof ControlPlaneError)) throw e;
+        console.error('dashboard: a deleted app keeps a snapshot fork', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+        return FORK_KEPT_TEXT;
+      }
+    }
     return null;
   } catch (e) {
     if (!(e instanceof ControlPlaneError)) throw e;
