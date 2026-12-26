@@ -28,6 +28,24 @@ export const facetMoveRegistration = z.object({
   attempts: z.number().int().nonnegative(),
   lastError: z.string().optional(),
   lastTriedAt: z.string().optional(),
+  /** Failed tries that copied at least one page; a move stops by itself after three. */
+  copiedTries: z.number().int().nonnegative().optional(),
+  /**
+   * The move stopped by itself and no wake tries it again: `too-large` (its target would not fit one
+   * object), `tries` (it failed as many tries that copied as it may). The scope is served by its own
+   * object, whole, with no copy left in the facet. `detail` says what a person can do: ask again (which
+   * starts the count afresh), in a quiet hour for a busy scope, or withdraw it. `rows` and `bytes` are
+   * the scope's when it stopped.
+   */
+  stopped: z
+    .object({
+      at: z.string(),
+      reason: z.enum(['too-large', 'tries']),
+      detail: z.string(),
+      rows: z.number().int().nonnegative(),
+      bytes: z.number().nonnegative(),
+    })
+    .optional(),
 });
 export type FacetMoveRegistrationWire = z.infer<typeof facetMoveRegistration>;
 
@@ -38,21 +56,27 @@ export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 /**
  * A registration's answer. Refused, nothing is written: `switched-off` (the script does not run moves:
  * the switch is off or no supervisor class is bound), `moved` (a facet serves the scope already),
- * `not-provisioned` (the object holds no scope to move).
+ * `not-provisioned` (the object holds no scope to move), `too-large` (its target would not fit one
+ * object; `detail` says by how much). A move that stopped by itself is registered afresh.
  */
 export const facetMoveRequested = z.union([
   z.object({ registered: facetMoveRegistration }),
   z.object({ refused: z.enum(['switched-off', 'moved', 'not-provisioned']) }),
+  z.object({ refused: z.literal('too-large'), detail: z.string() }),
 ]);
 export type FacetMoveRequested = z.infer<typeof facetMoveRequested>;
 
 /**
  * A withdrawal's answer: whether a registration was there to withdraw, and the class serving the scope
- * now. Refused `in-flight` while a move or a rollback holds the scope: that run may still route it.
+ * now. A move's seal is its point of no return: before it a withdrawal wins, and the scope stays where it
+ * was, even with the move under way. Refused `sealed` from the seal on, while that move is still
+ * registered: it finishes, and a rollback is the way back. Once it has finished nothing is registered, and
+ * the answer is `withdrawn: false` with the class `supervised`. Refused `in-flight` while a rollback runs, or a move holds the scope with nothing
+ * registered on it to withdraw.
  */
 export const facetMoveWithdrawn = z.union([
   z.object({ withdrawn: z.boolean(), class: scopeClass }),
-  z.object({ refused: z.literal('in-flight') }),
+  z.object({ refused: z.enum(['in-flight', 'sealed']) }),
 ]);
 export type FacetMoveWithdrawn = z.infer<typeof facetMoveWithdrawn>;
 
@@ -74,7 +98,7 @@ export const FACET_MOVE_PROGRESS_PAGE_MAX = 50;
 /**
  * A wave (broker RFC §6.6: test tenants, a few customers, then waves): one app's primary scopes in the
  * tenants it names, each asked the same thing. `request` registers a move on each; `withdraw` withdraws
- * each move not yet run (a paused or stopped wave); `rollback` rolls each moved scope back, one at a
+ * each move before its seal, under way included (a paused or stopped wave); `rollback` rolls each moved scope back, one at a
  * time, while the request waits (an aborted wave). A wave is the selection itself: nothing records it,
  * so a pause or an abort names the same tenants again.
  */
@@ -120,10 +144,11 @@ export type FacetMoveProgressQuery = z.infer<typeof facetMoveProgressQuery>;
 
 /**
  * Where a scope stands: `object` (nothing registered), `registered` (a move waits for the scope's wake),
- * `retrying` (a wake tried and did not finish; it tries again after a backoff), `supervised` (a facet
- * serves it), `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
+ * `retrying` (a wake tried and did not finish; it tries again after a backoff), `stopped` (the move
+ * stopped by itself and waits for a person: asked again or withdrawn), `supervised` (a facet serves it),
+ * `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
  */
-export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'supervised', 'unreachable']);
+export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'stopped', 'supervised', 'unreachable']);
 export type FacetMoveStanding = z.infer<typeof facetMoveStanding>;
 
 export const facetMoveProgress = z.object({
@@ -135,9 +160,53 @@ export const facetMoveProgress = z.object({
       standing: facetMoveStanding,
       attempts: z.number().int().nonnegative().optional(),
       lastError: z.string().optional(),
+      /** A stopped move's reason, what a person can do, and the scope's rows when it stopped. */
+      stopped: z.object({ reason: z.enum(['too-large', 'tries']), detail: z.string(), rows: z.number().int().nonnegative() }).optional(),
     }),
   ),
   /** The cursor for the next page, null on the last. */
   nextCursor: z.string().nullable(),
 });
 export type FacetMoveProgress = z.infer<typeof facetMoveProgress>;
+
+/**
+ * Why a change to what serves an app is refused while some of its scopes live in facets (Track B): a
+ * version whose bundle does not export the supervisor class (`SUPERVISED_SCOPE_CLASS`) cannot serve a
+ * scope a facet holds. Nothing deletes the class or its storage (a served class is never taken back),
+ * but the scope would stop answering. The control plane refuses, before anything is uploaded, bound or
+ * copied, every door that would make such a version serve a scope recorded as supervised, moving into a
+ * facet or rolling back out of one, and one whose standing it could not read. There is no override.
+ */
+export const FACET_SCOPES_NEED_CLASS_REASON = 'facet_scopes_need_class';
+
+/** What the refusal counts: scopes in (or moving into or out of) a facet, and scopes whose standing could not be read. */
+export interface FacetScopesStanding {
+  inFacets: number;
+  unread: number;
+}
+
+const installs = (n: number) => `${n} install${n === 1 ? '' : 's'}`;
+
+/**
+ * The refusal's text, the same for the terminal, the dashboard and the API. Null when nothing is
+ * refused. The wording names no app and no tenant: a confined caller may be told the counts only.
+ */
+export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): string | null {
+  const { inFacets, unread } = standing;
+  if (inFacets <= 0 && unread <= 0) return null;
+  const lead = 'A version without the class cannot serve scopes that live in facets (the class is SupervisedScopeDO)';
+  if (inFacets > 0) {
+    const one = inFacets === 1;
+    return (
+      `${lead}: ${installs(inFacets)} of this app ${one ? 'lives' : 'live'} in a facet or ${one ? 'is' : 'are'} moving into or out of one` +
+      (unread > 0 ? `, and where ${installs(unread)} more ${unread === 1 ? 'stands' : 'stand'} could not be read` : '') +
+      `. Nothing was moved or changed. Push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it; ` +
+      `moving ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} is done by platform staff.`
+    );
+  }
+  return (
+    `${lead}, and whether ${installs(unread)} of this app ${unread === 1 ? 'lives' : 'live'} in one could not be read: ` +
+    `the platform could not tell where ${unread === 1 ? 'it stands' : 'they stand'}, so it refuses rather than guess. Nothing was moved or changed. ` +
+    'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it.'
+  );
+}

@@ -1,6 +1,7 @@
 import {
   CONNECTOR_SCRIPT_PREFIX,
   PLATFORM_SCRIPT_NAMES,
+  COST_UNNAMED_LABEL,
   R2_CLASS_B_ACTIONS,
   R2_FREE_ACTIONS,
   SCOPE_STORE_SCRIPT_PREFIX,
@@ -285,7 +286,7 @@ const GB = 1_000_000_000;
 /** Which vertical, version and owner a script is, by the directory alone. */
 function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
   const none = { vertical: null, versionId: null, kind: 'live' as const, tenantId: null };
-  if (PLATFORM_SCRIPT_NAMES.has(script) || script.startsWith(SCOPE_STORE_SCRIPT_PREFIX) || script.startsWith(CONNECTOR_SCRIPT_PREFIX)) {
+  if (script === COST_UNNAMED_LABEL || PLATFORM_SCRIPT_NAMES.has(script) || script.startsWith(SCOPE_STORE_SCRIPT_PREFIX) || script.startsWith(CONNECTOR_SCRIPT_PREFIX)) {
     return { attribution: 'platform', ...none };
   }
   let version = dir.versionByScript.get(script);

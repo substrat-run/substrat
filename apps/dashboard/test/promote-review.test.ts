@@ -1,6 +1,7 @@
+import { notMovedIn, notMovedSentence } from '../src/not-moved.js';
 import { ApiError as TeamApiError } from '../web/src/lib/api.generated.js';
 import { describe, expect, it } from 'vitest';
-import type { MigrationDiff } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type MigrationDiff } from '@substrat-run/contracts';
 import { diffRegistries, grantShapeHolderNotes, hasRegistryChange, registryDirection, type RegistryLike } from '../web/src/lib/registry-diff.js';
 import {
   classifyRefusal,
@@ -8,6 +9,8 @@ import {
   migrationScopeTypeLabel,
   planMigration,
   planPermission,
+  promotedToast,
+  promoteFailureToast,
   promoteWithCheckpoint,
   readyToPromote,
   type Acks,
@@ -817,5 +820,53 @@ describe('the review binding (#2333)', () => {
     });
     await expect(run).rejects.toThrow(/kept changing/);
     expect(promotes).toBe(3);
+  });
+});
+
+describe('the toast after a promote (K-79)', () => {
+  it('names each install it took no safety copy of, why, and that the migration runs on it without a copy', () => {
+    expect(promotedToast('acme/helpdesk', 'prod')).toEqual({
+      status: 'success', title: 'Promoted to prod', detail: 'acme/helpdesk now serves prod from this version.',
+    });
+    const toast = promotedToast('acme/helpdesk', 'prod', [{ scopeId: 's2', reason: 'its script serves a copy that holds none of its data' }]);
+    expect(toast.status).toBe('warning');
+    expect(toast.title).toBe('Promoted to prod, without a copy of 1 install');
+    expect(toast.detail).toContain(
+      'Install s2 was not copied before the release: its script serves a copy that holds none of its data. The migration runs on it without a copy.',
+    );
+    const both = { scopeId: 's5', reason: 'a mark' };
+    const overlap = promotedToast('acme/helpdesk', 'prod', [both], [both]);
+    expect(overlap.detail).toContain('Install s5 was not copied before the release: a mark. It was not moved onto the new version either, so the migration has not run on it.');
+    expect(overlap.detail).not.toContain('runs on it without a copy');
+    const moved = promotedToast('acme/helpdesk', 'prod', [], [{ scopeId: 's3', reason: 'the copy its script serves holds only a mark; its data is not lost' }]);
+    expect(moved.status).toBe('warning');
+    expect(moved.title).toBe('Promoted to prod, 1 install not moved');
+    expect(moved.detail).toContain(
+      'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The installs that could move did. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
+    );
+  });
+});
+
+describe('installs a refused promote left behind', () => {
+  it('are read off the 409\'s body, in the sentence the toast uses', () => {
+    const left = { scopeId: 's6', reason: 'a mark' };
+    expect(notMovedIn(JSON.stringify({ detail: 'x', installsNotMoved: [left, { scopeId: 1 }] }))).toEqual([left]);
+    expect(notMovedIn('not json')).toEqual([]);
+    expect(promotedToast('acme/helpdesk', 'prod', [], [left]).detail).toContain(notMovedSentence(left));
+  });
+});
+
+describe('a promote refused while installs live in facets (Track B)', () => {
+  it('is titled as that refusal, with the plane\'s sentence as it is; any other failure keeps its title', () => {
+    const said = facetScopesWithoutClassRefusal({ inFacets: 1, unread: 0 })!;
+    expect(promoteFailureToast(new TeamApiError(409, said, { reason: FACET_SCOPES_NEED_CLASS_REASON }))).toEqual({
+      title: 'Not promoted: installs live in facets',
+      detail: said,
+    });
+    expect(promoteFailureToast(new TeamApiError(409, 'version v2 is pending, not admitted', {}))).toEqual({
+      title: 'Promotion failed',
+      detail: 'version v2 is pending, not admitted',
+    });
   });
 });

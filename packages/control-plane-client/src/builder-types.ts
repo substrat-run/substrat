@@ -198,6 +198,20 @@ export interface PromoteResult {
     | { kind: 'snapshot'; scopeId: string; snapshotScopeId: string; expiresAt: string }
   )[];
   /**
+   * K-79: the installs this version migrates that were NOT copied, each with why: the script an install
+   * runs on serves a copy marked as carried away, which holds none of its data, so there was nothing to
+   * copy. The promote that serves its data again is the one that meets this, so it does not stop. The
+   * migration then runs on that install without a copy.
+   */
+  safetyCopiesSkipped?: { scopeId: string; reason: string }[];
+  /**
+   * The installs of a private app this promote did NOT move onto the new version, each with why: the
+   * script an install runs on serves a copy marked as carried away, which holds none of its data, so
+   * there was nothing to move. The version is served and every other install moved; the install stays
+   * on the version it had.
+   */
+  installsNotMoved?: { scopeId: string; reason: string }[];
+  /**
    * K-65 (#3539): present when the promote released the version into an earlier major, on that
    * major's own script. `channel` and `versionId` are then prod's as they stand, untouched.
    */

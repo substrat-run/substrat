@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SourceUploadError, SourceUploadStepError, abortSourceUpload, sourceUploadFingerprint, uploadSourceFile, type UploadOptions } from '../src/source-upload.js';
 import { bytesOf, fakeUpload, fileOf } from './fake-upload.js';
 
@@ -358,7 +358,38 @@ describe('the platform\u2019s refusals', () => {
     taken.steps.complete = async () => {
       throw new SourceUploadStepError('conflict', { code: 'conflict', status: 409 });
     };
-    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', resumable: false });
+    expect(await failure(run(taken, fileOf(12)))).toMatchObject({ kind: 'refused', code: 'conflict', sessionId: 's1', resumable: true });
+  });
+
+  it('keeps every part and the session when the last completion of a many-part file is refused with a bare conflict, and when its reason is not one it knows', async () => {
+    for (const refusal of [{ code: 'conflict', status: 409 }, { code: 'conflict', status: 409, reason: 'source_something_new' }]) {
+      const fake = fakeUpload({ partSize: 4 });
+      fake.steps.complete = async () => {
+        throw new SourceUploadStepError('conflict', refusal);
+      };
+      const err = await failure(run(fake, fileOf(40), { concurrency: 1 }));
+      expect(err).toMatchObject({ kind: 'refused', sessionId: 's1', resumable: true });
+      // Nothing was aborted and no part was lost: all ten are at the storage, each sent once.
+      expect(fake.calls.abort).toBe(0);
+      expect(fake.store.get('s1')?.size).toBe(10);
+      expect(fake.puts).toHaveLength(10);
+    }
+  });
+
+  it.each([
+    ['source_upload_too_large', false],
+    ['source_upload_expired', false],
+    ['source_upload_refused', false],
+    ['source_write_refused', false],
+    ['source_disconnected', false],
+    ['source_credential_refused', false],
+    ['source_item_exists', true],
+    ['source_name_refused', true],
+    ['source_something_new', true],
+  ])('a refusal %s after the session began ends resumable: %s', async (reason, resumable) => {
+    const fake = fakeUpload({ partSize: 4 });
+    fake.hooks.parts = refuse(reason, { status: 403 });
+    expect(await failure(run(fake, fileOf(8)))).toMatchObject({ kind: 'refused', reason, sessionId: 's1', resumable });
   });
 
   it('never reports more than the file, and falls only by a part the storage really lost, after a short completion', async () => {
@@ -432,12 +463,63 @@ describe('the platform\u2019s refusals', () => {
   });
 });
 
+describe('a clean-up that never settles', () => {
+  it('does not hold a cancelled upload open past its bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeUpload({ partSize: 4 });
+      fake.steps.abort = () => new Promise<void>(() => undefined);
+      const cancel = new AbortController();
+      fake.hooks.stored = (part) => {
+        if (part === 1) cancel.abort();
+      };
+      const settled = failure(run(fake, fileOf(12), { concurrency: 1, signal: cancel.signal, abortTimeoutMs: 2000 }));
+      await vi.advanceTimersByTimeAsync(1999);
+      let done = false;
+      void settled.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await settled).toMatchObject({ kind: 'cancelled' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('abortSourceUpload', () => {
   it('ends a stored session, and counts a session that is already gone as ended', async () => {
     const fake = fakeUpload({ partSize: 4 });
     await abortSourceUpload(fake.steps, 's9');
     expect(fake.calls.abort).toBe(1);
     await abortSourceUpload({ abort: refuseExpired }, 's1');
+    // It asks again while only the connection fails, and gives up with the error on the third.
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const flaky = abortSourceUpload({ abort: async () => { if (++calls < 3) throw new TypeError('dropped'); } }, 's1');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await flaky;
+      expect(calls).toBe(3);
+      let down = 0;
+      const dead = expect(abortSourceUpload({ abort: async () => { down++; throw new TypeError('dropped'); } }, 's1')).rejects.toBeInstanceOf(TypeError);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await dead;
+      expect(down).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+    // With a bound, it returns normally when the bound passes, whether or not the abort was heeded.
+    vi.useFakeTimers();
+    try {
+      let signalled = false;
+      const hung = abortSourceUpload({ abort: (_id, { signal }) => new Promise<void>(() => signal.addEventListener('abort', () => (signalled = true))) }, 's1', { timeoutMs: 1000 });
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(hung).resolves.toBeUndefined();
+      expect(signalled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(abortSourceUpload({ abort: refuseOther }, 's1')).rejects.toBeInstanceOf(SourceUploadStepError);
   });
 });

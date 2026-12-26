@@ -1,5 +1,49 @@
 # @substrat-run/cli
 
+## 0.109.0
+
+### Minor Changes
+
+- 0ff83ca: `substrat preview create --empty --seed` asks for the version's own sample world in a clean room and says who can sign in and where; it is refused without `--empty` and together with `--keep-world` or `--source-scope`.
+
+### Patch Changes
+
+- dd154bd: Where the platform host is packaged, a release whose `@substrat-run/platform-host` is a newer minor or major than the app's own `@substrat-run/adapter-cloudflare` is refused, and the message gives one command, for the app's package manager, that raises every package of the fixed group the app declares to the host's version. A newer patch alone passes. The check runs when the host is packaged, which for an app the platform builds is its build after the upload; it does not run before the upload.
+- f934e95: An app whose routes run in their facet is refused at build when its routes call the platform's relay, naming the helper and what to use, instead of failing at the first request. The helpers (`listBindings`, `mailInAddress`, `listConnectLinks` and the rest) now say what is missing when they have no platform address.
+- 93ffb1b: A route that runs in its facet can read from the platform: `door.platform` makes `listBindings`, `listOwnConnections`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` through the door handle, for the handle's tenant and the routed scope, with no credential. An older host answers that the call is not available. The refusal at build now points at `door.platform`.
+
+  A checkout's return urls are at most 5000 characters, as Stripe's Checkout Session holds them, and a unit amount at most 32, so no free string in the handle's call schemas is unbounded.
+
+## 0.108.1
+
+### Patch Changes
+
+- 7f3eedc: A promote that did not move an install onto the new version, because the install's script serves a copy marked as carried away, now finishes and says so: `PromoteResult` carries `installsNotMoved`, and `substrat promote` prints one line per such install. The version is live and the other installs moved.
+- 6ab4155: A promote refused after the serve (an export break holding one install back) now also prints the installs it left behind for a marked copy, in the words a live promote uses, and `substrat push --json` names them under `installsNotMoved`.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
+## 0.108.0
+
+### Minor Changes
+
+- 1b9a460: `--cp=<url>` and `--tenant=<id>` are read like `--cp <url>` and `--tenant <id>`: the `=` spelling used to be ignored, so a command answered from the saved current environment instead of the one named. Behaviour that can break a script: `--cp`, `--tenant` or `--token` with no value is now refused (it used to fall back to the saved environment), and a command is refused, before it does anything, when it is given an option it does not take (`substrat model --cp …`, a misspelt `--tennant`, `--cp` on a command that never talks to a control plane). Every option a command reads today is still accepted, held by a test that scans the source. Commands that change something now print which control plane they act on before they act.
+- 2aedd53: An app on the generated entry can be the master of an MCP chain (#4532): `substrat.entry.mcpApps` names a module exporting `mcpAppRoutes(c)`, and the entry hands `/api/mcp` the person's other apps through `workerDoor`'s new `door.mcpApps(routes)`, which exchanges the person's own bearer at this MCP endpoint, from whichever MCP client holds it (vertical-auth's new `presentedMcpBearer`), at the install's issuer for a token for each app. An entry that declares no `mcpApps` is unchanged.
+
+### Patch Changes
+
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
+- b2e82a1: A promote that took no safety copy of an install, because the install's script serves a copy marked as carried away, now says so: `PromoteResult` carries `safetyCopiesSkipped`, and `substrat promote` prints one line per such install, saying it was not copied, why, and that the migration runs on it without a copy.
+- Updated dependencies [0d97032]
+  - @substrat-run/contracts@0.287.0
+
 ## 0.107.2
 
 ### Patch Changes

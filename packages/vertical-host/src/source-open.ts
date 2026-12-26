@@ -33,6 +33,7 @@ import {
 } from '@substrat-run/contracts';
 import { presignSourceItem, ConnectionRequestError, type ConnectionReadAccess } from './connections.js';
 import { problemFor, withRequestIdMember } from './errors.js';
+import { reaching } from './platform-reach.js';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -196,18 +197,18 @@ export function mountSourceItemOpen<E extends Env>(app: Hono<E>, options: Source
         if (code === 'permission_denied' || code === 'not_found') throw substratError('not_found', 'No such file.');
         throw err;
       }
-      const link = await presignSourceItem({
+      const link = await reaching(() => presignSourceItem({
         ...options.access(c),
         tenantId: person.tenantId,
         scopeId: person.scopeId,
         proof: proof.proof,
         connectionId: proof.connectionId,
         itemId: proof.itemId,
-      });
+      }));
       return c.body(null, 302, { location: link.url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
     } catch (err) {
       // The platform's refusal is answered by its code alone, naming no link and no item.
-      const answered = err instanceof ConnectionRequestError ? substratError(err.problemCode ?? 'unavailable', 'The file could not be opened.') : err;
+      const answered = err instanceof ConnectionRequestError ? substratError(err.problemCode ?? 'unavailable', 'The file could not be opened.', err.problemReason === undefined ? undefined : { reason: err.problemReason }) : err;
       const { status, body } = problemFor(answered, instanceOf(c));
       return c.body(JSON.stringify(withRequestIdMember(body, c)), status, { 'content-type': PROBLEM_CONTENT_TYPE, 'cache-control': 'no-store' });
     }

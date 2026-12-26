@@ -1,4 +1,22 @@
-import { PLATFORM_SECRET_HEADER, RELAY_CALLER_HEADER, relayCaller, scopeId, wireRolloutOf, type RelayCaller, type ScopeId, type TenantId, type WireRollout } from '@substrat-run/contracts';
+import {
+  PLATFORM_SECRET_HEADER,
+  RELAY_CALLER_HEADER,
+  relayCaller,
+  scopeId,
+  SOCIAL_RELAY_SELF_PATH,
+  SOURCE_ITEM_PRESIGN_PATH,
+  SOURCE_ITEM_PROCESS_PATH,
+  sourceUploadRelayPath,
+  SOURCE_UPLOAD_RELAY_PREFIX,
+  sourceUploadStep,
+  wireRolloutOf,
+  type RelayCaller,
+  type SourceUploadStep,
+  type ScopeId,
+  type TenantId,
+  type WireRollout,
+} from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { assertPlatformCall, deploymentCredentialDigest, PlatformCallError } from '@substrat-run/contracts/wire-auth';
 import { refuse } from './problem.js';
 
@@ -257,14 +275,103 @@ export async function platformCallAdmissionFor(
 
 export interface RelayCallerEnv {
   /**
-   * `'true'` refuses a relay call that arrives without a proven caller. Unset lets it through
+   * Which relay routes refuse a call that arrives without a proven caller. Unset lets it through
    * as it always was, for the calls that cannot carry one yet: those made from inside a
    * Durable Object (Cloudflare's outbound workers do not see them), those made while serving
    * one of this worker's own dispatches (`dispatch.get(ref)` passes no outbound policy, so
    * the egress worker has no caller to give), and those from an environment whose egress
-   * worker predates the gateway. Turned on once none of them remains.
+   * worker predates the gateway.
+   *
+   * `'true'` (exactly that string) turns it on for every route that checks its caller, which is
+   * **not** every route in `RELAY_CALLER_ROUTES`: the drain prompt's (`RELAY_DRAIN_ROUTE`) checks its
+   * caller only when a list names it. Otherwise the value is a comma-separated list of route names,
+   * each the `path` the up-call line writes for that route, and only the routes it names refuse; so a
+   * route goes on once its own unproven count is nil. A route whose relay already refuses an
+   * unproven call by itself may be named, and naming it changes nothing. A name no route answers to
+   * holds nothing and refuses nothing: it is warned about (counted, never quoted), and the names
+   * beside it still hold. A value read as off before lists stays off unless it names a route.
    */
   RELAY_REQUIRE_CALLER?: string;
+}
+
+/**
+ * A relay route, by the path its handler is registered under (a source upload, by its step's path).
+ * A handler passes its own constant to the caller check and to the up-call and relay-refused lines,
+ * so the setting is judged on the matched route and the counts carry the same name; a route with no
+ * name here does not compile there.
+ */
+export type RelayRoute =
+  | (typeof WIRE_UP_CALLS)[keyof typeof WIRE_UP_CALLS][number]
+  | typeof SOCIAL_RELAY_SELF_PATH
+  | typeof SOURCE_ITEM_PRESIGN_PATH
+  | typeof SOURCE_ITEM_PROCESS_PATH
+  | `${typeof SOURCE_UPLOAD_RELAY_PREFIX}${SourceUploadStep}`;
+
+/** The drain prompt's route: checked for its caller only when the list names it, never under `'true'`. */
+export const RELAY_DRAIN_ROUTE = '/internal/drain-scope' satisfies RelayRoute;
+
+/**
+ * Every relay route `RELAY_REQUIRE_CALLER` can name, by the path the up-call line writes for it
+ * (`up-call-line.ts`), so the count of a route's unproven calls and the switch that refuses them
+ * name the same thing: the routes `WIRE_UP_CALLS` lists, the social relay's self-heal, the source
+ * read relays and each step of a source upload.
+ */
+export const RELAY_CALLER_ROUTES: ReadonlySet<string> = new Set<RelayRoute>([
+  ...Object.values(WIRE_UP_CALLS).flat(),
+  SOCIAL_RELAY_SELF_PATH,
+  SOURCE_ITEM_PRESIGN_PATH,
+  SOURCE_ITEM_PROCESS_PATH,
+  ...sourceUploadStep.options.map((step) => sourceUploadRelayPath(step) as RelayRoute),
+]);
+
+/** What `RELAY_REQUIRE_CALLER` asks of the routes: every route that checks its caller, or the ones named. */
+export interface RelayCallerRequirement {
+  readonly all: boolean;
+  readonly routes: ReadonlySet<string>;
+  /** How many entries of a list name no route. */
+  readonly unknown: number;
+}
+
+const NOTHING_REQUIRED: RelayCallerRequirement = { all: false, routes: new Set(), unknown: 0 };
+/** The last value read, so a list is split (and an unknown name warned about) once, not on every call. */
+let readRequirement: { readonly value: string; readonly requirement: RelayCallerRequirement } | undefined;
+
+/**
+ * `RELAY_REQUIRE_CALLER`, read. Unset or empty requires nothing, `'true'` every route that checks
+ * its caller, and anything else is a list of route names. The drain prompt's route checks its caller
+ * only when the list names it (`RELAY_DRAIN_ROUTE`), so `'true'` leaves it as it was.
+ * A name that is not one of `RELAY_CALLER_ROUTES` is warned about when the value is read, and the
+ * known names beside it still hold: a mistyped entry never turns off the routes the list does name.
+ */
+export function relayCallerRequirementOf(value: unknown, warn: (line: string) => void = (line) => console.warn(line)): RelayCallerRequirement {
+  if (typeof value !== 'string' || value.trim() === '') return NOTHING_REQUIRED;
+  if (value === 'true') return { all: true, routes: new Set(), unknown: 0 };
+  if (readRequirement?.value === value) return readRequirement.requirement;
+  const named = value.split(',').map((name) => name.trim()).filter((name) => name !== '');
+  const unknown = named.filter((name) => !RELAY_CALLER_ROUTES.has(name));
+  const requirement: RelayCallerRequirement = { all: false, routes: new Set(named.filter((name) => RELAY_CALLER_ROUTES.has(name))), unknown: unknown.length };
+  // Counted, never quoted: the value may be held as a secret, and an unknown entry may be anything.
+  if (unknown.length > 0) warn(JSON.stringify({ substrat: 'relay-require-caller-unknown', unknown: unknown.length, holding: [...requirement.routes] }));
+  readRequirement = { value, requirement };
+  return requirement;
+}
+
+/** Whether a call to `route` with no proven caller is refused (`checkRelayCaller`). */
+export function relayCallerRequired(env: RelayCallerEnv, route: RelayRoute): boolean {
+  const requirement = relayCallerRequirementOf(env.RELAY_REQUIRE_CALLER);
+  return requirement.all || requirement.routes.has(route);
+}
+
+/**
+ * What the setting covers, for the readiness report: route names and a count of unknown entries,
+ * never the value. `covers` answers as the routes do, the drain prompt's checked only when named.
+ */
+export function relayCallerCoverageOf(env: RelayCallerEnv): { setting: { all: boolean; routes: string[]; unknown: number }; covers(path: string): boolean } {
+  const requirement = relayCallerRequirementOf(env.RELAY_REQUIRE_CALLER);
+  return {
+    setting: { all: requirement.all, routes: [...requirement.routes].sort(), unknown: requirement.unknown },
+    covers: (path) => (path === RELAY_DRAIN_ROUTE ? requirement.routes.has(path) : requirement.all || requirement.routes.has(path)),
+  };
 }
 
 /** What a relay route decides about its caller before it acts on the scope the body names. */
@@ -287,19 +394,20 @@ export type RelayScopeLookup = (
  * rule is the one `archiveScopeHandler` applies, and the directory is read only when the
  * scopes differ. Another tenant's scope, or another vertical's, is still refused.
  *
- * An unproven caller passes unless `RELAY_REQUIRE_CALLER` is on, and the route is told which
- * it was, so a capability that must never be reachable on the secret alone can insist on
- * `proven`.
+ * An unproven caller passes unless `RELAY_REQUIRE_CALLER` requires one for `route` (the matched
+ * route's own name, never the request's text), and the route is told which it was, so a capability that must never be
+ * reachable on the secret alone can insist on `proven`.
  */
 export async function checkRelayCaller(
   request: Request,
   env: RelayCallerEnv,
   named: { tenantId: string; scopeId: string },
   lookup: RelayScopeLookup,
+  route: RelayRoute,
 ): Promise<RelayCallerVerdict> {
   const caller = relayCallerOf(request);
   if (!caller) {
-    return env.RELAY_REQUIRE_CALLER === 'true'
+    return relayCallerRequired(env, route)
       ? { ok: false, error: 'relay refused: this call carries no proven caller (it must come from a dispatched app)' }
       : { ok: true, proven: false };
   }

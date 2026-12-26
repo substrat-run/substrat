@@ -228,6 +228,8 @@ export interface ServeOptions {
   models?: boolean;
   /** The workspace model calls are made for (`--tenant`); else SUBSTRAT_TENANT, the project's pin, the login's default. */
   tenant?: string;
+  /** The control plane the model relay signs in to (`--cp`); else SUBSTRAT_CP_URL, the current environment. */
+  cp?: string;
   /** `--any-outbound`: every served app's own `fetch` may reach any host in this run (D-93 Q1). */
   anyOutbound?: boolean;
   /**
@@ -571,8 +573,9 @@ export function localPlatform(deps: LocalPlatformDeps) {
     if (!response.ok) {
       let detail = text;
       try {
-        const problem = JSON.parse(text) as { detail?: unknown; error?: unknown };
-        detail = String(problem.detail ?? problem.error ?? text);
+        const problem = JSON.parse(text) as { detail?: unknown };
+        // A 500 names no reason: `internal error`, as it has always read.
+        detail = String(problem.detail ?? (response.status === 500 ? 'internal error' : text));
       } catch {
         // not a problem document; the body is the detail
       }

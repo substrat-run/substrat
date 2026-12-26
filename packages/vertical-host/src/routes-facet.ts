@@ -22,11 +22,23 @@ import {
   type Problem,
   type ScopeId,
 } from '@substrat-run/contracts';
+import type {
+  ConnectLinkListRelayRequest,
+  ConnectLinkListRelayResult,
+  ConnectionBindingsResult,
+  ConnectionCheckoutResult,
+  ConnectionSyncResult,
+  MailInAddress,
+  OwnConnectionSummary,
+  connectionCheckoutRequest,
+  z,
+} from '@substrat-run/contracts';
 import type { InvokeOptions, LiveReadSurface, ScopeAttachments, ScopeStub, ScopeStubOptions, SeedWorld, WorldBuilder, WorldPersona } from '@substrat-run/kernel';
 import { kickFlags } from './kick-flags.js';
 import {
   ROUTES_ATTACHMENT_VERBS,
   ROUTES_FACET_DOOR_BINDING,
+  ROUTES_PLATFORM_CALLS,
   ROUTES_NODE_HEADER,
   ROUTES_UNMATCHED_HEADER,
   refusalOf,
@@ -136,6 +148,12 @@ export interface RoutesFacetDoor<E extends RoutesFacetEnv> {
     input?: unknown,
     options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
   ): Promise<O>;
+  /**
+   * What the platform answers a route about its own scope, through the door handle: the platform's
+   * calls a worker makes with `listBindings` and its kin, which a routes facet cannot make itself.
+   * Tenant and scope are the routed ones; an argument naming either is refused.
+   */
+  readonly platform: RoutesFacetPlatform<E>;
   /** The signed-in caller bound in this scope, or null for nobody. */
   caller(c: C<E>): Promise<RoutesCaller | null>;
   /** Who the issuer says is signed in, bound here or not, or null. */
@@ -154,6 +172,16 @@ export interface RoutesFacetDoor<E extends RoutesFacetEnv> {
   inviteDesk(c: C<E>): Promise<DoorInviteDesk>;
 }
 
+/** `door.platform`: each call of `ROUTES_PLATFORM_CALLS`, typed as the helper of the same name answers it. */
+export interface RoutesFacetPlatform<E extends RoutesFacetEnv> {
+  listBindings(c: C<E>, options?: { health?: true; connections?: true }): Promise<ConnectionBindingsResult>;
+  listOwnConnections(c: C<E>): Promise<{ connections: OwnConnectionSummary[] }>;
+  syncConnections(c: C<E>, request: { provider: string; connectionId?: string }): Promise<ConnectionSyncResult>;
+  requestCheckout(c: C<E>, request: Omit<z.input<typeof connectionCheckoutRequest>, 'tenantId' | 'scopeId'>): Promise<ConnectionCheckoutResult>;
+  listConnectLinks(c: C<E>, request: Omit<ConnectLinkListRelayRequest, 'tenantId' | 'scopeId'>): Promise<ConnectLinkListRelayResult>;
+  mailInAddress(c: C<E>): Promise<MailInAddress | null>;
+}
+
 /** What a routes module is handed in a routes facet. */
 export interface RoutesFacetRoutes<E extends RoutesFacetEnv> {
   readonly door: RoutesFacetDoor<E>;
@@ -168,6 +196,26 @@ export interface RoutesFacetRoutes<E extends RoutesFacetEnv> {
 export interface RoutesThroughOptions<E extends RoutesFacetEnv> {
   /** The live reads over the live handle: `liveReadsThrough(env.SUBSTRAT_LIVE)` from the adapter. */
   readonly liveReads?: (env: E) => LiveReadSurface<Request, Response> | undefined;
+}
+
+/**
+ * One platform call, as the routes ask it. A host older than the call has no verb `platform` and says
+ * so as a validation failure; that is answered as what it is, a call this host cannot make yet.
+ */
+async function platformThrough<E extends RoutesFacetEnv>(
+  call: <T>(c: C<E>, verb: RoutesDoorVerb, args: readonly unknown[]) => Promise<T>,
+  c: C<E>,
+  name: string,
+  input: unknown,
+): Promise<unknown> {
+  try {
+    return await call(c, 'platform', [name, input]);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("routes door: no verb 'platform'")) {
+      throw substratError('unavailable', `${name} is not available on this host yet: it does not carry the platform calls a route can make`);
+    }
+    throw err;
+  }
 }
 
 /** A request's facts for a call that has no request of its own (`services`), on `scope`. */
@@ -211,6 +259,9 @@ export function routesThrough<E extends RoutesFacetEnv>(options: RoutesThroughOp
     },
     storeCall: (c, storeCall) => call(c, 'storeCall', [storeCall]),
     peerAs: (c, vertical, operation, input, peerOptions) => call(c, 'peerAs', [vertical, operation, input, peerOptions]),
+    platform: Object.fromEntries(
+      ROUTES_PLATFORM_CALLS.map((name) => [name, (c: C<E>, input?: unknown) => platformThrough(call, c, name, input)]),
+    ) as unknown as RoutesFacetPlatform<E>,
     caller: async (c) => valueOf(await handle(c.env).caller(facts(c))),
     subject: async (c) => valueOf(await handle(c.env).subject(facts(c))),
     service: async (c, role, stubOptions) => {

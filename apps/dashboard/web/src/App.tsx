@@ -8,7 +8,7 @@ import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBER
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
 import { removalRefusalDetail } from './lib/bound-scopes';
-import { promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint } from './lib/promote-review';
+import { promotedToast, promoteFailureToast, promoteReviewOf, promoteWithCheckpoint, type Acks, type Checkpoint, type SkippedSafetyCopy } from './lib/promote-review';
 import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './lib/router';
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
@@ -264,7 +264,7 @@ export function App() {
   const [paletteModels, setPaletteModels] = useState<PaletteContext['models']>({});
   const [notifs, setNotifs] = useState(false);
   const [unread, setUnread] = useState(DEV_MOCK);
-  const [toast, setToast] = useState<{ status: 'success' | 'danger'; title: string; detail?: string }>();
+  const [toast, setToast] = useState<{ status: 'success' | 'warning' | 'danger'; title: string; detail?: string }>();
   // Set when a signed-in user follows an invite meant for a different email — shown
   // instead of dropping them into onboarding ("create a team").
   const [inviteBlock, setInviteBlock] = useState<{ token: string; teamName?: string; invitedEmail?: string; signedInAs?: string; refusal?: string } | null>(null);
@@ -775,6 +775,9 @@ export function App() {
     async (slug: string, versionId: string, channel: 'prod') => {
       if (promoting) return;
       setPromoting(true);
+      // K-79: the installs the promote took no safety copy of, named in the toast.
+      let skipped: SkippedSafetyCopy[] = [];
+      let notMoved: SkippedSafetyCopy[] = [];
       try {
         if (DEV_MOCK) {
           await act(async () => mockPromote(slug, versionId, channel));
@@ -794,7 +797,9 @@ export function App() {
               return promoteReviewOf(r);
             },
             promote: async (acknowledge) => {
-              await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
+              const answer = await act(() => teamClient().promoteDeployment({ slug, channel, versionId, ...(acknowledge ? { acknowledge } : {}) }));
+              skipped = answer?.safetyCopiesSkipped ?? [];
+              notMoved = answer?.installsNotMoved ?? [];
             },
             ask: (checkpoint) =>
               new Promise<Acks | null>((resolve) => {
@@ -814,9 +819,9 @@ export function App() {
           }
         }
         await answered(reads.listDeployments({}));
-        setToast({ status: 'success', title: `Promoted to ${channel}`, detail: `${slug} now serves ${channel} from this version.` });
+        setToast(promotedToast(slug, channel, skipped, notMoved));
       } catch (e) {
-        setToast({ status: 'danger', title: 'Promotion failed', detail: e instanceof Error ? e.message : String(e) });
+        setToast({ status: 'danger', ...promoteFailureToast(e) });
       } finally {
         setPromoting(false);
       }

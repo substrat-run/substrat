@@ -51,7 +51,7 @@ describe('refuse() answers a problem document at every status the builder uses',
 		const doc = await res.json();
 		expect(problem.safeParse(doc).success).toBe(true);
 		expect(doc).toMatchObject({ status, detail: sentence });
-		// The sentence web/src/api.ts reads today, until the duplicate is dropped.
+		// Still written for an app already deployed; no reader here reads it.
 		expect(doc.error).toBe(doc.detail);
 		expect(problemDetail(doc)).toBe(sentence);
 		if (code) expect(doc.code).toBe(code);
@@ -96,7 +96,7 @@ describe('unreviewed throws are not relayed', () => {
 		expect(problem.safeParse(doc).success).toBe(true);
 		expect(doc).toMatchObject({ status: 500, code: 'internal' });
 		expect(doc.detail).toBeUndefined();
-		// What web/src/api.ts shows instead of `HTTP 500`; the same string mapError answers.
+		// Still written for an app already deployed; web/src/api.ts and the preview say it themselves.
 		expect(doc.error).toBe('internal error');
 	});
 

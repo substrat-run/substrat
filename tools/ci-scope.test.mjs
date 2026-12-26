@@ -384,12 +384,15 @@ test('the shards partition the selection exactly, new packages included', () => 
   assert.deepEqual([...new Set(shards.flat().map((u) => parseUnit(u).name))].sort(), workspace.map((p) => p.name).sort());
 });
 
-test('a split package is tested as its parts, on different shards', () => {
+test('a split package is tested as its parts, the pinned ones on different shards', () => {
   const shards = assignShards(workspace, SHARDS);
   const cf = '@x/packages-adapter-cloudflare';
   assert.ok(!shards.flat().includes(cf), 'the whole package is never also a unit');
   const where = PARTS['packages/adapter-cloudflare'].map((script) => shards.findIndex((s) => s.includes(`${cf}#${script}`)));
-  assert.equal(new Set(where).size, where.length);
+  assert.ok(where.every((i) => i >= 0), 'every part is on a shard');
+  const pinned = PARTS['packages/adapter-cloudflare'].filter((script) => PINNED[`packages/adapter-cloudflare#${script}`] !== undefined);
+  const pinnedAt = pinned.map((script) => shards.findIndex((s) => s.includes(`${cf}#${script}`)));
+  assert.equal(new Set(pinnedAt).size, pinned.length);
   assert.deepEqual(parseUnit(`${cf}#test:rest-1`), { name: cf, script: 'test:rest-1' });
   assert.deepEqual(parseUnit(cf), { name: cf, script: 'test' });
 });

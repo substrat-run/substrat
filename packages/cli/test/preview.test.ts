@@ -4,6 +4,7 @@ import {
   parsePreviewCopy,
   formatPreviews,
   createPreview,
+  renderPreviewCreated,
   deletePreview,
   listPreviews,
   formatPreviewLogin,
@@ -307,6 +308,41 @@ describe('preview create retries a transient platform fault (#1918)', () => {
     expect(without[0]).not.toHaveProperty('seed');
   });
 
+  it('--seed asks for the version\'s own world without keeping one, and formatSeededLogin names who can sign in', async () => {
+    vi.useFakeTimers();
+    const bodies = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview({ ...args, seed: true }));
+    expect(bodies[0]).toMatchObject({ tag: 'pr-7', empty: true, seed: true });
+    expect(bodies[0]).not.toHaveProperty('keepWorld');
+    const plain = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview({ ...args, empty: true }));
+    expect(plain[0]).not.toHaveProperty('seed');
+    const at = (auth?: { status: string; note: string }) => ({ ...ok, auth }) as unknown as Parameters<typeof renderPreviewCreated>[0];
+    const o = { tag: 'pr-7', empty: true, sample: false, seed: true, keepWorld: false };
+    const good = renderPreviewCreated(at({ status: 'personas', note: 'n' }), o);
+    expect(good.exitCode).toBe(0);
+    expect(good.out.join('\n')).toContain('own Substrat sign-in');
+    // --seed and the plane did not answer personas: stderr, no tick, exit 1, the left-over room named.
+    for (const auth of [undefined, { status: 'not-applicable', note: 'n' }]) {
+      const bad = renderPreviewCreated(at(auth), o);
+      expect(bad.exitCode).toBe(1);
+      expect(bad.out).toEqual([]);
+      expect(bad.err.join('\n')).toContain('did not seed');
+      expect(bad.err.join('\n')).toContain('empty clean room was left');
+      expect(bad.err.join('\n')).not.toContain('✓');
+    }
+    // unseeded: the version declares no world; the plane's note is the remedy and the plane is not blamed.
+    const un = renderPreviewCreated(at({ status: 'unseeded', note: 'declare a sample world' }), o);
+    expect(un.exitCode).toBe(1);
+    expect(un.err.join('\n')).toContain('declare a sample world');
+    expect(un.err.join('\n')).toContain('empty clean room was left');
+    expect(un.err.join('\n')).not.toContain('did not seed');
+    // --keep-world prints the same lines and keeps its exit code.
+    const kw = renderPreviewCreated(at({ status: 'not-applicable', note: 'n' }), { ...o, seed: false, keepWorld: true });
+    expect(kw.exitCode).toBe(0);
+    expect(kw.out.join('\n')).toContain('did not seed');
+  });
+
   it('a 502 then success succeeds, saying so with the reference, and re-sends the same tag', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -547,7 +583,7 @@ describe('preview create retries a transient platform fault (#1918)', () => {
       vi.useFakeTimers();
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       // The control plane's generic answer to an unmapped throw, then Cloudflare's redacted fault.
-      const generic = () => Response.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, error: 'internal error' }, { status: 500 });
+      const generic = () => Response.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, code: 'internal', error: 'internal error' }, { status: 500 });
       const redacted = () => new Response('internal error; reference = r500', { status: 500 });
       let bodies = scriptThrowing([copying, generic, redacted, () => Response.json(ok, { status: 200 })]);
       await expect(run(createPreview(polling))).resolves.toEqual(ok);
@@ -559,7 +595,7 @@ describe('preview create retries a transient platform fault (#1918)', () => {
       expect(bodies).toHaveLength(2);
       // And the first call, which may start a copy, still ends on any 500.
       bodies = scriptThrowing([generic, copying]);
-      await expect(run(createPreview(polling))).rejects.toThrow(/\(500\)/);
+      await expect(run(createPreview(polling))).rejects.toThrow(/\(500[ )]/);
       expect(bodies).toHaveLength(1);
     });
 

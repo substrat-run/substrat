@@ -2400,13 +2400,15 @@ export const connectionCheckoutLine = z
     name: z.string().trim().min(1).max(250),
     quantity: z.number().int().positive().max(10_000),
     /** The price of one, as a decimal string in the checkout's currency. Never negative. */
-    unitAmount: moneyAmount.refine((v) => !v.startsWith('-'), 'a unit amount is never negative'),
+    unitAmount: moneyAmount.refine((v) => !v.startsWith('-') && v.length <= 32, 'a unit amount is never negative, and at most 32 characters'),
   })
   .strict();
 export type ConnectionCheckoutLine = z.infer<typeof connectionCheckoutLine>;
 
+/** At most 5000 characters: the `maxLength` Stripe's published OpenAPI spec gives `success_url` and `cancel_url` on its Checkout Session object, and its general ceiling for a string. Its create-call reference documents no lower limit for these two fields, and none is confirmed for them. */
 const checkoutReturnUrl = z
   .string()
+  .max(5000)
   .url()
   .refine((u) => /^https?:\/\//i.test(u), 'an http(s) URL');
 
@@ -3314,6 +3316,22 @@ export const R2_CLASS_B_ACTIONS: ReadonlySet<string> = new Set([
  * day's R2, and reads it again for a read day that holds none (#3316).
  */
 export const R2_ANALYTICS_DAYS = 31;
+/**
+ * The bucket name a row carries when Cloudflare answered an EMPTY one: a request no single bucket owns,
+ * as an account-level call (`ListBuckets`, `UsageSummary`) is. It is the platform's own, never a
+ * tenant's. An R2 bucket name is lowercase letters, digits and hyphens, so a name with parentheses is
+ * never a real bucket and cannot take another's row.
+ */
+export const R2_ACCOUNT_BUCKET = '(account)';
+/**
+ * The label a usage row carries where Cloudflare answered an EMPTY name (a script, namespace, object,
+ * container application or instance, an R2 action). Parentheses are in no script, bucket or id name, so the
+ * label cannot be a real one. Attribution does not come from the label: an unnamed script, object or
+ * container is the platform's, while an unnamed R2 action is counted as class A, like any unlisted action,
+ * and keeps its bucket's attribution (a tenant's own bucket stays that tenant's).
+ */
+export const COST_UNNAMED_LABEL = '(unnamed)';
+export const R2_UNNAMED_ACTION = COST_UNNAMED_LABEL;
 export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**

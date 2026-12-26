@@ -1,5 +1,80 @@
 # @substrat-run/control-plane
 
+## 0.22.40
+
+### Patch Changes
+
+- ef00fd1: The control plane no longer builds a client for a `VERTICAL_*` service binding: no config binds one, and every call to an app goes through the dispatch namespace's signed client. It says outright that its scopes live in the apps' deployments (`delegatesToVerticals`), so a storage reading for a scope no deployment resolves still fails for that scope.
+- 75589fc: The relay's caller requirement can be turned on per route: `RELAY_REQUIRE_CALLER` also takes a comma-separated list of relay route paths, as the up-call line writes them; an unknown name is warned about and the names beside it still hold.
+- d5989a4: The wire readiness report's first page shows what the relay's caller requirement covers (route names only) and, per relay route, the calls that arrived with no proven caller, by app.
+- Updated dependencies [9855f17]
+- Updated dependencies [ef00fd1]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [7db3541]
+- Updated dependencies [d5989a4]
+- Updated dependencies [dd6af8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/vertical-host@0.299.0
+  - @substrat-run/control-plane-api@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/kernel@0.299.0
+
+## 0.22.39
+
+### Patch Changes
+
+- Updated dependencies [7f3eedc]
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [2d0d332]
+- Updated dependencies [ee7675a]
+- Updated dependencies [e918ab6]
+- Updated dependencies [6b7847f]
+- Updated dependencies [fd9b57b]
+- Updated dependencies [0021fa5]
+- Updated dependencies [8437631]
+- Updated dependencies [8be2e52]
+- Updated dependencies [2efcdae]
+- Updated dependencies [386f0db]
+  - @substrat-run/control-plane-api@0.298.0
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+  - @substrat-run/adapter-cloudflare@0.298.0
+  - @substrat-run/vertical-host@0.298.0
+
+## 0.22.38
+
+### Patch Changes
+
+- 522c93d: A scope carried onto another script (a push to a preview, `scope bind`, adopt-serving, rebind) keeps its attachment text: the platform reads it from the source after the copy's last batch and takes it on the destination after the load (`/internal/attachment-text`), instead of the load queueing one extraction per attachment and leaving the text `pending` and out of search until a job driver has re-read every file. A row is trusted only for an attachment holding the same sha256; every other attachment is queued again, a source or destination without the route falls back to the old behaviour, and a store loaded or written meanwhile refuses the carry. Also fixes `carriesAttachmentText` being ignored by a load run in one transaction.
+- 0d97032: A promote or rollback, a release into an earlier major and an environment serve to a version without the supervisor class (`SupervisedScopeDO`) are refused with 409 while installs of the app live in facets, are moving into or out of one, or cannot be read; the CLI and the dashboard's rollback say so.
+- 204e577: Two first connects for one account at once (#5269): the second is answered with a 503 to try again, instead of an unexplained error, and the first one's credential is kept whole. Tried again, it renews that connection and keeps both halves.
+- b2e82a1: A copy of a scope marked as carried away is refused as a source: a move onto another script, a backup and a snapshot refuse it (412) instead of storing or routing an empty copy, a restore into it and an export of it are refused (409) with nothing written, and a promote skips the safety copy of such an install and names it in `safetyCopiesSkipped` instead of refusing.
+- f589f1a: A scope its deployment refuses to the platform-request drain as unknown for its tenant is filed once, with one line, and asked again once a day instead of on every 15-minute pass. Nothing is written into the scope (#4319).
+- 288a688: An upload's part links answer an expiry from the same whole second they are signed at, so the platform's own check no longer refuses them on a clock with milliseconds.
+- b469aac: The directory comparison writes an owner's progress once, when its comparison finishes or when a pass ends with it unfinished, instead of after every table page: about 50 fewer directory rows written per owner per run.
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [204e577]
+- Updated dependencies [2aedd53]
+- Updated dependencies [b28e304]
+- Updated dependencies [d18281a]
+- Updated dependencies [b2e82a1]
+- Updated dependencies [6015091]
+- Updated dependencies [f6acc90]
+- Updated dependencies [288a688]
+- Updated dependencies [b469aac]
+- Updated dependencies [4e0ab0f]
+- Updated dependencies [cb3a91f]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/adapter-cloudflare@0.297.0
+  - @substrat-run/vertical-host@0.297.0
+  - @substrat-run/control-plane-api@0.297.0
+  - @substrat-run/contracts@0.287.0
+
 ## 0.22.37
 
 ### Patch Changes

@@ -2254,6 +2254,8 @@ describe('control-plane API', () => {
     const calls: string[] = [];
     let unreachable: string | null = null; // a script neither resolver can reach
     let failRestoreInto: string | null = null;
+    let withText = false; // #5260: deployments that serve and take attachment text
+    const restoreOpts: unknown[] = [];
     const storeOf = (ref: string): Map<string, ScopeDumpTable[]> => {
       if (!scripts.has(ref)) scripts.set(ref, new Map());
       return scripts.get(ref)!;
@@ -2278,11 +2280,22 @@ describe('control-plane API', () => {
           return { table: '_substrat_meta', columns: m?.columns ?? ['key', 'value'], rows: m?.rows ?? [] };
         },
         ...NO_SERVICE_ACCOUNTS,
-        restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
+        restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: unknown) => {
           calls.push(`restore ${ref} ${sid}`);
+          restoreOpts.push(opts);
           if (failRestoreInto === ref) throw new ControlPlaneError(503, `storage blip in ${ref}`);
           storeOf(ref).set(sid, tables);
           return { tables: tables.length };
+        },
+        exportAttachmentTextPage: async (sid: string) => {
+          if (!withText) return 'predates';
+          calls.push(`text-read ${ref} ${sid}`);
+          return { rows: [], next: null };
+        },
+        takeAttachmentText: async (sid: string, _rows: unknown[], o: { first: boolean; last: boolean }) => {
+          if (!withText) return 'predates';
+          calls.push(`text-take ${ref} ${sid} first=${o.first} last=${o.last}`);
+          return { taken: 0, queued: 0, marker: { loadStamp: null, revision: null } };
         },
         snapshotScope: async (input: { sourceScopeId: string; newScopeId: string }) => {
           calls.push(`snapshot ${ref} ${input.sourceScopeId}`);
@@ -2379,6 +2392,33 @@ describe('control-plane API', () => {
       expect((await host.admin.listScopeScriptCopies(staff, { tenantId: tH, scopeId: preview }))
         .filter((copy) => copy.scriptRef === refOf.get(v1) && copy.role === 'source')
         .map((copy) => copy.state)).toEqual(['retained']);
+    });
+
+    it("a push carries the source's attachment text after the load, and the load leaves extraction to it (#5260)", async () => {
+      const a = await push('pr-text', v1);
+      // A source that cannot serve its text sends no flag: the load must queue extraction itself, since
+      // nothing follows it, or every carried attachment would be left with no text row and no run.
+      restoreOpts.length = 0;
+      expect((await push('pr-text', v2)).status).toBe(200);
+      expect(restoreOpts).toHaveLength(1);
+      expect(restoreOpts[0]).not.toHaveProperty('carriesAttachmentText');
+      await push('pr-text', v1);
+      withText = true;
+      restoreOpts.length = 0;
+      calls.length = 0;
+      const moved = await push('pr-text', v2);
+      withText = false;
+      expect(moved.status).toBe(200);
+      // Read after the copy, before the load; taken on the destination after it, whole in one take.
+      expect(calls).toEqual([
+        `export ${refOf.get(v1)} ${a.body.scopeId}`,
+        `text-read ${refOf.get(v1)} ${a.body.scopeId}`,
+        `restore ${refOf.get(v2)} ${a.body.scopeId}`,
+        `text-take ${refOf.get(v2)} ${a.body.scopeId} first=true last=true`,
+      ]);
+      expect(restoreOpts).toEqual([expect.objectContaining({ carriesAttachmentText: true })]);
+      // Put back where the next tests expect it.
+      await push('pr-text', v1);
     });
 
     it('a retried push of the same version carries nothing, so it cannot clobber the copy', async () => {

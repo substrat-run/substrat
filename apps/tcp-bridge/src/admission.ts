@@ -3,13 +3,41 @@
  * docs/rfc/region-tcp-bridge.md §7.
  *
  * A source is an IPv4 address or an IPv6 /64: whoever holds a /64 holds 2^64 addresses, so a
- * limit keyed on the whole address binds nobody. The tables are bounded by `limits.sources`: a new
+ * limit keyed on the whole address binds nobody. An IPv6 source also counts in its /48, which a
+ * site is given whole: 65,536 /64s, so the /64 limits alone bind a holder of a /48 not at all. The tables are bounded by `limits.sources`: a new
  * source is refused while they are full, and a source whose rate bucket has refilled is swept.
- * The rate is a token bucket, two numbers a source, as the node's firewall applies it.
+ * The rate is a token bucket, two numbers a source (and a /48), as the node's firewall applies it.
+ * Connections not yet signed in have a share of the total of their own (`preAuthShare`), so they
+ * cannot fill the node for those who are.
  */
-import type { Limits } from './config.js';
+import { MIN_GROUP, type Limits } from './config.js';
 
-export type Refusal = 'draining' | 'total' | 'per-address' | 'rate' | 'busy';
+export type Refusal = 'draining' | 'total' | 'pre-auth' | 'per-address' | 'per-prefix' | 'rate' | 'busy';
+
+/** What `admit` hands back: the keys to release, and the connection's sign-in state. */
+export interface Ticket {
+  key: string;
+  /** The /48 an IPv6 source belongs to; undefined for IPv4. */
+  prefix?: string;
+  listener: string;
+  signedIn: boolean;
+  /** The source group (an IPv4 /24 or an IPv6 /48) that a share made room against, for the share's own accounting. */
+  group: string;
+  /** Whether this connection counts in the share for those not yet signed in. */
+  counted: boolean;
+  /** Closed to make room for another; the connection's own timer acts on it. */
+  evicted: boolean;
+  /** Order of admission, for oldest first. */
+  seq: number;
+}
+
+/** The group a source belongs to for the pre-sign-in share: an IPv4 /24, or the IPv6 /48. */
+export function groupKey(key: string): string {
+  const p = prefixKey(key);
+  if (p) return p;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/.exec(key);
+  return v4 ? `${v4[1]}.${v4[2]}.${v4[3]}.0/24` : key;
+}
 
 const MINUTE = 60_000;
 
@@ -29,10 +57,30 @@ export function addressKey(address: string): string {
     .join(':')}::/64`;
 }
 
+/** The /48 of an IPv6 limit key (`a:b:c:d::/64`), or undefined for an IPv4 one. */
+export function prefixKey(key: string): string | undefined {
+  if (!key.endsWith('::/64')) return undefined;
+  return `${key.slice(0, -'::/64'.length).split(':').slice(0, 3).join(':')}::/48`;
+}
+
+type Bucket = { tokens: number; at: number };
+
 export class Admission {
   private active = 0;
   private perKey = new Map<string, number>();
-  private buckets = new Map<string, { tokens: number; at: number }>();
+  private buckets = new Map<string, Bucket>();
+  private perPrefixCount = new Map<string, number>();
+  private prefixBuckets = new Map<string, Bucket>();
+  /** Connections in the share (not yet signed in, on a listener that requires the signal), by source group, oldest first. */
+  private groups = new Map<string, Set<Ticket>>();
+  private inShare = 0;
+  private signalled = new Set<string>();
+  private seq = 0;
+  private warned = false;
+  private pendingWarning = false;
+  /** Refused because the share was full and the newcomer's own source held most; and made room for. */
+  preAuthRefused = 0;
+  preAuthMadeRoom = 0;
   draining = false;
 
   constructor(private readonly limits: Limits) {}
@@ -42,44 +90,157 @@ export class Admission {
     return this.buckets.size;
   }
 
-  /** Admits a connection from `address` and counts it at once, or says why not. */
-  admit(address: string, now: number): { key: string } | Refusal {
+  /**
+   * Admits a connection from `address` on `listener` and counts it at once, or says why not.
+   * `needsSignal`: the listener's app sends a sign-in signal, so the connection counts in the share
+   * for those not yet signed in. When that share is full a newcomer makes room (below).
+   */
+  admit(address: string, now: number, listener = '', needsSignal = true): Ticket | Refusal {
     const key = addressKey(address);
+    const prefix = prefixKey(key);
+    const group = groupKey(key);
     if (this.draining) return 'draining';
-    if (this.active >= this.limits.total) return 'total';
     if ((this.perKey.get(key) ?? 0) >= this.limits.perAddress) return 'per-address';
+    if (prefix && (this.perPrefixCount.get(prefix) ?? 0) >= this.limits.perPrefix) return 'per-prefix';
     const known = this.buckets.has(key) || this.perKey.has(key);
     if (!known && (this.buckets.size >= this.limits.sources || this.perKey.size >= this.limits.sources)) return 'busy';
-    const bucket = this.refill(key, now);
-    if (bucket.tokens < 1) return 'rate';
+    const knownPrefix = !prefix || this.prefixBuckets.has(prefix) || this.perPrefixCount.has(prefix);
+    if (!knownPrefix && (this.prefixBuckets.size >= this.limits.sources || this.perPrefixCount.size >= this.limits.sources))
+      return 'busy';
+    // The share, decided before any count changes: a refusal here costs nothing, and room is made
+    // only once the newcomer is certain to be admitted.
+    const totalFull = this.active >= this.limits.total;
+    const shareFull = needsSignal && this.inShare >= this.preAuthCap;
+    let victim: Ticket | undefined;
+    if (totalFull || shareFull) {
+      if (shareFull && this.signalled.size === 0 && !this.warned) this.warned = this.pendingWarning = true;
+      // A signed-in connection is never the one closed: only the share's can be.
+      // Only a newcomer that is itself in the share may close one of its members: a listener without the
+      // signal is outside it, and neither closes nor is closed, so a mix of listeners cannot be played against itself.
+      victim = needsSignal ? this.whoMakesRoom(group) : undefined;
+      if (!victim) {
+        if (this.inShare > 0) this.preAuthRefused++;
+        return totalFull ? 'total' : 'pre-auth';
+      }
+    }
+    const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
+    const pb = prefix
+      ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
+      : undefined;
+    if (bucket.tokens < 1 || (pb && pb.tokens < 1)) return 'rate';
+    if (victim) {
+      this.leaveShare(victim);
+      victim.evicted = true;
+      this.preAuthMadeRoom++;
+    }
     bucket.tokens--;
+    if (pb) pb.tokens--;
     this.perKey.set(key, (this.perKey.get(key) ?? 0) + 1);
+    if (prefix) this.perPrefixCount.set(prefix, (this.perPrefixCount.get(prefix) ?? 0) + 1);
     this.active++;
-    return { key };
+    const t: Ticket = { key, prefix, listener, signedIn: false, group, counted: needsSignal, evicted: false, seq: this.seq++ };
+    if (needsSignal) {
+      let set = this.groups.get(group);
+      if (!set) this.groups.set(group, (set = new Set()));
+      set.add(t);
+      this.inShare++;
+    }
+    return t;
   }
 
-  /** The connection admitted under `key` has ended, whether or not its upgrade succeeded. */
-  release(key: string): void {
+  /**
+   * Who is closed to make room, from the connections not yet signed in (never a signed-in one).
+   * If one source group (an IPv4 /24 or an IPv6 /48) holds more than a crowd's part of the share, it
+   * is that group's oldest, and a newcomer from the group holding most is refused instead. If no
+   * group is that big, the oldest of the whole share: a few people behind one address are no more
+   * likely to be closed than one person alone.
+   */
+  private whoMakesRoom(own: string): Ticket | undefined {
+    if (this.inShare === 0) return undefined;
+    const crowd = Math.max(MIN_GROUP, Math.ceil(this.preAuthCap * this.limits.preAuthGroupShare));
+    let biggest: Set<Ticket> | undefined;
+    let first: Ticket | undefined;
+    for (const set of this.groups.values()) {
+      if (!biggest || set.size > biggest.size || (set.size === biggest.size && this.oldest(set).seq < this.oldest(biggest).seq)) biggest = set;
+      const o = this.oldest(set);
+      if (!first || o.seq < first.seq) first = o;
+    }
+    if (biggest && biggest.size > crowd) {
+      if ((this.groups.get(own)?.size ?? 0) >= biggest.size) return undefined;
+      return this.oldest(biggest);
+    }
+    return first;
+  }
+
+  private oldest(set: Set<Ticket>): Ticket {
+    return set.values().next().value as Ticket;
+  }
+
+  private leaveShare(t: Ticket): void {
+    if (!t.counted) return;
+    t.counted = false;
+    const set = this.groups.get(t.group);
+    if (set?.delete(t) && set.size === 0) this.groups.delete(t.group);
+    this.inShare--;
+  }
+
+  /** The app says this connection has signed in. A repeat is ignored. */
+  signIn(t: Ticket): boolean {
+    if (t.signedIn) return false;
+    t.signedIn = true;
+    this.signalled.add(t.listener);
+    this.leaveShare(t);
+    return true;
+  }
+
+  /** True once, the first time the share was full while no app has ever sent the signal: the log line to find it by. */
+  takeWarning(): boolean {
+    const w = this.pendingWarning;
+    this.pendingWarning = false;
+    return w;
+  }
+
+  /** Connections in the share (not yet signed in, on a listener that requires the signal). */
+  get notSignedIn(): number {
+    return this.inShare;
+  }
+
+  /** The most connections the share holds. */
+  get preAuthCap(): number {
+    return Math.max(1, Math.floor(this.limits.total * this.limits.preAuthShare));
+  }
+
+  /** The connection admitted as `t` has ended, whether or not its upgrade succeeded. */
+  release(t: Ticket): void {
     this.active--;
-    const left = (this.perKey.get(key) ?? 1) - 1;
-    if (left > 0) this.perKey.set(key, left);
-    else this.perKey.delete(key);
+    this.decrement(this.perKey, t.key);
+    if (t.prefix) this.decrement(this.perPrefixCount, t.prefix);
+    this.leaveShare(t);
+  }
+
+  private decrement(m: Map<string, number>, k: string): void {
+    const left = (m.get(k) ?? 1) - 1;
+    if (left > 0) m.set(k, left);
+    else m.delete(k);
   }
 
   /** Forgets sources with nothing open whose bucket has refilled: they have not connected for a while. */
   sweep(now: number): void {
     // A source with connections open keeps its bucket: dropping it would let it re-enter past `sources`.
     for (const k of [...this.buckets.keys()])
-      if (!this.perKey.has(k) && this.refill(k, now).tokens >= this.limits.perAddress) this.buckets.delete(k);
+      if (!this.perKey.has(k) && this.refill(this.buckets, k, now, this.limits.perAddress, this.limits.newPerAddressPerMinute).tokens >= this.limits.perAddress)
+        this.buckets.delete(k);
+    for (const k of [...this.prefixBuckets.keys()])
+      if (!this.perPrefixCount.has(k) && this.refill(this.prefixBuckets, k, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute).tokens >= this.limits.perPrefix)
+        this.prefixBuckets.delete(k);
   }
 
-  private refill(key: string, now: number): { tokens: number; at: number } {
-    // Refilled at the rate a minute, up to a burst of as many as a source may hold at once.
-    const burst = this.limits.perAddress;
-    const b = this.buckets.get(key) ?? { tokens: burst, at: now };
-    b.tokens = Math.min(burst, b.tokens + ((now - b.at) * this.limits.newPerAddressPerMinute) / MINUTE);
+  /** Refilled at the rate a minute, up to a burst of as many as the source may hold at once. */
+  private refill(table: Map<string, Bucket>, key: string, now: number, burst: number, perMinute: number): Bucket {
+    const b = table.get(key) ?? { tokens: burst, at: now };
+    b.tokens = Math.min(burst, b.tokens + ((now - b.at) * perMinute) / MINUTE);
     b.at = now;
-    this.buckets.set(key, b);
+    table.set(key, b);
     return b;
   }
 

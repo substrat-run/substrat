@@ -285,6 +285,20 @@ describe('on: every call a client makes carries a call envelope beside the legac
     expect(claimsOf(r.sent[0]!).nonce).not.toBe(claimsOf(r.sent[1]!).nonce);
   });
 
+  it("a call the supervisor refuses as 'unavailable' is answered as it is, and the call made again is signed anew", async () => {
+    const sent: Request[] = [];
+    const refused = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(new Request(input, init));
+      return Response.json({ code: 'unavailable', detail: 'make the call again' }, { status: 503, headers: { 'content-type': 'application/problem+json' } });
+    }) as typeof globalThis.fetch;
+    const client = new VerticalClient({ fetch: signed(refused), platformSecret: SECRET });
+    await expect(client.deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(sent).toHaveLength(1); // nothing resends it on the wire's own: only the entry's fault is
+    await expect(client.deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+    expect(sent).toHaveLength(2);
+    expect(claimsOf(sent[0]!).nonce).not.toBe(claimsOf(sent[1]!).nonce);
+  });
+
   it('counts each call it signs, by deployment', async () => {
     const lines: string[] = [];
     const client = new VerticalClient({ fetch: signed(recorder().fetch, active.privateKey, (l) => lines.push(l)), platformSecret: SECRET });
@@ -360,6 +374,8 @@ describe('every call a client makes, resolved for a scope', () => {
     restoreScope: [T, S, []],
     exportScopePage: [S, null],
     exportScopeChanges: [S, X, 0],
+    exportAttachmentTextPage: [S, null],
+    takeAttachmentText: [S, [], { first: true, last: true }],
     undrainedEvents: [S, 5],
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],

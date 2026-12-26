@@ -43,8 +43,8 @@ async function walkAll<T>(first: Paged<T>): Promise<T[]> {
 
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: headers(), credentials: 'same-origin' });
-  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new ApiError(res.status, (body as { error?: string }).error ?? `${res.status}`, body);
+  const body = (await res.json().catch(() => ({}))) as T & { detail?: string };
+  if (!res.ok) throw new ApiError(res.status, (body as { detail?: string }).detail ?? `${res.status}`, body);
   return body;
 }
 
@@ -64,7 +64,7 @@ export const auth = {
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body) });
   const text = await res.text();
-  let parsed: (T & { error?: string; detail?: string }) | undefined;
+  let parsed: (T & { detail?: string }) | undefined;
   try {
     parsed = text ? JSON.parse(text) : undefined;
   } catch {
@@ -72,7 +72,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     if (!res.ok) throw new ApiError(res.status, `${res.status}`, text);
     throw new ApiError(res.status, 'unexpected non-JSON response', text);
   }
-  if (!res.ok) throw new ApiError(res.status, parsed?.detail ?? parsed?.error ?? `${res.status}`, parsed);
+  if (!res.ok) throw new ApiError(res.status, parsed?.detail ?? `${res.status}`, parsed);
   return parsed as T;
 }
 

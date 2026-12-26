@@ -55,6 +55,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ATTACHMENT_TEXT_MODULE',
   // #1575 follow-up: the recheck re-queues `unsupported` once an extractor reads it; both adapters run it.
   'ATTACHMENT_TEXT_RECHECK_JOB',
+  'ATTACHMENT_TEXT_TAKE_MAX_ROWS',
   'AUDITED_CHANGE_ACTIONS',
   // K-73: the summary both adapters keep while it is open.
   'AccessSummary',
