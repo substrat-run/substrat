@@ -523,7 +523,7 @@ describe('a producer deployment that predates the cross-vertical routes (#1705 P
       readImports: (slug, versionId) => dir.versionImports(slug, versionId),
     });
     const report = await runPlatformSweep(dir, {
-      recordSweepRun: (e) => runs.push(e),
+      recordSweepRun: async (e) => runs.push(e),
       actor: staff,
       fetch: noFetch,
       sweepers: {},

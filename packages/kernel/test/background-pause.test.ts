@@ -54,7 +54,7 @@ describe('the connector sweep skips a paused tenant (D-88)', () => {
         const report = await runConnectorSweep(host, {
           actor: ACTOR, fetch: FETCH, clock: () => now, concurrency: 1,
           sweepers: { acme: async (_h, id) => { swept.push(id); } },
-          recordSweepRun: (e) => void recorded.push(e),
+          recordSweepRun: async (e) => void recorded.push(e),
         });
         return { swept, recorded, report, logged: log.mock.calls.map(([l]) => String(l)).filter((l) => l.includes('background-pause.skipped')) };
       } finally {
@@ -154,7 +154,7 @@ describe("a team held at the serving ceiling waits as a paused one does (D-88, #
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       const sweep = (now: number) => runConnectorSweep(host, {
-        actor: ACTOR, fetch: FETCH, clock: () => now, concurrency: 1, sweepers: { acme: async (_h, id) => { swept.push(id); } }, recordSweepRun: () => undefined,
+        actor: ACTOR, fetch: FETCH, clock: () => now, concurrency: 1, sweepers: { acme: async (_h, id) => { swept.push(id); } }, recordSweepRun: async () => undefined,
       });
       const schedules = () => runPlatformSweep(host, { actor: ACTOR, fetch: FETCH, sweepers: {}, drainRetries: false, gcSnapshots: false, reconcileMigrations: false });
       expect((await schedules()).schedules).toMatchObject({ scopes: 1, paused: 1 });
