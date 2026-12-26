@@ -8196,7 +8196,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * scope builder), the dashboard's credential naming the person signed in to it, or a staff sign-in
    * (not the service token). It cannot tell a person from an agent driving that person's own session.
    */
-  const signedInPerson = async (c: ReqCtx): Promise<boolean> => {
+  const signedInPerson = async (c: Context<{ Variables: Vars }>): Promise<boolean> => {
     const p = c.get('principal');
     if (p.kind === 'builder') return p.person !== undefined && p.scope === undefined && p.build === undefined;
     if (p.kind === 'tenant') return p.onBehalfOf !== undefined;
