@@ -89,11 +89,13 @@ it('writes one row for everything the pass read, and leaves every other read its
   const params = paramsOf(rows.find((r) => r.method === ACCESS_SUMMARY_METHOD)!);
   expect(params.unfinished).toBeUndefined();
   expect(params.scopes).toBe(3);
-  // The reads that used to be a row each: the drain's scope and tenant, and the event drain's scope,
-  // and what resolving a scope with no serving script takes.
+  // The reads that used to be a row each: the drain's scope, and the event drain's scope, and what
+  // resolving a scope with no serving script takes. The drain's tenant is read only for a scope that
+  // lists an intent (K-73), and these list none.
   expect(params.reads).toMatchObject({
-    getScopeRecord: expect.any(Number), getTenant: 2, getVersion: expect.any(Number), verticalServing: expect.any(Number), readUndrainedEvents: 2,
+    getScopeRecord: expect.any(Number), getVersion: expect.any(Number), verticalServing: expect.any(Number), readUndrainedEvents: 2,
   });
+  expect(params.reads.getTenant).toBeUndefined();
 
   // A kicked drain is outside the pass (K-73, "Not covered"): its reads are still a row each.
   await runInDurableObject(drains.get(drains.idFromName(`kicked-${served}`)), async (_i, state) => {
@@ -103,7 +105,8 @@ it('writes one row for everything the pass read, and leaves every other read its
     await drain.alarm!();
   });
   const kicked = (await rowsOf(PLATFORM_SWEEP_ACTOR)).length - rows.length;
-  expect(kicked).toBeGreaterThanOrEqual(2);
+  // Its scope's record at least; its tenant only where it lists an intent.
+  expect(kicked).toBeGreaterThanOrEqual(1);
 });
 
 it('writes the row of a pass that died, once it can no longer be running, and says it is unfinished', async () => {

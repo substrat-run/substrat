@@ -912,6 +912,44 @@ describe('drainScopePlatformRequests — a held scope\'s intents wait (#1713)', 
     expect(await drain(s, { scope: 'active', tenant: 'active' }, ran)).toMatchObject({ done: 1 });
     expect(ran).toEqual([id]);
   });
+
+  /** K-73: the lifecycle read on demand (`lifecycleOf`), with the held value `drainContextOf` gives until it is. */
+  const drainAsking = (s: ReturnType<typeof scopeId.parse>, tenant: string, asks: string[], seen: string[]) =>
+    drainScopePlatformRequests(
+      transport(),
+      {
+        tenantId: t, scopeId: s, vertical: 'demo-vert', scope: INSTALL,
+        lifecycle: { scope: 'active', tenant: 'reaped' } as never,
+        lifecycleOf: async () => (asks.push(tenant), { scope: 'active', tenant } as never),
+      },
+      { 'provision-sibling': async (ctx, r) => (seen.push(`${r.id}:${ctx.lifecycle.tenant}`), { status: 'done' }) },
+    );
+
+  it.each([['suspended'], ['deleting']])('K-73: a %s tenant read on demand holds a listed intent exactly as a given one', async (tenant) => {
+    const { s, id } = await withIntent();
+    const asks: string[] = [];
+    const seen: string[] = [];
+    expect(await drainAsking(s, tenant, asks, seen)).toEqual({ drained: 0, done: 0, failed: 0, pending: 1, held: true });
+    expect({ asks, seen }).toEqual({ asks: [tenant], seen: [] });
+    expect(await journalOf(s, id)).toMatchObject({ status: 'pending', attempts: 0, lastError: null });
+  });
+
+  it('K-73: a live tenant read on demand is read once, and its handler is handed what was read', async () => {
+    const { s, id } = await withIntent();
+    const asks: string[] = [];
+    const seen: string[] = [];
+    expect(await drainAsking(s, 'active', asks, seen)).toEqual({ drained: 1, done: 1, failed: 0, pending: 0 });
+    expect({ asks, seen }).toEqual({ asks: ['active'], seen: [`${id}:active`] });
+  });
+
+  it('K-73: a drain with nothing pending never asks for the tenant, and is not held', async () => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t, s);
+    const asks: string[] = [];
+    expect(await drainAsking(s, 'suspended', asks, [])).toEqual({ drained: 0, done: 0, failed: 0, pending: 0 });
+    expect(asks).toEqual([]);
+  });
 });
 
 describe('connectorDispatchHandler — executes a routed connector delivery (#574 phase 3)', () => {
