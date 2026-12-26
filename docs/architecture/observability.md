@@ -1098,10 +1098,15 @@ and the rows the object writes itself inside another method (`identityTenantPage
   credential resolver, `CB` connector OAuth, `SV` service, `PN` persona issuer, `BDR1` builder reader, `CN` nonce,
   `CD` landing, `WR` lake sealer, `MN` mail-in, `reconcile` for both reconciles), `other` for any other platform
   actor, and `person` for everyone else, staff included. No tenant, scope, principal or parameter is written.
-- **The method** is the access log's own (`AccessLogMethod`).
-- **Bounded:** at most every who times every method, 14 × 147 = 2,058 pairs a minute. A pair past that bound is
-  counted under `over`/`over`, so a minute's counts always sum to its access rows. The minute the object has
-  not written when it is evicted is lost.
+- **The method** is the access log's own (`AccessLogMethod`), or `other`.
+- **Bounded by one invocation's points:** Analytics Engine takes at most 250 data points per invocation and
+  drops the rest without a word, and a minute is written in one invocation beside the method meter's point. So
+  a minute writes at most 200 points: the first 199 pairs it sees, and `over`/`over` for every row of any
+  further pair, so a minute's counts always sum to its access rows. A method outside the access log's list is
+  counted as `other`. The minute the object has not written when it is evicted is lost.
+- **Reading `over`.** A large `over`/`over` share means more than 199 pairs were busy in a minute. The hour's
+  total stays true, but the per-pair figures undercount by that share: a ranking of pairs, or one who's or one
+  method's total, is a lower bound then, and only the hour's sum and the share itself are exact.
 - **Layout:** `blob6` is `access`, `blob7` the method, `blob8` who, and `double4` the rows. `double1`–`double3` are 0,
   so these points add nothing to the rows above. Leave them out of the method query (`blob6 != 'access'`), as it does.
 

@@ -6,14 +6,17 @@
  * - **Who is a code, never an id.** A platform actor from the closed list below is its code; any other
  *   platform actor (the `01JZ000…` form) is `other`; every other actor (a staff member, a person) is
  *   `person`. No tenant, scope, principal, parameter or id is ever counted or written. The method is the
- *   access log's own closed list (`AccessLogMethod`).
+ *   access log's own closed list (`AccessLogMethod`); a method outside it is counted as `other`.
  * - **Counted in memory, written per window.** Each access row adds one to its pair in the object's memory.
  *   The first row after a window has ended writes one point per pair the window saw, with its count, and
  *   starts the next. It adds no row and no point per read. A window not yet written when the object is
  *   evicted is lost: at most one window's counts.
- * - **Bounded.** At most {@link ACCESS_PAIRS_MAX} pairs per window. That is above every possible pair:
- *   {@link ACCESS_ACTOR_CODES}' codes with `person` and `other`, times the access log's methods. A pair past
- *   the bound is counted under `over`/`over`, so the window's counts still sum to its access rows.
+ * - **Bounded by what one invocation may write.** Analytics Engine takes at most 250 data points per
+ *   invocation and drops the rest without a word, and one window is written in one invocation, beside the
+ *   method meter's own point. So a window writes at most {@link ACCESS_PAIRS_MAX} points (200): the first
+ *   199 pairs it sees, each its own point, and every row of any further pair counted under `over`/`over`, so
+ *   the window's counts still sum to its access rows. Every possible pair (14 whos × 147 methods) is far
+ *   more than 199, but a window sees the few that are busy.
  * - **Every access row counts**, whichever way it is written: a host's `recordAccess` call, a summary's row,
  *   and the rows the directory object writes itself inside another method (`identityTenantPage`).
  *
@@ -56,10 +59,16 @@ export const ACCESS_ACTOR_CODES: Readonly<Record<string, string>> = Object.freez
 }));
 
 /**
- * The most pairs one window keeps apart: every who (the codes, `person` and `other`) times every method the
- * access log has, 14 × 147 = 2,058 today. Nothing reaches it; a pair past it is counted under `over`/`over`.
+ * The most points one window writes, `over`/`over` included: well under Analytics Engine's 250 data points
+ * per invocation, which the method meter's point in the same invocation shares. A pair seen after the first
+ * `ACCESS_PAIRS_MAX - 1` is counted under `over`/`over`.
  */
-export const ACCESS_PAIRS_MAX = (new Set(Object.values(ACCESS_ACTOR_CODES)).size + 2) * ACCESS_LOG_METHODS.length;
+export const ACCESS_PAIRS_MAX = 200;
+
+/** The pair every row past {@link ACCESS_PAIRS_MAX} is counted under: who and method both `over`. */
+export const ACCESS_PAIRS_OVER = 'over';
+
+const METHODS: ReadonlySet<string> = new Set(ACCESS_LOG_METHODS);
 
 /** A platform actor's id: `01JZ`, zeros, then its code of two to four characters, 26 in all. */
 const PLATFORM_ACTOR = /^01JZ0+([1-9A-Z][0-9A-Z]{1,3})$/;
@@ -71,6 +80,8 @@ export function accessActorCode(actor: string): string {
   const code = platform[1]!;
   return Object.hasOwn(ACCESS_ACTOR_CODES, code) ? ACCESS_ACTOR_CODES[code]! : 'other';
 }
+
+const OVER = `${ACCESS_PAIRS_OVER}\u0000${ACCESS_PAIRS_OVER}`;
 
 /** The counts of one object's access rows per (who, method), written per window. */
 export class AccessPairs {
@@ -94,8 +105,10 @@ export class AccessPairs {
         this.#write();
         this.#windowStart = at;
       }
-      let key = `${accessActorCode(actor)}\u0000${method}`;
-      if (!this.#counts.has(key) && this.#counts.size >= ACCESS_PAIRS_MAX) key = 'over\u0000over';
+      let key = `${accessActorCode(actor)}\u0000${METHODS.has(method) ? method : 'other'}`;
+      // One place is held for `over`/`over`, so the window never writes more than ACCESS_PAIRS_MAX points.
+      const kept = this.#counts.size - (this.#counts.has(OVER) ? 1 : 0);
+      if (!this.#counts.has(key) && kept >= ACCESS_PAIRS_MAX - 1) key = OVER;
       this.#counts.set(key, (this.#counts.get(key) ?? 0) + 1);
     } catch {
       // Counting never fails the write it counts.

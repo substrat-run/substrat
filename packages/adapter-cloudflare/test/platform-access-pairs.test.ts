@@ -5,7 +5,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import { platformActorId, tenantId } from '@substrat-run/contracts';
+import { ACCESS_LOG_METHODS, platformActorId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ACCESS_PAIRS_MAX, AccessPairs, accessActorCode } from '../src/platform-access-pairs.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -36,8 +36,8 @@ it('names a platform actor by its code, any other platform actor `other`, and ev
   expect(accessActorCode('01JZ000000000000000000DASH')).toBe('other');
   expect(accessActorCode(ulid())).toBe('person');
   expect(accessActorCode('01JZ0000000000000000000__proto__'.slice(0, 26))).toBe('person');
-  // Every who times every method the access log has.
-  expect(ACCESS_PAIRS_MAX).toBeGreaterThanOrEqual(14 * 100);
+  // Below Analytics Engine's 250 data points per invocation, with room for the method meter's point.
+  expect(ACCESS_PAIRS_MAX).toBe(200);
 });
 
 it("writes points per (who, method) and window, summing to the window's access rows, with no id in any", async () => {
@@ -85,22 +85,44 @@ it("writes points per (who, method) and window, summing to the window's access r
   expect(pairs.every((p) => p.indexes[0] === '' && p.blobs[1] === '' && p.blobs[3] === '' && p.doubles.slice(0, 3).every((d) => d === 0))).toBe(true);
 });
 
-it('writes nothing until a window ends, then one point per pair, and counts a pair past the bound as over', () => {
+it('writes nothing until a window ends, then one point per pair, and folds every pair past the cap into over', () => {
   const written: Point[] = [];
   let now = 0;
   const pairs = new AccessPairs({ writeDataPoint: (p) => void written.push(p as Point) }, { className: 'ControlPlaneDO', objectId: 'o' }, 1_000, () => now);
-  for (let i = 0; i < 3; i++) pairs.note('01JZ00000000000000000000SW', 'getScopeRecord');
-  pairs.note('01JZ00000000000000000000CR', 'listConnections');
+  const SW = '01JZ00000000000000000000SW';
+  const CR = '01JZ00000000000000000000CR';
+  for (let i = 0; i < 3; i++) pairs.note(SW, 'getScopeRecord');
+  pairs.note(CR, 'listConnections');
+  // A method outside the access log's list is `other`, never itself.
+  pairs.note(ulid(), 'notAnAccessLogMethod');
   expect(written).toEqual([]);
-  now = 1_000;
-  pairs.note('01JZ00000000000000000000SW', 'getScopeRecord');
-  expect(written.map((p) => [p.blobs[7], p.blobs[6], p.doubles[3]])).toEqual([['SW', 'getScopeRecord', 3], ['CR', 'listConnections', 1]]);
-  // Past the bound (methods outside the closed list, so that it can be reached here), the rest are `over`.
-  written.length = 0;
-  for (let i = 0; i < ACCESS_PAIRS_MAX + 5; i++) pairs.note('01JZ00000000000000000000SW', `m${i}`);
-  now = 2_000;
-  pairs.note('01JZ00000000000000000000SW', 'getScopeRecord');
-  expect(written).toHaveLength(ACCESS_PAIRS_MAX + 1);
-  expect(written.find((p) => p.blobs[7] === 'over')?.doubles[3]).toBe(6);
-  expect(written.reduce((n, p) => n + p.doubles[3]!, 0)).toBe(ACCESS_PAIRS_MAX + 6);
+  const flush = (at: number) => {
+    written.length = 0;
+    now = at;
+    pairs.note(SW, 'getScopeRecord'); // the next window's first row, which writes this one
+    return written.map((p) => [p.blobs[7], p.blobs[6], p.doubles[3]] as const);
+  };
+  expect(flush(1_000)).toEqual([['SW', 'getScopeRecord', 3], ['CR', 'listConnections', 1], ['person', 'other', 1]]);
+
+  // Real pairs, more of them than the cap: two whos times every method.
+  const distinct = [SW, CR].flatMap((a) => ACCESS_LOG_METHODS.map((m) => [a, m] as const)).filter(([a, m]) => !(a === SW && m === 'getScopeRecord'));
+  expect(distinct.length).toBeGreaterThan(ACCESS_PAIRS_MAX);
+  const sum = (ps: readonly (readonly [string | undefined, string | undefined, number | undefined])[]) => ps.reduce((n, p) => n + p[2]!, 0);
+
+  // At the cap: the window holds SW getScopeRecord and 198 more, 199 pairs, each its own point, no over.
+  for (const [a, m] of distinct.slice(0, ACCESS_PAIRS_MAX - 2)) pairs.note(a, m);
+  let out = flush(2_000);
+  expect(out).toHaveLength(ACCESS_PAIRS_MAX - 1);
+  expect(out.some(([who]) => who === 'over')).toBe(false);
+  expect(sum(out)).toBe(ACCESS_PAIRS_MAX - 1);
+
+  // Past it: the same 199, then ten more pairs twice each and one kept pair again. The ten fold into one
+  // over/over point, so the window writes ACCESS_PAIRS_MAX points and its counts still sum to its rows.
+  for (const [a, m] of distinct.slice(0, ACCESS_PAIRS_MAX - 2)) pairs.note(a, m);
+  for (const [a, m] of distinct.slice(ACCESS_PAIRS_MAX - 2, ACCESS_PAIRS_MAX + 8)) for (let i = 0; i < 2; i++) pairs.note(a, m);
+  pairs.note(CR, ACCESS_LOG_METHODS[0]!);
+  out = flush(3_000);
+  expect(out).toHaveLength(ACCESS_PAIRS_MAX);
+  expect(out.filter(([who]) => who === 'over')).toEqual([['over', 'over', 20]]);
+  expect(sum(out)).toBe(1 + (ACCESS_PAIRS_MAX - 2) + 20 + 1);
 });
