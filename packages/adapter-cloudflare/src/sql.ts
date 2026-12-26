@@ -88,11 +88,10 @@ export function doBuiltColumnsOf(sql: SqlStorage, name: string): string[] | unde
   // SQLite's own tables and the runtime's are never ones this DO built, and an export never
   // dumps them, so a dump naming one is refused by name rather than failing on its SELECT (#1912).
   if (isRuntimeTable(name)) return undefined;
+  // By name through `pragma_table_list`, which finds a name in any case and reads one row; `sqlite_master`
+  // has no index, so a lookup there read the whole schema, five times on every directory start.
   const built = sql
-    .exec(
-      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE AND name NOT GLOB 'sqlite_*'`,
-      name,
-    )
+    .exec(`SELECT 1 FROM pragma_table_list(?) WHERE schema = 'main' AND type <> 'view' AND name NOT GLOB 'sqlite_*'`, name)
     .toArray();
   return built.length === 0 ? undefined : sql.exec(`SELECT * FROM "${name}" LIMIT 0`).columnNames;
 }

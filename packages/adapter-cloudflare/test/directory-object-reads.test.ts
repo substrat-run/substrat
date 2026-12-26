@@ -68,3 +68,42 @@ const ALARM_WRITES: Record<string, number> = {
   'tenant-object _substrat_directory_summary': 1,
   'tenant-object _substrat_install_projection': 1,
 };
+
+/**
+ * A directory's start with TEST's switches (the mirror, the backfill, the comparison and the cut-over): its
+ * installers hold a few hundred triggers to the switch, and a lookup of each trigger's DDL read the whole
+ * schema each time (about 800 entries), some 320,000 rows on every start. Each installer now reads its
+ * triggers once, and no schema lookup runs more than a few times a start.
+ */
+describe('a directory reads its schema once per installer when it starts', () => {
+  it('a cold start reads within its budget, and asks sqlite_master no statement many times', async () => {
+    const name = `cold-${ulid()}`;
+    const directory = () => env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(name));
+    await directory().directoryBackfillStatus();
+    await runInDurableObject(directory(), (_i, state) => {
+      useStorage(state.storage);
+      try {
+        state.abort('a cold start');
+      } catch {
+        // The abort ends this call: the next one constructs the object again.
+      }
+    }).catch(() => undefined);
+    const rows = countRowsWritten();
+    rows.take();
+    rows.takeReads();
+    await directory().directoryBackfillStatus();
+    const reads = rows.takeReads();
+    const repeated = Object.entries(reads)
+      .filter(([statement, r]) => statement.includes('sqlite_master') && r.statements > SCHEMA_LOOKUPS_PER_STATEMENT)
+      .map(([statement, r]) => `${statement}: ${r.statements} times, ${r.rows} rows`);
+    const total = Object.values(reads).reduce((n, r) => n + r.rows, 0);
+    expect(repeated, 'a schema lookup repeated per object').toEqual([]);
+    expect(total, `rows read by a cold start; the most: ${JSON.stringify(Object.entries(reads).slice(0, 5))}`).toBeLessThanOrEqual(COLD_START_READ_BUDGET);
+    expect(rows.take(), 'a cold start writes nothing').toEqual({});
+  });
+});
+
+/** The most times one sqlite_master statement may run in a start (the table and index DDL checks run twice). */
+const SCHEMA_LOOKUPS_PER_STATEMENT = 3;
+/** Rows a cold start may read: 9,382 measured (309,075 before each installer read its triggers once), with room for a few tables more. */
+const COLD_START_READ_BUDGET = 15_000;

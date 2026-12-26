@@ -79,6 +79,7 @@ import {
   type MirrorValue,
 } from './directory-mirror.js';
 import type { DirectoryObjectKind } from './directory-placement.js';
+import { tableExists } from './table-exists.js';
 
 const RUN = 'directory_mirror_fill_run';
 const FILL = 'directory_mirror_fill';
@@ -174,8 +175,7 @@ export function installBackfillStore(sql: SqlStorage): void {
  * a tenant created after a run finished could never be cut over until something started a new run.
  */
 export function ownerFilledByBackfill(sql: SqlStorage, owner: string, signature?: string): boolean | null {
-  const has = sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${FILL}'`).toArray().length > 0;
-  if (!has) return null;
+  if (!tableExists(sql, FILL)) return null;
   const run = sql.exec(`SELECT run, signature FROM ${RUN} WHERE id = 1`).toArray()[0] as { run: number; signature: string } | undefined;
   // A directory whose backfill is off may hold the table from a build before the column.
   const fills = hasFillsColumn(sql) ? 'tables_filled' : 'NULL AS tables_filled';
