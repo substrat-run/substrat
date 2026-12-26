@@ -91,6 +91,7 @@ export interface ConnectionKeyRow {
 }
 
 export interface ConnectionFilter {
+  connectionId?: string;
   tenantId?: string;
   vertical?: string;
   provider?: string;
