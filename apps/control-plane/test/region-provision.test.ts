@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   diskName, NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting,
 } from '../src/region-provision/plan.js';
-import { CREATE_TIMEOUT_MS, guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
+import { CREATE_TIMEOUT_MS, guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ProviderClient, type ResourceKind } from '../src/region-provision/provider.js';
 import {
   advance, attempt, RecordChanged, REVOKE_ATTEMPTS, runState, stepOpen, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, UNCERTAIN_SETTLE,
   type RunDeps, type RunRecord, type StepRecord, type UndoDeps, type UndoOptions,
@@ -205,9 +205,45 @@ describe('a run', () => {
 
   it('treats a create that outlasts its timeout as one that may have happened; the timeout is below the settle time', async () => {
     expect(CREATE_TIMEOUT_MS).toBeLessThan(UNCERTAIN_SETTLE.ms);
-    const hanging: CloudProvider = { ...world().provider, create: () => new Promise(() => undefined) };
+    const hanging: ProviderClient = { ...world().cloud.as(TOKEN), create: () => new Promise(() => undefined) };
     await expect(guardedProvider(hanging, TOKEN, { createTimeoutMs: 5 }).create({ kind: 'network', name: 'n', labels: {}, config: {} }))
       .rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('reads every page of a list, and meets a list not walked to the end as a failed one: never an absence (H)', async () => {
+    const paged = world();
+    paged.cloud.pageSize = 1;
+    paged.begin();
+    expect(runState(await drive(paged))).toBe('done');
+    expect(counts(paged.cloud)).toEqual(EXPECTED);
+    expect(paged.cloud.duplicates).toEqual([]);
+    expect(paged.cloud.pagesRead).toBeGreaterThan(0);
+    paged.stop();
+    paged.registry.regions.clear();
+    expect(await paged.undoing(paged.undoDeps(NEW_TOKEN), { deleteBucket: true })).toMatchObject({ failed: [], remaining: [], token: 'revoked' });
+    expect(counts(paged.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
+
+    // The provider serves one page and stops: the name the step looks for may be on the next one.
+    const w = world();
+    w.cloud.pageSize = 1;
+    for (const id of ['st-a', 'st-b']) w.cloud.plant({ kind: 'storage', id, name: `someone-elses-${id}`, labels: { [RUN_LABEL]: RUN } });
+    w.begin();
+    await drive(w, stepDone('check'));
+    w.cloud.failOnce.add(`create:${resourceName(RUN, 'storage')}`);
+    await drive(w, (r) => r.steps.find((s) => s.key === 'storage')?.status === 'uncertain');
+    w.cloud.cutOff = true;
+    await expect(w.provider.labelled('storage', RUN)).rejects.toMatchObject({ code: 'incomplete-list' });
+    for (let i = 0; i < 2 * SETTLE.lists; i++) {
+      await advance(w.store.get(RUN)!, w.deps);
+      w.clock.t += SETTLE.ms;
+    }
+    expect(w.store.get(RUN)!.steps.find((s) => s.key === 'storage')).toMatchObject({ status: 'uncertain', absentLists: 0, failedCreates: 1, error: 'the provider answered incomplete-list' });
+    expect(w.cloud.count('storage', RUN)).toBe(2);
+    w.stop();
+    await expect(w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true })).rejects.toThrow(/storage may have made something no list shows/);
+    const out = await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true, acceptUnaccounted: true });
+    expect(out.failed.length).toBeGreaterThan(0);
+    expect(out).toMatchObject({ unaccounted: ['storage'], token: 'not-revoked' });
   });
 
   it(`stops and asks a person after ${UNCERTAIN_CAP} creates of one step that were not seen to succeed`, async () => {
@@ -538,7 +574,7 @@ it('keeps the token out of every log line, record, plan and answer, also when th
     const record = await drive(w);
   expect(runState(record)).toBe('done');
   const basic = btoa(`someone:${TOKEN}`);
-  const echoing = guardedProvider({ ...w.cloud.as(NEW_TOKEN), labelled: async () => [{ kind: 'server', id: 's', name: basic, labels: { [TOKEN.toUpperCase()]: btoa(TOKEN) } }] }, TOKEN);
+  const echoing = guardedProvider({ ...w.cloud.as(NEW_TOKEN), labelled: async () => ({ items: [{ kind: 'server', id: 's', name: basic, labels: { [TOKEN.toUpperCase()]: btoa(TOKEN) } }], complete: true }) }, TOKEN);
   const answered = await echoing.labelled('server', RUN);
   const thrown: string[] = [];
   await w.provider.remove('server', 'no-such-server').catch((e: unknown) => thrown.push(e instanceof Error ? `${e.message} ${e.stack ?? ''}` : String(e)));

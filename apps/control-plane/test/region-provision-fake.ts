@@ -2,7 +2,7 @@ import { diskName } from '../src/region-provision/plan.js';
 import type { KeyVault } from '../src/region-provision/run.js';
 import {
   LABELLED_KINDS, ProviderError, RUN_LABEL,
-  type ChildKind, type CloudProvider, type FirewallRule, type LabelledKind, type PriceList, type Resource, type ResourceKind, type ResourceSpec,
+  type ChildKind, type FirewallRule, type Listing, type LabelledKind, type PriceList, type ProviderClient, type Resource, type ResourceKind, type ResourceSpec,
 } from '../src/region-provision/provider.js';
 
 type Held = Resource & { visibleAfter: number; state?: 'started' | 'stopped' };
@@ -16,7 +16,9 @@ type Held = Resource & { visibleAfter: number; state?: 'started' | 'stopped' };
  *
  * And the faults a run must survive: an operation that fails once or always (`failOnce`, `failAlways`), a
  * create that happens while its answer is lost (`loseAnswer`), and a list that shows a new resource only
- * after `listLag` more lists. `duplicates` names every create made while one of the same name existed under
+ * after `listLag` more lists. Lists come in pages of `pageSize`, which the client walks to the end
+ * (`pagesRead` counts them); with `cutOff`, the provider stops serving after the first page and the
+ * client answers what it has, marked not complete. `duplicates` names every create made while one of the same name existed under
  * the same label or parent, visible or not: the tests hold it empty.
  */
 export class FakeCloud {
@@ -29,13 +31,16 @@ export class FakeCloud {
   readonly loseAnswer = new Set<string>();
   readonly revoked = new Set<string>();
   listLag = 0;
+  pageSize = Number.POSITIVE_INFINITY;
+  cutOff = false;
+  pagesRead = 0;
   private lists = 0;
   private seq = 0;
 
   constructor(private readonly options: { prices: PriceList; echoToken?: boolean }) {}
 
   /** The provider's client as made with `token`. */
-  as(token: string): CloudProvider {
+  as(token: string): ProviderClient {
     const call = <T>(operation: string, run: () => T): Promise<T> => {
       try {
         if (this.revoked.has(token)) throw new ProviderError('unauthorized');
@@ -48,8 +53,8 @@ export class FakeCloud {
     return {
       id: this.id,
       prices: () => call('prices', () => this.options.prices),
-      labelled: (kind, runId) => call(`list:${kind}`, () => this.labelled(kind, runId, token)),
-      children: (kind, parent) => call(`list:${kind}`, () => this.children(kind, parent)),
+      labelled: (kind, runId) => call(`list:${kind}`, () => this.paged(this.labelled(kind, runId, token))),
+      children: (kind, parent) => call(`list:${kind}`, () => this.paged(this.children(kind, parent))),
       create: (spec) => call(`create:${spec.name || `key@${spec.parent}`}`, () => this.create(spec, token)),
       setFirewall: (serverId, rules) => call(`firewall:${serverId}`, () => this.setFirewall(serverId, rules)),
       stopServer: (id) => call(`stop:${id}`, () => this.stop(id)),
@@ -61,6 +66,17 @@ export class FakeCloud {
   /** A provider's own failure: with `echoToken`, its raw text repeats the token, as some providers do. */
   private refusal(operation: string, token: string): Error {
     return this.options.echoToken ? new Error(`refused ${operation} for request with ${token}`) : new ProviderError('http-500');
+  }
+
+  /** The client's walk over the provider's pages: every page, or what it got, marked not complete. */
+  private paged(all: readonly Resource[]): Listing {
+    const items: Resource[] = [];
+    for (let offset = 0; offset === 0 || offset < all.length; offset += this.pageSize) {
+      if (offset > 0 && this.cutOff) return { items, complete: false };
+      this.pagesRead++;
+      items.push(...all.slice(offset, offset + this.pageSize));
+    }
+    return { items, complete: true };
   }
 
   private visible(r: Held): boolean {

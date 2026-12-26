@@ -66,13 +66,34 @@ export interface PriceList {
   readonly items: Readonly<Record<string, { readonly per: 'hour' | 'month'; readonly amount: string }>>;
 }
 
+/**
+ * A list as a client answers it. The run reads a name missing from a list as proof it is absent: three such
+ * lists settle a step, which then creates again, and an undo revokes the token. So `complete` is true only
+ * when the client walked every page the provider has; a client that stopped early (a page cap, a truncated
+ * answer, a paging mark it does not know) says false, and a page that failed is a throw. The guard refuses an
+ * answer that is not complete, so the run meets it as a failed list, never as an absence.
+ */
+export interface Listing {
+  readonly items: readonly Resource[];
+  readonly complete: boolean;
+}
+
+/** What a provider's client implements. The run is handed it only through `guardedProvider`. */
+export interface ProviderClient extends Omit<CloudProvider, 'labelled' | 'children'> {
+  /** A labelled kind's resources carrying `RUN_LABEL` = `runId`, every page. Where the provider's list cannot filter by label, the client does. */
+  labelled(kind: LabelledKind, runId: string): Promise<Listing>;
+  /** What one resource holds, every page: a storage's buckets or users, a user's access keys, the disks attached to a server. */
+  children(kind: ChildKind, parent: string): Promise<Listing>;
+}
+
+/** The provider as the run sees it, made by `guardedProvider`: a list it answers is every page there is. */
 export interface CloudProvider {
   /** The provider's name as the fleet registry records it: a label. */
   readonly id: string;
   prices(zone: string): Promise<PriceList>;
-  /** A labelled kind's resources carrying `RUN_LABEL` = `runId`. Where the provider's list cannot filter by label, the client does. */
+  /** A labelled kind's resources carrying `RUN_LABEL` = `runId`, all of them, or a throw. */
   labelled(kind: LabelledKind, runId: string): Promise<readonly Resource[]>;
-  /** What one resource holds: a storage's buckets or users, a user's access keys, the disks attached to a server. */
+  /** What one resource holds, all of it, or a throw. */
   children(kind: ChildKind, parent: string): Promise<readonly Resource[]>;
   /**
    * An access key's secret is in the answer to its create and nowhere else, ever. A built client aborts
@@ -146,7 +167,7 @@ const redactDeep = <T>(value: T, forms: readonly string[]): T => {
 };
 
 /**
- * The provider as the run sees it. A failure is a `ProviderError` carrying a code only; an answer that
+ * The client as the run sees it. A list not marked complete is refused (`incomplete-list`). A failure is a `ProviderError` carrying a code only; an answer that
  * repeats the token anywhere (a value, a key, another case, base64) has that string replaced whole. The
  * run is handed only this, never the token, so nothing it records or logs can hold it.
  */
@@ -157,7 +178,7 @@ const redactDeep = <T>(value: T, forms: readonly string[]): T => {
  */
 export const CREATE_TIMEOUT_MS = 60_000;
 
-export function guardedProvider(provider: CloudProvider, token: string, options: { createTimeoutMs?: number } = {}): CloudProvider {
+export function guardedProvider(provider: ProviderClient, token: string, options: { createTimeoutMs?: number } = {}): CloudProvider {
   const createTimeoutMs = options.createTimeoutMs ?? CREATE_TIMEOUT_MS;
   const forms = formsOf(token);
   const guard = async <T>(call: () => Promise<T>): Promise<T> => {
@@ -169,11 +190,16 @@ export function guardedProvider(provider: CloudProvider, token: string, options:
     }
     return redactDeep(out, forms);
   };
+  const whole = async (listing: Promise<Listing>): Promise<readonly Resource[]> => {
+    const { items, complete } = await listing;
+    if (complete !== true) throw new ProviderError('incomplete-list');
+    return items;
+  };
   return {
     id: provider.id,
     prices: (zone) => guard(() => provider.prices(zone)),
-    labelled: (kind, runId) => guard(() => provider.labelled(kind, runId)),
-    children: (kind, parent) => guard(() => provider.children(kind, parent)),
+    labelled: (kind, runId) => guard(() => whole(provider.labelled(kind, runId))),
+    children: (kind, parent) => guard(() => whole(provider.children(kind, parent))),
     create: (spec) => guard(() => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
