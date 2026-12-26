@@ -288,6 +288,9 @@ describe('a full room for routed deliveries (#3365)', () => {
     expect(await host.retryExecutorDeliveryLocal(t, s, waiting!, 'signer')).toBe(true);
     // Already due: a second re-drive moves nothing.
     expect(await host.retryExecutorDeliveryLocal(t, s, waiting!, 'signer')).toBe(false);
+    // The app's own re-drive (the dashboard's) moves the same row, switch off.
+    await inScope((sql) => sql.exec(`UPDATE _substrat_deliveries SET attempts = 5, next_attempt_at = NULL WHERE event_id = ?`, waiting!));
+    expect(await host.retryOwnExecutorDeliveryLocal(t, s, waiting!, 'signer')).toBe(true);
     expect(await host.executorDeadLetters(t, s)).toEqual([]);
     await host.settlePlatformRequest(t, s, planted[0] as never, { status: 'done', result: null });
     expect(await host.drainDue(t, s)).toMatchObject({ routedToPlatform: 1 });

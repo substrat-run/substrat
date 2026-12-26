@@ -321,6 +321,17 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await vi.waitFor(() => expect(closes).toEqual([1012]), { timeout: 10_000 });
   });
 
+  it("leaves the app's own revoke and re-drive on its own host working, where the platform's routes want the signed call", async () => {
+    const { t, s } = await freshScope();
+    const staff = platformActorId.parse(ulid());
+    const capability = ulid() as never;
+    // The platform's door, called with no proof, is refused; the app's own code on its own host is not.
+    await expect(host.revokeCapabilityLocal(s, capability, staff, t)).rejects.toThrow(FOR_NOW);
+    expect(await host.revokeOwnCapabilityLocal(s, capability, staff)).toBeNull();
+    await expect(host.retryExecutorDeliveryLocal(t, s, 'e1', 'x1')).rejects.toThrow(FOR_NOW);
+    expect(await host.retryOwnExecutorDeliveryLocal(t, s, 'e1', 'x1')).toBe(false);
+  });
+
   it("holds a lifecycle, one entity grant's revoke and one capability's revoke to the control plane's signed call", async () => {
     const { t, s } = await freshScope();
     const staff = platformActorId.parse(ulid());
@@ -563,6 +574,9 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const run = host.withPlatformProof(proof);
     expect((await run.introspectScopeQuery(s, { sql: statement })).rows).toHaveLength(1);
     expect((await run.introspectScopeQuery(s, { sql: statement, params: [] })).rows).toHaveLength(1);
+    // That proof opens no other twin and no write.
+    await expect(run.introspectScopeTables(s)).rejects.toThrow(FINALLY);
+    await expect(run.redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
     // Off: the same statement is answered with no proof, as before.
     const off = platformHost(e.PLATFORM_SCOPE);
     const t2 = tenantId.parse(ulid());
