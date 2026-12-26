@@ -7389,6 +7389,7 @@ export default {
       try {
         await publishRegionDirectories(env.AUTH_DB, {
           listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
+          listScopes: (actor, filter) => admin.listScopes(actor, filter),
           readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
           manifestOf: regionManifestOf(env),
         }, SWEEP_ACTOR, env);

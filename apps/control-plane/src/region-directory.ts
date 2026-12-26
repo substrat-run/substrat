@@ -13,7 +13,7 @@ interface Destination {
   platformSecretRef: string;
 }
 
-type Directory = Pick<HostAdmin, 'listHostnames'> & RegionReads & {
+type Directory = Pick<HostAdmin, 'listHostnames' | 'listScopes'> & RegionReads & {
   readRegionRoute(hostname: string, tenantId: TenantId): Promise<Omit<FleetDirectory['entries'][number], 'hostname'> | undefined>;
 };
 
@@ -30,16 +30,13 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
   };
   const byHost = new Map<string, FleetDirectory['entries'][number]>();
   const releases = new Map<string, string>();
-  // What the region serves for each scope, as the last answered publication recorded it, and the placements whose first pass adopts what they route to.
+  // What the region serves for each scope, as the last answered publication recorded it.
   const known = new Map<string, { serving: string | null; heldRelease: string | null; heldAt: string | null }>();
   for (const r of (await db.prepare(`SELECT r.tenant_id, r.vertical_slug, r.scope_id, r.serving_release, r.held_release, r.held_at
     FROM fleet_region_releases r JOIN fleet_tenant_regions t USING (tenant_id) WHERE t.region_id = ?`).bind(regionId)
     .all<{ tenant_id: string; vertical_slug: string; scope_id: string; serving_release: string | null; held_release: string | null; held_at: string | null }>()).results) {
     known.set([r.tenant_id, r.vertical_slug, r.scope_id].join('\0'), { serving: r.serving_release, heldRelease: r.held_release, heldAt: r.held_at });
   }
-  const adopting = new Set((await db.prepare(`SELECT a.tenant_id, a.vertical_slug FROM fleet_region_adopt a
-    JOIN fleet_tenant_regions t USING (tenant_id) WHERE t.region_id = ?`).bind(regionId).all<{ tenant_id: string; vertical_slug: string }>())
-    .results.map(r => r.tenant_id + '\0' + r.vertical_slug));
   // One verdict per release per pass. A read that fails stops the pass (the last complete snapshot stays), and says which release it was.
   const verdicts = new Map<string, string[]>();
   const verdict = async (vertical: string, release: string) => {
@@ -75,12 +72,12 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
       const { target } = route;
       let release = route.release;
       // A release the region does not support yet is not sent. THIS scope's release already serving there stays: another scope's is a
-      // different database. A scope that never served and is not adopted is left out; one adopted keeps what it was already serving.
+      // different database. A scope that never served is left out.
       const reasons = await verdict(verticalSlug, release);
       let held: { release: string; reasons: string[] } | null = null;
       if (reasons.length > 0) {
         held = { release, reasons };
-        const serving = known.get(placement + '\0' + scopeId)?.serving ?? (adopting.has(placement) ? release : null);
+        const serving = known.get(placement + '\0' + scopeId)?.serving ?? null;
         if (!serving) { seen.set(scopeId, { published: null, held }); continue; }
         release = serving;
       }
@@ -106,18 +103,23 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
         pass_at = excluded.pass_at WHERE excluded.pass_at > pass_at`)
         .bind(tenantId, verticalSlug, scopeId, published, held?.release ?? null, held ? JSON.stringify(held.reasons) : null, held ? now : null, startedAt));
     }
-    // A scope that no hostname names any more keeps no row, unless a newer pass wrote it since (it then sits out this older one). A scope still named
-    // but skipped by a check this pass keeps its row: one skipped pass must not take its serving release away.
-    // Whoever builds the removal of a placement deletes its rows in fleet_region_releases AND fleet_region_adopt, or a placement made again reuses a stale serving release.
+    // A row lives as long as the SCOPE exists on this placement: hostnames decide what is published, never whether a row goes (a name that is pending,
+    // verifying or failed for a pass, or a scope with no name left, still has its data and its serving release in the region). So a row is deleted
+    // only when the directory no longer lists the scope in any state but reaped, read once for the placement and only when a row of it is not named
+    // by this pass. A read that fails or comes back unfinished deletes nothing. No tombstone: scope ids are never used again, and a row an older pass
+    // puts back after a newer one deleted it is removed by the next pass's delete.
+    // Whoever builds the removal of a placement deletes its rows in fleet_region_releases too, or a placement made again reuses a stale serving release.
     const named = new Set(hosts.map(h => h.scopeId as string));
-    for (const key of known.keys()) {
-      const [t, v, scopeId] = key.split('\0');
-      if (t === tenantId && v === verticalSlug && !named.has(scopeId!)) {
-        writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ? AND pass_at < ?').bind(tenantId, verticalSlug, scopeId, startedAt));
+    const unnamed = [...known.keys()].map(key => key.split('\0')).filter(([t, v, id]) => t === tenantId && v === verticalSlug && !named.has(id!)).map(([, , id]) => id!);
+    if (unnamed.length) {
+      const existing = await admin.listScopes(actor, { tenantId, vertical: verticalSlug, status: ['provisioning', 'active', 'suspended', 'archiving', 'archived'] })
+        .then(list => new Set(list.map(scope => scope.id as string)), () => null);
+      for (const scopeId of unnamed) {
+        if (existing && !existing.has(scopeId)) {
+          writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ? AND pass_at < ?').bind(tenantId, verticalSlug, scopeId, startedAt));
+        }
       }
     }
-    // The marker only ever goes: whichever pass deletes it, it is gone, so the order the passes land in cannot matter to it.
-    if (adopting.has(placement)) writes.push(db.prepare('DELETE FROM fleet_region_adopt WHERE tenant_id = ? AND vertical_slug = ?').bind(tenantId, verticalSlug));
   }
   // The directory read includes sibling names. A sibling may have changed hands
   // since that read or may no longer be published, so intersect with this snapshot.

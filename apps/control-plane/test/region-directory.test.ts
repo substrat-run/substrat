@@ -115,9 +115,12 @@ it('holds back a release that uses what regions do not support yet, scope by sco
   const routes: Record<string, string> = { west: 'r1', second: 'a1' };
   let failing = false;
   let gone = false;
+  let existing: string[] = [scope, other];
+  let scopesFail = false;
   const admin = {
     manifestOf: async (_vertical: string, id: string) => { if (failing) throw new Error('registry unavailable'); return manifests[id] ?? null; },
     listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId !== west ? [] : [{ hostname: 'west', scopeId: scope }, ...(gone ? [] : [{ hostname: 'second', scopeId: other }])],
+    listScopes: async () => { if (scopesFail) throw new Error('directory unavailable'); return existing.map(id => ({ id })); },
     readRegionRoute: async (hostname: string) => ({ release: routes[hostname]!, target: {
       tenantId: west, scopeId: hostname === 'west' ? scope : other, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: [hostname], deploymentRef: 'serving',
     } }),
@@ -137,7 +140,6 @@ it('holds back a release that uses what regions do not support yet, scope by sco
     .all<{ scope_id: string; s: string | null; h: string | null; r: string | null; t: string | null }>()).results.map(r => [r.scope_id === scope ? 'west' : 'second', r]));
   const reset = async () => {
     await db.prepare('DELETE FROM fleet_region_releases').run();
-    await db.prepare('DELETE FROM fleet_region_adopt').run();
   };
   await reset();
 
@@ -183,43 +185,41 @@ it('holds back a release that uses what regions do not support yet, scope by sco
   log.mockRestore();
   failing = false;
   expect((await rows()).west).toMatchObject({ s: 'r1', h: null });
-  // A scope that routes nowhere any more keeps no row, and the other is not touched by it.
+  // A scope with no name left (or names not active for a pass) keeps its row while the scope exists; the row goes with the scope, and a directory
+  // that cannot answer deletes nothing.
   routes.west = 'r1';
   gone = true;
   await publish();
+  expect(Object.keys(await rows()).sort()).toEqual(['second', 'west']);
+  existing = [scope];
+  scopesFail = true;
+  await publish();
+  expect(Object.keys(await rows()).sort()).toEqual(['second', 'west']);
+  scopesFail = false;
+  await publish();
   expect(Object.keys(await rows())).toEqual(['west']);
   gone = false;
+  existing = [scope, other];
 
-  // A scope that never served is left out when its first release is unsupported...
+  // A scope that never served is left out when its first release is unsupported.
   await reset();
   routes.west = 'r2';
   routes.second = 'a1';
   await publish();
   expect(await served()).toEqual({ second: 'a1' });
   expect(await rows()).toMatchObject({ west: { s: null, h: 'r2' } });
-  // ...but a placement that existed before the tables adopts what each scope routes to, once, and keeps serving it, held in the staff view.
-  await reset();
-  await db.prepare('INSERT INTO fleet_region_adopt (tenant_id, vertical_slug) VALUES (?, ?)').bind(west, 'todo').run();
-  await publish();
-  expect(await served()).toEqual({ west: 'r2', second: 'a1' });
-  expect(await rows()).toMatchObject({ west: { s: 'r2', h: 'r2' }, second: { s: 'a1', h: null } });
-  expect(await db.prepare('SELECT 1 FROM fleet_region_adopt').first()).toBeNull();
-  // Adopted once: the next release that is unsupported does not take the same road.
-  routes.west = 'r3';
-  await publish();
-  expect(await served()).toEqual({ west: 'r2', second: 'a1' });
   await reset();
 });
 
 it('records by the pass that started last: two passes answered 204 that land in reverse order leave the newer one, and an old pass does not delete a newer row', async () => {
   const { db, actor, west, scope, secrets } = fixture;
   await db.prepare('DELETE FROM fleet_region_releases').run();
-  await db.prepare('DELETE FROM fleet_region_adopt').run();
   let route = 'r4';
   let listed = true;
   const admin = {
     manifestOf: async () => '{"declaredEvents":[]}',
     listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west && listed ? [{ hostname: 'west', scopeId: scope }] : [],
+    listScopes: async () => listed ? [{ id: scope }] : [],
     readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving' } }),
   } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const row = async () => db.prepare('SELECT serving_release s FROM fleet_region_releases WHERE tenant_id = ?').bind(west).first<{ s: string }>();
@@ -238,7 +238,7 @@ it('records by the pass that started last: two passes answered 204 that land in 
   open();
   await older; // lands last, with the older release
   expect(await row()).toEqual({ s: 'r5' });
-  // The same for the delete of a scope that routes nowhere: the older pass saw the scope gone, the newer one wrote it.
+  // The same for the delete of a scope the directory no longer lists: the older pass saw it gone, the newer one wrote it.
   listed = false;
   let open2!: () => void;
   const gate2 = new Promise<void>((r) => { open2 = r; });
@@ -252,15 +252,16 @@ it('records by the pass that started last: two passes answered 204 that land in 
   await db.prepare('DELETE FROM fleet_region_releases').run();
 });
 
-it('a scope a check skips for one pass keeps its row, so a promote to an unsupported release still leaves its release serving', async () => {
+it('a scope a check skips for one pass, or whose names are not active, keeps its row, so a promote to an unsupported release still leaves its release serving', async () => {
   const { db, actor, west, scope, secrets } = fixture;
   await db.prepare('DELETE FROM fleet_region_releases').run();
-  await db.prepare('DELETE FROM fleet_region_adopt').run();
   let route = 'r1';
   let ref: string | null = 'serving';
+  let unnamed = false;
   const admin = {
     manifestOf: async (_v: string, id: string) => id === 'r2' ? JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }) : '{"declaredEvents":[]}',
-    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west && !unnamed ? [{ hostname: 'west', scopeId: scope }] : [],
+    listScopes: async () => [{ id: scope }],
     readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: ref } }),
   } as unknown as Parameters<typeof publishRegionDirectories>[1];
   const pass = () => publishRegionDirectories(db, admin, actor, secrets, async () => new Response(null, { status: 204 }));
@@ -272,6 +273,16 @@ it('a scope a check skips for one pass keeps its row, so a promote to an unsuppo
   expect(await row()).toEqual({ s: 'r1', h: null });
   ref = 'serving';
   route = 'r2'; // promoted to a release regions do not support yet
+  await pass();
+  expect(await row()).toEqual({ s: 'r1', h: 'r2' });
+  // No name listed for a pass (pending, verifying, failed, or none left): the scope exists, so the row stays, and an unsupported release still leaves r1 serving.
+  route = 'r1';
+  await pass();
+  unnamed = true;
+  await pass();
+  expect(await row()).toEqual({ s: 'r1', h: null });
+  unnamed = false;
+  route = 'r2';
   await pass();
   expect(await row()).toEqual({ s: 'r1', h: 'r2' });
   await db.prepare('DELETE FROM fleet_region_releases').run();
