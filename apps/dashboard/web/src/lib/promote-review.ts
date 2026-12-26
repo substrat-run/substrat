@@ -1,4 +1,4 @@
-import { isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -303,6 +303,23 @@ const reasonOf = (e: unknown): unknown => {
   const err = e as { reason?: unknown; extensions?: { reason?: unknown }; body?: { reason?: unknown } | null } | null;
   return err?.reason ?? err?.extensions?.reason ?? err?.body?.reason;
 };
+
+/**
+ * Track B: a promote (a rollback, most often) of a version without the supervisor class, refused while
+ * installs of the app live in facets. Nothing to acknowledge: the refusal's own text says what to do,
+ * and the page titles it so that it is not read as a failure to retry.
+ */
+export function isFacetScopesRefusal(e: unknown): boolean {
+  return reasonOf(e) === FACET_SCOPES_NEED_CLASS_REASON;
+}
+
+/** The toast a failed promote shows: the plane's sentence, under a title that says which kind of refusal it is. */
+export function promoteFailureToast(e: unknown): { title: string; detail: string } {
+  const detail = messageOf(e);
+  return isFacetScopesRefusal(e)
+    ? { title: 'Not promoted: installs live in facets', detail }
+    : { title: 'Promotion failed', detail };
+}
 
 /**
  * Promote through the checkpoint.

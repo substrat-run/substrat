@@ -1,19 +1,29 @@
-import { SOURCE_UPLOAD_CLIENT_LIMITS, SourceUploadError, abortSourceUpload, uploadSourceFile, type SourceUploadSteps, type UploadOptions, type UploadResult } from './source-upload-file.js';
+import { SOURCE_UPLOAD_CLIENT_LIMITS, SOURCE_UPLOAD_SESSION_ENDING_REASONS, SourceUploadError, abortSourceUpload, uploadSourceFile, type SourceUploadSteps, type UploadOptions, type UploadResult } from './source-upload-file.js';
 
 /**
  * Many files, a few at a time. The platform lets one person hold {@link SOURCE_UPLOAD_CLIENT_LIMITS.openPerPerson}
  * uploads open in a scope and 100 GiB declared across them; a sixth start is refused. The queue keeps
  * under both on its own, and starts the next file when one ends, however it ends.
  *
- * A session the platform keeps open after a `refused` upload (a name that is taken, say) counts toward
- * the five until it ends, so the queue aborts it: only a refusal that cannot be resumed, and the session's
- * own record is of no use. A `failed` upload keeps its session, for the app to resume or abort.
+ * A session the platform keeps open after a `refused` upload counts toward the five until it ends, but
+ * losing the parts already sent is worse than a session that stays open until it expires. So the queue
+ * aborts one only when the refusal says it can never continue ({@link SOURCE_UPLOAD_SESSION_ENDING_REASONS}:
+ * too large, gone or already ended, access withdrawn); any other refusal, and a completion that stays
+ * short, ends the item `failed` and resumable, with its session id, for the app to resume or abort.
  *
- * It counts only what it started. Another tab, or a failed upload whose session is still open (it
- * resumes, so it is kept), takes a share the queue cannot see: a start the platform refuses for the
- * caps (`rate_limited`) while the queue has uploads of its own open waits for one of them to end and is
- * tried again; with none of its own open, it is given to the person.
+ * It counts only what it started. Another tab, or a failed upload whose session is still open, takes a
+ * share the queue cannot see: a start the platform refuses for the caps (`rate_limited`), with no session,
+ * waits for the time the answer gives (`retryAfterSeconds`, else a bounded back-off) and is then started
+ * again, at most {@link RATE_LIMITED_WAITS} times. Another upload ending does not shorten the wait, and a
+ * file holds no more than one start at a time.
  */
+/** How many times a start refused for the caps is waited out before the refusal is given to the person. */
+const RATE_LIMITED_WAITS = 5;
+/** The wait when the answer names none: 5 s, doubling, at most 60 s. */
+const rateWaitMs = (waits: number): number => Math.min(60_000, 5_000 * 2 ** (waits - 1));
+/** The longest wait an answer can ask for. */
+const RATE_WAIT_CAP_MS = 3_600_000;
+
 export type QueuedState = 'queued' | 'uploading' | 'done' | 'failed' | 'cancelled';
 
 export interface QueueOptions {
@@ -51,8 +61,9 @@ class Item implements QueuedUpload {
   readonly total: number;
   readonly done: Promise<UploadResult>;
   readonly stop = new AbortController();
-  /** Held back until some other upload ends, after the platform refused a start for its caps. */
-  waitForEnd = false;
+  /** Held back by a timer, after the platform refused a start for its caps. Nothing else lifts it. */
+  rateTimer: ReturnType<typeof setTimeout> | undefined;
+  rateWaits = 0;
   /** Ended `refused`, its session being aborted: its place stays taken until that settles (or its bound passes). */
   releasing = false;
   resolve!: (r: UploadResult) => void;
@@ -73,6 +84,8 @@ class Item implements QueuedUpload {
   }
   cancel(): void {
     if (this.state === 'queued') {
+      clearTimeout(this.rateTimer);
+      this.rateTimer = undefined;
       this.state = 'cancelled';
       this.error = new SourceUploadError('cancelled', 'cancelled before it started');
       this.reject(this.error);
@@ -97,7 +110,8 @@ export class SourceUploadQueue {
     this.maxOpenBytes = Math.min(options.maxOpenBytes ?? SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson, SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson);
     this.defaults = options.defaults ?? {};
     this.upload = options.upload ?? uploadSourceFile;
-    this.abortTimeoutMs = options.abortTimeoutMs ?? 10_000;
+    // Finite, like the upload's own option: a NaN bound would never pass, and a refused place would be held for ever.
+    this.abortTimeoutMs = typeof options.abortTimeoutMs === 'number' && Number.isFinite(options.abortTimeoutMs) ? Math.max(1, Math.floor(options.abortTimeoutMs)) : 10_000;
   }
 
   /** Every file added, in order, finished ones included. */
@@ -149,11 +163,12 @@ export class SourceUploadQueue {
     return item;
   }
 
-  /** Forget the files that have ended. */
+  /** Forget the files that have ended, except one still releasing its place (see `abortTimeoutMs`). */
   clearEnded(): void {
     for (let i = this.items.length - 1; i >= 0; i--) {
       const s = this.items[i]?.state;
-      if (s === 'done' || s === 'failed' || s === 'cancelled') this.items.splice(i, 1);
+      // One still releasing its place (its session being aborted) is kept: it still counts, and is forgotten once it is let go.
+      if ((s === 'done' || s === 'failed' || s === 'cancelled') && !this.items[i]?.releasing) this.items.splice(i, 1);
     }
     this.changed();
   }
@@ -176,8 +191,8 @@ export class SourceUploadQueue {
       if (!next) break;
       if (this.open >= this.maxOpen) break;
       if (this.openBytes + next.total > this.maxOpenBytes) break;
-      if (this.open > 0 && next.waitForEnd) break;
-      if (next.waitForEnd) next.waitForEnd = false;
+      // A start the platform refused for its caps waits for its timer, and so does the file behind it.
+      if (next.rateTimer !== undefined) break;
       void this.run(next);
     }
     this.changed();
@@ -186,7 +201,6 @@ export class SourceUploadQueue {
   private async run(item: Item): Promise<void> {
     item.state = 'uploading';
     item.loaded = 0;
-    let requeued = false;
     const outside = item.options.signal;
     const onOutside = () => item.stop.abort(outside?.reason);
     if (outside?.aborted) item.stop.abort();
@@ -208,31 +222,32 @@ export class SourceUploadQueue {
       item.resolve(result);
     } catch (raw) {
       const error = raw instanceof SourceUploadError ? raw : new SourceUploadError('failed', 'the upload failed', { cause: raw });
-      // The platform's caps held a start back while this queue has uploads of its own open: wait for one.
-      if (error.code === 'rate_limited' && error.sessionId === undefined && this.open > 1) {
+      // The platform's caps held a start back: wait the time it names, then start once more.
+      if (error.code === 'rate_limited' && error.sessionId === undefined && item.rateWaits < RATE_LIMITED_WAITS && !item.stop.signal.aborted) {
+        item.rateWaits++;
         item.state = 'queued';
-        item.waitForEnd = true;
-        requeued = true;
+        const ms = error.retryAfterSeconds !== undefined ? Math.min(error.retryAfterSeconds * 1000, RATE_WAIT_CAP_MS) : rateWaitMs(item.rateWaits);
+        item.rateTimer = setTimeout(() => {
+          item.rateTimer = undefined;
+          this.pump();
+        }, ms);
       } else {
         item.error = error;
         item.state = error.kind === 'cancelled' ? 'cancelled' : 'failed';
         item.reject(error);
-        if (error.kind === 'refused' && error.sessionId !== undefined && !error.resumable) {
+        if (error.kind === 'refused' && error.sessionId !== undefined && !error.resumable && error.reason !== undefined && SOURCE_UPLOAD_SESSION_ENDING_REASONS.has(error.reason)) {
           // The platform counts the session until it is aborted: keep the place taken until that settles, bounded.
           item.releasing = true;
           void abortSourceUpload(item.steps, error.sessionId, { timeoutMs: this.abortTimeoutMs })
             .catch(() => undefined)
             .finally(() => {
               item.releasing = false;
-              for (const i of this.items) i.waitForEnd = false;
               this.pump();
             });
         }
       }
     } finally {
       outside?.removeEventListener('abort', onOutside);
-      // Something ended, which is what a held-back start was waiting for (unless it is that start, going back in).
-      if (!requeued) for (const i of this.items) i.waitForEnd = false;
       this.pump();
     }
   }

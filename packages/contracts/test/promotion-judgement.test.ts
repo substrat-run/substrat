@@ -25,6 +25,13 @@ describe('the Durable Object classes of a review', () => {
     expect(notes[1]!.text).toContain('stays on the app');
   });
 
+  it('a removed supervisor class says scopes in facets would stop answering, not that it is harmless', () => {
+    const [note] = storeClassNotes(storeClassDiff(['ScopeDO', 'SupervisedScopeDO'], ['ScopeDO']), true);
+    expect(note!.text).toContain('cannot serve scopes that live in facets');
+    expect(note!.text).toContain('refused');
+    expect(note!.text).not.toContain('stays on the app');
+  });
+
   it.each([
     ['the serving version recorded none', storeClassDiff(null, ['A'])],
     ['the incoming version recorded none', storeClassDiff(['A'], null)],
