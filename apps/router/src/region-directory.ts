@@ -8,7 +8,8 @@ import { answerProblem } from './worker.js';
 export interface DirectoryEnv {
   REGION_ID?: string;
   REGION_PLATFORM_SECRET?: string;
-  ROUTES: KVNamespace;
+  /** Bound on celld. Without it (workerd) the snapshot lives in the publisher's own storage and is read from there. */
+  ROUTES?: KVNamespace;
   DIRECTORY: DurableObjectNamespace<DirectoryPublisher>;
 }
 
@@ -16,14 +17,24 @@ const key = (id: string) => 'directory/v1/' + id;
 
 // A single writer per fleet serializes the comparison and the whole-snapshot KV swap.
 // Only this celld binding writes. Public requests read regional KV directly.
+//
+// Without KV (a workerd region, where a KV read may be a minute stale) the snapshot is kept in this object's
+// storage and every reader asks the object: after a publish or a rollback no request is served from an older one.
 export class DirectoryPublisher extends DurableObject<DirectoryEnv> {
   publish(next: FleetDirectory): Promise<boolean> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      const current = await this.env.ROUTES.get<FleetDirectory>(key(next.regionId), 'json');
+      const current = await this.read(next.regionId);
       if (current && current.startedAt >= next.startedAt) return false;
-      await this.env.ROUTES.put(key(next.regionId), JSON.stringify(next));
+      if (this.env.ROUTES) await this.env.ROUTES.put(key(next.regionId), JSON.stringify(next));
+      else await this.ctx.storage.put(key(next.regionId), next);
       return true;
     });
+  }
+
+  async read(regionId: string): Promise<FleetDirectory | null> {
+    return this.env.ROUTES
+      ? this.env.ROUTES.get<FleetDirectory>(key(regionId), 'json')
+      : (await this.ctx.storage.get<FleetDirectory>(key(regionId))) ?? null;
   }
 }
 
@@ -57,7 +68,7 @@ export async function receiveDirectory(request: Request, env: DirectoryEnv): Pro
 async function readDirectory(env: DirectoryEnv) {
   const id = env.REGION_ID;
   if (!id) return 'missing';
-  const snapshot = await env.ROUTES.get<FleetDirectory>(key(id), 'json');
+  const snapshot = env.ROUTES ? await env.ROUTES.get<FleetDirectory>(key(id), 'json') : await env.DIRECTORY.getByName(id).read(id);
   if (snapshot?.regionId !== id || !Array.isArray(snapshot.entries) || !Number.isSafeInteger(snapshot.startedAt)) return 'missing';
   if (Date.now() - snapshot.startedAt >= FLEET_DIRECTORY_TTL_MS) return 'expired';
   return snapshot;

@@ -86,6 +86,24 @@ per team and app. It starts with empty KV and no directory fallback. An unpublis
 hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
 Rate counters live in memory and reset on eviction.
 
+## Running on workerd (#4643)
+
+`region-workerd/region.test.ts` starts the region bundle on one `workerd serve` instance, over the config
+`tools/local-env/capnp.mjs` writes: the supervisor and the directory object as SQLite-backed Durable Objects, Worker
+Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd one:
+
+- The directory snapshot is kept in `DirectoryPublisher`'s own storage and every reader asks that object, so a
+  publish, a rollback or a withdrawal is seen by the very next request. A KV read in a cluster can be a minute old.
+- Releases are embedded in the bundle (`__REGION_RELEASES__`), as the celld build does; there is no `RELEASES`.
+- `REGION_PLATFORM_SECRET` comes from the instance's own environment: a file only the service user can read
+  (`workerd serve --env-file`, or `EnvironmentFile=` in the unit), mode 0600, never the command line, never the bucket
+  (a KV value in a cluster is stored in the bucket), never a log line. Turn core dumps off for the unit
+  (`LimitCORE=0`), since a dump holds the environment.
+- Not built there: the operator-staged adoption row (it lived in KV) and the egress binding of #4648.
+
+A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls
+shorter than the stop timeout.
+
 ### Managed regional directory
 
 Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
