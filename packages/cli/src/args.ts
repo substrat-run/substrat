@@ -89,11 +89,11 @@ export const COMMANDS: Readonly<Record<string, { flags: readonly string[]; envir
   },
   environment: {
     environment: true,
-    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl'),
+    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl', 'yes'),
   },
   env: {
     environment: true,
-    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl'),
+    flags: env('ack-migrations', 'ack-permissions', 'delete-data', 'remove', 'review', 'slug', 'version', 'tag', 'ttl', 'yes'),
   },
   // `dev` and `serve` reach a control plane only for the model relay, which needs a session.
   dev: { environment: true, flags: ['cp', 'tenant', 'no-trace', 'no-models', 'any-outbound', 'connectors'] },
