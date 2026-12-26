@@ -5,7 +5,7 @@ import type { ParsedCommand, Token } from './tokens.js';
 import { after, imapDate, parseFetchItems, type FetchItem } from './fetch.js';
 import { bodyStructure, envelope, fromBinaryString, parseMessage, sectionOf, type ParsedMessage } from './mime.js';
 import { parseSequenceSet, resolveSequenceSet } from './sequence.js';
-import type { Authenticator, FolderInfo, MailStore, MessageInfo } from './store.js';
+import type { Authenticator, FolderInfo, LoginResult, MailStore, MessageInfo } from './store.js';
 import { MAX_WILDCARDS, matchGlob, wildcardCount } from './glob.js';
 import { decodeMailboxName, encodeMailboxName } from './utf7.js';
 
@@ -15,14 +15,40 @@ export interface ImapDeps {
   store(account: string): MailStore;
   /** One structured line per event, never a byte of a password or a message. The app decides where it goes. */
   log?(event: Record<string, unknown>): void;
-  /** How long a connection may stay unauthenticated. Default 60 s. */
+  /**
+   * How long a connection may stay unauthenticated, from its greeting; bytes received do not renew it,
+   * so a client trickling a command or a literal it never finishes is closed on time. Default 15 s.
+   */
   preAuthMs?: number;
+  /**
+   * The signed-in connections of each account, kept by the app across every connection and node. With
+   * none, the number is not limited. The handler claims at sign-in and releases on every close it sees,
+   * and at once if subscribing after the claim fails; a connection can also end without its handler
+   * hearing it (the bridge's idle limit, a reset), so an app drops a claim when the host removes the
+   * connection's subscription to `accountTopic(account)`, and gives every claim an expiry of its own
+   * (renewed while the connection lives) so that one lost both ways still goes.
+   */
+  sessions?: SessionRegistry;
+  /** The most connections one account may hold signed in at once. Default 20: a phone and a few desktops, each opening several. */
+  maxSessionsPerAccount?: number;
   /**
    * How long a signed-in connection may be silent before it is closed with a goodbye; renewed by every
    * byte received. Unset, none: the host's own idle limit applies (RFC 3501 §5.4 asks for 30 minutes at least).
    */
   idleMs?: number;
 }
+
+export interface SessionRegistry {
+  /** Records `connection` as signed in to `account` unless `max` are already, in one step atomic per account; false refuses. */
+  claim(account: string, connection: string, max: number): Promise<boolean>;
+  release(account: string, connection: string): Promise<void>;
+}
+
+/** The topic a signed-in connection subscribes to, so the host's removal of it tells the app the connection is gone. */
+export const accountTopic = (account: string): string => `imap-account/${account}`;
+
+export const DEFAULT_PRE_AUTH_MS = 15_000;
+export const DEFAULT_MAX_SESSIONS_PER_ACCOUNT = 20;
 
 export interface ImapState {
   phase: 'notauth' | 'auth' | 'selected' | 'logout';
@@ -99,14 +125,17 @@ export class ImapHandler implements Handler<ImapState> {
       this.deps.log?.({ event: 'refused', reason: 'tls not ended', connection: c.id });
       return this.closing(c, 'tls not ended');
     }
-    c.deadline(this.deps.preAuthMs ?? 60_000);
+    c.deadline(this.deps.preAuthMs ?? DEFAULT_PRE_AUTH_MS);
     await c.write(`* OK [CAPABILITY ${CAPABILITIES}] substrat IMAP ready\r\n`);
   }
 
   /** Closes, and remembers that the session is over, so no byte that follows is read, even after a sleep. */
   private closing(c: Connection<ImapState>, reason: string): void {
+    const { phase, account } = c.state;
     c.save({ ...c.state, phase: 'logout' });
     c.close(reason);
+    if (this.deps.sessions && account !== undefined && phase !== 'notauth' && phase !== 'logout')
+      this.deps.sessions.release(account, c.id).catch((e: unknown) => this.deps.log?.({ event: 'session-release-failed', connection: c.id, error: e instanceof Error ? e.name : 'unknown' }));
   }
 
   async data(c: Connection<ImapState>, bytes: Uint8Array): Promise<void> {
@@ -188,8 +217,6 @@ export class ImapHandler implements Handler<ImapState> {
         await c.write('* ID ("name" "substrat-imap")\r\n');
         return ok('ID completed');
       case 'LOGOUT':
-        s.phase = 'logout';
-        c.save(s);
         await c.write('* BYE logging out\r\n');
         await ok('LOGOUT completed');
         return this.closing(c, 'logout');
@@ -347,14 +374,44 @@ export class ImapHandler implements Handler<ImapState> {
     const password = text(cmd.args[1]);
     if (cmd.args.length !== 2 || user === null || password === null) return void (await c.write(`${tag} BAD LOGIN takes a user and a password\r\n`));
     const from = { address: c.client.address, connection: c.id };
-    const r = await this.deps.auth.login(user, password, from);
+    // An authenticator (or the store behind it) that throws refuses the attempt, even after a correct
+    // password: the client gets a tagged NO [UNAVAILABLE], never a dropped connection or a sign-in.
+    const r = await this.deps.auth.login(user, password, from).catch((): LoginResult => ({ ok: false, reason: 'unavailable' }));
+    const unavailable = async (why: string) => {
+      this.deps.log?.({ event: 'login', outcome: 'unavailable', connection: c.id, client: c.client.address });
+      await c.write(`${tag} NO [UNAVAILABLE] sign-in is unavailable, try again later\r\n* BYE ${why}\r\n`);
+      this.closing(c, why);
+    };
     if (r.ok) {
+      const sessions = this.deps.sessions;
+      if (sessions && !(await sessions.claim(r.account, c.id, this.deps.maxSessionsPerAccount ?? DEFAULT_MAX_SESSIONS_PER_ACCOUNT))) {
+        this.deps.log?.({ event: 'login', outcome: 'session-limit', connection: c.id, client: c.client.address });
+        await c.write(`${tag} NO [LIMIT] too many connections for this account\r\n* BYE too many connections\r\n`);
+        return this.closing(c, 'session limit');
+      }
+      if (sessions) {
+        try {
+          await c.subscribe(accountTopic(r.account));
+        } catch {
+          // Without the subscription nothing would tell the app the connection is gone: give the claim back now.
+          await sessions.release(r.account, c.id).catch(() => {});
+          return unavailable('sign-in unavailable');
+        }
+      }
       s.phase = 'auth';
       s.account = r.account;
       c.save(s);
       c.deadline(this.deps.idleMs ?? null);
+      c.signedIn?.();
       this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
+    }
+    if (r.reason === 'unavailable') return unavailable('sign-in unavailable');
+    if (r.reason === 'paused') {
+      // Not a failure of this person: a new one in a place that is refusing strangers made no attempt.
+      this.deps.log?.({ event: 'login', outcome: 'paused', connection: c.id, client: c.client.address });
+      await c.write(`${tag} NO [UNAVAILABLE] sign-in from this network is paused, try again later\r\n* BYE sign-in paused\r\n`);
+      return this.closing(c, 'paused');
     }
     s.failures++;
     c.save(s);

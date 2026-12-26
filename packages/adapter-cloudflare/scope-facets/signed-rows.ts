@@ -128,6 +128,104 @@ const wholeRestore = (method: string, judged: boolean): Row => ({
   free: loadFree(judged),
 });
 
+const CURSOR = { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }, replayId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' };
+
+const E1 = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+const E2 = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+
+const BOOKKEEPING_ROWS: readonly Row[] = [
+  { method: 'markCopyPlatform', call: posted('/internal/mark-copy', (_t, s) => ({ scopeId: s, lineage: { kind: 'preview', forkedFrom: null } })), args: () => [], vary: { lineage: () => ['unasked'] } },
+  {
+    method: 'clearCopyMarkPlatform',
+    call: posted('/internal/clear-copy-mark', (_t, s) => ({ scopeId: s, lineage: { kind: 'primary', forkedFrom: null }, expect: { loadStamp: 'l1', revision: 'r1' } })),
+    args: () => [{ loadStamp: 'l1', revision: 'r1' }],
+    vary: { lineage: () => [{ loadStamp: 'l1', revision: 'r1' }, 'unasked'], expect: (a) => within(a, 0, 'revision', 'r2') },
+  },
+  {
+    method: 'markEventsDrainedPlatform',
+    call: posted('/internal/mark-drained', (_t, s) => ({ scopeId: s, eventIds: [E1], drainedAt: WHEN })),
+    args: () => [[E1], WHEN],
+    vary: { eventIds: (a) => at(a, 0, [E2]), drainedAt: (a) => at(a, 1, '2026-01-02T00:00:00.000Z') },
+  },
+  {
+    method: 'redrainEventsPlatform',
+    call: posted('/internal/redrain-events', (_t, s) => ({ scopeId: s, drainedBefore: WHEN })),
+    args: () => [WHEN],
+    vary: { drainedBefore: (a) => at(a, 0, '2026-01-02T00:00:00.000Z') },
+  },
+  {
+    method: 'retryPlatformRequestPlatform',
+    call: posted('/internal/platform-requests/retry', (t, s) => ({ tenantId: t, scopeId: s, id: E1 })),
+    args: () => [E1],
+    vary: { id: (a) => at(a, 0, E2) },
+  },
+  {
+    method: 'retryExecutorDeliveryPlatform',
+    call: posted('/internal/executor-deliveries/retry', (t, s) => ({ tenantId: t, scopeId: s, eventId: E1, executorId: 'x1' })),
+    args: () => [E1, 'executor:x1'],
+    vary: { eventId: (a) => at(a, 0, E2), executorId: (a) => at(a, 1, 'executor:x2') },
+  },
+  {
+    method: 'settlePlatformRequestPlatform',
+    call: posted('/internal/platform-requests/settle', (t, s) => ({ tenantId: t, scopeId: s, id: E1, status: 'failed', result: { a: 1 }, lastError: 'boom', failure: 'refused' })),
+    args: () => [E1, 'failed', JSON.stringify({ a: 1 }), 'boom', JSON.stringify('refused')],
+    vary: {
+      id: (a) => at(a, 0, E2),
+      status: (a) => at(a, 1, 'done'),
+      result: (a) => at(a, 2, JSON.stringify({ a: 2 })),
+      lastError: (a) => at(a, 3, 'other'),
+      failure: (a) => at(a, 4, JSON.stringify('other')),
+    },
+  },
+  {
+    method: 'settlePlatformRequestWithEventPlatform',
+    call: posted('/internal/platform-requests/settle', (t, s) => ({ tenantId: t, scopeId: s, id: E1, status: 'done', result: { a: 1 }, lastError: 'boom', failure: 'refused', event: { type: 'x', entity: REF } })),
+    args: (t, s) => [t, s, E1, { status: 'done', result: { a: 1 }, lastError: 'boom', failure: 'refused', event: { type: 'x', entity: REF } }],
+    vary: {
+      id: (a) => at(a, 2, E2),
+      status: (a) => within(a, 3, 'status', 'failed'),
+      result: (a) => within(a, 3, 'result', { a: 2 }),
+      lastError: (a) => within(a, 3, 'lastError', 'other'),
+      failure: (a) => within(a, 3, 'failure', 'other'),
+      event: (a) => within(a, 3, 'event', { type: 'y', entity: REF }),
+      tenantId: (a) => at(a, 0, 'other-tenant'),
+    },
+  },
+  ...['/internal/connector-grant', '/internal/connector-entity-grant'].map(
+    (route): Row => {
+      const onEntity = route.endsWith('entity-grant');
+      return {
+        method: 'writeConnectionKeyPlatform',
+        call: posted(route, (t, s) => ({ connectionId: 'conn-1', scopeId: s, permission: 'facets:read', expiresAt: '2099-01-01T00:00:00.000Z', tenantId: t, ...(onEntity ? { entity: REF } : {}) })),
+        args: (_t, s) => ['connection:conn-1', 'granted:facets:read', onEntity ? entityObjectRef(REF, 'connectorGrantLocal') : `scope:${s}`, '2099-01-01T00:00:00.000Z'],
+        vary: {
+          connectionId: (a) => at(a, 0, 'connection:conn-2'),
+          permission: (a) => at(a, 1, 'granted:facets:write'),
+          expiresAt: (a) => at(a, 3, null),
+          ...(onEntity
+            ? { entity: (a: Args) => at(a, 2, entityObjectRef({ ...REF, entityId: 'n2' }, 'connectorGrantLocal')) }
+            : {}),
+          // The scope's grant is not one on an entity, and an entity's is not the scope's.
+          target: (a) => at(a, 2, onEntity ? 'scope:elsewhere' : entityObjectRef(REF, 'connectorGrantLocal')),
+        },
+      };
+    },
+  ),
+  {
+    method: 'revokeConnectionKeyPlatform',
+    call: posted('/internal/connector-revoke', (t, s) => ({ connectionId: 'conn-1', scopeId: s, permission: 'facets:read', tenantId: t })),
+    args: () => ['connection:conn-1', 'granted:facets:read', stamp()],
+    vary: { connectionId: (a) => at(a, 0, 'connection:conn-2'), permission: (a) => at(a, 1, 'granted:facets:write') },
+  },
+  {
+    method: 'importCursorMovePlatform',
+    call: posted('/internal/import-cursor', (t, s) => ({ tenantId: t, scopeId: s, at: CURSOR })),
+    args: () => [{ ...CURSOR, now: Date.now() }],
+    vary: { at: (a) => within(a, 0, 'replayId', E2) },
+    free: { '0.now': "a time the host stamps itself: held to within minutes of the supervisor's clock, not to a signed fact" },
+  },
+];
+
 export const ROWS: readonly Row[] = [
   { method: 'exportDump', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
   { method: 'exportDumpStamped', call: get((s) => `/internal/export?scopeId=${s}`), args: () => [], vary: {} },
@@ -302,6 +400,7 @@ export const ROWS: readonly Row[] = [
   },
   bare('systemGrantsStatusPlatform', '/internal/system-grants'),
   bare('peerGrantsStatusPlatform', '/internal/peer-grants'),
+  ...BOOKKEEPING_ROWS,
   wholeRestore('importDumpChecked', false),
   wholeRestore('importDumpJudged', true),
 ];

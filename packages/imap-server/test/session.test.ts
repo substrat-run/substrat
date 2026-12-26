@@ -1,6 +1,6 @@
 import { ImapFlow } from 'imapflow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ImapHandler, MAX_FAILURES, MemoryStore, type Authenticator, type ImapDeps } from '../src/index.js';
+import { DEFAULT_PRE_AUTH_MS, ImapHandler, MAX_FAILURES, MemoryStore, accountTopic, type Authenticator, type Connection, type ImapDeps, type ImapState, type SessionRegistry } from '../src/index.js';
 import { raw, serve, type TestHost } from './harness.js';
 
 const PASSWORD = 'correct horse battery';
@@ -11,6 +11,7 @@ const auth: Authenticator = {
     calls++;
     attempts.push({ user, address: from.address });
     if (user === 'locked') return { ok: false, reason: 'throttled' };
+    if (user === 'newcomer') return { ok: false, reason: 'paused' };
     return user === 'ann@example.test' && password === PASSWORD ? { ok: true, account: 'ann' } : { ok: false, reason: 'invalid' };
   },
 };
@@ -144,7 +145,7 @@ describe('limits from the open internet', () => {
     await h.stop();
   });
 
-  it('closes after too many failures, and at once on a throttled answer', async () => {
+  it('closes after too many failures, and at once on a throttled or a paused answer, telling the two apart', async () => {
     const s = await raw(host.port);
     await s.until(/ready/);
     for (let i = 1; i <= MAX_FAILURES; i++) s.send(`${i} LOGIN ann@example.test wrong\r\n`);
@@ -153,8 +154,15 @@ describe('limits from the open internet', () => {
     const t = await raw(host.port);
     await t.until(/ready/);
     t.send('1 LOGIN locked x\r\n');
-    expect(await t.until(/\* BYE/)).toContain('1 NO [UNAVAILABLE]');
+    expect(await t.until(/\* BYE/)).toContain('1 NO [UNAVAILABLE] too many attempts, try again later');
     await t.closed();
+    const u = await raw(host.port);
+    await u.until(/ready/);
+    u.send('1 LOGIN newcomer x\r\n');
+    const said = await u.until(/\* BYE/);
+    expect(said).toContain('1 NO [UNAVAILABLE] sign-in from this network is paused, try again later');
+    expect(said).not.toContain('too many');
+    await u.closed();
   });
 
   it('closes on a line too long for a stranger, before the line ends', async () => {
@@ -306,5 +314,141 @@ describe('the limits a signed-in or unsigned client meets, each held by a test',
     s.send('4 SELECT {9000+}\r\n');
     await s.until(/\* BYE literal too large/);
     await s.closed();
+  });
+});
+
+describe('limits before sign-in', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('closes a client trickling a command on time: bytes received do not renew the window', async () => {
+    const h = await serve(() => new ImapHandler(deps({ preAuthMs: 300 })), { sleep: true });
+    const s = await raw(h.port);
+    await s.until(/ready/);
+    const opened = Date.now();
+    const trickle = setInterval(() => s.send('x'), 40);
+    await s.until(/\* BYE timed out/);
+    clearInterval(trickle);
+    await s.closed();
+    expect(Date.now() - opened).toBeLessThan(1000);
+    await h.stop();
+  });
+
+  it('closes a client that announces a literal and never sends it all', async () => {
+    const h = await serve(() => new ImapHandler(deps({ preAuthMs: 300 })), { sleep: true });
+    const s = await raw(h.port);
+    await s.until(/ready/);
+    s.send('1 LOGIN {20}\r\n');
+    await s.until(/\+ Ready/);
+    s.send('ann@');
+    await s.until(/\* BYE timed out/);
+    await s.closed();
+    await h.stop();
+  });
+
+  function fake(over: Partial<Connection<ImapState>> = {}) {
+    const written: string[] = [];
+    let state: ImapState = { phase: 'notauth', failures: 0 };
+    const c: Connection<ImapState> = {
+      id: 'c1',
+      serverName: 'test',
+      client: { address: '192.0.2.1', port: 1, vouchedBy: 'socket' },
+      tlsEnded: true,
+      get state() {
+        return state;
+      },
+      save: (next) => void (state = next),
+      write: async (d) => void written.push(String(d)),
+      close: () => {},
+      deadline: () => {},
+      hold: () => {},
+      release: () => {},
+      subscribe: async () => {},
+      unsubscribe: async () => {},
+      ...over,
+    };
+    return { c, written: () => written.join('') };
+  }
+  const signIn = new TextEncoder().encode(`1 LOGIN ann@example.test "${PASSWORD}"\r\n`);
+
+  it('answers an authenticator that throws with a tagged NO [UNAVAILABLE], and signs no one in', async () => {
+    const f = fake();
+    const handler = new ImapHandler(deps({ auth: { login: () => Promise.reject(new Error('store down')) } }));
+    await handler.data(f.c, signIn);
+    expect(f.written()).toContain('1 NO [UNAVAILABLE]');
+    expect(f.c.state.phase).toBe('logout');
+  });
+
+  it('gives the session claim back when subscribing after it fails', async () => {
+    const released: string[] = [];
+    const sessions: SessionRegistry = { claim: async () => true, release: async (a, id) => void released.push(`${a}/${id}`) };
+    const f = fake({ subscribe: () => Promise.reject(new Error('gone')) });
+    await new ImapHandler(deps({ sessions })).data(f.c, signIn);
+    expect(released).toEqual(['ann/c1']);
+    expect(f.written()).toContain('1 NO [UNAVAILABLE]');
+    expect(f.c.state.phase).toBe('logout');
+  });
+
+  it('gives a connection 15 s to sign in by default, and tells the host once it has', async () => {
+    const deadlines: (number | null)[] = [];
+    let signedIn = 0;
+    let state: ImapState = { phase: 'notauth', failures: 0 };
+    const c: Connection<ImapState> = {
+      id: 'c1',
+      serverName: 'test',
+      client: { address: '192.0.2.1', port: 1, vouchedBy: 'socket' },
+      tlsEnded: true,
+      get state() {
+        return state;
+      },
+      save: (next) => void (state = next),
+      write: async () => {},
+      close: () => {},
+      deadline: (ms) => void deadlines.push(ms),
+      hold: () => {},
+      release: () => {},
+      subscribe: async () => {},
+      unsubscribe: async () => {},
+      signedIn: () => void signedIn++,
+    };
+    const handler = new ImapHandler(deps());
+    await handler.open(c);
+    expect(deadlines).toEqual([DEFAULT_PRE_AUTH_MS]);
+    expect(DEFAULT_PRE_AUTH_MS).toBe(15_000);
+    await handler.data(c, new TextEncoder().encode(`1 LOGIN ann@example.test "${PASSWORD}"\r\n2 NOOP\r\n`));
+    expect(signedIn).toBe(1);
+  });
+
+  it('caps the connections one account holds signed in, and frees a place when one ends', async () => {
+    const held = new Map<string, Set<string>>();
+    const sessions: SessionRegistry = {
+      async claim(account, connection, max) {
+        const set = held.get(account) ?? new Set();
+        if (set.size >= max) return false;
+        held.set(account, set.add(connection));
+        return true;
+      },
+      async release(account, connection) {
+        held.get(account)?.delete(connection);
+      },
+    };
+    const h = await serve(() => new ImapHandler(deps({ sessions, maxSessionsPerAccount: 2 })), { sleep: true });
+    const signIn = async () => {
+      const s = await raw(h.port);
+      await s.until(/ready/);
+      s.send(`1 LOGIN ann@example.test "${PASSWORD}"\r\n`);
+      return { s, answer: await s.until(/1 (OK|NO)/) };
+    };
+    const [a, b] = [await signIn(), await signIn()];
+    expect(a.answer + b.answer).not.toContain('NO');
+    const c = await signIn();
+    expect(await c.s.until(/\* BYE/)).toContain('1 NO [LIMIT]');
+    await c.s.closed();
+    a.s.send('2 LOGOUT\r\n');
+    await a.s.closed();
+    await sleep(10);
+    expect((await signIn()).answer).toMatch(/1 OK/);
+    expect(held.get('ann')?.size).toBe(2);
+    expect(accountTopic('ann')).toBe('imap-account/ann');
+    await h.stop();
   });
 });

@@ -381,7 +381,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'markCopyPlatform', 'clearCopyMarkPlatform', 'markEventsDrainedPlatform', 'redrainEventsPlatform', 'retryPlatformRequestPlatform', 'retryExecutorDeliveryPlatform', 'settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform', 'writeConnectionKeyPlatform', 'revokeConnectionKeyPlatform', 'importCursorMovePlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'withdrawFacetMove', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
   'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy', 'holdCalls', 'releaseCalls',
 ] as const;
@@ -452,6 +452,7 @@ export const SCOPE_CALL_TENANT_ARG = {
   runPurgeSweep: 1,
   seatTuplesFor: 0,
   settlePlatformRequestWithEvent: 0,
+  settlePlatformRequestWithEventPlatform: 0,
   systemAttachmentAddReply: 2,
   systemAttachmentAuthorize: 2,
   systemAttachmentAuthorizeReply: 2,
