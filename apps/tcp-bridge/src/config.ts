@@ -42,6 +42,21 @@ export interface Limits {
    */
   preAuthGroupShare: number;
   /**
+   * Under pressure (the share more than `pressureAbove` full, until it falls under `pressureBelow`), a
+   * source's burst of new connections is cut to this many: how fast sources that have never signed in
+   * can turn the share over. 0 = off.
+   */
+  pressureBurst: number;
+  pressureAbove: number;
+  pressureBelow: number;
+  /** Pressure also needs this many source groups holding connections not yet signed in: one office reconnecting is no attack. */
+  pressureMinGroups: number;
+  /**
+   * A connection this young (ms) is never the one closed to make room; with none older to close, the
+   * newcomer is refused. 0 = off.
+   */
+  graceMs: number;
+  /**
    * Bytes the node may hold buffered for all connections together, both directions: output the
    * client has not read, and input the app has not credited. Over it, the slowest connection is
    * closed first (RFC §7). It bounds the live buffers, not the process's resident memory: 32 MB is 128 stuck windows.
@@ -88,6 +103,11 @@ export const DEFAULT_LIMITS: Limits = {
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
   preAuthGroupShare: 0.1,
+  pressureBurst: 0,
+  pressureAbove: 0.5,
+  pressureBelow: 0.35,
+  pressureMinGroups: 5,
+  graceMs: 0,
   bufferBudget: 32 * 1024 * 1024,
   total: 1000, // about 160 KB each, under the unit's 256 MB cap (RFC §12)
   sources: 50_000,
