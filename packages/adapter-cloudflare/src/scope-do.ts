@@ -12143,6 +12143,8 @@ function scopeClass(
       return {
         ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly, firstBefore),
         ...(firstOnly ? { retriesOnAlarm: true as const } : {}),
+        // K-69: a retry the alarm had lost, which `leavesExecutorRetries` re-armed, is this answer's to say.
+        ...(firstOnly && this.takeOverdueSeen() ? { overdue: true as const } : {}),
       };
     }
 

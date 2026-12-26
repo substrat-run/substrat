@@ -468,15 +468,20 @@ sweeper and no counterpart.
 
 1. *Before `compare`*: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` is bound on the scripts, since without it no drain
    answers `alarmOwned` and the net proves nothing; the scopes provisioned before the roster note are reconciled.
-   The detector is tested for each kind of work it vouches for: first attempts, cadence schedules, a lifted hold
-   and freshness answers are; a lost retry, a lost `due: 'event'` schedule, a lost purge, a lost freshness check
-   on a real scope and an alarm set later than its work are not yet, and until they are, a zero for those kinds
-   means only that nothing was seen.
+   The detector is tested, on a real scope, for each kind of work it vouches for: a lost first attempt, retry,
+   cadence schedule, `due: 'event'` schedule, purge and freshness check, an alarm set later than its work, and a
+   lifted hold (cadence-due.test.ts, purge-due.test.ts). A kind added to the alarm later is vouched for only once
+   it has such a test; until then a zero for it means only that nothing was seen.
 2. *`compare` in TEST, seven days*, then *`compare` in production, seven days*. Each window must read, on every
    script it is bound on: `missed: 0` and `overdue: 0` on every `scope-sweep-net` line, and no `substrat:sweep-net`
-   row in Operations → Sweeps; `proven` covering most of the roster on most passes, with executor deliveries,
-   cadence schedules, `due: 'event'` schedules, purges and freshness checks each due on proven scopes during the
-   window; and the window holding at least one promote, one alarm switch re-bound without a push, one restore
+   row in Operations → Sweeps. A zero counts only over scopes the comparison covered, so each day of the window
+   must also meet a floor, or it does not count toward the seven: `wouldSkip` at least four fifths of `scopes`
+   on nine in ten of the script's `scope-sweep-net` lines that day (a pass that would have skipped hardly
+   anything compares hardly anything); and work of each kind the script's apps declare made by the alarm on
+   would-skip scopes, read for schedules and purges from the scope-work points (`substrat.scope_work.trigger`
+   `due` or `cadence`, origins `schedule` and `purge`), and for executor deliveries and freshness checks from the
+   records of a few would-skip scopes (the executor journal's attempts, the freshness verdicts' last run). The
+   window must also hold at least one promote, one alarm switch re-bound without a push, one restore
    and one lifecycle hold placed and lifted. Any `missed` or `overdue` restarts the window once its scope has
    been looked at. A week holds every daily schedule seven times and the hourly checks a hundred and sixty-eight.
 3. *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`

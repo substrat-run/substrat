@@ -133,6 +133,40 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     expect(await alarmAt(s)).not.toBeNull();
   });
 
+  it('a pass that finds the alarm set a day after a schedule came due re-arms it, and says so (overdue)', async () => {
+    const s = await running();
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+      await state.storage.setAlarm(Date.now() + DAY);
+    });
+    // Only the tick: the other schedule's gate then meets no work of its own due.
+    await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'schedule' AND schedule_op = ?`, new Date(Date.now() - 2 * HOUR).toISOString(), TICK);
+    // Not lost but late: the alarm is set, a day after the work it holds.
+    expect(await pass(s)).toMatchObject({ fired: 0, overdue: 1 });
+    expect(await alarmAt(s)).toBeLessThan(Date.now() + HOUR);
+  });
+
+  it('a due: event schedule whose alarm was lost is re-armed by the pass, which says so (overdue)', async () => {
+    const s = await running();
+    // `due/fire` handed over and run once, so it is on the event form; then a reminder makes it due.
+    await hold(s);
+    await pass(s, DUE);
+    await fire(s);
+    await hold(s);
+    const stub = await host.getScope(owner, tenant, s);
+    const id = ulid();
+    await stub.invoke('due/add', { id, at: new Date(Date.now() - 1_000).toISOString() });
+    expect(await stub.invoke('due/fires', { id })).toEqual({ fires: 0 });
+    await runInDurableObject(scopeDo(s), async (_i, state) => {
+      const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+      await state.storage.put(PURGE_ALARM_KEY, held satisfies PurgeAlarmState);
+      await state.storage.deleteAlarm();
+    });
+    expect(await pass(s, DUE)).toMatchObject({ fired: 0, byAlarm: 1, overdue: 1 });
+    await vi.waitFor(async () => expect(await stub.invoke('due/fires', { id })).toEqual({ fires: 1 }), { timeout: 5_000, interval: 50 });
+  });
+
   it('a scope provisioned with the vertical’s own host arms its alarm itself, and runs its schedules with no pass', async () => {
     const s = await freshScope(true);
     const state = await runInDurableObject(scopeDo(s), (_i, st) => st.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
@@ -290,6 +324,18 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       expect(await delivery(s)).toMatchObject({ attempts: 2, error: null, next_attempt_at: null });
     });
 
+    it('a retry the alarm lost is re-armed by the drain, which says so (overdue)', async () => {
+      const s = await retrying();
+      // Left to the alarm already, the wait lapsed, and the alarm gone.
+      await runInDurableObject(scopeDo(s), async (_i, state) => {
+        const { notBefore: _n, untilPass: _u, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+        await state.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
+        await state.storage.deleteAlarm();
+      });
+      expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 0, overdue: 1 });
+      await vi.waitFor(() => expect(executor().delivered).toHaveLength(1), { timeout: 5_000, interval: 50 });
+    });
+
     it('while a wait is open on the alarm, the pass drains the retry itself, as before', async () => {
       const s = await retrying();
       expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
@@ -335,6 +381,20 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       await opened(s);
       expect((await host.runDueSchedules(SCHED, tenant, s)).fired).toBeGreaterThan(0);
       await vi.waitFor(async () => expect(await verdict(s)).toMatchObject({ last_status: 'ok' }), { timeout: 5_000, interval: 50 });
+    });
+
+    it('a check the alarm lost is re-armed by the pass, which says so (overdue)', async () => {
+      const s = await ticked();
+      await opened(s);
+      expect(await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).toEqual({ checks: [], byAlarm: true });
+      await vi.waitFor(async () => expect(await verdict(s)).toMatchObject({ last_status: 'ok' }), { timeout: 5_000, interval: 50 });
+      await vi.waitFor(async () => expect(await alarmAt(s)).toBeGreaterThan(Date.now() + HOUR - 5 * MINUTE), { timeout: 5_000, interval: 50 });
+      // Its heartbeat came due an hour ago, and the alarm is gone.
+      await sql(s, `UPDATE _substrat_schedule_state SET last_run_at = ? WHERE kind = 'freshness' AND schedule_op = 'freshness:sched.ticked'`, new Date(Date.now() - 2 * HOUR).toISOString());
+      await opened(s);
+      await runInDurableObject(scopeDo(s), (_i, state) => state.storage.deleteAlarm());
+      expect(await host.checkFreshness(SCHED, tenant, s, { alarmRunsFreshness: true })).toEqual({ checks: [], byAlarm: true, overdue: true });
+      await vi.waitFor(async () => expect(Date.parse(String((await verdict(s))!['last_run_at']))).toBeGreaterThan(Date.now() - MINUTE), { timeout: 5_000, interval: 50 });
     });
 
     it('while a wait is open on the alarm, the pass judges them itself, as before', async () => {
