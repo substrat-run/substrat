@@ -484,18 +484,78 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
   });
 
-  it('runs no move withdrawn before its wake, and refuses a withdrawal while a move holds the scope', async () => {
+  // As after the app is taken out of the selection and served again: the supervisor class stays bound,
+  // `SUBSTRAT_SCOPE_FACET_MOVE` is gone. The way back must not need it (scope-facets.md §6).
+  const offHost = hostOver(e.OBJECT_SCOPE_OFF, e.SCOPE);
+  const offStub = (s: ScopeId) => e.OBJECT_SCOPE_OFF.get(e.OBJECT_SCOPE_OFF.idFromName(s));
+  const offNotes = (s: ScopeId) =>
+    runInDurableObject(offStub(s), (_i, state) => state.storage.sql.exec('SELECT id, n FROM fixture_notes ORDER BY id').toArray());
+  /** A scope moved on the switch-off class, `a` written before the move and again in the facet, `c` in the facet. */
+  const movedWithoutSwitch = async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await offHost.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    for (const noteId of ['a', 'b']) await invoke(offHost, t, s, 'facets/touch', { noteId });
+    expect(await offHost.requestFacetMoveLocal(s)).toEqual({ refused: 'switched-off' });
+    await offHost.moveScopeIntoFacetLocal(s);
+    for (const noteId of ['a', 'c']) await invoke(offHost, t, s, 'facets/touch', { noteId });
+    expect(await offHost.scopeClassLocal(s)).toBe('supervised');
+    return { t, s };
+  };
+  const notesWhole = [{ id: 'a', n: 2 }, { id: 'b', n: 1 }, { id: 'c', n: 1 }];
+
+  it('rolls a moved scope back on a script without the move switch, its rows whole', async () => {
+    const { t, s } = await movedWithoutSwitch();
+    expect(await offHost.rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
+    expect(await offHost.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
+    expect(await offNotes(s)).toEqual(notesWhole);
+  });
+
+  it("finishes a rollback stopped after the facet's seal on the scope's own wake, without the move switch", async () => {
+    const { t, s } = await movedWithoutSwitch();
+    const stub = offStub(s);
+    const object = stub as unknown as ReturnType<typeof objectStub>;
+    await runInDurableObject(stub, (_i, state) => state.storage.deleteAlarm());
+    const claimed = await object.claimScopeTransition(ulid(), 'object');
+    if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+    const { fence } = claimed;
+    await copyAndSeal({
+      scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE_OFF, s), toClass: 'object', fence,
+      onProgress: async (p) => void (await object.noteFacetRollback(fence, p)),
+    });
+    expect(await offHost.scopeClassLocal(s)).toBe('supervised');
+    // Its run is gone: the claim lapses, and the scope's own wake moves the route back.
+    await runInDurableObject(stub, async (_i, state) => {
+      const held = (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!;
+      await state.storage.put(SCOPE_TRANSITION_KEY, { ...held, until: Date.now() - 1 });
+    });
+    await runDurableObjectAlarm(stub);
+    await eventually(async () => expect(await offHost.scopeClassLocal(s)).toBe('object'));
+    expect(await offNotes(s)).toEqual(notesWhole);
+  });
+
+  it('runs no move withdrawn before its wake, a withdrawal beats a move under way before its seal, and a rollback under way refuses it', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
     const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0 };
+    const transition = () => runInDurableObject(stub, (_i, state) => state.storage.get<{ id: string; fence: number }>(SCOPE_TRANSITION_KEY));
+    // A rollback's claim (planted: this scope never moved), and a move's with nothing registered: neither is the withdrawal's to take.
+    await runInDurableObject(stub, (_i, state) => state.storage.put(SCOPE_TRANSITION_KEY, { id: 'a-rollback', to: 'object', until: Date.now() + 60_000, fence: 1 }));
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
+    await runInDurableObject(stub, (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+    const claim = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    expect(claim).toMatchObject({ claimed: true });
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
+    expect(await transition()).toMatchObject({ id: 'held-by-a-move' });
     // Written with no alarm, so no wake runs it before the withdrawal.
     await runInDurableObject(stub, (_i, state) => state.storage.put(FACET_MOVE_KEY, registered));
-    const claim = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
-    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
-    await objectStub(s).releaseScopeTransition('held-by-a-move');
-    expect(claim).toMatchObject({ claimed: true });
-
+    const again = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    // Before its seal, the move under way loses: its claim is taken with the next token.
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    expect(await transition()).toBeUndefined();
+    const after = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    expect('fence' in after && 'fence' in again && after.fence > again.fence).toBe(true);
+    await objectStub(s).releaseScopeTransition('held-by-a-move');
     expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'object' });
     await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
     await runDurableObjectAlarm(stub);

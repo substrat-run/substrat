@@ -318,12 +318,14 @@ where it was, whole, records why and how often it tried (`facetMoveState`), and 
 backoff. The wake's transition claim is leased for the wake's own bound (`facetMoveWakeLeaseMs`: its budget,
 the longest call hold and one step, 90 s by default), not the fifteen minutes a rollback's single request may
 copy for: a wake reset in the middle of its copy (a deploy resets every object) never releases its claim, and
-until the lease lapses every later wake is refused it and a withdrawal answers `in-flight`. A wake can still
-run past its lease (one step slower than the slack): a withdrawal after the lease takes the lapsed claim with
-the next token, so that wake's load, tombstone and route are refused, and the wake writes its registration
-only while it still holds the claim and the registration it started from, checked in the write's own
-transaction, so it neither writes a withdrawn move back nor arms a retry. Shown in local workerd
-(`move-wake-reset.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
+until the lease lapses every later wake is refused it. A move's one point of no return is its seal, the fenced
+tombstone on the object form, and a withdrawal is decided against it in one step the seal's own write cannot
+interleave with. Before the seal the withdrawal wins, with the move under way or past its lease: it takes the
+move's claim with the next token, so that run's load, tombstone and route are refused, and the run writes its
+registration only while it still holds the claim and the registration it started from, checked in the write's
+own transaction, so it neither writes a withdrawn move back nor arms a retry. From the seal on a withdrawal is
+refused `sealed`: the move finishes, and a rollback is the way back. Shown in local workerd
+(`move-wake-reset.test.ts`, `move-withdraw-seal.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
 its database size: the stage beside the loaded copy and its indexes) is refused when asked (`too-large`), and
 stopped by its wake if it grew past the limit since. A move that failed `FACET_MOVE_MAX_COPIED_TRIES` (3) tries
 that copied stops by itself. A try that failed before its first page (the facet did not answer, another
@@ -348,9 +350,10 @@ script that ships the facet and binds the supervisor class beside the object for
 the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
 environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
-`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one not yet run
-(`withdrawFacetMove`, refused `in-flight` while a move or a rollback holds the scope's transition claim,
-since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
+`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one before its
+seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
+finishes and a rollback is the way back, and `in-flight` while a rollback holds the scope's transition claim,
+or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Only registering is refused for an app the setting does not name, before the app is asked;
 reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
 and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
@@ -372,7 +375,7 @@ transition lease), since its copy runs inside the call and is as large as the mo
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
 scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
-`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. A rollback wave
+`withdraw` withdraws each one before its seal (a scope past it answers `sealed`, and moves), `rollback` rolls each moved scope back. A rollback wave
 reads each scope's class first and asks only those a facet serves: one its object still serves answers
 `not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
 neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
@@ -431,8 +434,8 @@ registration's copy progress across its pauses, and then fails: the scope stays 
 the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-move`) shows it `retrying`
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
-failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals or the move
-is withdrawn: nothing stops it for good.
+failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
+is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, below the wake's lease).
 
 So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
 last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most

@@ -68,11 +68,14 @@ export type FacetMoveRequested = z.infer<typeof facetMoveRequested>;
 
 /**
  * A withdrawal's answer: whether a registration was there to withdraw, and the class serving the scope
- * now. Refused `in-flight` while a move or a rollback holds the scope: that run may still route it.
+ * now. A move's seal is its point of no return: before it a withdrawal wins, and the scope stays where it
+ * was, even with the move under way. Refused `sealed` from the seal on: the move finishes, and a rollback
+ * is the way back. Refused `in-flight` while a rollback runs, or a move holds the scope with nothing
+ * registered on it to withdraw.
  */
 export const facetMoveWithdrawn = z.union([
   z.object({ withdrawn: z.boolean(), class: scopeClass }),
-  z.object({ refused: z.literal('in-flight') }),
+  z.object({ refused: z.enum(['in-flight', 'sealed']) }),
 ]);
 export type FacetMoveWithdrawn = z.infer<typeof facetMoveWithdrawn>;
 

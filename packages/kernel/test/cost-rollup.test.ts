@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { platformActorId, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { COST_UNNAMED_LABEL, platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { runPlatformSweep, type PlatformSweepOptions } from '../src/platform-sweep.js';
 import {
   attributeCostDay,
@@ -522,6 +522,48 @@ describe('R2 (#3316)', () => {
       `r2:${ledgered} R2Bucket r2_class_b_ops bucket ${INSTALLER} tenant-a/crm 41`,
       'r2:substrat-scope-backups R2Bucket r2_class_a_ops platform - - 11',
     ]);
+  });
+
+  it("counts the requests no bucket owns in the account's own platform share, never on a tenant, and the day's total is what was reported", () => {
+    const rows = attributeCostDay(
+      {
+        day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [],
+        r2: {
+          storage: [{ bucket: R2_ACCOUNT_BUCKET, payloadBytes: 10, metadataBytes: 5 }],
+          operations: [
+            { bucket: R2_ACCOUNT_BUCKET, actionType: 'ListBuckets', requests: 4 },
+            { bucket: R2_ACCOUNT_BUCKET, actionType: 'PutBucket', requests: 1 },
+            { bucket: R2_ACCOUNT_BUCKET, actionType: 'UsageSummary', requests: 6 },
+          ],
+        },
+      },
+      readCostDirectory(directory().sql, DAY),
+    );
+    const account = rows.filter((r) => r.script === `r2:${R2_ACCOUNT_BUCKET}`);
+    expect(account.map((r) => [r.dimension, r.attribution, r.tenantId, r.quantity].join(' '))).toEqual([
+      'r2_storage_bytes platform  15',
+      'r2_class_a_ops platform  5',
+      'r2_class_b_ops platform  6',
+    ]);
+    expect(rows.filter((r) => r.tenantId !== null)).toEqual([]);
+  });
+
+  it('counts every unnamed script, object and container in the platform share, never on a tenant', () => {
+    const U = COST_UNNAMED_LABEL;
+    const rows = attributeCostDay(
+      {
+        day: DAY, namespaces: [],
+        workers: [{ script: U, cpuTimeUs: 7 }],
+        doInvocations: [{ namespaceId: U, script: U, requests: 3 }],
+        doObjects: [{ namespaceId: U, objectId: U, rowsRead: 4, rowsWritten: 0, storageWriteUnits: 0, duration: 0 }],
+        containers: [{ applicationId: U, instanceId: U, tenant: null, app: null, cpuTimeSec: 2, allocatedMemory: 0, allocatedDisk: 0, txBytes: 9 }],
+      },
+      readCostDirectory(directory().sql, DAY),
+    );
+    expect(rows.every((r) => r.tenantId === null)).toBe(true);
+    expect(rows.filter((r) => r.script === U).map((r) => [r.dimension, r.attribution, r.quantity].join(' '))).toEqual(['worker_cpu_us platform 7', 'do_requests platform 3', 'do_rows_read platform 4']);
+    expect(rows.map((r) => r.attribution)).not.toContain('scope');
+    expect(rows.find((r) => r.dimension === 'container_egress_bytes')).toMatchObject({ attribution: 'platform', quantity: '9' });
   });
 
   it('marks a day whose R2 was read even when it holds no bucket, and no day whose R2 was not', () => {
