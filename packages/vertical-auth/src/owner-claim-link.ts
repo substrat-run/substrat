@@ -65,7 +65,7 @@ export interface OwnerClaimMintHost {
     input: BecomeCapabilityInput,
     actor: PlatformActorId,
   ): Promise<MintedCapability>;
-  revokeCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<unknown>;
+  revokeOwnCapabilityLocal(scopeId: ScopeId, capabilityId: CapabilityId, actor: PlatformActorId): Promise<unknown>;
 }
 
 /** The slice of the identity directory a mint touches. */
@@ -114,11 +114,11 @@ export async function mintOwnerClaimLink(
     expiresAt: Date.parse(minted.expiresAt),
   });
   if (!recorded) {
-    await deps.host.revokeCapabilityLocal(ref.scopeId, minted.id, actor);
+    await deps.host.revokeOwnCapabilityLocal(ref.scopeId, minted.id, actor);
     return null;
   }
   if (recorded.previous !== null) {
-    await deps.host.revokeCapabilityLocal(ref.scopeId, capabilityId.parse(recorded.previous), actor);
+    await deps.host.revokeOwnCapabilityLocal(ref.scopeId, capabilityId.parse(recorded.previous), actor);
   }
   return { claimUrl: `${origin.replace(/\/$/, '')}${ownerClaimPath(minted.secret)}`, expiresAt: minted.expiresAt };
 }
