@@ -1,4 +1,5 @@
 import { mailInRelayResult, problemCodeOf, problemDetail } from '@substrat-run/contracts';
+import { platformAddressOf } from './platform-address.js';
 import type { ErrorCode, MailInAddress, MailInRelayRequest } from '@substrat-run/contracts';
 
 /**
@@ -45,7 +46,7 @@ export class MailInAddressError extends Error {
 /** The scope's address, or `null` when it has none. */
 export async function mailInAddress(request: MailInAddressRequest): Promise<MailInAddress | null> {
   const fetchImpl = request.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const res = await fetchImpl(`${request.controlPlaneUrl.replace(/\/+$/, '')}/internal/mail-in/address`, {
+  const res = await fetchImpl(`${platformAddressOf(request.controlPlaneUrl)}/internal/mail-in/address`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ tenantId: request.tenantId, scopeId: request.scopeId, action: 'get' }),

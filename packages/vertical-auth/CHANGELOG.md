@@ -1,5 +1,17 @@
 # @substrat-run/vertical-auth
 
+## 0.56.1
+
+### Patch Changes
+
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
 ## 0.56.0
 
 ### Minor Changes

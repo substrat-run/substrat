@@ -1,3 +1,4 @@
+import { platformAddressOf } from './platform-address.js';
 import { problemCodeOf, problemDetail, type ConnectLinkListRelayResult, type ErrorCode } from '@substrat-run/contracts';
 
 /**
@@ -51,7 +52,7 @@ export class ConnectLinkRequestError extends Error {
 export async function listConnectLinks(request: ConnectLinkListRequest): Promise<ConnectLinkListRelayResult> {
   const { controlPlaneUrl, fetchImpl, tenantId, scopeId, linkIds, provider, outstanding } = request;
   const res = await (fetchImpl ?? globalThis.fetch.bind(globalThis))(
-    `${controlPlaneUrl.replace(/\/+$/, '')}/internal/connections/connect-links/list`,
+    `${platformAddressOf(controlPlaneUrl)}/internal/connections/connect-links/list`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

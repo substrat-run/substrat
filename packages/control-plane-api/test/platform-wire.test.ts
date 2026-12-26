@@ -811,7 +811,7 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
         () => client.rollbackScopeFromFacet(T, S),
         () => client.importEvents({ tenantId: T, scopeId: S, batch } as never),
       ]) {
-        expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status)).toBe(403);
+        expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status), String(call)).toBe(403);
       }
       expect(d.calls).toEqual([]);
     });
@@ -833,6 +833,23 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     // On a held route: one failure is resent and served once, with its caller recorded; a store that stays down is a 503.
     expect(await run(true, provision, [down, () => true])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store', 'signed-accepted'] });
     expect(await run(true, provision, [down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'] });
+    // No store at all, and a call that names no scope: neither can spend a nonce, so each is the version's fault, answered 503
+    // on a held route (never served unrecorded to meet the final 403), and still served as before off the list or with the switch off.
+    const noStore = async (switchOn: boolean, call: (c: VerticalClient) => Promise<unknown>) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) });
+      const status = await call(new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET })).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, faults: d.lines.map((l) => l.fault) };
+    };
+    expect(await noStore(true, provision)).toEqual({ status: 503, handed: 0, faults: ['no-nonce-store', 'no-nonce-store'] });
+    expect(await noStore(false, provision)).toEqual({ status: 200, handed: 1, faults: ['no-nonce-store'] });
+    const queue = (c: VerticalClient) => c.brokerQueue(T, {} as never, false);
+    const unscoped = async (switchOn: boolean) => {
+      const d = deployment({ ...deploymentEnv('dual'), ...(switchOn ? { SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' } : {}) }, () => ({ claim: () => true }));
+      const status = await queue(new VerticalClient({ fetch: signed(d.fetch, active.privateKey), platformSecret: SECRET })).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { status, handed: d.handed.length, faults: d.lines.map((l) => l.fault) };
+    };
+    expect(await unscoped(true)).toEqual({ status: 503, handed: 0, faults: ['unscoped', 'unscoped'] });
+    expect(await unscoped(false)).toEqual({ status: 200, handed: 1, faults: ['unscoped'] });
     // Not held: the switch off, or a route that asks for no caller, is served on its legacy credential as before.
     expect(await run(false, provision, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });
     expect(await run(true, remove, [down, down])).toEqual({ status: 200, handed: 1, outcomes: ['nonce-store'] });

@@ -459,7 +459,7 @@ import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { provisionSiblingScope } from './platform-drain.js';
+import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
@@ -933,6 +933,14 @@ export interface ControlPlaneApiOptions {
    * the same Workers-for-Platforms swap later.
    */
   verticals?: Record<string, VerticalClient>;
+  /**
+   * Whether this plane's scopes that name a vertical live in that vertical's deployment, whether or not one
+   * resolves right now. The hosted control plane says `true`: a read for a scope no deployment resolves
+   * then FAILS for that scope (`/meters/storage`) instead of answering from the co-located host's
+   * placeholder. Absent, it is inferred from the resolvers given: a plane with none keeps its scopes in
+   * its own host.
+   */
+  delegatesToVerticals?: boolean;
   /**
    * The standing grants each connector declares, by provider (#726 gap 2) — e.g.
    * `{ scrive: SCRIVE_CONNECTION_GRANTS }`.
@@ -5219,9 +5227,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // read FAILS for that scope rather than falling back to the co-located host. On the
   // hosted plane that host's namespace is a module-less placeholder, and waking it would
   // create an empty database and report its size as the scope's.
-  const delegatesToVerticals = Boolean(
-    options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef,
-  );
+  const delegatesToVerticals =
+    options.delegatesToVerticals ??
+    Boolean(options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef);
   app.get('/meters/storage', async (c) => {
     const q = z
       .object({
@@ -10455,7 +10463,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       } else {
         ({ moved } = await vertical.retryExecutorDelivery(tenantId, scopeId, named.eventId, named.executorId));
         // Due again: routed now, so the drain below finds it as an intent.
-        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch(() => null);
+        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch((err: unknown) => routeDueFailed({ tenantId, scopeId }, err));
       }
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
