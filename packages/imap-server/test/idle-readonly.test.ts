@@ -263,3 +263,66 @@ describe('ending access ends the session', () => {
     await s.closed();
   });
 });
+
+describe('what the highest UID is', () => {
+  /** A folder whose last messages are gone: `uidNext` is well past the highest UID in use. */
+  class Gapped extends MemoryStore {
+    override async folder(name: string) {
+      const f = await super.folder(name);
+      return f && { ...f, uidNext: f.uidNext + 5 };
+    }
+  }
+  const gapped = new Gapped([{ name: 'INBOX' }, { name: 'Empty' }]);
+  for (let i = 0; i < 3; i++) gapped.deliver('INBOX', enc.encode(`Subject: g${i}\r\n\r\nx\r\n`));
+  let h: TestHost;
+  beforeAll(async () => {
+    h = await serve(() => new ImapHandler(deps({ store: () => gapped })), { sleep: true });
+  });
+  afterAll(() => h.stop());
+
+  it('is what * means in a UID set, for SEARCH and for FETCH, once the last UIDs are gone', async () => {
+    const s = await signedIn(h);
+    s.send('1 UID SEARCH UID *\r\n2 UID SEARCH UID 100:*\r\n3 UID FETCH * (UID)\r\n4 UID FETCH 100:* (UID)\r\n5 SELECT Empty\r\n6 SEARCH ALL\r\n7 UID SEARCH UID *\r\n');
+    const t = await s.until(/7 OK/);
+    expect(t).toContain('* SEARCH 3\r\n1 OK');
+    expect(t).toContain('* SEARCH 3\r\n2 OK');
+    expect(t.match(/\* 3 FETCH \(UID 3\)/g)).toHaveLength(2);
+    expect(t).toContain('* SEARCH\r\n6 OK');
+    expect(t).toContain('* SEARCH\r\n7 OK');
+    s.destroy();
+  });
+});
+
+describe('a revoke does not wait for a long read', () => {
+  /** A store that takes its time, so a burst of commands or a long FETCH lasts longer than the check interval. */
+  class Slow extends MemoryStore {
+    override async messages(...a: Parameters<MemoryStore['messages']>) {
+      await new Promise((r) => setTimeout(r, 40));
+      return super.messages(...a);
+    }
+  }
+  const slow = new Slow([{ name: 'INBOX' }]);
+  for (let i = 0; i < 250; i++) slow.deliver('INBOX', enc.encode(`Subject: s${i}\r\n\r\nbody\r\n`));
+  let calls = 0;
+  let h: TestHost;
+  beforeAll(async () => {
+    h = await serve(() => new ImapHandler(deps({ store: () => slow, watch: { everyMs: 60, allowed: async () => ++calls < 4 } })), { sleep: true });
+  });
+  afterAll(() => h.stop());
+
+  it('closes in the middle of a FETCH, and in the middle of a pipelined burst, rather than at their end', async () => {
+    calls = 0;
+    const s = await signedIn(h);
+    s.send('f FETCH 1:* (BODY[])\r\n');
+    const t = await s.until(/\* BYE access to this account has ended/, 3000);
+    expect(t).not.toContain('f OK');
+    expect(t).not.toContain('* 250 FETCH');
+    await s.closed();
+    calls = 0;
+    const b = await signedIn(h);
+    b.send(Array.from({ length: 40 }, (_, i) => `b${i} FETCH 1 (FLAGS)\r\n`).join(''));
+    const u = await b.until(/\* BYE access to this account has ended/, 3000);
+    expect(u).not.toContain('b39 OK');
+    await b.closed();
+  });
+});

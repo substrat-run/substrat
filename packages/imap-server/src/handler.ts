@@ -40,8 +40,13 @@ export interface ImapDeps {
    * Asks whether an account may still be served, before each chunk a signed-in client sends and every
    * `everyMs` while it is signed in, even when it sends nothing (an IDLE); it is also the app's chance to
    * renew the connection's session claim. A connection whose account is
-   * no longer allowed (or whose check throws: it fails closed) is sent a goodbye and closed, so ending
+   * no longer allowed (or whose check throws or takes too long: it fails closed) is sent a goodbye and closed, so ending
    * access ends the sessions within about `everyMs`.
+   */
+  /**
+   * There is no default `everyMs`, and each check costs a wake of the connection's object and a call of the app's: choose
+   * seconds only where a revoke must be that quick, minutes otherwise. With a watch the silence limit can overshoot by up to
+   * `everyMs`, so above about a minute the bridge's own 31-minute idle limit closes a silent IDLE first, with no BYE.
    */
   watch?: { everyMs: number; allowed(account: string, connection: string): Promise<boolean> };
   /** The clock `watch` and the silence limit read, in epoch milliseconds. Default `Date.now`. */
@@ -132,6 +137,8 @@ export class ImapHandler implements Handler<ImapState> {
   private readonly reader: CommandReader;
   private holding = false;
   private signedIn = false;
+  /** When the account was last asked about (this object's own, so a rebuilt handler asks again). */
+  private checkedAt = 0;
 
   constructor(private readonly deps: ImapDeps) {
     const self = this;
@@ -180,6 +187,7 @@ export class ImapHandler implements Handler<ImapState> {
     }
     for (const ev of this.reader.push(bytes)) {
       if ((c.state.phase as ImapState['phase']) === 'logout') break;
+      if (!(await this.recheck(c))) return this.ended(c);
       if (!(await this.event(c, ev))) break;
       this.signedIn = c.state.phase !== 'notauth';
     }
@@ -213,6 +221,7 @@ export class ImapHandler implements Handler<ImapState> {
     const account = c.state.account;
     if (!this.deps.watch || account === undefined) return true;
     // A check that does not answer in time is a check that failed: a session is never served while the app cannot vouch for it.
+    this.checkedAt = this.now();
     const limit = Math.min(MAX_WATCH_WAIT_MS, this.deps.watch.everyMs / 2);
     let timer: unknown;
     const late = new Promise<false>((resolve) => {
@@ -223,6 +232,18 @@ export class ImapHandler implements Handler<ImapState> {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Between the commands of one chunk, and between the messages of one FETCH, the account is asked about again
+   * once `everyMs` has passed since the last time, so a revoke does not wait for a burst of pipelined commands or a
+   * long read to end. Compared against the clock first: no call per command. A write stalled on the client not
+   * reading is not reached by this; the host's own stall limit ends that.
+   */
+  private async recheck(c: Connection<ImapState>): Promise<boolean> {
+    const watch = this.deps.watch;
+    if (!watch || this.now() - this.checkedAt < watch.everyMs) return true;
+    return this.stillAllowed(c);
   }
 
   private async ended(c: Connection<ImapState>): Promise<void> {
@@ -409,10 +430,13 @@ export class ImapHandler implements Handler<ImapState> {
         if (cmd.uid && !items.some((i) => i.kind === 'simple' && i.name === 'UID')) items.unshift({ kind: 'simple', name: 'UID' });
         const f = await store.folder(s.selected!.name);
         if (!f) return no('mailbox is gone');
-        let ranges = resolveSequenceSet(parseSequenceSet(set), by === 'uid' ? f.uidNext - 1 : f.exists);
+        let ranges = resolveSequenceSet(parseSequenceSet(set), by === 'uid' ? await highestUid(store, f) : f.exists);
         for (;;) {
           const page = await store.messages(s.selected!.name, { by, ranges }, FETCH_PAGE);
-          for (const m of page) await this.fetchOne(c, store, s.selected!.name, m, items);
+          for (const m of page) {
+            if (!(await this.recheck(c))) return this.ended(c);
+            await this.fetchOne(c, store, s.selected!.name, m, items);
+          }
           if (page.length < FETCH_PAGE) break;
           const last = page.at(-1)!;
           ranges = after(ranges, by === 'uid' ? last.uid : last.seq);
@@ -423,11 +447,12 @@ export class ImapHandler implements Handler<ImapState> {
         if (s.phase !== 'selected') return bad('no mailbox selected');
         const f = await store.folder(s.selected!.name);
         if (!f) return no('mailbox is gone');
-        const test = parseSearch(args, f);
+        const test = parseSearch(args, f, f.exists === 0 ? 0 : await highestUid(store, f));
         if (typeof test === 'string') return no(`[CANNOT] ${test}`);
         const found: number[] = [];
-        let ranges: [number, number][] = [[1, f.exists]];
-        for (;;) {
+        let ranges = resolveSequenceSet([{ from: 1, to: '*' }], f.exists);
+        while (ranges.length > 0) {
+          if (!(await this.recheck(c))) return this.ended(c);
           const page = await store.messages(s.selected!.name, { by: 'seq', ranges }, FETCH_PAGE);
           for (const m of page) if (test(m)) found.push(cmd.uid ? m.uid : m.seq);
           if (page.length < FETCH_PAGE) break;
@@ -512,14 +537,14 @@ export class ImapHandler implements Handler<ImapState> {
     // password: the client gets a tagged NO [UNAVAILABLE], never a dropped connection or a sign-in.
     const r = await this.deps.auth.login(user, password, from).catch((): LoginResult => ({ ok: false, reason: 'unavailable' }));
     const unavailable = async (why: string) => {
-      this.deps.log?.({ event: 'login', outcome: 'unavailable', connection: c.id, client: c.client.address });
+      this.deps.log?.({ event: 'login', outcome: 'unavailable', connection: c.id });
       await c.write(`${tag} NO [UNAVAILABLE] sign-in is unavailable, try again later\r\n* BYE ${why}\r\n`);
       this.closing(c, why);
     };
     if (r.ok) {
       const sessions = this.deps.sessions;
       if (sessions && !(await sessions.claim(r.account, c.id, this.deps.maxSessionsPerAccount ?? DEFAULT_MAX_SESSIONS_PER_ACCOUNT))) {
-        this.deps.log?.({ event: 'login', outcome: 'session-limit', connection: c.id, client: c.client.address });
+        this.deps.log?.({ event: 'login', outcome: 'session-limit', connection: c.id });
         await c.write(`${tag} NO [LIMIT] too many connections for this account\r\n* BYE too many connections\r\n`);
         return this.closing(c, 'session limit');
       }
@@ -535,7 +560,7 @@ export class ImapHandler implements Handler<ImapState> {
       if (this.deps.watch && !(await this.deps.watch.allowed(r.account, c.id).catch(() => false))) {
         // Access ended between the password and now (or the check is down): the sign-in does not complete, so nothing pipelined behind it runs.
         if (sessions) await sessions.release(r.account, c.id).catch(() => {});
-        this.deps.log?.({ event: 'login', outcome: 'access-ended', connection: c.id, client: c.client.address });
+        this.deps.log?.({ event: 'login', outcome: 'access-ended', connection: c.id });
         await c.write(`${tag} NO [AUTHENTICATIONFAILED] access to this account has ended\r\n* BYE access to this account has ended\r\n`);
         return this.closing(c, 'access ended');
       }
@@ -545,19 +570,19 @@ export class ImapHandler implements Handler<ImapState> {
       c.save(s);
       this.arm(c);
       c.signedIn?.();
-      this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
+      this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id });
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
     }
     if (r.reason === 'unavailable') return unavailable('sign-in unavailable');
     if (r.reason === 'paused') {
       // Not a failure of this person: a new one in a place that is refusing strangers made no attempt.
-      this.deps.log?.({ event: 'login', outcome: 'paused', connection: c.id, client: c.client.address });
+      this.deps.log?.({ event: 'login', outcome: 'paused', connection: c.id });
       await c.write(`${tag} NO [UNAVAILABLE] sign-in from this network is paused, try again later\r\n* BYE sign-in paused\r\n`);
       return this.closing(c, 'paused');
     }
     s.failures++;
     c.save(s);
-    this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id, client: c.client.address });
+    this.deps.log?.({ event: 'login', outcome: r.reason, connection: c.id });
     if (r.reason === 'throttled') {
       await c.write(`${tag} NO [UNAVAILABLE] too many attempts, try again later\r\n* BYE too many attempts\r\n`);
       return this.closing(c, 'throttled');
@@ -583,7 +608,13 @@ function selectResponse(f: FolderInfo): string {
  * `UID set`, joined by AND. Nothing that reads a message is searched. Returns the reason a key is refused
  * as text, since a client takes a NO as "do it yourself" and a BAD as a fault.
  */
-function parseSearch(args: Token[], f: FolderInfo): ((m: MessageInfo) => boolean) | string {
+/** The highest UID in use: `*` in a UID set, which is not `uidNext - 1` once the last message is gone. One store read. */
+async function highestUid(store: MailStore, f: FolderInfo): Promise<number> {
+  if (f.exists === 0) return 0;
+  return (await store.messages(f.name, { by: 'seq', ranges: [[f.exists, f.exists]] }, 1))[0]?.uid ?? f.uidNext - 1;
+}
+
+function parseSearch(args: Token[], f: FolderInfo, highest: number): ((m: MessageInfo) => boolean) | string {
   const tests: ((m: MessageInfo) => boolean)[] = [];
   const flag = (name: string, want: boolean) => (m: MessageInfo) => m.flags.some((x) => x.toLowerCase() === name) === want;
   const FLAG_KEYS: Record<string, [string, boolean]> = {
@@ -613,7 +644,7 @@ function parseSearch(args: Token[], f: FolderInfo): ((m: MessageInfo) => boolean
       } else if (key === 'UID') {
         const set = list[++i];
         if (set?.t !== 'atom') return 'UID takes a set';
-        const ranges = resolveSequenceSet(parseSequenceSet(set.v), f.uidNext - 1);
+        const ranges = resolveSequenceSet(parseSequenceSet(set.v), highest);
         tests.push((m) => inRanges(ranges, m.uid));
       } else if (/^[0-9*:,]+$/.test(key)) {
         const ranges = resolveSequenceSet(parseSequenceSet(key), f.exists);
