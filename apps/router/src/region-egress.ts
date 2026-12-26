@@ -39,6 +39,8 @@ export function egressAllowOf(value: string | undefined): string[] {
 /** What a supervisor's env must carry for app egress: the app's own named network service. */
 export interface EgressEnv {
   EGRESS_NET?: Fetcher;
+  /** `REGION_CLUSTER_ADDRESSES`: see `clusterAddressesOf`. */
+  REGION_CLUSTER_ADDRESSES?: string;
 }
 
 /** `null` when the call may leave, else the reason (never shown to the app beyond one sentence). */
@@ -54,20 +56,45 @@ export function egressRefusal(url: URL, props: Pick<EgressProps, 'hosts' | 'allo
   return null;
 }
 
+/** One address per range that must stay shut, on a port nothing listens on: the runtime's refusal is the only good answer. */
+const MUST_REFUSE = ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.0.1', '100.64.0.1', '169.254.169.254', '[fd00::1]', '[fe80::1]', '[::ffff:10.0.0.1]', '[::1]'];
+
 /**
- * Whether the binding really refuses a loopback address at connect, asked once per binding with a call that
- * never leaves the machine. Anything but the runtime's refusal (an answer, a closed port, a timeout) means
- * the binding is not what the config says, and the egress stays closed. A wrong config cannot open it.
+ * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): the
+ * other nodes' public addresses count as public to workerd. A comma list of IP addresses, or `none` for a
+ * region with no other node; absent, empty or with any entry that is not an address, it is null and the
+ * egress stays closed.
  */
-const probed = new WeakMap<object, Promise<boolean>>();
-export function bindingRefusesLoopback(net: Fetcher): Promise<boolean> {
-  let answer = probed.get(net);
+export function clusterAddressesOf(value: string | undefined): string[] | null {
+  const text = (value ?? '').trim().toLowerCase();
+  if (text === 'none') return [];
+  if (!text) return null;
+  const list = text.split(',').map((a) => a.trim());
+  const v4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  const v6 = /^[0-9a-f:.]+$/;
+  return list.every((a) => v4.test(a) || (a.includes(':') && v6.test(a))) ? list.map((a) => (a.includes(':') ? `[${a}]` : a)) : null;
+}
+
+/**
+ * Whether the binding really refuses every range that must stay shut, asked once per binding (isolate) before
+ * the first call: ten refused connects, in parallel, each answered by the runtime itself without leaving the
+ * machine, so the cost is a few milliseconds once. Anything but the runtime's refusal (an answer, a closed
+ * port, a timeout) for ANY address means the binding allows more than public addresses, and the whole egress
+ * stays closed.
+ */
+const probed = new WeakMap<object, Map<string, Promise<boolean>>>();
+export function bindingRefusesRanges(net: Fetcher, cluster: readonly string[]): Promise<boolean> {
+  const byKey = probed.get(net) ?? new Map<string, Promise<boolean>>();
+  probed.set(net, byKey);
+  const key = cluster.join(',');
+  let answer = byKey.get(key);
   if (!answer) {
-    answer = net.fetch('http://127.0.0.1:1/', { redirect: 'manual' }).then(
-      async (r) => { await r.body?.cancel().catch(() => undefined); return false; },
-      (e: unknown) => /not allowed/.test(String(e)),
-    );
-    probed.set(net, answer);
+    answer = Promise.all([...MUST_REFUSE, ...cluster].map((address) =>
+      net.fetch(`http://${address}:1/`, { redirect: 'manual', signal: AbortSignal.timeout(2000) }).then(
+        async (r) => { await r.body?.cancel().catch(() => undefined); return false; },
+        (e: unknown) => /not allowed/.test(String(e)),
+      ))).then((all) => all.every(Boolean));
+    byKey.set(key, answer);
   }
   return answer;
 }
@@ -80,7 +107,7 @@ export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
     const url = new URL(request.url);
     const line = (verdict: string, status?: number) =>
       console.log(JSON.stringify({ event: 'region_egress', app, tenant, host: url.hostname, verdict, status, ms: Date.now() - started }));
-    const reason = egressRefusal(url, this.ctx.props);
+    const reason = request.headers.has('upgrade') ? 'a WebSocket does not leave this region' : egressRefusal(url, this.ctx.props);
     if (reason) {
       line('refused');
       return answerProblem(403, `This region does not allow that call: ${reason}.`);
@@ -90,13 +117,16 @@ export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
       line('failed');
       return answerProblem(502, 'The call could not be completed.');
     }
-    if (!(await bindingRefusesLoopback(net))) {
+    const cluster = clusterAddressesOf(this.env.REGION_CLUSTER_ADDRESSES);
+    if (!cluster || !(await bindingRefusesRanges(net, cluster))) {
       line('failed');
-      console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'EGRESS_NET does not refuse a loopback address' }));
+      console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: cluster ? 'EGRESS_NET allows an address that must stay shut' : 'REGION_CLUSTER_ADDRESSES is missing or malformed' }));
       return answerProblem(503, 'The call could not be completed.');
     }
-    // Never follow: a hop the app sees is judged here again as a new call.
-    const response = await net.fetch(new Request(request, { redirect: 'manual' })).catch(() => undefined);
+    // Never follow: a hop the app sees is judged here again as a new call. The Host is the URL's, never the app's.
+    const headers = new Headers(request.headers);
+    headers.delete('host');
+    const response = await net.fetch(new Request(request, { redirect: 'manual', headers })).catch(() => undefined);
     if (!response) {
       line('failed');
       return answerProblem(502, 'The call could not be completed.');
@@ -119,6 +149,10 @@ export function regionEgressOutbound<T>(
   if (env.REGION_EGRESS !== REGION_EGRESS_ON) return null;
   if (!env.EGRESS_NET) {
     log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'EGRESS_NET is not bound' }));
+    return null;
+  }
+  if (!clusterAddressesOf(env.REGION_CLUSTER_ADDRESSES)) {
+    log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'REGION_CLUSTER_ADDRESSES is missing or malformed' }));
     return null;
   }
   return entrypoint();

@@ -50,19 +50,47 @@ export default defineConfig(async () => ({
           NET_PUBLIC: { network: { allow: ['public'] } },
           NET_LOOPBACK: { network: { allow: ['public', '127.0.0.1/32'] } },
           EGRESS_OPEN: { name: 'egress-open', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
+          EGRESS_CIDR: { name: 'egress-cidr', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
+          EGRESS_CLUSTER_OPEN: { name: 'egress-cluster-open', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
+          EGRESS_CLUSTER_DENIED: { name: 'egress-cluster-denied', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS: { name: 'egress', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
         },
         workers: [
           {
+            // allows two private ranges by CIDR: the loopback probe alone would pass it
+            name: 'egress-cidr',
+            modules: [{ type: 'ESModule', path: 'egress-cidr.mjs', contents: await egress() }],
+            compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: 'none' },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public', '10.0.0.0/8', '169.254.0.0/16'] } } },
+          },
+          {
+            // a cluster whose other node has a public address the network does not deny
+            name: 'egress-cluster-open',
+            modules: [{ type: 'ESModule', path: 'egress-cluster-open.mjs', contents: await egress() }],
+            compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: '198.51.100.9' },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public'] } } },
+          },
+          {
+            name: 'egress-cluster-denied',
+            modules: [{ type: 'ESModule', path: 'egress-cluster-denied.mjs', contents: await egress() }],
+            compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: '198.51.100.9' },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public'], deny: ['198.51.100.0/24'] } } },
+          },
+          {
             name: 'egress-open',
             modules: [{ type: 'ESModule', path: 'egress-open.mjs', contents: await egress() }],
             compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: 'none' },
             serviceBindings: { EGRESS_NET: { network: { allow: ['public', 'local'] } } },
           },
           {
             name: 'egress',
             modules: [{ type: 'ESModule', path: 'egress.mjs', contents: await egress() }],
             compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: 'none' },
             serviceBindings: { EGRESS_NET: { network: { allow: ['public'] } } },
           },
         ],

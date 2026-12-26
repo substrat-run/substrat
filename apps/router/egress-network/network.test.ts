@@ -67,6 +67,21 @@ describe('the real RegionEgress entrypoint over that network service', () => {
 });
 
 describe('a wrong binding cannot open the egress', () => {
+  it('a service that allows private ranges by CIDR (not "private") is refused by the probe of every range', async () => {
+    const response = await env.EGRESS_CIDR.fetch('https://localhost/');
+    expect(response.status).toBe(503);
+    await response.text();
+  });
+
+  it("the cluster's other node counts as public unless the network denies it: open is refused, denied is served", async () => {
+    const open = await env.EGRESS_CLUSTER_OPEN.fetch('https://localhost/');
+    expect(open.status).toBe(503);
+    await open.text();
+    const denied = await env.EGRESS_CLUSTER_DENIED.fetch('https://localhost/');
+    expect(denied.status).toBe(502); // past the probe; the named host itself is the machine and gets no connection
+    await denied.text();
+  });
+
   it('an egress over a network service that allows loopback stays closed, and answers 503 without the app call', async () => {
     const response = await env.EGRESS_OPEN.fetch('https://localhost/');
     expect(response.status).toBe(503);

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { AppSupervisor, RegionEgress } from '../src/region.js';
-import { egressAllowOf, egressRefusal } from '../src/region-egress.js';
+import { clusterAddressesOf, egressAllowOf, egressRefusal } from '../src/region-egress.js';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {
@@ -12,16 +12,16 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 const props = { app: 'todo', tenant: 'team-a', hosts: ['models.example.com', 'files.example.com'], allow: egressAllowOf(' Models.Example.com ,other.example.com') };
-// A network service that refuses a loopback address as workerd's does, and hands anything else to the test.
+// A network service that refuses an address as workerd's does (every IP literal here), and hands a name to the test.
 const net = (fetchImpl: (r: Request) => Promise<Response>) => ({
   fetch: (input: Request | string) => {
     const request = new Request(input);
-    return new URL(request.url).hostname === '127.0.0.1'
-      ? Promise.reject(new Error('Network connection failed: connecting to 127.0.0.1:1 is not allowed'))
+    return /^\[|^\d+\.\d+\.\d+\.\d+$/.test(new URL(request.url).hostname)
+      ? Promise.reject(new Error(`Network connection failed: connecting to ${new URL(request.url).hostname}:1 is not allowed`))
       : fetchImpl(request);
   },
 });
-const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never });
+const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never, REGION_CLUSTER_ADDRESSES: 'none' });
 
 it.each([
   ['https://models.example.com/v1/chat?q=1', null],
@@ -98,12 +98,15 @@ it('an app is handed the egress only behind the switch, carrying its own declare
   expect(off.stub).not.toHaveBeenCalled();
   // The switch without the app's own network service starts no egress, and says so once; never the default network.
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  // The cluster's own addresses are part of the region's config: without them the egress stays closed too.
+  const noList = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_EGRESS_HOSTS: 'models.example.com' });
+  expect(noList.code.globalOutbound).toBeNull();
   const unbound = await run({ REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(unbound.code.globalOutbound).toBeNull();
   expect(unbound.stub).not.toHaveBeenCalled();
-  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)))).toEqual([{ event: 'region_egress_unavailable', reason: 'EGRESS_NET is not bound' }]);
+  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).reason)).toEqual(['REGION_CLUSTER_ADDRESSES is missing or malformed', 'EGRESS_NET is not bound']);
   log.mockRestore();
-  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_EGRESS_HOSTS: 'models.example.com' });
+  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_CLUSTER_ADDRESSES: 'none', REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
   expect(on.code.globalOutbound).toBeTruthy();
   expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
@@ -113,9 +116,35 @@ it('a binding that does not refuse loopback keeps the egress closed, and says so
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   const seen: string[] = [];
   const open = { fetch: async (r: Request | string) => (seen.push(String(r)), new Response('x')) } as never;
-  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open }).fetch(new Request('https://models.example.com/'));
+  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open, REGION_CLUSTER_ADDRESSES: 'none' }).fetch(new Request('https://models.example.com/'));
   expect(response.status).toBe(503);
-  expect(seen).toEqual(['http://127.0.0.1:1/']); // only the probe went out, never the app's call
+  expect(seen).not.toContain('https://models.example.com/'); // only probes went out, never the app's call
   expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).event)).toContain('region_egress_unavailable');
   log.mockRestore();
+});
+
+it.each([[undefined, null], ['', null], ['none', []], ['203.0.113.7', ['203.0.113.7']], [' 2001:db8::5 ,198.51.100.1', ['[2001:db8::5]', '198.51.100.1']], ['999.1.1.1', null], ['a.example.com', null], ['10.0.0.1,', null]])(
+  'the cluster address list %j reads as %j (missing or malformed closes the egress)',
+  (value, expected) => {
+    expect(clusterAddressesOf(value)).toEqual(expected);
+  },
+);
+
+it('sends the call with the URL\'s Host, never the app\'s, and passes a streamed answer through', async () => {
+  const seen: Request[] = [];
+  const body = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('one ')); c.enqueue(new TextEncoder().encode('two')); c.close(); } });
+  const response = await entry(async (r) => (seen.push(r), new Response(body, { status: 200 }))).fetch(
+    new Request('https://models.example.com/v1', { headers: { host: 'other.example.org', 'x-keep': 'yes' } }),
+  );
+  expect(await response.text()).toBe('one two');
+  expect(seen[0]!.headers.get('host')).toBeNull();
+  expect(seen[0]!.headers.get('x-keep')).toBe('yes');
+});
+
+it('refuses a WebSocket in the region\'s own words, before any connection', async () => {
+  const fetchMock = vi.fn();
+  const response = await entry(fetchMock).fetch(new Request('https://models.example.com/socket', { headers: { upgrade: 'websocket' } }));
+  expect(response.status).toBe(403);
+  expect(await response.text()).toContain('a WebSocket does not leave this region');
+  expect(fetchMock).not.toHaveBeenCalled();
 });

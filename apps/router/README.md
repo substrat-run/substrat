@@ -86,6 +86,23 @@ per team and app. It starts with empty KV and no directory fallback. An unpublis
 hostname returns 404. Local KV and facet SQLite data persist under `.celld/`.
 Rate counters live in memory and reset on eviction.
 
+## App egress (`REGION_EGRESS`)
+
+An app's facet has no outbound unless the region turns it on. With `REGION_EGRESS=on` its outbound is the `RegionEgress`
+entrypoint, which needs three things from the region's own config, and starts nothing without any of them:
+
+- `EGRESS_NET`: a named network service the entrypoint alone is bound to. It allows public addresses only and denies the
+  addresses of the region's other nodes (a node's public address is public to workerd). The supervisor's own network is not it.
+- `REGION_CLUSTER_ADDRESSES`: those other nodes' addresses, comma-separated, or `none` for a region with one node. Before
+  the first call the entrypoint asks `EGRESS_NET` for ten private, loopback, link-local and mapped addresses and for each of
+  these, on a port nothing listens on, and requires the runtime's own refusal every time; anything else closes the whole egress
+  with one log line.
+- `REGION_EGRESS_HOSTS`: the hosts the region lets any app reach. An app also has to declare a host to reach it. An empty
+  list, or one entry that is not a plain host name, closes everything.
+
+Calls are https on port 443 to a declared, listed host, with the URL's own Host; redirects come back to the app and
+each hop is a new call; a WebSocket is refused in words.
+
 ### Managed regional directory
 
 Set `REGION_ID` to the registered fleet ID and provide `REGION_PLATFORM_SECRET`
