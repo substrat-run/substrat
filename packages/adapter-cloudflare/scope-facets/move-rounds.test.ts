@@ -102,7 +102,9 @@ it('ends the capture of a move that stopped mid-rounds once it idles out, its lo
   await expect(
     copyAndSeal({
       scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
-      onProgress: (p) => { progress = p; },
+      onProgress: async (p) => {
+        progress = p;
+      },
       keepCopying: () => (progress?.rounds ?? 0) === 0,
     }),
   ).rejects.toBeInstanceOf(FacetMovePaused);
@@ -119,4 +121,22 @@ it('ends the capture of a move that stopped mid-rounds once it idles out, its lo
   });
   await invoke(routed, t, s, 'facets/touch', { noteId: 'after' });
   await eventually(async () => expect(await capture()).toEqual([]));
+});
+
+it('takes no round from a source that does not follow its capture, and moves it by the frozen load', async () => {
+  const { t, s } = await existingScope();
+  // A source deployed before rounds: it answers a batch asked with `follow` as any other, without `followed`.
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const changes = from.exportDumpChanges.bind(from);
+  from.exportDumpChanges = async (copyId, seq, opts) => {
+    const reply = await changes(copyId, seq, opts);
+    if (reply.failure) return reply;
+    const older = { ...reply.value };
+    delete older.followed;
+    return { value: older };
+  };
+  const to = countingRounds(side(e.SCOPE, s));
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: to.side, toClass: 'supervised' });
+  expect(sealed).toMatchObject({ attempt: 2, frozen: 'the source does not follow a capture (it was deployed before rounds)' });
+  expect(to.rounds.n).toBe(0);
 });

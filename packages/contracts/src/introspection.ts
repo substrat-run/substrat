@@ -472,6 +472,11 @@ export const scopeDumpChanges = z.object({
   tables: z.array(scopeDumpChange),
   final: z.boolean(),
   revision: z.string().min(1).nullable(),
+  /**
+   * The batch was asked with `follow` and the capture follows: it stays open after a `final` batch and is never cut.
+   * Absent on a batch asked with `follow`: the source predates it, so its `final` ended the capture.
+   */
+  followed: z.literal(true).optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 

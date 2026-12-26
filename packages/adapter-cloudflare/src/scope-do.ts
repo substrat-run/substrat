@@ -13821,7 +13821,7 @@ function scopeClass(
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
         if (final && !follow) this.endCapture(copyId);
-        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY) };
+        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY), ...(follow ? { followed: true as const } : {}) };
       });
     }
 

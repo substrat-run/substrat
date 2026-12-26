@@ -1352,6 +1352,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
                 if (isFollowBound(err)) throw new FallBackFrozen('the source\'s capture logged more rows than a move follows');
                 throw err;
               }
+              // A source deployed before `follow` reads it as nothing: its final batch ended the capture, and from its
+              // tenth it serves a cut. Its answer is never taken as a round; the try goes frozen.
+              if (changes.followed !== true) throw new FallBackFrozen('the source does not follow a capture (it was deployed before rounds)');
               const applied = unwrapReply(
                 await to.applyLoadedChanges(stageId, { seq, fromRevision: chainRevision, toRevision: changes.revision }, changes.tables, fenceOpts),
               );
