@@ -20,6 +20,8 @@ export interface Connection<S> extends ConnectionInfo {
   release(): void;
   subscribe(topic: string): Promise<void>;
   unsubscribe(topic: string): Promise<void>;
+  /** Tells the host the client has signed in, once; a host that has no use for it leaves it out. */
+  signedIn?(): void;
 }
 
 export interface Handler<S> {

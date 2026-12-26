@@ -5,3 +5,5 @@ declare const TextDecoder: new () => { decode(input?: Uint8Array): string };
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 declare function atob(data: string): string;
 declare function btoa(data: string): string;
+declare const crypto: { subtle: { digest(algorithm: 'SHA-256', data: Uint8Array): Promise<ArrayBuffer> } };
+declare function setTimeout(callback: () => void, ms: number): unknown;
