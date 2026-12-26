@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   diskName, NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting,
 } from '../src/region-provision/plan.js';
-import { guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
+import { CREATE_TIMEOUT_MS, guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
 import {
-  advance, attempt, RecordChanged, runState, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP,
+  advance, attempt, RecordChanged, REVOKE_ATTEMPTS, runState, startRun, stopRun, undo, UndoRefused, UNCERTAIN_CAP, UNCERTAIN_SETTLE,
   type RunDeps, type RunRecord, type UndoDeps, type UndoOptions,
 } from '../src/region-provision/run.js';
 import { FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
@@ -188,6 +188,26 @@ describe('a run', () => {
     expect(out).toMatchObject({ accounted: ['server-1'], unaccounted: [], failed: [], remaining: [], token: 'revoked' });
     expect(out.tokenExpiresAt).toBeUndefined();
     expect(counts(w.cloud)).toEqual(Object.fromEntries(KINDS.map((k) => [k, 0])));
+  });
+
+  it(`ends done with the token flagged NOT revoked when the revoke fails ${REVOKE_ATTEMPTS} times after the region is registered`, async () => {
+    const w = world();
+    w.begin();
+    w.cloud.failAlways.add('revoke');
+    const record = await drive(w);
+    expect(runState(record)).toBe('done');
+    expect(record.steps.find((s) => s.key === 'revoke')).toMatchObject({
+      status: 'done', attempts: REVOKE_ATTEMPTS, outcome: 'not-revoked', error: expect.stringMatching(/not revoked, so revoke it by hand at the provider/),
+    });
+    expect(w.cloud.revoked.size).toBe(0);
+    expect(w.registered).toHaveLength(1);
+  });
+
+  it('treats a create that outlasts its timeout as one that may have happened; the timeout is below the settle time', async () => {
+    expect(CREATE_TIMEOUT_MS).toBeLessThan(UNCERTAIN_SETTLE.ms);
+    const hanging: CloudProvider = { ...world().provider, create: () => new Promise(() => undefined) };
+    await expect(guardedProvider(hanging, TOKEN, { createTimeoutMs: 5 }).create({ kind: 'network', name: 'n', labels: {}, config: {} }))
+      .rejects.toMatchObject({ code: 'timeout' });
   });
 
   it(`stops and asks a person after ${UNCERTAIN_CAP} creates of one step that were not seen to succeed`, async () => {

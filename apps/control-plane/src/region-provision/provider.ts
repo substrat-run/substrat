@@ -74,7 +74,10 @@ export interface CloudProvider {
   labelled(kind: LabelledKind, runId: string): Promise<readonly Resource[]>;
   /** What one resource holds: a storage's buckets or users, a user's access keys, the disks attached to a server. */
   children(kind: ChildKind, parent: string): Promise<readonly Resource[]>;
-  /** An access key's secret is in the answer to its create and nowhere else, ever. */
+  /**
+   * An access key's secret is in the answer to its create and nowhere else, ever. A built client aborts
+   * its request after `CREATE_TIMEOUT_MS`: a create must not land after a step has settled (`UNCERTAIN_SETTLE`).
+   */
   create(spec: ResourceSpec): Promise<Resource & { readonly secret?: string }>;
   /** Replace a server's firewall rules with these, as one list: repeating it changes nothing. */
   setFirewall(serverId: string, rules: readonly FirewallRule[]): Promise<void>;
@@ -147,7 +150,15 @@ const redactDeep = <T>(value: T, forms: readonly string[]): T => {
  * repeats the token anywhere (a value, a key, another case, base64) has that string replaced whole. The
  * run is handed only this, never the token, so nothing it records or logs can hold it.
  */
-export function guardedProvider(provider: CloudProvider, token: string): CloudProvider {
+/**
+ * How long a create may take before the run treats it as one that may have happened. Below the settle
+ * time, so a create still in flight cannot land after an undo judged its step settled; the client a
+ * provider is built with aborts its request at the same time.
+ */
+export const CREATE_TIMEOUT_MS = 60_000;
+
+export function guardedProvider(provider: CloudProvider, token: string, options: { createTimeoutMs?: number } = {}): CloudProvider {
+  const createTimeoutMs = options.createTimeoutMs ?? CREATE_TIMEOUT_MS;
   const forms = formsOf(token);
   const guard = async <T>(call: () => Promise<T>): Promise<T> => {
     let out: T;
@@ -163,7 +174,13 @@ export function guardedProvider(provider: CloudProvider, token: string): CloudPr
     prices: (zone) => guard(() => provider.prices(zone)),
     labelled: (kind, runId) => guard(() => provider.labelled(kind, runId)),
     children: (kind, parent) => guard(() => provider.children(kind, parent)),
-    create: (spec) => guard(() => provider.create(spec)),
+    create: (spec) => guard(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ProviderError('timeout')), createTimeoutMs);
+      });
+      return Promise.race([provider.create(spec), late]).finally(() => clearTimeout(timer));
+    }),
     setFirewall: (serverId, rules) => guard(() => provider.setFirewall(serverId, rules)),
     stopServer: (id) => guard(() => provider.stopServer(id)),
     remove: (kind, id) => guard(() => provider.remove(kind, id)),

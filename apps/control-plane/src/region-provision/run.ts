@@ -1,5 +1,5 @@
 import { diskName, NODE_FIREWALL, plan, resourceName, stepsOf, stillCosting, type EarlierRun, type PlannedStep, type ProvisionForm } from './plan.js';
-import { LABELLED_KINDS, ProviderError, RUN_LABEL, type ChildKind, type CloudProvider, type LabelledKind, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
+import { CREATE_TIMEOUT_MS, LABELLED_KINDS, ProviderError, RUN_LABEL, type ChildKind, type CloudProvider, type LabelledKind, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
 
 /**
  * A region's provisioning run (#4646), one step at a time, over the provider interface. The record holds
@@ -113,6 +113,15 @@ export interface Settle {
 
 /** How long a create that may have happened must stay absent before the step creates again. */
 export const UNCERTAIN_SETTLE: Settle = { ms: 120_000, lists: 3 };
+
+if (!(UNCERTAIN_SETTLE.ms > CREATE_TIMEOUT_MS)) throw new Error('a create must time out before its step settles');
+
+/**
+ * Attempts of the revoke step, once the region is registered. When all fail, the run still ends `done`,
+ * its step saying the token was NOT revoked: the region is registered and serves, so stopping the run to
+ * undo it would be wrong. Staff revoke the token by hand at the provider; the stored copy is wiped at the end.
+ */
+export const REVOKE_ATTEMPTS = 3;
 
 /** Creates of one step begun and not seen to succeed before the step refuses and a person looks. */
 export const UNCERTAIN_CAP = 3;
@@ -239,7 +248,12 @@ async function stepOnce(c: StepContext): Promise<StepRecord> {
       return refusal ? refused(current, refusal) : done(current);
     }
     case 'revoke':
-      return done(current, undefined, await provider.revokeToken());
+      try {
+        return done(current, undefined, await provider.revokeToken());
+      } catch (error) {
+        if (current.attempts < REVOKE_ATTEMPTS) throw error;
+        return { ...done(current, undefined, 'not-revoked'), error: `${wordsOf(error, 'revoke')}: the token was not revoked, so revoke it by hand at the provider` };
+      }
     case 'access-key':
       return ensureKey(c);
     default:
