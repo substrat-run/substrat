@@ -71,6 +71,7 @@ import {
   TRACEPARENT_HEADER,
   traceIdOf,
 } from '@substrat-run/contracts/invocation-record';
+import { decodedPath } from '@substrat-run/contracts/path-normal-form';
 import { forgetTraceStart, installedTraceSink, markTraceStart } from '@substrat-run/contracts/trace-sink';
 import type { EmittedReport, ScopeStoreStubOptions } from '@substrat-run/kernel';
 import {
@@ -394,6 +395,18 @@ export const redactUploadLinkSecret = (pathname: string): string =>
     .replace(SECRET_SHAPED_SEGMENT, '$1[redacted]');
 
 /**
+ * The path decoded to the bound (contracts' `decodedPath`, the decoding half of the one normal form,
+ * without the lenient readings, which the log does not need), so the redaction above reads every
+ * segment decoded, an escape of an escape included. From a segment that does not decode, or still
+ * changes at the decode bound, the path is cut (`/…` in its place): which route it reached is not
+ * certain, and a secret spelled to pass the redaction would be in it.
+ */
+function loggedPathOf(pathname: string): string {
+  const normal = decodedPath(pathname);
+  return normal.cut ? `${normal.decoded}/…` : normal.decoded;
+}
+
+/**
  * The path, with the query string DISCARDED.
  *
  * Not a tidiness choice. A vertical that speaks OIDC carries `code`, `state` and
@@ -406,7 +419,7 @@ export const redactUploadLinkSecret = (pathname: string): string =>
  */
 function pathOf(url: string): string {
   try {
-    return redactUploadLinkSecret(new URL(url).pathname);
+    return redactUploadLinkSecret(loggedPathOf(new URL(url).pathname));
   } catch {
     // A URL the runtime accepted but `URL` will not parse is not worth failing over.
     return '/';
