@@ -323,6 +323,8 @@ describe('a revoke does not wait for a long read', () => {
   for (let i = 0; i < 250; i++) slow.deliver('INBOX', enc.encode(`Subject: s${i}\r\n\r\nbody\r\n`));
   const HUGE = 16_000_000; // more than the sockets and the host window can hold, so the revoke lands while it is still going out
   let written = 0;
+  /** The handler's clock, held still while the reader drips and moved past everyMs at the revoke, so the next slice boundary asks. */
+  let hugeClock = 0;
   const huge = new MemoryStore([{ name: 'INBOX' }]);
   huge.deliver('INBOX', enc.encode(`Subject: big\r\n\r\n${'x'.repeat(HUGE)}\r\n`));
   const heavy = new MemoryStore([{ name: 'INBOX' }]);
@@ -334,7 +336,7 @@ describe('a revoke does not wait for a long read', () => {
   let hugeHost: TestHost;
   beforeAll(async () => {
     h = await serve(() => new ImapHandler(deps({ store: () => slow, watch: { everyMs: 60, allowed: async () => ++calls < 4 } })), { sleep: true });
-    hugeHost = await serve(() => new ImapHandler(deps({ store: () => huge, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true, onWrite: (n) => (written += n) });
+    hugeHost = await serve(() => new ImapHandler(deps({ store: () => huge, now: () => hugeClock, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true, onWrite: (n) => (written += n) });
     big = await serve(() => new ImapHandler(deps({ store: () => heavy, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
   });
   afterAll(() => Promise.all([h.stop(), big.stop(), hugeHost.stop()]));
@@ -381,6 +383,7 @@ describe('a revoke does not wait for a long read', () => {
     const { connect } = await import('node:net');
     allowNow = true;
     written = 0;
+    hugeClock = 0;
     const socket = connect(hugeHost.port, '127.0.0.1');
     socket.on('error', () => {});
     let got = 0;
@@ -400,6 +403,7 @@ describe('a revoke does not wait for a long read', () => {
     await vi.waitFor(() => expect(got).toBeGreaterThan(50_000), { timeout: 5000 });
     const writtenAtRevoke = written;
     allowNow = false;
+    hugeClock += 1000; // the check is due now, whatever the sockets let through meanwhile
     await new Promise((r) => setTimeout(r, 200)); // past everyMs, still dripping
     clearInterval(drip);
     socket.resume(); // from here the reader takes everything the server still sends
