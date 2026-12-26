@@ -259,26 +259,18 @@ export interface Env {
    */
   ANALYTICS?: AnalyticsEngineDataset;
   /**
-   * The shared control plane's worker, as a service binding — the ONE upward call the
-   * router makes (platform-intents.md §"router kick"). When a vertical's response is
-   * flagged `x-substrat-platform-request`, the router pings `/internal/drain-scope` here
-   * so the scope's just-enqueued platform intent runs in seconds, not at the next sweep.
-   * Distinct from the `CONTROL_PLANE` DO binding above: that reads the directory; this
-   * reaches the control-plane worker's HTTP surface. Absent (dev/self-host) ⇒ no kick,
-   * and the periodic sweep is the backstop.
-   */
-  CONTROL_PLANE_KICK?: Fetcher;
-  /**
-   * K-58 step 7: the control plane's `RouterKicks` entrypoint. The binding names the caller, so the
-   * kick carries no credential over it. Unbound, or bound to a control plane deployed before the
-   * entrypoint, the kick goes over `CONTROL_PLANE_KICK` as it did.
+   * The control plane's `RouterKicks` entrypoint — the ONE upward call the router makes
+   * (platform-intents.md §"router kick"). When a vertical's response is flagged
+   * `x-substrat-platform-request`, the router asks it to drain the resolved scope so the
+   * scope's just-enqueued platform intent runs in seconds, not at the next sweep. The binding
+   * names the caller, so the kick carries no credential. Absent (dev, self-host, a regional
+   * router) ⇒ no kick, and the periodic sweep is the backstop.
    */
   ROUTER_KICKS?: Fetcher;
   /**
-   * The global platform secret, presented to the kick above as `x-substrat-platform`.
-   * The same value every vertical + the control plane hold. Absent ⇒ no kick (the sweep
-   * still drains). Never identifies the caller — the control plane derives the tenant
-   * from the scope it's asked to drain, so this only proves "a platform-infra caller".
+   * The global platform secret, presented as `x-substrat-platform` on the router's calls into a
+   * vertical's `/internal` gate: a peer call, a broker relay, a connector call and a store call.
+   * The same value every vertical + the control plane hold. Never identifies the caller.
    */
   PLATFORM_SECRET?: string;
   /**
@@ -740,6 +732,12 @@ function record(
   );
 }
 
+/** Whether this isolate has said its router has no kick binding: once, so a router wired without it is not noisy. */
+let kickUnwiredSaid = false;
+
+/** A thrown kick's reason, bounded: its name and the start of its message. It carries no credential, since none travels. */
+const kickFailureOf = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : 'not an Error').slice(0, 200);
+
 /**
  * The router kick (platform-intents.md §"router kick").
  *
@@ -752,8 +750,10 @@ function record(
  * returned): the header is a HINT, not a dependency. The intent is already durably
  * enqueued, and the periodic sweep drains it regardless — so a failed, slow, or
  * unconfigured kick costs latency, never correctness, and never delays the response the
- * user already has. It goes over the binding that names this router where there is one
- * (`ROUTER_KICKS`), and otherwise with contracts' `PLATFORM_SECRET_HEADER`.
+ * user already has. It goes over the binding that names this router (`ROUTER_KICKS`) and
+ * carries no credential; with no such binding there is no kick. What drains the scope without
+ * it: its pending intents, the scope's own wake (2 s after the commit, K-69); its exported
+ * events' outgoing edges, the periodic sweep.
  */
 async function kickDrain(
   env: Env,
@@ -772,10 +772,20 @@ async function kickDrain(
    */
   namedScopeId?: string,
 ): Promise<void> {
-  const kick = (headers: Record<string, string>) =>
+  const kicks = env.ROUTER_KICKS;
+  if (!kicks) {
+    // Not wired (dev / self-host / a regional router): the sweep is the backstop. Said once per
+    // isolate, so a router that should have the binding is not silently up to 15 minutes slow (#966).
+    if (!kickUnwiredSaid) {
+      kickUnwiredSaid = true;
+      console.warn(JSON.stringify({ substrat: 'router-kick-unwired', scopeId: target.scopeId }));
+    }
+    return;
+  }
+  const kick = () =>
     new Request(`https://control-plane${SCOPE_PROMPT_PATH}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         tenantId: target.tenantId,
         scopeId: target.scopeId,
@@ -783,32 +793,19 @@ async function kickDrain(
         ...(namedScopeId && namedScopeId !== target.scopeId ? { namedScopeId } : {}),
       }),
     });
-  if (env.ROUTER_KICKS) {
-    try {
-      await env.ROUTER_KICKS.fetch(kick({}));
-      return;
-    } catch {
-      // A control plane from before the entrypoint. A drain asked for twice runs once, so it is asked for the old way.
-    }
-  }
-  const cp = env.CONTROL_PLANE_KICK;
-  if (!cp) return; // Not wired (dev / self-host) — the sweep is the backstop.
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) {
-    // Wired but unable to authenticate: still not a failure of the request — the sweep
-    // drains this scope — but never a silent one (#966). A kick binding with no secret
-    // is a half-provisioned router, and the only sign of it used to be that every
-    // platform intent took up to 15 minutes instead of seconds.
-    console.error(
-      `router: CONTROL_PLANE_KICK is bound but PLATFORM_SECRET is not configured — ` +
-        `skipping the drain kick for scope ${target.scopeId}; the periodic sweep is the backstop`,
-    );
-    return;
-  }
   try {
-    await cp.fetch(kick({ [PLATFORM_SECRET_HEADER]: secret }));
-  } catch {
-    // A kick is pure latency optimization; the sweep still drains this scope.
+    const response = await kicks.fetch(kick());
+    // The answer's body is never read: cancelled, so the connection is not held open for it.
+    await response.body?.cancel().catch(() => undefined);
+    // A kick the control plane answers with a refusal or an error is as lost as a thrown one, so it writes
+    // the same line, with the status.
+    if (!response.ok) {
+      console.error(JSON.stringify({ substrat: 'router-kick-failed', scopeId: target.scopeId, status: response.status, reason: `answered ${response.status}` }));
+    }
+  } catch (error) {
+    // A kick is pure latency optimization; the sweep still drains this scope. One line per failed kick,
+    // never asked again another way.
+    console.error(JSON.stringify({ substrat: 'router-kick-failed', scopeId: target.scopeId, reason: kickFailureOf(error) }));
   }
 }
 

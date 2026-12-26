@@ -459,7 +459,7 @@ import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { provisionSiblingScope } from './platform-drain.js';
+import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
@@ -717,7 +717,7 @@ import {
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
-import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldCostAnomalies } from './cost-anomalies.js';
@@ -934,6 +934,14 @@ export interface ControlPlaneApiOptions {
    */
   verticals?: Record<string, VerticalClient>;
   /**
+   * Whether this plane's scopes that name a vertical live in that vertical's deployment, whether or not one
+   * resolves right now. The hosted control plane says `true`: a read for a scope no deployment resolves
+   * then FAILS for that scope (`/meters/storage`) instead of answering from the co-located host's
+   * placeholder. Absent, it is inferred from the resolvers given: a plane with none keeps its scopes in
+   * its own host.
+   */
+  delegatesToVerticals?: boolean;
+  /**
    * The standing grants each connector declares, by provider (#726 gap 2) — e.g.
    * `{ scrive: SCRIVE_CONNECTION_GRANTS }`.
    *
@@ -1082,6 +1090,11 @@ export interface ControlPlaneApiOptions {
    * hands it in. Absent ⇒ every pass reads the counts. A read that failed is never kept.
    */
   wireCountsCache?: WireCountsCache;
+  /**
+   * The control plane's reading of `RELAY_REQUIRE_CALLER`, which the readiness report's first page
+   * shows beside the unproven relay calls (route names, never the value). Absent ⇒ shown as unread.
+   */
+  relayCaller?: RelayCallerCoverage;
   /**
    * RFC wire-signing follow-on 4: the namespace's script-settings endpoint, through which the fleet
    * walk (`POST /wire-auth/walk`) brings a deployed script's four `SUBSTRAT_WIRE_*` settings to what
@@ -5219,9 +5232,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // read FAILS for that scope rather than falling back to the co-located host. On the
   // hosted plane that host's namespace is a module-less placeholder, and waking it would
   // create an empty database and report its size as the scope's.
-  const delegatesToVerticals = Boolean(
-    options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef,
-  );
+  const delegatesToVerticals =
+    options.delegatesToVerticals ??
+    Boolean(options.verticals || options.resolveVertical || options.resolveVerticalVersion || options.resolveVerticalRef);
   app.get('/meters/storage', async (c) => {
     const q = z
       .object({
@@ -10455,7 +10468,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       } else {
         ({ moved } = await vertical.retryExecutorDelivery(tenantId, scopeId, named.eventId, named.executorId));
         // Due again: routed now, so the drain below finds it as an intent.
-        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch(() => null);
+        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch((err: unknown) => routeDueFailed({ tenantId, scopeId }, err));
       }
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
@@ -24904,7 +24917,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
     const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
-    return c.json({ ...report, ...(faults ? { faults } : {}) });
+    // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
+    const relayCaller =
+      cursor !== null
+        ? undefined
+        : relayCallerReport(
+            options.relayCaller,
+            await cachedWireCounts(options, ['relayUnproven', hours], () =>
+              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours),
+            ),
+          );
+    return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
   });
 
   return app;
