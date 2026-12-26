@@ -106,9 +106,10 @@ describe('deriveScheduleHealth — the verdicts', () => {
     deriveScheduleHealth([spec('op', everyMinutes)] as never, new Map([['op', runs]]), lastSweepAt, NOW)[0]!;
 
   it("a run whose row is held back (SWEEP_REPEAT) never reads as overdue, even on a one-minute cadence", () => {
-    // A held failure's newest written row is at most its window plus one pass old.
+    // A held failure's newest written row is at most its window, plus the gap to the next pass, plus that
+    // pass's own length (taken here as long as the gap), so the window keeps a margin, not just the edge.
     const failure = SWEEP_REPEAT.rules.find((r) => r.name === 'schedule-failure')!;
-    const oldest = failure.windowMs + min(SWEEP_PASS_MINUTES);
+    const oldest = failure.windowMs + 2 * min(SWEEP_PASS_MINUTES);
     expect(one(1, [run(oldest, 'failed', 'boom')], iso(0)).health).toBe('healthy');
   });
 
