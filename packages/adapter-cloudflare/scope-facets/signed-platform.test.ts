@@ -23,6 +23,7 @@ import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { CloudflareScopeHost } from '../src/host.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from '../src/supervisor-identity.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
@@ -413,6 +414,25 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const cursor = await signed(t, s, post('/internal/import-cursor', { tenantId: t, scopeId: s, at }));
     for (const move of [{ ...at, now: Date.now() + hour }, { ...at, now: 'soon' }, { ...at, replayId: ulid(), now: Date.now() }, { ...at, move: { ...at.move, reason: 'other' }, now: Date.now() }]) {
       await expect(() => supervisor.serveSigned('importCursorMovePlatform', [move], null, cursor)).rejects.toThrow(FINALLY);
+    }
+  });
+
+  it("refuses every held method with no proof, and the plain name of a held read from anyone", async () => {
+    const { s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+      serveCall(method: string, args: unknown[], routedUnder: number): Promise<unknown>;
+    };
+    // The table decides what is sent: a held method added to it is sent here too, and one that answers is a hole.
+    for (const method of PLATFORM_HELD_SCOPE_METHODS) {
+      await expect(() => supervisor.serveSigned(method, [], null, null), method).rejects.toThrow(FOR_NOW);
+    }
+    // A name the lookup builds is no twin: only the fixed table's own keys are, whatever the caller names.
+    for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
+      await expect(() => supervisor.serveCall(plain, [], 0), plain).rejects.toThrow(/answered only through the control plane's signed call/);
+    }
+    for (const odd of ['constructor', '__proto__', 'toString']) {
+      expect(Object.hasOwn(PLATFORM_READ_TWINS, odd), odd).toBe(false);
     }
   });
 

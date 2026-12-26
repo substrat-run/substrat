@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { type ClockSkew, HOST_STAMP_MARGIN_MS, PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS, signedArguments } from '../src/supervisor-identity.js';
+import { type ClockSkew, HOST_STAMP_MARGIN_MS, PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_READ_TWINS, PLATFORM_SIGNED_SCOPE_CALLS, signedArguments } from '../src/supervisor-identity.js';
 import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from './signed-support.js';
 import hostSource from '../src/host.ts?raw';
 import { at, DERIVED_ARGUMENTS, ROWS, within, type Args, type Row } from './signed-rows.js';
@@ -90,7 +90,17 @@ describe("every argument of the control plane's signed calls, changed once", () 
         const outcome = await supervisor.serveSigned(row.method, args, null, proof).then(() => 'was admitted', (error: unknown) => String((error as Error).message));
         expect(outcome, `${row.method}: ${label}`).toMatch(FINALLY);
       };
-      for (const [field, change] of Object.entries(row.vary)) await refused(field, change(asked, t, s));
+      for (const [field, change] of Object.entries(row.vary)) {
+        const changed = change(asked, t, s);
+        if (Array.isArray(changed)) {
+          await refused(field, changed);
+        } else {
+          // A fact of the call the arguments do not carry: the same arguments under a call that differs in it.
+          const other = await signed(t, s, changed.call);
+          const outcome = await supervisor.serveSigned(row.method, changed.args ?? asked, null, other).then(() => 'was admitted', (error: unknown) => String((error as Error).message));
+          expect(outcome, `${row.method}: ${field}`).toMatch(FINALLY);
+        }
+      }
       await refused('an extra argument', [...asked, 'extra']);
       for (const [i, a] of asked.entries()) {
         if (row.free?.[`${i}+`] === undefined && a !== null && typeof a === 'object' && !Array.isArray(a)) await refused(`an unlisted key in argument ${i}`, at(asked, i, { ...(a as object), unlisted: 1 }));
@@ -198,6 +208,21 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/connector-entity-grant': () => none.connectorGrantLocal('conn-1' as never, s, 'facets:read' as never, null, t as never, { entityType: 'note', entityId: ulid() } as never),
       '/internal/connector-revoke': () => none.connectorRevokeLocal!('conn-1' as never, s, 'facets:read' as never, t as never),
       '/internal/import-cursor': () => none.importCursorLocal!(t as never, s, { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId: s }, replayId: ulid() } as never),
+      '/internal/effects': () => none.eventEffectsLocal(s, { eventId: ulid() } as never),
+      '/internal/invocation': () => none.invocationEventsLocal(s, { invocationId: 'call-1' } as never),
+      '/internal/dead-letters': () => none.deadLettersLocal(s, {} as never),
+      '/internal/cause': () => none.eventCauseLocal(s, { eventId: ulid() } as never),
+      '/internal/facets': () => none.facetEventsLocal(s, { groupBy: { kind: 'type' } } as never),
+      '/internal/history': () => none.entityHistoryLocal(s, { entityType: 'note', entityId: 'n1' } as never),
+      '/internal/undrained-events': () => none.undrainedEventsLocal(s, 10, 0),
+      '/internal/migrations': () => none.appliedMigrationsLocal(s),
+      '/internal/database-size': () => none.databaseSizeLocal!(s),
+      '/internal/bookmarks': () => none.migrationBookmarksLocal(s),
+      '/internal/tables': () => none.introspectScopeTables(s),
+      '/internal/tables/:table': () => none.introspectScopeTable(s, { table: 'notes', limit: 10, offset: 0 } as never),
+      '/internal/lifecycle-flow': () => none.lifecycleFlowLocal(s, {} as never),
+      '/internal/operation-series': () => none.operationSeriesLocal(s, {} as never),
+      '/internal/query': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.
@@ -218,7 +243,9 @@ describe("every argument of the control plane's signed calls, changed once", () 
   it('sends every held method that has a name of its own from the host, and never the plain judged restore', () => {
     // A door that fell back to the plain name would pass every other test: the plain name is refused only at run
     // time, or not held at all. A held method named `…Platform` is the host's own call for its route.
-    const held = [...PLATFORM_HELD_SCOPE_METHODS].filter((m) => m.endsWith('Platform'));
+    // A read goes under its platform name through the twin table, which its own test holds to one caller.
+    const twins = new Set(Object.values(PLATFORM_READ_TWINS));
+    const held = [...PLATFORM_HELD_SCOPE_METHODS].filter((m) => m.endsWith('Platform') && !twins.has(m));
     expect(held.length).toBeGreaterThan(0);
     for (const method of held) {
       expect([...(hostSource as string).matchAll(new RegExp(`\\.${method}\\(`, 'g'))].length, `${method} is sent by the host`).toBeGreaterThanOrEqual(1);

@@ -60,6 +60,21 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/connector-entity-grant': { body: { connectionId: ulid(), scopeId, permission: 'facets:read', tenantId, entity: { entityType: 'note', entityId: ulid() } }, onlyHost: true },
   'POST /internal/connector-revoke': { body: { connectionId: ulid(), scopeId, permission: 'facets:read', tenantId }, onlyHost: true },
   'POST /internal/import-cursor': { body: { tenantId, scopeId, at: { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId }, replayId: ulid() } }, onlyHost: true },
+  'GET /internal/effects': { query: { scopeId, eventId: ulid() }, onlyHost: true },
+  'GET /internal/invocation': { query: { scopeId, invocationId: 'call-1' }, onlyHost: true },
+  'GET /internal/dead-letters': { query: { scopeId }, onlyHost: true },
+  'GET /internal/cause': { query: { scopeId, eventId: ulid() }, onlyHost: true },
+  'GET /internal/facets': { query: { scopeId, groupBy: 'type' }, onlyHost: true },
+  'GET /internal/history': { query: { scopeId, entityType: 'note', entityId: 'n1' }, onlyHost: true },
+  'GET /internal/undrained-events': { query: { scopeId }, onlyHost: true },
+  'GET /internal/migrations': { query: { scopeId }, onlyHost: true },
+  'GET /internal/database-size': { query: { scopeId }, onlyHost: true },
+  'GET /internal/bookmarks': { query: { scopeId }, onlyHost: true },
+  'GET /internal/tables': { query: { scopeId }, onlyHost: true },
+  'GET /internal/tables/:table': { query: { scopeId, held: '1' }, onlyHost: true },
+  'POST /internal/lifecycle-flow': { body: { scopeId, entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 }, onlyHost: true },
+  'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
+  'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
 };
 
 /** The route table with every optional dependency supplied as a stub, so a route registered only behind one is reached. */

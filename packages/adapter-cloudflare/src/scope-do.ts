@@ -15396,6 +15396,7 @@ function scopeClass(
 
     importCursorMovePlatform(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved> {
       return this.importCursorMove(input);
+    }
 
     /** The platform's reads of one scope (`PLATFORM_READ_TWINS`): each does what its plain twin does. */
     introspectTablesIfHeldPlatform(): Promise<ScopeTable[] | null> {
