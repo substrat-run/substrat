@@ -1,4 +1,5 @@
 import { ImapSyntaxError } from './errors.js';
+import type { Meter } from './glob.js';
 
 /** The longest mailbox name taken, in wire characters. */
 export const MAX_MAILBOX_NAME = 1024;
@@ -6,10 +7,11 @@ export const MAX_MAILBOX_NAME = 1024;
 const B64 = /^[A-Za-z0-9+,]+$/;
 
 /** A mailbox name off the wire (RFC 3501 §5.1.3, modified UTF-7) as text. Strict: a malformed name is refused. */
-export function decodeMailboxName(wire: string): string {
+export function decodeMailboxName(wire: string, meter?: Meter): string {
   if (wire.length > MAX_MAILBOX_NAME) throw new ImapSyntaxError('mailbox name too long');
   let out = '';
   for (let i = 0; i < wire.length; ) {
+    if (meter) meter.steps++;
     const c = wire[i]!;
     const code = c.charCodeAt(0);
     if (code < 0x20 || code > 0x7e) throw new ImapSyntaxError('invalid character in a mailbox name');
@@ -19,6 +21,7 @@ export function decodeMailboxName(wire: string): string {
       continue;
     }
     const end = wire.indexOf('-', i);
+    if (meter) meter.steps += (end < 0 ? wire.length : end) - i;
     if (end < 0) throw new ImapSyntaxError('unterminated shift in a mailbox name');
     const body = wire.slice(i + 1, end);
     i = end + 1;
