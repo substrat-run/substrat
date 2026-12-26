@@ -1383,8 +1383,9 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     // A rollback whose run stopped after the facet's seal: the object form's copy is the scope's now.
     const one = await movedWithLapsedClaim();
     await copyAndSeal({ scopeId: one.s, tenantId: one.t, from: side(e.SCOPE, one.s), to: side(e.OBJECT_SCOPE, one.s), toClass: 'object', fence: one.fence });
+    // Asked in the facet: the copy is the scope, so the route moves back to it then and there.
     expect(await objectStub(one.s).wipeObjectCopy()).toEqual({ wiped: false, reason: 'serving' });
-    await routed.rollbackScopeFromFacetLocal(one.s);
+    expect(await routed.scopeClassLocal(one.s)).toBe('object');
     expect(await count(routed, one.t, one.s)).toBe(3);
 
     // A rollback whose lease lapsed reaches its seal after a wipe took its load: the seal is refused,
