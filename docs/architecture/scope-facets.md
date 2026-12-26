@@ -323,7 +323,15 @@ run past its lease (one step slower than the slack): a withdrawal after the leas
 the next token, so that wake's load, tombstone and route are refused, and the wake writes its registration
 only while it still holds the claim and the registration it started from, checked in the write's own
 transaction, so it neither writes a withdrawn move back nor arms a retry. Shown in local workerd
-(`move-wake-reset.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+(`move-wake-reset.test.ts`). A move does not try for ever. A scope whose move would need more than the object limit (1.8 times
+its database size: the stage beside the loaded copy and its indexes) is refused when asked (`too-large`), and
+stopped by its wake if it grew past the limit since. A move that failed `FACET_MOVE_MAX_COPIED_TRIES` (3) tries
+that copied stops by itself. A try that failed before its first page (the facet did not answer, another
+transition held the scope) costs almost nothing, and is not counted. A stopped move (`stopped` on the
+registration: the reason, the scope's rows and size, and what a person can do) keeps the scope whole in its
+own object, with no copy left in the facet. No wake tries it again until a person asks again, which starts
+the count afresh, or withdraws it. A busy scope that never seals is the usual case: ask again in a quiet
+hour. The progress of a wave shows it as `stopped`. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move

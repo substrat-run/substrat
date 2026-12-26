@@ -10645,7 +10645,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
     const step = await facetMoveStep(c, at, 'request');
     if (!step.ok) return relayRefusal(c, step.error);
-    if (step.outcome !== 'registered') return refuse(c, 'conflict', `the scope refused the move: ${step.outcome}; nothing was registered`, { reason: step.outcome });
+    if (step.outcome !== 'registered') {
+      const detail = step.answer && 'detail' in step.answer ? `: ${step.answer.detail}` : '';
+      return refuse(c, 'conflict', `the scope refused the move: ${step.outcome}${detail}; nothing was registered`, { reason: step.outcome });
+    }
     return c.json(step.answer, 202);
   });
 
@@ -10778,7 +10781,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!reg) return { ...at, standing: 'object' };
       return {
         ...at,
-        standing: reg.attempts > 0 ? 'retrying' : 'registered',
+        standing: reg.stopped ? 'stopped' : reg.attempts > 0 ? 'retrying' : 'registered',
+        ...(reg.stopped ? { stopped: { reason: reg.stopped.reason, detail: reg.stopped.detail, rows: reg.stopped.rows } } : {}),
         attempts: reg.attempts,
         ...(reg.lastError ? { lastError: reg.lastError } : {}),
       };

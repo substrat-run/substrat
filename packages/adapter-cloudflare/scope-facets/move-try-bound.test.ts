@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { unwrapReply } from '../src/do-reply.js';
+import { replyOf, unwrapReply } from '../src/do-reply.js';
 import {
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_COPIED_TRIES,
@@ -41,7 +41,8 @@ const supervisor = (ScopeDO as unknown as { prototype: { stageDumpPage: Stage } 
 const stageDumpPage = supervisor.stageDumpPage;
 function refuseStagesFrom(fromSeq: number) {
   supervisor.stageDumpPage = async function (this: unknown, ...args: unknown[]) {
-    if (Number(args[1]) >= fromSeq) throw new Error('SQLITE_FULL: database or disk is full');
+    // Answered as the facet answers a refused write: a failed reply, not a throw across the call.
+    if (Number(args[1]) >= fromSeq) return replyOf(() => Promise.reject(new Error('SQLITE_FULL: database or disk is full')));
     return stageDumpPage.apply(this, args);
   };
 }
@@ -63,10 +64,11 @@ async function scopeWithNotes(host: CloudflareScopeHost, ns: DurableObjectNamesp
   return { t, s };
 }
 
-/** Waits for the failed try `n` to be recorded, then makes the registration due and runs the wake, as its backoff would. */
-async function failedTry(host: CloudflareScopeHost, ns: DurableObjectNamespace, s: ScopeId, n: number) {
+/** Waits for the failed try `n` to be recorded. */
+async function failedTry(host: CloudflareScopeHost, s: ScopeId, n: number) {
   await vi.waitFor(async () => expect((await host.facetMoveStateLocal(s)).registration?.attempts).toBe(n), { timeout: 10_000, interval: 10 });
 }
+/** Makes the registration due and runs the wake now, as its backoff would later. */
 async function wakeNow(ns: DurableObjectNamespace, s: ScopeId) {
   const stub = ns.get(ns.idFromName(s));
   await runInDurableObject(stub, async (_i, state) => {
@@ -94,11 +96,11 @@ it(`stops a move after ${FACET_MOVE_MAX_COPIED_TRIES} tries that copied, whole a
   refuseStagesFrom(1);
   expect(await paged.requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
   for (let n = 1; n < FACET_MOVE_MAX_COPIED_TRIES; n++) {
-    await failedTry(paged, e.OBJECT_SCOPE_SHORT_LEASE, s, n);
+    await failedTry(paged, s, n);
     expect((await paged.facetMoveStateLocal(s)).registration).toMatchObject({ copiedTries: n });
     await wakeNow(e.OBJECT_SCOPE_SHORT_LEASE, s);
   }
-  await failedTry(paged, e.OBJECT_SCOPE_SHORT_LEASE, s, FACET_MOVE_MAX_COPIED_TRIES);
+  await failedTry(paged, s, FACET_MOVE_MAX_COPIED_TRIES);
   const stopped = await paged.facetMoveStateLocal(s);
   expect(stopped).toMatchObject({
     class: 'object',
@@ -129,7 +131,7 @@ it('does not count a try that copied nothing', { timeout: 30_000 }, async () => 
   refuseStagesFrom(0);
   expect(await paged.requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
   for (let n = 1; n <= FACET_MOVE_MAX_COPIED_TRIES; n++) {
-    await failedTry(paged, e.OBJECT_SCOPE_SHORT_LEASE, s, n);
+    await failedTry(paged, s, n);
     if (n < FACET_MOVE_MAX_COPIED_TRIES) await wakeNow(e.OBJECT_SCOPE_SHORT_LEASE, s);
   }
   const reg = (await paged.facetMoveStateLocal(s)).registration;

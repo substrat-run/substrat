@@ -28,6 +28,24 @@ export const facetMoveRegistration = z.object({
   attempts: z.number().int().nonnegative(),
   lastError: z.string().optional(),
   lastTriedAt: z.string().optional(),
+  /** Failed tries that copied at least one page; a move stops by itself after three. */
+  copiedTries: z.number().int().nonnegative().optional(),
+  /**
+   * The move stopped by itself and no wake tries it again: `too-large` (its target would not fit one
+   * object), `tries` (it failed as many tries that copied as it may). The scope is served by its own
+   * object, whole, with no copy left in the facet. `detail` says what a person can do: ask again (which
+   * starts the count afresh), in a quiet hour for a busy scope, or withdraw it. `rows` and `bytes` are
+   * the scope's when it stopped.
+   */
+  stopped: z
+    .object({
+      at: z.string(),
+      reason: z.enum(['too-large', 'tries']),
+      detail: z.string(),
+      rows: z.number().int().nonnegative(),
+      bytes: z.number().nonnegative(),
+    })
+    .optional(),
 });
 export type FacetMoveRegistrationWire = z.infer<typeof facetMoveRegistration>;
 
@@ -38,11 +56,13 @@ export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 /**
  * A registration's answer. Refused, nothing is written: `switched-off` (the script does not run moves:
  * the switch is off or no supervisor class is bound), `moved` (a facet serves the scope already),
- * `not-provisioned` (the object holds no scope to move).
+ * `not-provisioned` (the object holds no scope to move), `too-large` (its target would not fit one
+ * object; `detail` says by how much). A move that stopped by itself is registered afresh.
  */
 export const facetMoveRequested = z.union([
   z.object({ registered: facetMoveRegistration }),
   z.object({ refused: z.enum(['switched-off', 'moved', 'not-provisioned']) }),
+  z.object({ refused: z.literal('too-large'), detail: z.string() }),
 ]);
 export type FacetMoveRequested = z.infer<typeof facetMoveRequested>;
 
@@ -120,10 +140,11 @@ export type FacetMoveProgressQuery = z.infer<typeof facetMoveProgressQuery>;
 
 /**
  * Where a scope stands: `object` (nothing registered), `registered` (a move waits for the scope's wake),
- * `retrying` (a wake tried and did not finish; it tries again after a backoff), `supervised` (a facet
- * serves it), `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
+ * `retrying` (a wake tried and did not finish; it tries again after a backoff), `stopped` (the move
+ * stopped by itself and waits for a person: asked again or withdrawn), `supervised` (a facet serves it),
+ * `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
  */
-export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'supervised', 'unreachable']);
+export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'stopped', 'supervised', 'unreachable']);
 export type FacetMoveStanding = z.infer<typeof facetMoveStanding>;
 
 export const facetMoveProgress = z.object({
@@ -135,6 +156,8 @@ export const facetMoveProgress = z.object({
       standing: facetMoveStanding,
       attempts: z.number().int().nonnegative().optional(),
       lastError: z.string().optional(),
+      /** A stopped move's reason, what a person can do, and the scope's rows when it stopped. */
+      stopped: z.object({ reason: z.enum(['too-large', 'tries']), detail: z.string(), rows: z.number().int().nonnegative() }).optional(),
     }),
   ),
   /** The cursor for the next page, null on the last. */

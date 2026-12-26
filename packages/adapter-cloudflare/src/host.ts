@@ -921,6 +921,7 @@ import {
   type FacetMoveCheck,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveRequestAnswer,
   type FacetMoveSide,
   type ScopeClass,
 } from './scope-facet-move.js';
@@ -2623,7 +2624,7 @@ interface ScopeStubRpc {
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
-  requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
+  requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope and not yet run. */
@@ -15892,7 +15893,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Register a move this scope's own wake runs (K-69), where the scope's switch is on. */
   async requestFacetMoveLocal(
     scopeId: ScopeId,
-  ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+  ): Promise<FacetMoveRequestAnswer> {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
   }
 
