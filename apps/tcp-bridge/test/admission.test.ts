@@ -14,6 +14,7 @@ const limits: Limits = {
   newPerPrefixPerMinute: 1000,
   preAuthShare: 1,
   preAuthGroupShare: 0.1,
+  pressureGiveBackMs: 30_000,
   pressureBurst: 1_000_000, // the pressure rule is off in these tests, and on in its own
   pressureAbove: 0.5,
   pressureBelow: 0.35,
