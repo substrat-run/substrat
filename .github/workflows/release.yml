@@ -151,9 +151,15 @@ jobs:
         if: steps.gate.outputs.release == 'true'
         run: pnpm -r build
       # Every push uses the source build service (D-66); deploy it before its caller.
+      # Its image push has stalled with no error and held the job to its limit, so each try is
+      # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more,
+      # a minute later. A deploy failing for any other reason fails at once
+      # (tools/deploy-try-twice.sh says why the second try is safe). The step's own limit
+      # is the backstop if the script itself hangs.
       - name: Deploy builder studio
         if: steps.gate.outputs.release == 'true'
-        run: pnpm --filter @substrat-run/builder cf:deploy
+        run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy
+        timeout-minutes: 20
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
