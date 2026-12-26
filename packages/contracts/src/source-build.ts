@@ -479,31 +479,29 @@ export function platformSwitchesHeaderValue(env: Partial<Record<PlatformSwitch, 
 }
 
 /**
- * Where the control plane's switches (the header's value) and the build service's own part company, in
- * a sentence that names the platform's setting, or `undefined` when they agree. `builds` is what the
- * build service is set to build, with each switch's prerequisite counted (the routes facet needs the
- * supervised scopes). A switch the control plane has off and the build service has on is a
- * disagreement too, for the two the platform has set in no environment before (`ROUTES_FACETS`,
- * `PLATFORM_HOST`): the release it builds would be refused at upload. `SCOPE_FACETS` is judged one way
- * only, since a build service has long been set for it beside a plane that is not.
+ * Where the control plane's switches (the header's value) and the build service's own part company, one
+ * sentence for the platform's operator for each switch that does, none for one that agrees. `setOn` is
+ * what the build service has `on`, as it was set (a prerequisite is judged by its own switch, since an
+ * app that declares the form needs it declares the prerequisite too). A switch the control plane has
+ * off and the build service has on is a disagreement for the two the platform has set in no
+ * environment before (`ROUTES_FACETS`, `PLATFORM_HOST`), whose release would be refused at upload.
+ * `SCOPE_FACETS` is judged one way only: a build service has long been set for it beside a plane that
+ * is not, and a build of supervised scopes it ships is refused at upload by the plane all the same.
  */
-export function platformSwitchesDisagreement(
+export function platformSwitchDisagreements(
   header: string,
-  builds: Readonly<Record<PlatformSwitch, boolean>>,
   setOn: Readonly<Record<PlatformSwitch, boolean>>,
-): string | undefined {
+): Partial<Record<PlatformSwitch, string>> {
   const plane = new Set(header.split(',').map((name) => name.trim()).filter((name) => name !== ''));
-  const lacks = PLATFORM_SWITCHES.find((name) => plane.has(name) && !builds[name]);
-  if (lacks) {
-    return `the control plane has ${lacks} on and this build service does not: that is a setting of the platform, not a fault in the app. ` +
-      `Set ${lacks}${lacks === 'SCOPE_FACETS' ? '' : ' (and the switches before it)'} to on in the build service's environment as in the control plane's, or turn it off in both.`;
+  const found: Partial<Record<PlatformSwitch, string>> = {};
+  for (const name of PLATFORM_SWITCHES) {
+    if (plane.has(name) && !setOn[name]) {
+      found[name] = `${name} is on in the control plane and not in the build service: set it in both, or turn it off in both.`;
+    } else if (name !== 'SCOPE_FACETS' && setOn[name] && !plane.has(name)) {
+      found[name] = `${name} is on in the build service and not in the control plane: set it in both, or turn it off in both.`;
+    }
   }
-  const extra = (['ROUTES_FACETS', 'PLATFORM_HOST'] as const).find((name) => setOn[name] && !plane.has(name));
-  if (extra) {
-    return `this build service has ${extra} on and the control plane does not: that is a setting of the platform, not a fault in the app. ` +
-      `Set ${extra} to on in the control plane's environment as in the build service's, or turn it off in both.`;
-  }
-  return undefined;
+  return found;
 }
 
 /**

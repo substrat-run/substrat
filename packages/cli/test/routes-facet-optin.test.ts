@@ -247,14 +247,33 @@ describe('a push asks the plane whether it ships the routes facet', () => {
     await expect(assertPlaneShipsPlatformHost(opts)).resolves.toBeUndefined();
   });
 
-  it("answers a platform whose build service and control plane differ only to an app that declares what they decide", async () => {
-    const said = 'the control plane has ROUTES_FACETS on and this build service does not: that is a setting of the platform, not a fault in the app.';
-    // The routes facet declared: refused with the platform's sentence alone, told or not.
-    expect((await entryVerdict(root, () => undefined, { scopeFacets: true, platformSettings: said }))?.refusal).toBe(said);
-    expect((await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformSettings: said }))?.refusal).toBe(said);
-    // An ordinary app, whatever the settings say: judged as before, so a mistake in them stops no ordinary push.
-    write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { routes: 'src/routes.ts' } } }));
-    const ordinary = await entryVerdict(root, () => undefined, { scopeFacets: true, platformSettings: said });
-    expect(ordinary?.refusal ?? '').not.toContain(said);
-  });
+});
+
+describe("a platform whose build service and control plane are set differently", () => {
+  // Three switches by three declarations, and an app that declares none: a switch that differs refuses the app
+  // that declares what it decides, and no other.
+  const DECLARATIONS: Record<string, Record<string, unknown>> = {
+    supervisedScopes: { scopes: 'supervised' },
+    routesFacet: { routes: 'src/routes.ts', routesFacet: true },
+    platformHost: { platformHost: true },
+    none: { routes: 'src/routes.ts' },
+  };
+  const SWITCHES = ['SCOPE_FACETS', 'ROUTES_FACETS', 'PLATFORM_HOST'] as const;
+  const DECIDES: Record<string, string | undefined> = { supervisedScopes: 'SCOPE_FACETS', routesFacet: 'ROUTES_FACETS', platformHost: 'PLATFORM_HOST', none: undefined };
+  it.each(SWITCHES.flatMap((name) => Object.keys(DECLARATIONS).map((declares) => [name, declares] as const)))(
+    'a difference in %s refuses an app declaring %s only if that is what it decides',
+    async (name, declares) => {
+      write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: DECLARATIONS[declares] } }));
+      const sentence = `${name} is on in the control plane and not in the build service: set it in both, or turn it off in both.`;
+      const verdict = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformHost: true, platformSettings: { [name]: sentence } });
+      if (DECIDES[declares] === name) {
+        // The operator's instruction is in the log line; the author's sentence tells them nothing to set.
+        expect(verdict?.line).toContain(sentence);
+        expect(verdict?.refusal).toMatch(/setting of the platform, and nothing in the app changes it: the platform's operator has to/);
+        expect(verdict?.refusal).not.toMatch(/\bSet\b|set it|_FACETS|PLATFORM_HOST/);
+      } else {
+        expect(verdict?.line ?? '').not.toContain(sentence);
+      }
+    },
+  );
 });

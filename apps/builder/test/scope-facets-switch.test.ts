@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildsPlatformHost, buildsRoutesFacets, buildsScopeFacets, studioDeclaresSupervisedScopes, switchesDisagree } from '../src/scope-facets-switch.js';
 
@@ -33,29 +34,48 @@ describe("the builder's switches for an app's routes and the platform's host (RF
 	});
 });
 
-describe("the control plane's switches and the builder's must agree, and a build is refused before it starts when they do not", () => {
+describe("the control plane's switches and the builder's, switch by switch", () => {
 	const ALL = 'SCOPE_FACETS,ROUTES_FACETS,PLATFORM_HOST';
 	const ON = { SCOPE_FACETS: 'on', ROUTES_FACETS: 'on', PLATFORM_HOST: 'on' };
 
-	it('names the platform setting the builder lacks, whichever of the three it is', () => {
-		expect(switchesDisagree({ SCOPE_FACETS: 'on', ROUTES_FACETS: 'on' }, ALL)).toMatch(/has PLATFORM_HOST on and this build service does not[^]*not a fault in the app/);
-		expect(switchesDisagree({ SCOPE_FACETS: 'on', PLATFORM_HOST: 'on' }, ALL)).toMatch(/has ROUTES_FACETS on and this build service does not/);
-		// The routes facet needs the scopes' switch, so a builder without it builds neither, and says which one is missing.
-		expect(switchesDisagree({ ROUTES_FACETS: 'on', PLATFORM_HOST: 'on' }, ALL)).toMatch(/has SCOPE_FACETS on and this build service does not/);
+	it('names each switch the builder lacks, on its own', () => {
+		expect(Object.keys(switchesDisagree({ SCOPE_FACETS: 'on', ROUTES_FACETS: 'on' }, ALL))).toEqual(['PLATFORM_HOST']);
+		expect(Object.keys(switchesDisagree({ SCOPE_FACETS: 'on', PLATFORM_HOST: 'on' }, ALL))).toEqual(['ROUTES_FACETS']);
+		expect(Object.keys(switchesDisagree({ ROUTES_FACETS: 'on', PLATFORM_HOST: 'on' }, ALL))).toEqual(['SCOPE_FACETS']);
+		expect(switchesDisagree({ SCOPE_FACETS: 'on' }, ALL).ROUTES_FACETS).toBe('ROUTES_FACETS is on in the control plane and not in the build service: set it in both, or turn it off in both.');
 	});
 
-	it("names the setting the control plane lacks when the builder has one on that it has off", () => {
-		expect(switchesDisagree(ON, 'SCOPE_FACETS')).toMatch(/this build service has ROUTES_FACETS on and the control plane does not[^]*not a fault in the app/);
-		expect(switchesDisagree(ON, 'SCOPE_FACETS,ROUTES_FACETS')).toMatch(/has PLATFORM_HOST on and the control plane does not/);
+	it('names the routes facet and the host the builder has on and the control plane has off, and never the scopes switch', () => {
+		expect(Object.keys(switchesDisagree(ON, 'SCOPE_FACETS'))).toEqual(['ROUTES_FACETS', 'PLATFORM_HOST']);
+		expect(switchesDisagree(ON, 'SCOPE_FACETS,ROUTES_FACETS').PLATFORM_HOST).toMatch(/is on in the build service and not in the control plane/);
+		// A builder has long been set for the scopes beside a plane that is not.
+		expect(switchesDisagree({ SCOPE_FACETS: 'on' }, '')).toEqual({});
 	});
 
-	it('says nothing when they agree, with both off, with the scopes switch alone, or with no header at all', () => {
-		expect(switchesDisagree(ON, ALL)).toBeUndefined();
-		expect(switchesDisagree({}, '')).toBeUndefined();
-		// A builder has long been set for the scopes beside a plane that is not: judged one way only.
-		expect(switchesDisagree({ SCOPE_FACETS: 'on' }, '')).toBeUndefined();
+	it('says nothing when they agree, with both off, or with no header at all', () => {
+		expect(switchesDisagree(ON, ALL)).toEqual({});
+		expect(switchesDisagree({}, '')).toEqual({});
 		// A control plane from before the header sends none: nothing changes.
-		expect(switchesDisagree({}, null)).toBeUndefined();
-		expect(switchesDisagree(ON, undefined)).toBeUndefined();
+		expect(switchesDisagree({}, null)).toEqual({});
+		expect(switchesDisagree(ON, undefined)).toEqual({});
+	});
+});
+
+describe('the wiring, held by what the source says (a mutation here stays green in every other suite)', () => {
+	const agent = readFileSync(new URL('../src/agent.ts', import.meta.url), 'utf8');
+	const runner = readFileSync(new URL('../src/build-runner.ts', import.meta.url), 'utf8');
+
+	it('reads the header on both routes and carries it to the build, whether waited for or accepted', () => {
+		// The waited-for route.
+		expect(agent).toMatch(/req\.headers\.has\(KEEPS_PLACE_HEADER\), req\.headers\.get\(PLATFORM_SWITCHES_HEADER\) \?\? undefined\)/);
+		// The accepted route stores it with the build, and the alarm hands the stored value on.
+		expect(agent).toMatch(/const planeSwitches = req\.headers\.get\(PLATFORM_SWITCHES_HEADER\) \?\? undefined;/);
+		expect(agent).toMatch(/\.\.\.\(planeSwitches !== undefined \? \{ planeSwitches \} : \{\}\), \.\.\.build \}/);
+		expect(agent).toMatch(/login: build\.login \}, undefined, false, build\.planeSwitches\);/);
+	});
+
+	it('hands the disagreements to the runner, which hands them to the entry check', () => {
+		expect(agent).toMatch(/\{ platformSettings: switchesDisagree\(this\.env, planeSwitches\) \}/);
+		expect(runner).toMatch(/platformSettings: input\.platformSettings/);
 	});
 });

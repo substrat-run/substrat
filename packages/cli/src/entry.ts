@@ -1199,15 +1199,30 @@ export interface EntryVerdict {
 export async function entryVerdict(
   dirArg: string,
   read: RevisionReader,
-  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: string } = {},
+  options: { readonly scopeFacets?: boolean; readonly routesFacets?: boolean; readonly platformHost?: boolean; readonly platformSettings?: Readonly<Record<string, string>> } = {},
 ): Promise<EntryVerdict | undefined> {
   const dir = resolve(dirArg);
   const decl = declaredEntry(dir);
   if (decl === undefined) return undefined;
-  // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder)
-  // refuses only the app that declares what the settings decide, and says it is the platform's setting, not the app's.
-  if (options.platformSettings && (decl.platformHost !== undefined || routesFacetRefusal(decl) || supervisedBrokerRefusal(decl) || supervisedScopesRefusal(decl))) {
-    return { line: 'entry: refused\n  ✗ the platform is not set to build this entry', refusal: options.platformSettings };
+  // A platform whose build service and control plane are not set alike (`platformSettings`, said by the builder, one
+  // sentence for each switch that differs) refuses only the app that declares what that switch decides: supervised
+  // scopes and a supervised broker (SCOPE_FACETS), the routes facet (ROUTES_FACETS), the platform's host (PLATFORM_HOST).
+  // The operator's instruction is in the log line; the author is told it is not theirs to change.
+  const declared: ReadonlyArray<readonly [string, boolean]> = [
+    ['SCOPE_FACETS', Boolean(supervisedScopesRefusal(decl) || supervisedBrokerRefusal(decl))],
+    ['ROUTES_FACETS', Boolean(routesFacetRefusal(decl))],
+    ['PLATFORM_HOST', decl.platformHost !== undefined],
+  ];
+  for (const [name, declares] of declared) {
+    const sentence = options.platformSettings?.[name];
+    if (declares && sentence) {
+      return {
+        line: `entry: refused\n  ✗ the platform's own settings differ: ${sentence}`,
+        refusal:
+          "this platform's build service is not set up to build the form of release this app declares. That is a setting of the " +
+          'platform, and nothing in the app changes it: the platform\'s operator has to, and then the push can be made again.',
+      };
+    }
   }
   // RFC §6.4: the platform's own host as the main module rides a switch of its own (`platformHost`), as a
   // push asks the plane for it apart from the routes facet. First, since such an entry declares the facets too.

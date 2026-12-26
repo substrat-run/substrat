@@ -913,8 +913,8 @@ export class BuilderAgent extends DurableObject<Env> {
 					// RFC §6.4: and the routes facet's and the platform host's, each only beside the one before it.
 					...(buildsRoutesFacets(this.env) ? { routesFacets: true } : {}),
 					...(buildsPlatformHost(this.env) ? { platformHost: true } : {}),
-					// Where the control plane's switches and this builder's part company, said by the one build that declares such a form.
-					...(switchesDisagree(this.env, planeSwitches) ? { platformSettings: switchesDisagree(this.env, planeSwitches) } : {}),
+					// Where the control plane's switches and this builder's part company, for the entry check to say of an app that declares what they decide.
+					...(Object.keys(switchesDisagree(this.env, planeSwitches)).length > 0 ? { platformSettings: switchesDisagree(this.env, planeSwitches) } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
