@@ -7,7 +7,16 @@ import { expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { copyAndSeal, SCOPE_TRANSITION_KEY, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { FACET_ROUTE_REFUSED } from '@substrat-run/contracts';
+import {
+  copyAndSeal,
+  FacetMovePaused,
+  OBJECT_COPY_KEY,
+  SCOPE_TRANSITION_ISSUED_KEY,
+  SCOPE_TRANSITION_KEY,
+  type FacetMoveCopyProgress,
+  type FacetMoveSide,
+} from '../src/scope-facet-move.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import type { FixtureEnv } from './fixture/worker.js';
 
@@ -19,7 +28,7 @@ const stub = (s: ScopeId) => e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
 const side = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as unknown as FacetMoveSide;
 const objectForm = (s: ScopeId) =>
   stub(s) as unknown as {
-    claimScopeTransition(id: string, to: 'object'): Promise<{ claimed: true; fence: number } | { refused: string }>;
+    claimScopeTransition(id: string, to: 'object', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
     noteFacetRollback(fence: number, copy: FacetMoveCopyProgress): Promise<unknown>;
   };
 const byWake = (to: 'object' | 'supervised') => ({ to, at: expect.any(String), by: 'wake' });
@@ -61,4 +70,60 @@ it("shows a route back the scope's own wake moved after a rollback's seal, and a
   expect((await routed.facetMoveStateLocal(s, { wakeRoute: true })).lastWakeRoute).toEqual(byWake('object'));
   await routed.moveScopeIntoFacetLocal(s);
   expect(await routed.facetMoveStateLocal(s, { wakeRoute: true })).not.toHaveProperty('lastWakeRoute');
+});
+
+it("records the route a wake moves when it finishes a move whose seal committed and whose record did not", async () => {
+  const { t, s } = await provisioned();
+  // The move's run stopped between its seal and its record: the object form is sealed, the route not moved.
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+  await runInDurableObject(stub(s), (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+  await runDurableObjectAlarm(stub(s));
+  await vi.waitFor(async () => expect((await routed.facetMoveStateLocal(s, { wakeRoute: true })).class).toBe('supervised'), { timeout: 10_000 });
+  expect((await routed.facetMoveStateLocal(s, { wakeRoute: true })).lastWakeRoute).toEqual(byWake('supervised'));
+});
+
+it("keeps a route back a later holder took over a move error, never the refusal that asks a person to act", async () => {
+  const { t, s } = await provisioned();
+  await routed.moveScopeIntoFacetLocal(s);
+  // A rollback whose run stopped after the facet's seal, its claim lapsed, and no wake armed to move the route.
+  const claimed = await objectForm(s).claimScopeTransition(ulid(), 'object');
+  if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence });
+  await runInDurableObject(stub(s), async (_i, state) => {
+    await state.storage.delete(SCOPE_TRANSITION_KEY);
+    await state.storage.deleteAlarm();
+  });
+  // The platform's call claims; a later token is issued before its route moves, as when a holder took it over.
+  const call = routed.rollbackScopeFromFacetLocal(s).then(() => null, (err: unknown) => err as { message: string; extensions?: { reason?: string } });
+  await vi.waitFor(async () => {
+    const bumped = await runInDurableObject(stub(s), async (_i, state) => {
+      const held = await state.storage.get<{ fence: number }>(SCOPE_TRANSITION_KEY);
+      if (!held || held.fence <= claimed.fence) return false;
+      state.storage.kv.put(SCOPE_TRANSITION_ISSUED_KEY, held.fence + 1);
+      return true;
+    });
+    expect(bumped).toBe(true);
+  }, { timeout: 10_000, interval: 1 });
+  const err = await call;
+  expect(err?.message).toEqual(expect.stringMatching(/did not move back \(superseded\)/));
+  expect(err?.extensions?.reason).not.toBe(FACET_ROUTE_REFUSED);
+});
+
+it("shows no refused route back for a rollback's copy the facet is not sealed toward", async () => {
+  const { t, s } = await provisioned();
+  await runInDurableObject(stub(s), (_i, state) =>
+    state.storage.sql.exec(`WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 40) INSERT INTO fixture_notes (id, n) SELECT printf('n%03d', x), 1 FROM c`),
+  );
+  await routed.moveScopeIntoFacetLocal(s);
+  // A rollback paused after its first page: a copy marked here, a tombstone under it, the facet unsealed.
+  const claimed = await objectForm(s).claimScopeTransition(ulid(), 'object', 60_000);
+  if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+  const paused = await copyAndSeal({
+    scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence, maxBytes: 512, keepCopying: () => false,
+  }).then(() => null, (err: unknown) => (err instanceof FacetMovePaused ? err : Promise.reject(err)));
+  expect(paused).toBeInstanceOf(FacetMovePaused);
+  expect(await runInDurableObject(stub(s), (_i, state) => state.storage.kv.get(OBJECT_COPY_KEY) ?? null)).toBe(s);
+  const state = await routed.facetMoveStateLocal(s);
+  expect(state.class).toBe('supervised');
+  expect(state).not.toHaveProperty('routeBack');
 });

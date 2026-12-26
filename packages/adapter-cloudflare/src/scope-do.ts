@@ -16266,8 +16266,9 @@ function scopeClass(
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return null;
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-      const sealed = unwrapReply(await facet.moveCheck());
-      if (sealed.carriedAwayTo !== classMoveTarget('object')) return null;
+      // A facet that cannot answer now says nothing about the route: the read shows no reason rather than failing.
+      const sealed = await facet.moveCheck().then(unwrapReply, () => null);
+      if (sealed?.carriedAwayTo !== classMoveTarget('object')) return null;
       const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
       return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
     }
