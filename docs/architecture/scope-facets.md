@@ -435,7 +435,7 @@ the progress read (`GET /facet-moves/progress`, or the scope's `GET …/facet-mo
 with its attempts and `lastError` "the scope was copied again from the start 3 times and did not seal (a
 write landed after the final batch …); the source still serves it, whole". The wake tries again after the
 failure's backoff (5 s, 30 s, 2 min, 10 min, then hourly), each try a full copy, until it seals, the move
-is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, below the wake's lease).
+is withdrawn, or it has failed three tries that copied and stops by itself (`stopped`, above).
 
 So from a try's first copy again, each attempt **holds the scope's calls at the source's door** from its
 last page to its seal (`FACET_MOVE_CALL_HOLD_MS`, 2 s; a source admits at most
