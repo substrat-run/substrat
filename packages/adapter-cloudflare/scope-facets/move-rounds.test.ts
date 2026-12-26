@@ -5,7 +5,7 @@
  */
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import { SCOPE_COPY_LEASE_MS } from '@substrat-run/kernel';
+import { SCOPE_COPY_LEASE_MS, ulid } from '@substrat-run/kernel';
 import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
@@ -346,6 +346,28 @@ it("carries an AUTOINCREMENT table's counter, so ids the source used and deleted
   expect(sealed).toMatchObject({ attempt: 1 });
   expect(used).toBe(true);
   expect(unwrapReply(await side(e.SCOPE, s).moveCheck({ counts: false })).sequences).toEqual([{ name: 'fx_seq', seq: 4 }]);
+});
+
+it("carries an AUTOINCREMENT table's counter on the frozen load too, into the facet and back by a rollback", async () => {
+  const { t, s } = await existingScope();
+  // A unique key on a generated column: neither side can be followed round by round, so both loads are frozen.
+  await runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) => {
+    state.storage.sql.exec('CREATE TABLE fx_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)');
+    state.storage.sql.exec('CREATE UNIQUE INDEX fx_gen_g ON fx_gen (g)');
+    state.storage.sql.exec('CREATE TABLE fx_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)');
+    state.storage.sql.exec("INSERT INTO fx_seq (v) VALUES ('a'), ('b'), ('c')");
+    state.storage.sql.exec('DELETE FROM fx_seq WHERE id = 3');
+  });
+  const counter = [{ name: 'fx_seq', seq: 3 }];
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised' });
+  expect(unwrapReply(await side(e.SCOPE, s).moveCheck()).sequences).toEqual(counter);
+  const objectForm = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)) as unknown as {
+    claimScopeTransition(id: string, to: 'object', ttlMs?: number): Promise<{ claimed: true; fence: number } | { refused: string }>;
+  };
+  const claimed = await objectForm.claimScopeTransition(ulid(), 'object');
+  if (!('claimed' in claimed)) throw new Error(`the rollback was not claimed (${claimed.refused})`);
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence });
+  expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).sequences).toEqual(counter);
 });
 
 it("holds the platform's served note made after the work state is taken, and the facet that then serves the scope answers it", async () => {

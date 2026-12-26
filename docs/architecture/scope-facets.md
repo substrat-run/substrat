@@ -624,7 +624,10 @@ and a source still at the revision that round ended at has caught up: the load's
 text, the check (facts only, since the counts were compared) and the fenced seal follow, under the hold. A source
 written since is one more round under the same hold. The copy's progress carries what a continuing run needs
 (`rowsIn`, `rounds`, `caughtUp`, `counted`, `chainRevision`), so a copy paused at any boundary goes on from
-there, and a copy that starts over counts again. The frozen load stays, once per try, for a source that cannot
+there, and a copy that starts over counts again. An AUTOINCREMENT table's counter, which no row carries, moves too:
+each round sets the load's to the source's at its revision, a frozen load's last step sets it to the source's after
+the final batch (a rollback's alike), and the check compares the counters wherever both sides say, so ids the source
+used and deleted are never handed out again. The frozen load stays, once per try, for a source that cannot
 be followed: one deployed before rounds, a store whose load takes no rounds, a capture whose log outgrew the
 bound a move follows (`followBound`), or a source written after every one of `FACET_MOVE_MAX_WINDOWS` (20)
 rounds that caught up with it. Measured locally on one large synthetic scope (a laptop, workerd, not a

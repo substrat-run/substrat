@@ -1934,6 +1934,12 @@ type StagedLoadOptions = Pick<ImportDumpOptions, 'sourceScopeId' | 'exact' | 'ma
    * filled.
    */
   keepRowids?: boolean;
+  /**
+   * S5: the source's AUTOINCREMENT counters, which no dump row carries, set by the step that closes the load (a
+   * frozen load; a load that took rounds has them from its rounds). Read off that step, as the move asks every step
+   * the same. Absent (an older mover): the counters are what the load's inserts made them.
+   */
+  sequences?: { name: string; seq: number }[];
 };
 
 /** #2555: the `_substrat_meta` keys a control-plane-full load keeps from the destination. */
@@ -15174,11 +15180,7 @@ function scopeClass(
             }
           }
           // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
-          for (const { name, seq } of sequences ?? []) {
-            if (!defs.has(name) || !this.hasTable('sqlite_sequence')) continue;
-            const set = this.sql.exec('UPDATE sqlite_sequence SET seq = ? WHERE name = ? RETURNING name', seq, name).toArray().length;
-            if (set === 0) this.sql.exec('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', name, seq);
-          }
+          this.setDumpSequences(sequences, (name) => defs.has(name));
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
           return { applied: true };
@@ -15265,7 +15267,7 @@ function scopeClass(
     private async stagedStep(
       stageId: string,
       destScopeId: ScopeId,
-      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS, keepRowids }: StagedLoadOptions,
+      { sourceScopeId, exact, markCopy, provisionedFor, expect, transitionFence, movedPeerCap, carriesAttachmentText, pieceRows = STAGED_LOAD_PIECE_ROWS, keepRowids, sequences }: StagedLoadOptions,
       onObjects: (plan: DumpObjectsPlan) => void,
     ): Promise<boolean> {
       if (!Number.isSafeInteger(pieceRows) || pieceRows < 1) throw substratError('validation_failed', 'a load piece holds at least one row');
@@ -15416,6 +15418,7 @@ function scopeClass(
             undefined,
             stageId,
           );
+          this.setDumpSequences(sequences, (name) => !name.startsWith('_substrat') && this.hasTable(name));
           kv.delete(STAGED_LOAD_KEY);
         } finally {
           this.revisionSuspended = false;
@@ -15829,7 +15832,9 @@ function scopeClass(
         const away = this.metaValue(CARRIED_AWAY_KEY);
         return {
           tables: counted ?? [],
-          ...(counted === null ? { uncounted: true as const, sequences: this.dumpSequences(defs) } : {}),
+          ...(counted === null ? { uncounted: true as const } : {}),
+          // S5: compared wherever both sides say, in a move's window and in a frozen load's check alike.
+          sequences: this.dumpSequences(defs),
           newestOutbox: newest?.id ?? null,
           carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
           ...(away && (JSON.parse(away) as CarriedAway).loaded ? { carriedAwayLoaded: (JSON.parse(away) as CarriedAway).loaded! } : {}),
@@ -15847,6 +15852,19 @@ function scopeClass(
     }
 
     /** S5: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`), which no dump row carries. Reads only. */
+    /**
+     * S5: set this store's AUTOINCREMENT counters (`sqlite_sequence`) to a source's, for the tables `loaded` names
+     * alone, so ids the source used and deleted are never handed out again. Inside the caller's transaction.
+     */
+    private setDumpSequences(sequences: readonly { name: string; seq: number }[] | undefined, loaded: (name: string) => boolean): void {
+      if (!sequences?.length || !this.hasTable('sqlite_sequence')) return;
+      for (const { name, seq } of sequences) {
+        if (!loaded(name)) continue;
+        const set = this.sql.exec('UPDATE sqlite_sequence SET seq = ? WHERE name = ? RETURNING name', seq, name).toArray().length;
+        if (set === 0) this.sql.exec('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', name, seq);
+      }
+    }
+
     private dumpSequences(defs: { name: string }[]): { name: string; seq: number }[] {
       if (!this.hasTable('sqlite_sequence')) return [];
       const dumped = new Set(defs.map((d) => d.name));

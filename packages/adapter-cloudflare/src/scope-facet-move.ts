@@ -781,7 +781,7 @@ export interface FacetMoveCheck {
   tables: { name: string; rows: number }[];
   /** Read with `counts: false` (a move's window, S4): `tables` is empty, and no table was counted. */
   uncounted?: true;
-  /** With `uncounted`: each dumped AUTOINCREMENT table's counter (S5), compared in the window. */
+  /** Each dumped AUTOINCREMENT table's counter (S5), compared wherever both sides say. Absent from an older side. */
   sequences?: { name: string; seq: number }[];
   newestOutbox: string | null;
   /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
@@ -897,6 +897,7 @@ export interface FacetMoveSide {
       carriesAttachmentText?: boolean;
       pieceRows?: number;
       keepRowids?: boolean;
+      sequences?: { name: string; seq: number }[];
     },
   ): Promise<CheckedLoadAnswer & { done?: true; rowsIn?: true; roundsRefused?: string }>;
   applyLoadedChanges(
@@ -1084,7 +1085,7 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
   if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) return false;
   if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
-  // S5: compared in a move's window (facts only), where each side read its counters.
+  // S5: compared wherever both sides read their counters (a frozen load's check and a window's alike).
   if (a.sequences && b.sequences && JSON.stringify(a.sequences) !== JSON.stringify(b.sequences)) return false;
   // S4: counts are compared only where both sides counted (a window's check counts on neither).
   return a.uncounted === true || b.uncounted === true || countsAgree(a.tables, b.tables);
@@ -1218,7 +1219,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       };
       /**
        * A write that refused this attempt's seal, judged: one let in because the hold ran out by its own bound is a
-       * window too long for it, and the second in a move stops the move (`FacetMoveWindowOverrun`); any other (no
+       * window too long for it, and the second in one try stops the move (`FacetMoveWindowOverrun`); any other (no
        * hold, or a write the hold did not cover before its bound) copies again as before.
        */
       const refusedBy = (reason: string): void => {
@@ -1425,6 +1426,9 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               carriesAttachmentText: true,
               // Each row under the rowid the capture names it by, so its rounds can follow it (a capture's stage).
               ...(frozenWhy === null ? { keepRowids: true } : {}),
+              // S5, frozen: the counters the source held after its final batch, set by the load's last step. A source
+              // written since fails the check below anyway; an older source says none, and the load goes on as before.
+              ...(frozenWhy !== null && sourceRead?.sequences ? { sequences: sourceRead.sequences } : {}),
               ...(input.fence !== undefined ? { transitionFence: input.fence } : {}),
               ...(input.loadPieceRows !== undefined ? { pieceRows: input.loadPieceRows } : {}),
             };
