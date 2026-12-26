@@ -40,8 +40,10 @@ the current one, and a session that is not is closed with a goodbye.
 - **What the check costs.** Each open session is woken every 4 seconds to ask whether its account is still the current
   one, and asks the one small object each time: about 900 wakes and 900 calls an hour per session. A revoke ends a session
   within that and one check, also in the middle of a long read or a burst of commands.
-- **A client that stops reading** holds the write it is in until the bridge's 60 second stall limit closes the connection;
-  if it resumes after a revoke it receives at most the message already being written, then the goodbye.
+- **A revoke and a slow reader.** One message is written in slices of 64 KiB, and the account is asked about again between
+  slices, so a reader that takes a little at a time is cut off about one slice plus the check interval after a revoke, with
+  no goodbye inside the message (the client would read it as message bytes). A reader that stops entirely holds the write it
+  is in until the bridge's 60 second stall limit closes the connection; if it resumes first, the next slice finds the revoke.
 - **IDLE announces nothing.** The mailbox is fixed, so nothing is lost; a client sees a change only when it asks.
 
 ## Tests
