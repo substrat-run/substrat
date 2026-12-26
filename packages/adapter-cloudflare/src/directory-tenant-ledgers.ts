@@ -162,7 +162,7 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * row per scope, app and version with the time of its latest pulse (nothing reads several back: a list of runs filters
  * on `ok` or `failed`, the chart drops skipped rows, the failure digest's watermark reads newest times); the retention is by that
  * time, so the row lives as long as the scope pulses; the lake, which captures an update of this table as it does an insert,
- * receives a version of the row for each move, so the history is there; and the per-tenant copy follows (`touched`). Not longer: with one pass in a window and that pass missed, a
+ * receives a version of the row for each move, so one id repeats there with a later time; and the per-tenant copy follows (`touched`). A later row of the scope's (a real run) ends the move: the next pulse after it is a row of its own, so a reader that takes the scope's newest row by id still finds it. Not longer: with one pass in a window and that pass missed, a
  * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
  *
  * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
@@ -188,10 +188,24 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
       .toArray()[0] as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined;
     const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
     if (age >= 0 && age < PULSE_ROW_REFRESH_MS) return;
-    // The scope's pulse again, for the same app and version: the row it already has says so with a newer time.
+    // The scope's pulse again, for the same app and version: the row it already has says so with a newer time,
+    // while no later row of the scope's has come in between.
     // One more row's worth of index entries (`at`'s), not a new row and its five indexes, and what reads the
     // pulse (the time of the scope's newest row) reads it from the same row, so an older reader is unaffected.
-    if (newest && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
+    // Only while it is also the scope's newest schedule row by id, whatever the operation or outcome: the dashboard's
+    // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
+    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
+    const newestOfScope = newest
+      ? (store.sql
+          .exec(
+            `SELECT id FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND scope_id = ? ORDER BY id DESC LIMIT 1`,
+            `${row.scope_id}:`,
+            `${row.scope_id};`,
+            row.scope_id,
+          )
+          .toArray()[0] as { id: string } | undefined)
+      : undefined;
+    if (newest && newestOfScope?.id === newest.id && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
       store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
       store.touched?.(SWEEP_RUNS, [newest.id]);
       return;

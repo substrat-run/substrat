@@ -44,24 +44,26 @@ it('an hour of idle pulses from 256 scopes, as an older adapter sends them, writ
   expect(sweepRows, `rows written per table: ${JSON.stringify(out.written)}`).toBeLessThanOrEqual(SCOPES * 16);
 }, 120_000);
 
-it('a pulse a window on moves its row’s time on; a pulse with a reason, a failure, or another version is a row of its own', async () => {
+it('a pulse a window on moves its row’s time on only while it is the scope’s newest row; a reason, a failure or another version is a row of its own', async () => {
   const out = await inCp(async (cp, state) => {
     const scope = '01SCOPEREASON0000000000001';
     const t = HOUR_START + 4 * 3_600_000;
     await cp.recordSweepRun(pulse(scope, t));
     await cp.recordSweepRun(pulse(scope, t + 2 * 60_000)); // held back
-    await cp.recordSweepRun({ ...pulse(scope, t + 3 * 60_000), error: 'switched off or held on this scope' });
-    await cp.recordSweepRun({ ...pulse(scope, t + 4 * 60_000), outcome: 'failed', error: 'x' });
     await cp.recordSweepRun(pulse(scope, t + 10 * 60_000)); // a window on: the first row's time moves
-    await cp.recordSweepRun({ ...pulse(scope, t + 20 * 60_000), version: 'v2' }); // another version: its own row
+    await cp.recordSweepRun({ ...pulse(scope, t + 11 * 60_000), error: 'switched off or held on this scope' });
+    await cp.recordSweepRun({ ...pulse(scope, t + 12 * 60_000), outcome: 'failed', error: 'x' });
+    await cp.recordSweepRun(pulse(scope, t + 20 * 60_000)); // rows came in after it: a row of its own
+    await cp.recordSweepRun({ ...pulse(scope, t + 30 * 60_000), version: 'v2' }); // another version: its own row
     return state.storage.sql.exec(`SELECT outcome, error IS NULL AS plain, version, at FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray();
   });
   const at = (ms: number) => new Date(HOUR_START + 4 * 3_600_000 + ms).toISOString();
   expect(out).toEqual([
     { outcome: 'skipped', plain: 1, version: 'v1', at: at(10 * 60_000) },
-    { outcome: 'skipped', plain: 0, version: 'v1', at: at(3 * 60_000) },
-    { outcome: 'failed', plain: 0, version: 'v1', at: at(4 * 60_000) },
-    { outcome: 'skipped', plain: 1, version: 'v2', at: at(20 * 60_000) },
+    { outcome: 'skipped', plain: 0, version: 'v1', at: at(11 * 60_000) },
+    { outcome: 'failed', plain: 0, version: 'v1', at: at(12 * 60_000) },
+    { outcome: 'skipped', plain: 1, version: 'v1', at: at(20 * 60_000) },
+    { outcome: 'skipped', plain: 1, version: 'v2', at: at(30 * 60_000) },
   ]);
 });
 
@@ -75,4 +77,17 @@ it('a replay of an older pulse after the row moved on writes nothing new', async
     return state.storage.sql.exec(`SELECT at FROM _substrat_sweep_runs WHERE scope_id = ?`, scope).toArray();
   });
   expect(out).toHaveLength(1);
+});
+
+it('a scope that pulses on after one real run is never read as silent: its newest row by id is a pulse of the last window', async () => {
+  const out = await inCp(async (cp, state) => {
+    const scope = '01SCOPELIVENESS0000000001';
+    const t = HOUR_START + 6 * 3_600_000;
+    await cp.recordSweepRun(pulse(scope, t));
+    await cp.recordSweepRun({ ...pulse(scope, t + 60_000), id: `${t + 60_000}-${scope}-run`, outcome: 'ok', unit: `${scope}:other`, operation: 'other' });
+    for (let m = 10; m <= 40; m += 10) await cp.recordSweepRun(pulse(scope, t + m * 60_000));
+    // What the dashboard's liveness read asks: the scope's newest schedule row by id.
+    return state.storage.sql.exec(`SELECT at FROM _substrat_sweep_runs WHERE kind = 'schedule' AND scope_id = ? ORDER BY id DESC LIMIT 1`, scope).toArray()[0] as { at: string };
+  });
+  expect(out.at).toBe(new Date(HOUR_START + 6 * 3_600_000 + 40 * 60_000).toISOString());
 });
