@@ -64,11 +64,11 @@ it('a pulse is written again once the scope’s newest is a window old, and a pu
 
 it('the same hour from an adapter that reports its idle scopes once a window is six calls into the control plane, with the rows of the scopes of its own vertical only', async () => {
   const out = await inCp(async (cp, state) => {
-    const add = (id: string, vertical: string, version = 'vv1') =>
-      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, created_at) VALUES (?, 'TENANT-A', ?, ?, '2030-01-01T00:00:00.000Z')`, id, vertical, version);
+    const add = (id: string, vertical: string, version = 'script-live') =>
+      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, serving_ref, created_at) VALUES (?, 'TENANT-A', ?, ?, ?, '2030-01-01T00:00:00.000Z')`, id, vertical, `bound-to-${id}`, version);
     for (const s of scopes) add(s, 'acme');
     add('01SCOPEOTHER00000000000001', 'other');
-    add('01SCOPEOTHER00000000000002', 'acme', 'vv2'); // the same app on another version: another script
+    add('01SCOPEOTHER00000000000002', 'acme', 'script-preview'); // the same app on another script (a preview's own)
     const counter = countRowsWritten(() => state.storage);
     // Pulse times are clamped to now, so the hour is a past one.
     const t0 = Math.floor((Date.now() - 24 * 3_600_000) / 600_000) * 600_000;
@@ -87,20 +87,20 @@ it('the same hour from an adapter that reports its idle scopes once a window is 
     return { calls, named, written, other: other.n };
   });
   expect(out.calls).toBe(6);
-  expect(out.named).toBe(SCOPES * 6); // a scope of another vertical or another version is not named in the count
+  expect(out.named).toBe(SCOPES * 6); // a scope of another vertical or another script is not named in the count
   const sweepRows = Object.entries(out.written).filter(([t]) => t.includes('_substrat_sweep_runs')).reduce((n, [, v]) => n + v, 0);
   expect(sweepRows, JSON.stringify(out.written)).toBeLessThanOrEqual(SCOPES * 6 * 6);
   expect(out.other).toBe(0);
 }, 120_000);
 
-it('a report covers only scopes its own script serves: a scope of another version or vertical is not vouched for, a carrier the directory does not hold names nobody, and a future time is stamped now', async () => {
+it('a report covers only scopes its own script serves: a scope of another script or vertical is not vouched for, a carrier the directory does not hold names nobody, and a future time is stamped now', async () => {
   const out = await inCp(async (cp, state) => {
     const add = (id: string, vertical: string, version: string, tenant = 'TENANT-B') =>
-      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, created_at) VALUES (?, ?, ?, ?, '2030-01-01T00:00:00.000Z')`, id, tenant, vertical, version);
-    add('01FORGE0CARRIER00000000001', 'acme', 'v-live');
-    add('01FORGE0SAMEVER00000000001', 'acme', 'v-live', 'TENANT-C'); // another tenant, same script: named on purpose
-    add('01FORGE0OTHERVER0000000001', 'acme', 'v-preview');
-    add('01FORGE0OTHERVERT000000001', 'other', 'v-live');
+      state.storage.sql.exec(`INSERT OR IGNORE INTO scopes (scope_id, tenant_id, vertical, vertical_version_id, serving_ref, created_at) VALUES (?, ?, ?, ?, ?, '2030-01-01T00:00:00.000Z')`, id, tenant, vertical, `bound-to-${id}`, version);
+    add('01FORGE0CARRIER00000000001', 'acme', 'script-live');
+    add('01FORGE0SAMEVER00000000001', 'acme', 'script-live', 'TENANT-C'); // another tenant on the same script, bound to an older version: named on purpose
+    add('01FORGE0OTHERVER0000000001', 'acme', 'script-preview');
+    add('01FORGE0OTHERVERT000000001', 'other', 'script-live');
     const pulses = ['01FORGE0SAMEVER00000000001', '01FORGE0OTHERVER0000000001', '01FORGE0OTHERVERT000000001'].map((scopeId) => ({ scopeId, operation: 'tick' }));
     const far = '2099-01-01T00:00:00.000Z';
     const unknown = await cp.recordSweepPulses({ carrierScopeId: '01FORGE0NOSUCH0000000000001', vertical: 'acme', version: 'v1', at: far, requestedAt: far, pulses });
