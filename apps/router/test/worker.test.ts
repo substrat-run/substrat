@@ -158,8 +158,7 @@ describe('router', () => {
   });
 
   it("drops a caller's own platform credential and wire proof before the vertical, on a platform path too", async () => {
-    // What a call from another app's outbound fetch carries when it reaches a platform address: the
-    // credential and the proof are the platform's to write, so a copy a caller made never arrives.
+    // The credential and the proof are the platform's to write, so a caller's own copy never arrives.
     const fsm = spyVertical();
     const env = {
       ROUTER_SECRET: SECRET,
@@ -170,7 +169,7 @@ describe('router', () => {
     await worker.fetch(
       new Request('https://acme.example.com/internal/export?scopeId=x', {
         headers: {
-          'x-substrat-platform': 'a-secret-the-caller-holds',
+          'x-substrat-platform': 'made-up',
           'x-substrat-wire-envelope': 'forged-envelope',
           'x-substrat-wire-signature': 'forged-signature',
         },
