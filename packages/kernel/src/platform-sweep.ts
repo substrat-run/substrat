@@ -30,6 +30,7 @@ import type {
 import type { ConnectionOfTenant, ExecutorDrainReport, HostAdmin, OpsFailureInput, ReconcileOutcome, ScopeFilter, ScopeHost, SweepRunInput } from './scope-host.js';
 import { withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 import { ulid } from './ulid.js';
+import { closeSweepMarker, openSweepMarker, readSweepMarker, settleCrashes, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';
 import {
   OWNED_REAP_HORIZON_MS,
   isRetentionReapDue,
@@ -291,11 +292,12 @@ export interface PlatformSweepOptions {
    * The durable sweep record (#1232): called once per unit outcome — each
    * connection polled/skipped/failed (a cadence wait writes nothing), each schedule run — with the signals stamp
    * the frame can honestly carry. UNSET ⇒ the pass records nothing, exactly as
-   * before the seam existed. Sync fire-and-forget: a recorder that throws must
+   * before the seam existed. A promise it returns is awaited only where order matters (a failed
+   * connector sweep's row before its attempt marker closes) and its rejection ignored. Fire-and-forget: a recorder that throws must
    * never sink the pass, so callers hand in a closure that swallows its own
    * errors (the ops-failure recorder's shape, worker.ts).
    */
-  recordSweepRun?: (entry: SweepRunInput) => void;
+  recordSweepRun?: (entry: SweepRunInput) => void | Promise<unknown>;
   /**
    * #3324: the `connector-attempt` row written BEFORE each connection's sweeper runs, and awaited,
    * so a pass that dies inside a sweep (an isolate reset leaves no log and no outcome) leaves it
@@ -4681,6 +4683,29 @@ export const CONNECTOR_SWEEP_ALLOWANCE_PAUSED =
  */
 export const CONNECTOR_CRASH_BACKOFF = { baseDelayMs: 30 * 60_000, maxDelayMs: 24 * 3_600_000 } as const;
 
+/**
+ * How long an open attempt marker stands for a sweep still running, in shares of the connection's time
+ * budget (`connectorBudget.maxMs`): the budget bounds its fetches, the margin the work between them.
+ */
+const SWEEP_MARKER_SPAN_FACTOR = 2;
+
+/**
+ * The text on the `connector-attempt` row written for a sweep that died. An attempt row noted before every
+ * sweep (an older control plane's) carries none, which is how a reader tells the two apart.
+ */
+const SWEEP_DID_NOT_FINISH = 'the pass running this sweep ended before it finished';
+
+/** The `connector-attempt` row of a connection's sweep (#3324): staff's alone, so it carries no tenant. */
+const attemptOf = (c: Pick<Connection, 'id' | 'vertical' | 'provider'>): SweepRunInput => ({
+  kind: 'connector-attempt',
+  unit: c.id,
+  outcome: 'started',
+  tenantId: null,
+  vertical: c.vertical,
+  operation: `sweep.connector:${c.provider}`,
+  connectionId: c.id,
+});
+
 /** Attempts read back to count a run of unfinished ones; past this many the delay is at its cap anyway. */
 const CRASH_STREAK_WINDOW = 8;
 
@@ -4842,8 +4867,10 @@ async function sweepConnections(
   await mapBounded(connections, concurrency, async (c) => {
     // #1232: the connection's durable sweep record. A connection row carries no
     // scope (a connection spans scopes by construction) and no version.
+    // Awaitable where the recorder hands back its write (a failed sweep's row goes before its close), and
+    // never a rejection: a recorder that fails must not sink the pass.
     const record = (outcome: 'ok' | 'failed' | 'skipped' | 'unsupported', extra?: Partial<SweepRunInput>) =>
-      options.recordSweepRun?.({
+      Promise.resolve(options.recordSweepRun?.({
         kind: 'connector',
         unit: c.id,
         outcome,
@@ -4852,7 +4879,7 @@ async function sweepConnections(
         operation: `sweep.connector:${c.provider}`,
         connectionId: c.id,
         ...extra,
-      });
+      })).catch(() => undefined);
     if (c.revokedAt !== null) {
       // Terminal — nothing to reconcile through it, and deliberately unrecorded:
       // a revoked connection is not "waiting to be swept", and a skipped row per
@@ -4911,13 +4938,31 @@ async function sweepConnections(
       record('skipped');
       return;
     }
-    // #3324: a sweep the pass died in left its attempt and no outcome. Waited out, exponentially and
-    // capped, rather than run again on the next pass: run on every pass, it was every pass that died.
+    // #3324: a sweep the pass died in is waited out, exponentially and capped, rather than run again on
+    // the next pass: run on every pass, it was every pass that died. Told from the connection's attempt
+    // marker (connector-sweep-marker.ts), which writes the attempt row of each sweep that died; a
+    // connection with no marker yet (attempt rows from before it) is told from those rows, as before.
     let openAttempt = false;
+    let marker: SweepMarkerRead = { raw: undefined, marker: null };
     if (options.recordSweepAttempt) {
+      const writeAttempt = options.recordSweepAttempt;
       let crashed: CrashedAttempts | null;
       try {
-        crashed = await crashedAttemptsOf(host, options.actor, c.id);
+        marker = await readSweepMarker(host, c);
+        if (marker.marker) {
+          const settled = await settleCrashes(
+            host,
+            c,
+            marker,
+            clock(),
+            async () => (await host.admin.listSweepRuns(options.actor, { kind: 'connector', unit: c.id, limit: 1 }))[0]?.at ?? null,
+            (attempt) => writeAttempt({ ...attemptOf(c), at: attempt.startedAt, requestId: attempt.holder, error: SWEEP_DID_NOT_FINISH }),
+          );
+          marker = settled.read;
+          crashed = settled.streak > 0 ? { streak: settled.streak, lastAt: settled.crashedAt! } : null;
+        } else {
+          crashed = await crashedAttemptsOf(host, options.actor, c.id);
+        }
       } catch (err) {
         // Without the record, a sweep that kills its pass would be run again on every one.
         report.errors.push({ kind: 'sweep', id: c.id, error: `cannot read the connection's sweep attempts: ${message(err)}` });
@@ -4997,7 +5042,7 @@ async function sweepConnections(
         for (const f of failures) report.errors.push({ kind: 'sweep', id: c.id, error: f.scopeId === undefined ? f.error : `scope ${f.scopeId}: ${f.error}` });
       }
       const failureText = `${said.join('; ')} (reference ${reference})`;
-      record('failed', { error: neutralDetail ? `Unsupported bindings: ${neutralDetail}\n${failureText}` : failureText, elapsedMs: Date.now() - started });
+      return record('failed', { error: neutralDetail ? `Unsupported bindings: ${neutralDetail}\n${failureText}` : failureText, elapsedMs: Date.now() - started });
     };
     const landingSaid = landingFailed.length > 0 ? [`${counted(landingFailed.length, 'declared landing')} could not be granted or bound`] : [];
     const landingFailures: SweepFailure[] = landingFailed.map((f) => ({ ...f, landing: true }));
@@ -5057,25 +5102,25 @@ async function sweepConnections(
     }
     // #3324: the attempt, noted before the work and awaited, so a pass that dies inside the sweep
     // leaves it behind. A note that cannot be written holds the sweep back a pass: without it, a
-    // sweep that kills its pass would be run again on every one.
+    // sweep that kills its pass would be run again on every one. Noted as the open marker, which
+    // never stops a sweep: another owner's attempt still open is kept beside this one.
+    let mine: SweepMarker | null = null;
     if (options.recordSweepAttempt) {
       try {
-        await options.recordSweepAttempt({
-          kind: 'connector-attempt',
-          unit: c.id,
-          outcome: 'started',
-          tenantId: null,
-          vertical: c.vertical,
-          operation: `sweep.connector:${c.provider}`,
-          connectionId: c.id,
-        });
+        mine = await openSweepMarker(host, c, marker, clock(), SWEEP_MARKER_SPAN_FACTOR * budget.maxMs);
       } catch (err) {
-        if (landingFailed.length > 0) fail(landingSaid, landingFailures);
+        if (landingFailed.length > 0) await fail(landingSaid, landingFailures);
         report.errors.push({ kind: 'sweep', id: c.id, error: `cannot note the sweep's attempt, so it waits for the next pass: ${message(err)}` });
         report.connectionsSkipped += 1;
         return;
       }
     }
+    // A failed sweep records its outcome and then closes, so a pass that ends between the two leaves an
+    // outcome newer than the attempt (no crash, and the failure kept). Any other closes first: its row
+    // may be held back, and an open attempt with no row after it reads as a crash.
+    const closeAttempt = async () => {
+      if (mine) await closeSweepMarker(host, c, mine, new Date(clock()).toISOString());
+    };
     let result: unknown;
     try {
       // #2498: a sized stream body the connector sends reaches the injected fetch converted.
@@ -5088,10 +5133,11 @@ async function sweepConnections(
     } catch (err) {
       // The landing step's failures, if any, belong on the same row as the poll's throw.
       const spent = budgetSpentIn(message(err));
-      fail(
+      await fail(
         [...landingSaid, spent ? `${spentSentence(spent)} before the sweep finished; what was landed is kept` : 'the sweep did not complete'],
         [...landingFailures, { error: message(err) }],
       );
+      await closeAttempt();
       return;
     }
     const answer = options.connectionLandings && binderOf(options.connectionLandings, c) ? connectorSweepAnswerOf(result) : null;
@@ -5109,12 +5155,16 @@ async function sweepConnections(
     const unsupported = answer?.unsupported ?? [];
     const unsupportedDetail = unsupported.map((u) => `scope ${u.scopeId}: ${u.reason}`).join('; ');
     if (landingFailed.length > 0 || pollFailed.length > 0) {
-      fail(
+      await fail(
         [...landingSaid, ...pollSaid(pollFailed, answer?.found ?? 0)],
         [...landingFailures, ...pollFailed],
         unsupportedDetail || undefined,
       );
-    } else if (answer && answer.found === 0) {
+      await closeAttempt();
+      return;
+    }
+    await closeAttempt();
+    if (answer && answer.found === 0) {
       record('skipped', { error: NO_BINDING, elapsedMs: Date.now() - started });
     } else if (unsupported.length > 0 && answer?.found === unsupported.length) {
       record('unsupported', { error: unsupportedDetail, elapsedMs: Date.now() - started });
