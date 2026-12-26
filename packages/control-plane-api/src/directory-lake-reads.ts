@@ -858,7 +858,9 @@ export function prunableDirectoryDatasets(
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
-    // A prune deletes rows the lake then holds alone, so it starts only against a declared retention that outlasts them.
+    // A window prune of an audit or ledger log deletes rows the lake then holds alone, so it starts only against a declared
+    // retention that outlasts them. The two storage-sample prunes (`pruneTenantScopeStorageRows` and the pass's own) are not
+    // window prunes and do not come through here: samples, not an audit record.
     const retention = lakeRetentionRefusal(lakeRetention, dataset === DIRECTORY_LAKE_ARCHIVED ? adminLog.windowDays ?? DIRECTORY_LAKE_WINDOW_DAYS : DIRECTORY_LAKE_WINDOW_DAYS);
     if (retention) {
       refused.push({ dataset, reason: retention });

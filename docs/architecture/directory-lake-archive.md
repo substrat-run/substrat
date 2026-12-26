@@ -264,16 +264,23 @@ tombstone. The rows sealed before that change stay under today's key, which then
 stopped sealing. Nothing in the archive can be 7 years old before 2033, so this does not hold back the
 window; it does need to be built before then.
 
-## Before any prune is switched on: the lake's retention is declared
+## Before a window prune is switched on: the lake's retention is declared
 
-A prune deletes rows from the directory that the lake then holds alone, and a directory copy taken after it
-lacks them (`directory-copy-reference.ts`). So every prune of a directory data set is refused unless
+The K-70 window prunes of the audit and ledger logs (the admin log, the access log, ops failures, sweep runs and
+the other data sets `DIRECTORY_LAKE_PRUNE` can name) delete rows from the directory that the lake then holds alone,
+and a directory copy taken after one lacks them (`directory-copy-reference.ts`). So each is refused unless
 `DIRECTORY_LAKE_RETENTION_DAYS` says what the lake keeps: `none` (nothing in it expires, the stated policy), or a
 whole number of days at least the data set's window plus 30 (the admin log's own window, 397 days as chosen, for the
 admin log). Unset is refused with its reason in the pass's log; a value that is neither `none` nor a whole number is
 refused too and is never read as `none`.
 
+**Outside this guard: the two storage-sample prunes** (a tenant's alarm, `STORAGE_PRUNE_ON_WAKE`, and the pass's
+own prune past retention). They delete samples of storage use, not an audit record, and they are not window
+prunes: they delete past retention as before, and only where a lake is bound do they also wait for the lake to hold
+the samples. Where no lake is bound they delete what is past retention, without it. They are not routed through this
+declaration, so the prune that is on in TEST keeps running.
+
 It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
-so a rule set by hand on the bucket is invisible to it. Before a prune is switched on, a person reads the bucket's
-lifecycle rules in the Cloudflare dashboard, confirms none expires the lake's objects (or notes the days), and only
-then declares it. The variable is set in no environment today; turning a prune on is the owner's decision.
+so a rule set by hand on the bucket is invisible to it. Before a window prune is switched on, a person reads the
+bucket's lifecycle rules in the Cloudflare dashboard, confirms none expires the lake's objects (or notes the days),
+and only then declares it. The variable is set in no environment today; turning a prune on is the owner's decision.
