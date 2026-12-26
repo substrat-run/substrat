@@ -1,5 +1,5 @@
 import { addDecimal, compareDecimal, fleetRegionRegistration, mulDecimal, mulDivDecimal, z } from '@substrat-run/contracts';
-import { RUN_LABEL, type BillingLine, type CloudProvider, type PriceList, type ResourceKind } from './provider.js';
+import type { CloudProvider, FirewallRule, PriceList, ResourceKind } from './provider.js';
 
 /** Two workerd nodes in one zone: the cluster needs no vote, so two are enough (#4642). */
 export const REGION_NODES_DEFAULT = 2;
@@ -9,6 +9,22 @@ export const REGION_NODES_DEFAULT = 2;
  */
 export const REGION_SERVER_PLAN_DEFAULT = '2xCPU-4GB';
 export const REGION_DISK_GB_DEFAULT = 50;
+
+/**
+ * The items the provider's price API does not list, read by hand from its public pricing page: a private
+ * network is free, and managed object storage bills its first 250 GiB increment as a monthly minimum. A
+ * price list that names one of these wins over this table. Read again, and the date moved, when they change.
+ */
+export const PRICES_NOT_IN_THE_API = {
+  source: "the provider's public pricing page",
+  readOn: '2026-12-25',
+  items: {
+    'private-network': { per: 'hour', amount: '0' },
+    'object-storage': { per: 'month', amount: '5' },
+  },
+} as const satisfies { source: string; readOn: string; items: PriceList['items'] };
+
+export const completePrices = (list: PriceList): PriceList => ({ ...list, items: { ...PRICES_NOT_IN_THE_API.items, ...list.items } });
 
 const shape = fleetRegionRegistration.shape;
 
@@ -27,12 +43,19 @@ export const provisionForm = z
   .strict();
 export type ProvisionForm = z.infer<typeof provisionForm>;
 
-export type StepKind = 'check' | ResourceKind | 'register' | 'revoke';
+/** What a resource is billed as while it exists: price-list items and their quantities. */
+export interface BillingLine {
+  readonly item: string;
+  readonly quantity: number;
+}
 
-/** One step of a run, in the order it runs. `name` is the run's and the step's alone. */
+export type StepKind = 'check' | Exclude<ResourceKind, 'disk'> | 'firewall' | 'register' | 'revoke';
+
+/** One step of a run, in the order it runs. */
 export interface PlannedStep {
   readonly key: string;
   readonly kind: StepKind;
+  /** The step whose resource holds this one's (a bucket's storage, a key's user), or a firewall's server. */
   readonly parentKey?: string;
   readonly billing: readonly BillingLine[];
   readonly config: Readonly<Record<string, string | number>>;
@@ -40,6 +63,19 @@ export interface PlannedStep {
 
 /** The name a step's resource gets: the same on every try, so a lost answer can be found again. */
 export const resourceName = (runId: string, key: string): string => `sr-${runId.toLowerCase()}-${key}`;
+
+/** A node's firewall: everything from the private network, nothing else in. Opening a port is not this PR's. */
+export const NODE_FIREWALL: readonly FirewallRule[] = [
+  { direction: 'in', action: 'accept', from: 'private-network' },
+  { direction: 'out', action: 'accept' },
+  { direction: 'in', action: 'drop' },
+];
+
+const serverBilling = (plan: string, diskGb: number): BillingLine[] => [
+  { item: `server:${plan}`, quantity: 1 },
+  { item: 'disk-gb', quantity: diskGb },
+  { item: 'ipv4', quantity: 1 },
+];
 
 export function stepsOf(form: ProvisionForm): PlannedStep[] {
   const nodes = Array.from({ length: form.nodes }, (_, i) => i + 1);
@@ -56,14 +92,10 @@ export function stepsOf(form: ProvisionForm): PlannedStep[] {
       key: `server-${n}`,
       kind: 'server',
       parentKey: 'network',
-      billing: [
-        { item: `server:${form.serverPlan}`, quantity: 1 },
-        { item: 'disk-gb', quantity: form.diskGb },
-        { item: 'ipv4', quantity: 1 },
-      ],
+      billing: serverBilling(form.serverPlan, form.diskGb),
       config: { zone: form.zone, plan: form.serverPlan, diskGb: form.diskGb },
     })),
-    ...nodes.map((n): PlannedStep => ({ key: `firewall-${n}`, kind: 'firewall', parentKey: `server-${n}`, billing: [], config: { inbound: 'private-network-only' } })),
+    ...nodes.map((n): PlannedStep => ({ key: `firewall-${n}`, kind: 'firewall', parentKey: `server-${n}`, billing: [], config: {} })),
     { key: 'register', kind: 'register', billing: [], config: {} },
     { key: 'revoke', kind: 'revoke', billing: [], config: {} },
   ];
@@ -79,10 +111,11 @@ export interface PriceLine {
 
 /** Price billing lines from the list. An item the list does not price is returned, never counted as free. */
 export function priceLines(step: string, billing: readonly BillingLine[], prices: PriceList): { lines: PriceLine[]; unpriced: string[] } {
+  const list = completePrices(prices);
   const lines: PriceLine[] = [];
   const unpriced: string[] = [];
   for (const { item, quantity } of billing) {
-    const price = prices.items[item];
+    const price = list.items[item];
     if (!price) {
       unpriced.push(item);
       continue;
@@ -90,8 +123,8 @@ export function priceLines(step: string, billing: readonly BillingLine[], prices
     const amount = mulDecimal(String(quantity), price.amount);
     lines.push(
       price.per === 'hour'
-        ? { step, item, quantity, hourly: amount, monthly: mulDecimal(String(prices.hoursPerMonth), amount) }
-        : { step, item, quantity, hourly: mulDivDecimal(amount, '1', prices.hoursPerMonth), monthly: amount },
+        ? { step, item, quantity, hourly: amount, monthly: mulDecimal(String(list.hoursPerMonth), amount) }
+        : { step, item, quantity, hourly: mulDivDecimal(amount, '1', list.hoursPerMonth), monthly: amount },
     );
   }
   return { lines, unpriced };
@@ -101,6 +134,7 @@ const sum = (values: readonly string[]): string => values.reduce((a, b) => addDe
 
 export type Plan =
   | { readonly ok: false; readonly refused: 'unpriced'; readonly items: readonly string[] }
+  | { readonly ok: false; readonly refused: 'live-run'; readonly runs: readonly string[] }
   | {
       readonly ok: boolean;
       readonly refused?: 'over-ceiling';
@@ -116,8 +150,13 @@ export type Plan =
       readonly ceilingMonthly: string;
     };
 
-/** Form in, ordered steps and price out. Refused above the ceiling, earlier runs' cost included, or on any unpriced item. */
-export function plan(form: ProvisionForm, prices: PriceList, earlierMonthly = '0'): Plan {
+/**
+ * Form in, ordered steps and price out. Refused while another run of the region is live (one at a time,
+ * so two runs cannot each pass the ceiling), on any unpriced item, and above the ceiling with what
+ * earlier stopped runs still cost included.
+ */
+export function plan(form: ProvisionForm, prices: PriceList, earlierMonthly = '0', liveRuns: readonly string[] = []): Plan {
+  if (liveRuns.length > 0) return { ok: false, refused: 'live-run', runs: liveRuns };
   const steps = stepsOf(form);
   const priced = steps.map((s) => priceLines(s.key, s.billing, prices));
   const unpriced = [...new Set(priced.flatMap((p) => p.unpriced))];
@@ -141,27 +180,37 @@ export function plan(form: ProvisionForm, prices: PriceList, earlierMonthly = '0
   };
 }
 
+/** An earlier run of the region, as its record holds it. */
+export interface EarlierRun {
+  readonly runId: string;
+  readonly form: ProvisionForm;
+}
+
 /**
- * What resources of earlier runs still cost a month, found at the provider by each run's exact label. An
- * item the list does not price makes the answer unknown, never zero.
+ * What earlier runs still cost a month, from what the provider still holds under each run's label: a
+ * server by its plan (or the run's) and its disks, a network, an object storage service. The kinds without
+ * a label cost nothing of their own. An item the list does not price makes the answer unknown, never zero.
  */
 export async function stillCosting(
   provider: CloudProvider,
   prices: PriceList,
-  runIds: readonly string[],
+  runs: readonly EarlierRun[],
 ): Promise<{ monthly: string } | { unpriced: readonly string[] }> {
-  if (runIds.length === 0) return { monthly: '0' };
-  const kinds: ResourceKind[] = ['storage', 'bucket', 'user', 'access-key', 'network', 'server', 'firewall'];
   const lines: PriceLine[] = [];
   const unpriced: string[] = [];
-  for (const kind of kinds) {
-    for (const r of await provider.list(kind)) {
-      const run = r.labels[RUN_LABEL];
-      if (run === undefined || !runIds.includes(run)) continue;
-      const priced = priceLines(r.name, r.billing, prices);
-      lines.push(...priced.lines);
-      unpriced.push(...priced.unpriced);
+  const add = (step: string, billing: readonly BillingLine[]) => {
+    const priced = priceLines(step, billing, prices);
+    lines.push(...priced.lines);
+    unpriced.push(...priced.unpriced);
+  };
+  for (const run of runs) {
+    for (const server of await provider.labelled('server', run.runId)) {
+      const disks = await provider.children('disk', server.id);
+      const diskGb = disks.reduce((n, d) => n + (d.sizeGb ?? run.form.diskGb), 0);
+      add(server.name, [{ item: `server:${server.plan ?? run.form.serverPlan}`, quantity: 1 }, { item: 'disk-gb', quantity: diskGb }, { item: 'ipv4', quantity: 1 }]);
     }
+    for (const network of await provider.labelled('network', run.runId)) add(network.name, [{ item: 'private-network', quantity: 1 }]);
+    for (const storage of await provider.labelled('storage', run.runId)) add(storage.name, [{ item: 'object-storage', quantity: 1 }]);
   }
   return unpriced.length > 0 ? { unpriced: [...new Set(unpriced)] } : { monthly: sum(lines.map((l) => l.monthly)) };
 }

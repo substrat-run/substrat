@@ -1,91 +1,162 @@
 import type { KeyVault } from '../src/region-provision/run.js';
-import { RUN_LABEL, type CloudProvider, type PriceList, type Resource, type ResourceKind, type ResourceSpec } from '../src/region-provision/provider.js';
+import {
+  LABELLED_KINDS, ProviderError, RUN_LABEL,
+  type ChildKind, type CloudProvider, type FirewallRule, type LabelledKind, type PriceList, type Resource, type ResourceKind, type ResourceSpec,
+} from '../src/region-provision/provider.js';
+
+type Held = Resource & { visibleAfter: number; state?: 'started' | 'stopped' };
 
 /**
- * A cloud account in memory, with the faults a provisioning run must survive: an operation that fails
- * once (`failOnce`), a create that happens while its answer is lost (`loseAnswer`), and a list that shows
- * a new resource only after `listLag` more lists. `duplicates` names every create made while a resource
- * of the same name and run label already existed, visible or not: the tests hold it empty.
+ * A cloud account in memory, as strict as the provider's API: labels only on servers, networks and object
+ * storage (a bucket and a user have a name only, an access key neither); a server is removed only once
+ * stopped, and takes its disk with it; removing object storage takes its buckets, users and keys, and a
+ * user its keys; a firewall is a server's whole rule list. Every call made with a revoked token is refused.
+ *
+ * And the faults a run must survive: an operation that fails once or always (`failOnce`, `failAlways`), a
+ * create that happens while its answer is lost (`loseAnswer`), and a list that shows a new resource only
+ * after `listLag` more lists. `duplicates` names every create made while one of the same name existed under
+ * the same label or parent, visible or not: the tests hold it empty.
  */
-export class FakeCloud implements CloudProvider {
-  readonly resources: (Resource & { visibleAfter: number })[] = [];
+export class FakeCloud {
+  readonly id = 'example';
+  readonly resources: Held[] = [];
+  readonly firewalls = new Map<string, readonly FirewallRule[]>();
   readonly duplicates: string[] = [];
   readonly failOnce = new Set<string>();
+  readonly failAlways = new Set<string>();
   readonly loseAnswer = new Set<string>();
+  readonly revoked = new Set<string>();
   listLag = 0;
-  revoked = false;
   private lists = 0;
   private seq = 0;
 
-  constructor(private readonly options: { prices: PriceList; token: string; echoToken?: boolean }) {}
+  constructor(private readonly options: { prices: PriceList; echoToken?: boolean }) {}
 
-  private echo(): string {
-    return this.options.echoToken ? ` (request made with ${this.options.token})` : '';
+  /** The provider's client as made with `token`. */
+  as(token: string): CloudProvider {
+    const call = <T>(operation: string, run: () => T): Promise<T> => {
+      try {
+        if (this.revoked.has(token)) throw new ProviderError('unauthorized');
+        if (this.failOnce.delete(operation) || this.failAlways.has(operation)) throw this.refusal(operation, token);
+        return Promise.resolve(run());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    };
+    return {
+      id: this.id,
+      prices: () => call('prices', () => this.options.prices),
+      labelled: (kind, runId) => call(`list:${kind}`, () => this.labelled(kind, runId, token)),
+      children: (kind, parent) => call(`list:${kind}`, () => this.children(kind, parent)),
+      create: (spec) => call(`create:${spec.name || `key@${spec.parent}`}`, () => this.create(spec, token)),
+      setFirewall: (serverId, rules) => call(`firewall:${serverId}`, () => this.setFirewall(serverId, rules)),
+      stopServer: (id) => call(`stop:${id}`, () => this.stop(id)),
+      remove: (kind, id) => call(`remove:${id}`, () => this.remove(kind, id)),
+      revokeToken: () => call('revoke', () => (this.revoked.add(token), 'revoked' as const)),
+    };
   }
 
-  private trip(operation: string): void {
-    if (this.failOnce.delete(operation)) throw new Error(`refused ${operation}${this.echo()}`);
+  /** A provider's own failure: with `echoToken`, its raw text repeats the token, as some providers do. */
+  private refusal(operation: string, token: string): Error {
+    return this.options.echoToken ? new Error(`refused ${operation} for request with ${token}`) : new ProviderError('http-500');
   }
 
-  private view(r: Resource): Resource {
-    const { kind, id, name, labels, parent, billing } = r;
-    const echoed = this.options.echoToken ? { ...labels, 'requested-by': this.options.token } : labels;
-    return { kind, id, name, labels: echoed, ...(parent ? { parent } : {}), billing };
+  private visible(r: Held): boolean {
+    return this.lists > r.visibleAfter;
+  }
+
+  private view(r: Held, token: string): Resource {
+    const { visibleAfter: _v, state: _s, ...resource } = r;
+    if (!this.options.echoToken || !LABELLED_KINDS.includes(r.kind as LabelledKind)) return resource;
+    return { ...resource, labels: { ...resource.labels, 'requested-by': token, [token.toUpperCase()]: 'x' } };
+  }
+
+  private labelled(kind: LabelledKind, runId: string, token: string): Resource[] {
+    this.lists++;
+    return this.resources.filter((r) => r.kind === kind && r.labels[RUN_LABEL] === runId && this.visible(r)).map((r) => this.view(r, token));
+  }
+
+  private children(kind: ChildKind, parent: string): Resource[] {
+    this.lists++;
+    if (!this.resources.some((r) => r.id === parent)) throw new ProviderError('http-404');
+    return this.resources.filter((r) => r.kind === kind && r.parent === parent && this.visible(r)).map(({ visibleAfter: _v, state: _s, ...r }) => r);
+  }
+
+  private create(spec: ResourceSpec, token: string): Resource & { secret?: string } {
+    const labelled = LABELLED_KINDS.includes(spec.kind as LabelledKind);
+    if (spec.parent && !this.resources.some((r) => r.id === spec.parent)) throw new ProviderError('http-404');
+    const labels = labelled ? { ...(spec.labels ?? {}) } : {};
+    if (
+      spec.name &&
+      this.resources.some((r) => r.kind === spec.kind && r.name === spec.name && (labelled ? r.labels[RUN_LABEL] === labels[RUN_LABEL] : r.parent === spec.parent))
+    ) {
+      this.duplicates.push(spec.name);
+    }
+    const id = `${spec.kind}-${++this.seq}`;
+    const made: Held = {
+      kind: spec.kind, id, name: spec.name, labels, visibleAfter: this.lists + this.listLag,
+      ...(spec.parent ? { parent: spec.parent } : {}),
+      ...(spec.kind === 'storage' ? { endpoint: `https://${spec.name}.storage.example.test` } : {}),
+      ...(spec.kind === 'server' ? { plan: String(spec.config.plan), state: 'started' as const } : {}),
+    };
+    this.resources.push(made);
+    if (spec.kind === 'server') {
+      this.resources.push({ kind: 'disk', id: `disk-${++this.seq}`, name: `${spec.name}-disk`, labels: {}, parent: id, sizeGb: Number(spec.config.diskGb), visibleAfter: made.visibleAfter });
+    }
+    if (this.loseAnswer.delete(spec.name || `key@${spec.parent}`)) throw this.refusal('create (answer lost)', token);
+    return { ...this.view(made, token), ...(spec.kind === 'access-key' ? { secret: `key-secret-${id}-${crypto.randomUUID()}` } : {}) };
+  }
+
+  private setFirewall(serverId: string, rules: readonly FirewallRule[]): void {
+    if (!this.resources.some((r) => r.kind === 'server' && r.id === serverId)) throw new ProviderError('http-404');
+    this.firewalls.set(serverId, rules);
+  }
+
+  private stop(id: string): void {
+    const server = this.resources.find((r) => r.kind === 'server' && r.id === id);
+    if (!server) throw new ProviderError('http-404');
+    server.state = 'stopped';
+  }
+
+  private remove(kind: Exclude<ResourceKind, 'disk'>, id: string): void {
+    const target = this.resources.find((r) => r.kind === kind && r.id === id);
+    if (!target) throw new ProviderError('http-404');
+    if (kind === 'server' && target.state !== 'stopped') throw new ProviderError('http-409');
+    if (kind === 'network' && this.resources.some((r) => r.kind === 'server' && r.parent === id)) throw new ProviderError('http-409');
+    const gone = new Set([id]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const r of this.resources) if (r.parent && gone.has(r.parent) && !gone.has(r.id)) (gone.add(r.id), (grew = true));
+    }
+    for (let i = this.resources.length - 1; i >= 0; i--) if (gone.has(this.resources[i]!.id)) this.resources.splice(i, 1);
+    this.firewalls.delete(id);
   }
 
   /** Put a resource in the account directly, as another run or a person would have. */
   plant(r: Resource): void {
-    this.resources.push({ ...r, visibleAfter: -1 });
+    this.resources.push({ ...r, visibleAfter: -1, ...(r.kind === 'server' ? { state: 'started' as const } : {}) });
   }
 
-  count(kind: ResourceKind, runId?: string): number {
-    return this.resources.filter((r) => r.kind === kind && (runId === undefined || r.labels[RUN_LABEL] === runId)).length;
-  }
-
-  async prices(): Promise<PriceList> {
-    this.trip('prices');
-    return this.options.prices;
-  }
-
-  async list(kind: ResourceKind): Promise<readonly Resource[]> {
-    this.lists++;
-    this.trip(`list:${kind}`);
-    return this.resources.filter((r) => r.kind === kind && this.lists > r.visibleAfter).map((r) => this.view(r));
-  }
-
-  async create(spec: ResourceSpec): Promise<Resource & { secret?: string }> {
-    this.trip(`create:${spec.name}`);
-    if (this.resources.some((r) => r.name === spec.name && r.labels[RUN_LABEL] === spec.labels[RUN_LABEL])) {
-      this.duplicates.push(spec.name);
-    }
-    const id = `${spec.kind}-${++this.seq}`;
-    const made = { kind: spec.kind, id, name: spec.name, labels: spec.labels, ...(spec.parent ? { parent: spec.parent } : {}), billing: spec.billing };
-    this.resources.push({ ...made, visibleAfter: this.lists + this.listLag });
-    if (this.loseAnswer.delete(spec.name)) throw new Error(`timed out waiting for the answer${this.echo()}`);
-    return { ...this.view(made), ...(spec.kind === 'access-key' ? { secret: `key-secret-${id}` } : {}) };
-  }
-
-  async remove(kind: ResourceKind, id: string): Promise<void> {
-    this.trip(`remove:${id}`);
-    const at = this.resources.findIndex((r) => r.kind === kind && r.id === id);
-    if (at < 0) throw new Error(`no ${kind} ${id}${this.echo()}`);
-    this.resources.splice(at, 1);
-  }
-
-  async revokeToken(): Promise<'revoked'> {
-    this.trip('revoke');
-    this.revoked = true;
-    return 'revoked';
+  /** What a run holds of one kind: labelled ones by label, the rest through their run-labelled ancestors. */
+  count(kind: ResourceKind, runId: string): number {
+    const mine = (r: Held): boolean => {
+      if (LABELLED_KINDS.includes(r.kind as LabelledKind)) return r.labels[RUN_LABEL] === runId;
+      const parent = this.resources.find((p) => p.id === r.parent);
+      return parent ? mine(parent) : false;
+    };
+    return this.resources.filter((r) => r.kind === kind && mine(r)).length;
   }
 }
 
-/** The region's credential envelope, in memory. `failPut` fails the next put of that name, after the key was made. */
+/** The run's key vault, in memory. `failPut` fails the next put of that name, after the key was made. */
 export class FakeVault implements KeyVault {
   readonly keys = new Map<string, { keyId: string; secret: string }>();
   readonly failPut = new Set<string>();
+  /** Words a vault's error may carry: with `echoSecret`, the secret itself. */
+  echoSecret = false;
 
   async put(name: string, keyId: string, secret: string): Promise<void> {
-    if (this.failPut.delete(name)) throw new Error('the credential envelope could not be written');
+    if (this.failPut.delete(name)) throw new Error(this.echoSecret ? `write refused for ${secret}` : 'write refused');
     this.keys.set(name, { keyId, secret });
   }
 
@@ -94,7 +165,10 @@ export class FakeVault implements KeyVault {
   }
 }
 
-/** A price list in the shape the provider states one: tax excluded, a 672-hour month. */
+/**
+ * A price list as the provider's API states one: tax excluded, a 672-hour month, and no private network or
+ * object storage (the API lists neither; `PRICES_NOT_IN_THE_API` supplies them).
+ */
 export const PRICES: PriceList = {
   currency: 'EUR',
   taxIncluded: false,
@@ -103,7 +177,5 @@ export const PRICES: PriceList = {
     'server:2xCPU-4GB': { per: 'hour', amount: '0.03' },
     'disk-gb': { per: 'hour', amount: '0.0001' },
     ipv4: { per: 'hour', amount: '0.004' },
-    'private-network': { per: 'hour', amount: '0' },
-    'object-storage': { per: 'month', amount: '5' },
   },
 };
