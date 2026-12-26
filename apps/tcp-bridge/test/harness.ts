@@ -73,6 +73,8 @@ export interface BootOptions {
   /** The IMAP handler's deadlines: before sign-in, and between a literal's bytes. */
   preAuthMs?: number;
   literalMs?: number;
+  /** The listener's setting; the default is the bridge's (`required`). */
+  signInSignal?: 'required' | 'none';
 }
 
 export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {}): Promise<World> {
@@ -125,7 +127,7 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
       config: {
         node: 'test',
         keyId,
-        listeners: { [String(bridgePort)]: { name: 'imap-test', target } },
+        listeners: { [String(bridgePort)]: { name: 'imap-test', target, ...(opts.signInSignal ? { signInSignal: opts.signInSignal } : {}) } },
         allowedTargetHosts: ['127.0.0.1'],
         allowLoopbackHttp: true,
         limits,

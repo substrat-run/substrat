@@ -2400,13 +2400,15 @@ export const connectionCheckoutLine = z
     name: z.string().trim().min(1).max(250),
     quantity: z.number().int().positive().max(10_000),
     /** The price of one, as a decimal string in the checkout's currency. Never negative. */
-    unitAmount: moneyAmount.refine((v) => !v.startsWith('-'), 'a unit amount is never negative'),
+    unitAmount: moneyAmount.refine((v) => !v.startsWith('-') && v.length <= 32, 'a unit amount is never negative, and at most 32 characters'),
   })
   .strict();
 export type ConnectionCheckoutLine = z.infer<typeof connectionCheckoutLine>;
 
+/** At most 5000 characters: the `maxLength` Stripe's published OpenAPI spec gives `success_url` and `cancel_url` on its Checkout Session object, and its general ceiling for a string. Its create-call reference documents no lower limit for these two fields, and none is confirmed for them. */
 const checkoutReturnUrl = z
   .string()
+  .max(5000)
   .url()
   .refine((u) => /^https?:\/\//i.test(u), 'an http(s) URL');
 

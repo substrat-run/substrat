@@ -140,8 +140,25 @@ export const ROUTES_DOOR_VERBS = [
   'servicePrincipals',
   'inviteDesk',
   'grantDeclaredShape',
+  'platform',
 ] as const;
 export type RoutesDoorVerb = (typeof ROUTES_DOOR_VERBS)[number];
+
+/**
+ * The platform calls a route may ask of the door handle (`platform`, `routes-platform.ts`): a fixed list,
+ * never a path or a URL. Each is one the vertical's own worker makes with the same helper.
+ */
+export const ROUTES_PLATFORM_CALLS = [
+  'listBindings',
+  'listOwnConnections',
+  'syncConnections',
+  'requestCheckout',
+  'listConnectLinks',
+  'mailInAddress',
+] as const;
+export type RoutesPlatformCall = (typeof ROUTES_PLATFORM_CALLS)[number];
+/** The most a platform call's arguments may weigh as JSON: they are small control data, never a file. */
+export const ROUTES_PLATFORM_MAX_ARGS_BYTES = 64 * 1024;
 
 /** The caller's files: the verbs of `ScopeAttachments` a route may ask. */
 export const ROUTES_ATTACHMENT_VERBS = ['upload', 'list', 'open', 'openStream', 'remove', 'search'] as const;

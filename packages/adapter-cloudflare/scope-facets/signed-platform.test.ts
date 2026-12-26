@@ -120,6 +120,20 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     }
   });
 
+  it('spends the nonce of a settle: the same signed settle is refused when made again, after a re-drive as before it', async () => {
+    const { t, s } = await freshScope();
+    const id = (await (await host.getScope(owner, t, s)).invoke('facets/request', { slug: 'replayed' })) as string;
+    const settle = await signed(t, s, post('/internal/platform-requests/settle', { tenantId: t, scopeId: s, id, status: 'failed' }));
+    const settleAgain = () => host.withPlatformProof(settle).settlePlatformRequest(t, s, id as never, { status: 'failed' });
+    await expect(settleAgain()).resolves.toBeUndefined();
+    // The row is idempotent (it settles only a pending one), so the nonce is what keeps an old outcome from
+    // being applied again to a request a re-drive has put back to pending: the proof is refused whatever the row.
+    const retry = await signed(t, s, post('/internal/platform-requests/retry', { tenantId: t, scopeId: s, id }));
+    await host.withPlatformProof(retry).retryPlatformRequestLocal(t, s, id as never);
+    await expect(settleAgain()).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(retry).retryPlatformRequestLocal(t, s, id as never)).rejects.toThrow(FINALLY);
+  });
+
   it("holds the attachment text a carry reads and takes to the control plane's signed call (#5260)", async () => {
     const { t, s } = await freshScope();
     const read = (after: string | null) => ({ method: 'GET' as const, target: `/internal/attachment-text?scopeId=${s}${after === null ? '' : `&after=${after}`}` });
@@ -331,6 +345,92 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(null).peerGrantsStatusLocal(s)).rejects.toThrow(FOR_NOW);
     const peers = await signed(t, s, status('/internal/peer-grants'));
     expect(Array.isArray(await host.withPlatformProof(peers).peerGrantsStatusLocal(s))).toBe(true);
+  });
+
+  it("holds a scope's bookkeeping writes, and a connection's key, to the control plane's signed call", async () => {
+    const { t, s } = await freshScope();
+    const copy = { kind: 'preview', forkedFrom: null } as never;
+    const primary = { kind: 'primary', forkedFrom: null } as never;
+    // The copy mark: unsigned refused, signed for another route refused, and the signed one runs.
+    const mark = await signed(t, s, post('/internal/mark-copy', { scopeId: s, lineage: copy }));
+    await expect(host.withPlatformProof(null).markCopyLocal(s, copy)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(await signed(t, s, post('/internal/clear-copy-mark', { scopeId: s, lineage: copy }))).markCopyLocal(s, copy)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(mark).markCopyLocal(s, copy)).toEqual({ marked: true });
+    // The clear names the store it means only when the body does.
+    const clear = await signed(t, s, post('/internal/clear-copy-mark', { scopeId: s, lineage: primary }));
+    await expect(host.withPlatformProof(clear).clearCopyMarkLocal(s, primary, { loadStamp: 'l', revision: 'r' } as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(clear).clearCopyMarkLocal(s, primary)).toEqual({ cleared: true });
+
+    // The drain's stamp and reopen: the rows and the instant are the signed ones.
+    const stamped = '2026-01-01T00:00:00.000Z';
+    const drained = await signed(t, s, post('/internal/mark-drained', { scopeId: s, eventIds: ['a'], drainedAt: stamped }));
+    await expect(host.withPlatformProof(drained).markEventsDrainedLocal(s, ['b'], stamped)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(drained).markEventsDrainedLocal(s, ['a'], '2026-01-02T00:00:00.000Z')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(drained).markEventsDrainedLocal(s, ['a'], stamped)).toBe(0);
+    const redrain = await signed(t, s, post('/internal/redrain-events', { scopeId: s, drainedBefore: stamped }));
+    await expect(host.withPlatformProof(redrain).redrainEventsLocal(s, '2026-01-02T00:00:00.000Z')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(redrain).redrainEventsLocal(s, stamped)).toBe(0);
+
+    // A re-drive names the intent, or the delivery, the signature does.
+    const intent = ulid() as never;
+    const retry = await signed(t, s, post('/internal/platform-requests/retry', { tenantId: t, scopeId: s, id: intent }));
+    await expect(host.withPlatformProof(retry).retryPlatformRequestLocal(t, s, ulid() as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(retry).retryPlatformRequestLocal(t, s, intent)).toBe(false);
+    const resend = await signed(t, s, post('/internal/executor-deliveries/retry', { tenantId: t, scopeId: s, eventId: 'e1', executorId: 'x1' }));
+    await expect(host.withPlatformProof(resend).retryExecutorDeliveryLocal(t, s, 'e1', 'x2')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(resend).retryExecutorDeliveryLocal(t, s, 'e1', 'x1')).toBe(false);
+
+    // A settle: the body decides which of its two verbs may run, and neither runs with the other's.
+    const plain = { tenantId: t, scopeId: s, id: intent, status: 'done' };
+    const settled = await signed(t, s, post('/internal/platform-requests/settle', plain));
+    await expect(host.withPlatformProof(settled).settlePlatformRequest(t, s, intent, { status: 'failed' })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(settled).settlePlatformRequest(t, s, intent, { status: 'done', event: { type: 'x' } } as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(settled).settlePlatformRequest(t, s, intent, { status: 'done' })).resolves.toBeUndefined();
+    const withEvent = await signed(t, s, post('/internal/platform-requests/settle', { ...plain, event: { type: 'x' } }));
+    await expect(host.withPlatformProof(withEvent).settlePlatformRequest(t, s, intent, { status: 'done' })).rejects.toThrow(FINALLY);
+
+    // A connection's key: the connection, the key, the expiry and the target are each the signed one.
+    const connectionId = ulid() as never;
+    const key = { connectionId, scopeId: s, permission: 'facets:read', tenantId: t };
+    const grant = await signed(t, s, post('/internal/connector-grant', { ...key, expiresAt: '2099-01-01T00:00:00.000Z' }));
+    const grantOn = (p: SignedPlatformProof | null) => host.withPlatformProof(p);
+    await expect(grantOn(null).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FOR_NOW);
+    await expect(grantOn(grant).connectorGrantLocal(ulid() as never, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
+    await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:write' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
+    await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2100-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
+    await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t, { entityType: 'note', entityId: 'n1' })).rejects.toThrow(FINALLY);
+    await expect(grantOn(grant).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).resolves.toBeUndefined();
+    const ref = { entityType: 'note', entityId: 'n1' };
+    const onEntity = await signed(t, s, post('/internal/connector-entity-grant', { ...key, expiresAt: '2099-01-01T00:00:00.000Z', entity: ref }));
+    await expect(grantOn(onEntity).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t)).rejects.toThrow(FINALLY);
+    await expect(grantOn(onEntity).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t, { ...ref, entityId: 'n2' })).rejects.toThrow(FINALLY);
+    await expect(grantOn(onEntity).connectorGrantLocal(connectionId, s, 'facets:read' as never, '2099-01-01T00:00:00.000Z', t, ref)).resolves.toBeUndefined();
+    const revoke = await signed(t, s, post('/internal/connector-revoke', key));
+    await expect(grantOn(revoke).connectorRevokeLocal(connectionId, s, 'facets:write' as never, t)).rejects.toThrow(FINALLY);
+    expect(await grantOn(revoke).connectorRevokeLocal(connectionId, s, 'facets:read' as never, t)).toBe(true);
+  });
+
+  it('refuses a time the host stamped that is far from the supervisor\'s clock, and holds a cursor move to its signed body', async () => {
+    const { t, s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+    };
+    const connectionId = ulid();
+    const key = { connectionId, scopeId: s, permission: 'facets:read', tenantId: t };
+    const subject = `connection:${connectionId}`;
+    const hour = 3_600_000;
+    // A refused stamp spends no nonce: the same proof then runs with a near one.
+    const proof = await signed(t, s, post('/internal/connector-revoke', key));
+    for (const at of [new Date(Date.now() + hour).toISOString(), new Date(Date.now() - hour).toISOString(), 'not a time']) {
+      await expect(() => supervisor.serveSigned('revokeConnectionKeyPlatform', [subject, 'granted:facets:read', at], null, proof), at).rejects.toThrow(FINALLY);
+    }
+    expect(await supervisor.serveSigned('revokeConnectionKeyPlatform', [subject, 'granted:facets:read', new Date().toISOString()], null, proof)).toMatchObject({ served: false });
+
+    const at = { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId: s }, replayId: ulid() };
+    const cursor = await signed(t, s, post('/internal/import-cursor', { tenantId: t, scopeId: s, at }));
+    for (const move of [{ ...at, now: Date.now() + hour }, { ...at, now: 'soon' }, { ...at, replayId: ulid(), now: Date.now() }, { ...at, move: { ...at.move, reason: 'other' }, now: Date.now() }]) {
+      await expect(() => supervisor.serveSigned('importCursorMovePlatform', [move], null, cursor)).rejects.toThrow(FINALLY);
+    }
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

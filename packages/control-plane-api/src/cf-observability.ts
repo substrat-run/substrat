@@ -1472,6 +1472,51 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
     },
     /**
+     * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app
+     * serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER` would refuse
+     * on a route it named. A group-by drops a line whose field is null, so what the per-app groups do
+     * not hold of a path's total is that path's row with no app.
+     */
+    async relayUnprovenCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const services = CONTROL_PLANE_SCRIPT_NAMES.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
+      const unproven: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
+        { key: 'proven', operation: 'eq', type: 'boolean', value: false },
+        services.length === 1 ? services[0]! : { kind: 'group', filterCombination: 'or', filters: services },
+      ];
+      let estimated = false;
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      const grouped = async (by: readonly string[]) => {
+        const calc = await queryCalculation(unproven, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, { path: string; vertical: string | null; count: number }>();
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const path = text(groups.get('path'));
+            const vertical = by.includes('vertical') ? text(groups.get('vertical')) : null;
+            // A backend that answers a null field as its own group: such a row is the path's total's to hold.
+            if (!path || (by.includes('vertical') && !vertical)) continue;
+            const key = `${path}\u0000${vertical ?? ''}`;
+            counts.set(key, { path, vertical, count: (counts.get(key)?.count ?? 0) + n });
+          }
+        }
+        return { rows: [...counts.values()], complete: points < GROUP_PAGE };
+      };
+      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical'])]);
+      const rows = [...byApp.rows];
+      for (const total of byPath.rows) {
+        const attributed = byApp.rows.reduce((n, r) => (r.path === total.path ? n + r.count : n), 0);
+        if (total.count > attributed) rows.push({ path: total.path, vertical: null, count: total.count - attributed });
+      }
+      return { since, until, rows, sampled: estimated, complete: byPath.complete && byApp.complete };
+    },
+    /**
      * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
      * `principalKind: 'vertical'`), counted, never fetched. A group-by drops a line whose field is
      * null, so each count is its own filter grouped by the same keys, and what no group holds is the

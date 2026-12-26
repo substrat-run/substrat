@@ -46,6 +46,7 @@ import {
   type VerticalCaller,
   entityObjectRef,
   scopeLifecycle,
+  importCursorMoveAt,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
@@ -360,6 +361,17 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/system-switch': ['switchSystemSchedulesPlatform'],
   '/internal/system-grants': ['systemGrantsStatusPlatform'],
   '/internal/peer-grants': ['peerGrantsStatusPlatform'],
+  '/internal/mark-copy': ['markCopyPlatform'],
+  '/internal/clear-copy-mark': ['clearCopyMarkPlatform'],
+  '/internal/mark-drained': ['markEventsDrainedPlatform'],
+  '/internal/redrain-events': ['redrainEventsPlatform'],
+  '/internal/platform-requests/retry': ['retryPlatformRequestPlatform'],
+  '/internal/executor-deliveries/retry': ['retryExecutorDeliveryPlatform'],
+  '/internal/platform-requests/settle': ['settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform'],
+  '/internal/connector-grant': ['writeConnectionKeyPlatform'],
+  '/internal/connector-entity-grant': ['writeConnectionKeyPlatform'],
+  '/internal/connector-revoke': ['revokeConnectionKeyPlatform'],
+  '/internal/import-cursor': ['importCursorMovePlatform'],
 });
 
 /**
@@ -528,6 +540,8 @@ export function signedArguments(
   scopeId: string,
   /** The signed target's query: a GET's arguments are in it, since its body is empty. */
   query: URLSearchParams,
+  /** The signed target's path: a connection key's two routes tell the grant from the entity grant by it. */
+  path: string,
   /** The supervisor's clock, in epoch milliseconds, for a time the host stamped itself. */
   nowMs: number,
   /** Told when the only refusal was a host-stamped time out of the margin. */
@@ -737,6 +751,82 @@ export function signedArguments(
         writer.actor === 'unattributed',
       );
     }
+    case 'markCopyPlatform':
+      return held(args.length === 0);
+    case 'clearCopyMarkPlatform':
+      return held(body.expect === undefined || body.expect === null ? args.length === 0 : args.length === 1 && same(args[0], body.expect));
+    case 'markEventsDrainedPlatform':
+      return held(args.length === 2 && Array.isArray(body.eventIds) && same(args[0], body.eventIds) && args[1] === body.drainedAt);
+    case 'redrainEventsPlatform':
+      return held(args.length === 1 && typeof body.drainedBefore === 'string' && args[0] === body.drainedBefore);
+    case 'retryPlatformRequestPlatform':
+      return held(args.length === 1 && typeof body.id === 'string' && args[0] === body.id);
+    case 'retryExecutorDeliveryPlatform':
+      return held(args.length === 2 && typeof body.eventId === 'string' && args[0] === body.eventId && args[1] === `executor:${String(body.executorId)}`);
+    // The body decides which of the two settles runs: one with an event goes by the verb that writes it, any other by the plain one.
+    case 'settlePlatformRequestPlatform':
+      return held(
+        !body.event &&
+        args.length === 5 &&
+        args[0] === body.id &&
+        args[1] === body.status &&
+        args[2] === (body.result === undefined ? null : JSON.stringify(body.result)) &&
+        args[3] === (body.lastError ?? null) &&
+        args[4] === (body.failure == null ? null : JSON.stringify(body.failure)),
+      );
+    case 'settlePlatformRequestWithEventPlatform': {
+      const outcome = args[3] as Record<string, unknown> | null | undefined;
+      return held(
+        !!body.event &&
+        args.length === 4 &&
+        args[0] === body.tenantId &&
+        args[1] === scopeId &&
+        args[2] === body.id &&
+        outcome !== null && outcome !== undefined && typeof outcome === 'object' &&
+        Object.keys(outcome).every((k) => k === 'status' || k === 'result' || k === 'lastError' || k === 'failure' || k === 'event') &&
+        outcome.status === body.status &&
+        same(outcome.result ?? null, body.result ?? null) &&
+        (outcome.lastError ?? null) === (body.lastError ?? null) &&
+        same(outcome.failure ?? null, body.failure ?? null) &&
+        same(outcome.event, body.event),
+      );
+    }
+    case 'writeConnectionKeyPlatform': {
+      // The key is the body's, on the scope (`connector-grant`) or the one entity it names (`connector-entity-grant`).
+      let object: string;
+      if (path === '/internal/connector-entity-grant') {
+        try {
+          object = entityObjectRef(body.entity as never, 'connectorGrantLocal');
+        } catch {
+          return null;
+        }
+      } else if (body.entity !== undefined) {
+        return null;
+      } else {
+        object = `scope:${scopeId}`;
+      }
+      return held(
+        args.length === 4 &&
+        args[0] === `connection:${String(body.connectionId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        args[2] === object &&
+        args[3] === (body.expiresAt ?? null),
+      );
+    }
+    case 'revokeConnectionKeyPlatform':
+      return held(
+        args.length === 3 &&
+        args[0] === `connection:${String(body.connectionId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        stampedNear(args[2], nowMs),
+      );
+    case 'importCursorMovePlatform': {
+      const asked = importCursorMoveAt.safeParse(body.at);
+      const move = args[0] as Record<string, unknown> | null | undefined;
+      if (!asked.success || args.length !== 1 || move === null || move === undefined || typeof move !== 'object') return null;
+      const { now, ...rest } = move;
+      return held(same(rest, asked.data) && stampedNear(now, nowMs));
+    }
     case 'discardStagedDumpPlatform':
       return held(args.length === 1 && typeof body.stageId === 'string' && args[0] === body.stageId);
     case 'endDumpCapturePlatform':
@@ -826,7 +916,7 @@ export async function admitSignedPlatform(input: {
   // A call whose signed target names another scope is not this scope's, whatever the method then compares.
   if (query.has('scopeId') && query.get('scopeId') !== serves.scopeId) return refuse('call');
   const skew: ClockSkew = { refused: false };
-  const args = signedArguments(input.method, input.args, body, serves.scopeId, query, input.nowSeconds * 1000, skew);
+  const args = signedArguments(input.method, input.args, body, serves.scopeId, query, path, input.nowSeconds * 1000, skew);
   if (args === null) return refuse('call');
   if (skew.refused) return refuse('clock');
   let wire: WireRefusalReason | undefined;
