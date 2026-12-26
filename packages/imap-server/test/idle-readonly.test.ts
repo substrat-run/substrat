@@ -240,6 +240,19 @@ describe('ending access ends the session', () => {
     expect(Date.now() - t0).toBeLessThan(500);
   });
 
+  it('holds the check at sign-in to the same limit: one that never answers refuses the login, and the place is given back', async () => {
+    allowedHangs = true;
+    const s = await raw(watched.port);
+    await s.until(/ready/);
+    const t0 = Date.now();
+    s.send('l LOGIN ann pw\r\n');
+    const t = await s.until(/\* BYE/, 2000);
+    allowedHangs = false;
+    expect(t).toContain('l NO [AUTHENTICATIONFAILED]');
+    expect(Date.now() - t0).toBeLessThan(500);
+    await s.closed();
+  });
+
   it('asks at sign-in too: nothing pipelined behind a LOGIN runs once access has ended', async () => {
     allowed = false;
     const s = await raw(watched.port);

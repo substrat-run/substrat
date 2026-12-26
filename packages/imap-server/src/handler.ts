@@ -70,13 +70,13 @@ export const accountTopic = (account: string): string => `imap-account/${account
 
 export const DEFAULT_PRE_AUTH_MS = 15_000;
 export const DEFAULT_MAX_SESSIONS_PER_ACCOUNT = 20;
+/** The longest a watch check may take before it counts as a refusal (half of `everyMs` if that is less). */
+const MAX_WATCH_WAIT_MS = 5_000;
 /**
  * How long a client may sit in IDLE saying nothing before it is closed, when `idleMs` names no other limit.
  * RFC 2177 has a client end and re-issue IDLE at least every 29 minutes, which is what keeps this and the
  * bridge's 31-minute idle limit from ever being reached by a client that is alive.
  */
-/** The longest a watch check may take before it counts as a refusal (half of `everyMs` if that is less). */
-const MAX_WATCH_WAIT_MS = 5_000;
 export const IDLE_SILENCE_MS = 30 * 60_000;
 
 export interface ImapState {
@@ -220,15 +220,23 @@ export class ImapHandler implements Handler<ImapState> {
   private async stillAllowed(c: Connection<ImapState>): Promise<boolean> {
     const account = c.state.account;
     if (!this.deps.watch || account === undefined) return true;
-    // A check that does not answer in time is a check that failed: a session is never served while the app cannot vouch for it.
+    return this.allowedNow(account, c.id);
+  }
+
+  /**
+   * The app's check, held to a time limit: one that does not answer in time is one that failed, since a session is never
+   * served while the app cannot vouch for it. Every ask goes through here, sign-in's included.
+   */
+  private async allowedNow(account: string, connection: string): Promise<boolean> {
+    const watch = this.deps.watch;
+    if (!watch) return true;
     this.checkedAt = this.now();
-    const limit = Math.min(MAX_WATCH_WAIT_MS, this.deps.watch.everyMs / 2);
     let timer: unknown;
     const late = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), limit);
+      timer = setTimeout(() => resolve(false), Math.min(MAX_WATCH_WAIT_MS, watch.everyMs / 2));
     });
     try {
-      return await Promise.race([this.deps.watch.allowed(account, c.id).catch(() => false), late]);
+      return await Promise.race([watch.allowed(account, connection).catch(() => false), late]);
     } finally {
       clearTimeout(timer);
     }
@@ -557,7 +565,7 @@ export class ImapHandler implements Handler<ImapState> {
           return unavailable('sign-in unavailable');
         }
       }
-      if (this.deps.watch && !(await this.deps.watch.allowed(r.account, c.id).catch(() => false))) {
+      if (this.deps.watch && !(await this.allowedNow(r.account, c.id))) {
         // Access ended between the password and now (or the check is down): the sign-in does not complete, so nothing pipelined behind it runs.
         if (sessions) await sessions.release(r.account, c.id).catch(() => {});
         this.deps.log?.({ event: 'login', outcome: 'access-ended', connection: c.id });
