@@ -179,6 +179,12 @@ function world(over: WorldOptions = {}) {
         if (value === null) state.delete(key);
         else state.set(key, value);
       },
+      // The directory's compare-and-set on one row, with the batch it guards (#4315: the mode, on the generation).
+      putConnectorStateFenced: async (_c: string, fence: { key: string; expected: unknown }, writes: { key: string; value: unknown }[]) => {
+        if (JSON.stringify(state.get(fence.key) ?? null) !== JSON.stringify(fence.expected ?? null)) return false;
+        for (const w of writes) state.set(w.key, w.value);
+        return true;
+      },
       listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
       recordConnectionBindingChange: async () => {},
     },
