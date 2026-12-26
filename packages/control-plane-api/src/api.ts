@@ -12385,14 +12385,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return taken.backup;
   };
 
-  /** `backupScope`, which with `jobs` may hand a store move past one request's budget to the copy job. */
-  const backupScopeIn = async (
-    c: ReqCtx,
-    tenantId: TenantId,
-    scope: Scope,
-    jobs: StoreMoveJobs | undefined,
-  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
-    const route = await routeOf(c, scope);
+  /** A kept copy in another script (#1722) holds writes a backup does not: refuse, whatever copy stands. */
+  const refuseKeptCopies = async (c: ReqCtx, tenantId: TenantId, scope: Scope, route?: string | null): Promise<void> => {
+    route ??= await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
     const candidates = new Set(
       (await listAllScopeScriptCopies(c.var.admin, c.get('actor'), tenantId, scope.id))
@@ -12411,6 +12406,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `Resolve it first (POST /tenants/${tenantId}/scopes/${scope.id}/kept-copy/resolve), or reap this scope with backup=false to lose it`,
       );
     }
+  };
+
+  /** `backupScope`, which with `jobs` may hand a store move past one request's budget to the copy job. */
+  const backupScopeIn = async (
+    c: ReqCtx,
+    tenantId: TenantId,
+    scope: Scope,
+    jobs: StoreMoveJobs | undefined,
+  ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
+    const route = await routeOf(c, scope);
+    await refuseKeptCopies(c, tenantId, scope, route);
     try {
       return await takeBackup(c, tenantId, scope, jobs, { refuseEmpty: scope.verticalVersionId !== null });
     } catch (e) {
@@ -13639,6 +13645,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
       }
     }
+    // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
+    // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
+    const workspaces = new Map<string, ReapedWorkspace>();
+    for (const member of family) {
+      try {
+        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, member);
+        if (workspace) workspaces.set(member.id, workspace);
+      } catch (e) {
+        if (e instanceof ControlPlaneError) return relayRefusal(c, e, e.status === 409 ? { reason: 'workspace_busy' } : undefined);
+        throw e;
+      }
+    }
     // A copy that goes on in the copy job (`copyAs: 'job'`) is taken while the names are still bound: the
     // scope is archived, so nothing is written to it, and a copy that finishes after the archive is the
     // whole of it. Each call answers 202 until every member's copy is whole and checked; none wipes.
@@ -13663,6 +13681,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               reason: 'backup_failed',
             });
           }
+          // Before any copy stands in: a kept copy in another script is wiped by a reap, whoever took the copy.
+          await refuseKeptCopies(c, tenantId, member);
           const whole = await backupSinceArchive(tenantId, member);
           if (whole) {
             backups.set(member.id, whole);
@@ -13714,18 +13734,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
-    // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
-    const workspaces = new Map<string, ReapedWorkspace>();
-    for (const member of family) {
-      try {
-        const workspace = await reapedWorkspaceOf({ admin: c.var.admin, actor }, options.sourceBuilds, member);
-        if (workspace) workspaces.set(member.id, workspace);
-      } catch (e) {
-        if (e instanceof ControlPlaneError) return relayRefusal(c, e, e.status === 409 ? { reason: 'workspace_busy' } : undefined);
-        throw e;
-      }
-    }
     if (!jobbed && !(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
       const fenced = await refuseBackupOfFenced(c, family);
       if (fenced) return fenced;
