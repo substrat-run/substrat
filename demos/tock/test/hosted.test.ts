@@ -277,6 +277,15 @@ describe("Tock's release on the platform's host, as uploaded (RFC §6.4)", () =>
     platformAnswers = () => new Response(JSON.stringify({ status: 403, code: 'forbidden', detail: 'not this caller' }), { status: 403, headers: { 'content-type': 'application/problem+json' } });
     const refused = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie } });
     expect(refused.status, await refused.clone().text()).toBe(403);
+    // The platform's own refusal says so, in its words and its code: a 403 here is told from the app's own refusal,
+    // which is `permission_denied` from the operation (a person without `report:read`), and from a person who is no one here (401).
+    expect(await refused.json()).toMatchObject({ code: 'forbidden', detail: expect.stringMatching(/^the platform refused to list own connections \(403\): not this caller/) });
+    const petra = await signedIn(at, 'dev|petra');
+    platformAnswers = () => Response.json({ bindings: [], connections: [] });
+    platformAsked.length = 0;
+    const unseated = await mf.dispatchFetch(`${APP}/api/connections`, { headers: { ...routed(at.t, at.s), cookie: petra } });
+    expect(unseated.status).toBe(401);
+    expect(platformAsked).toEqual([]);
   });
 
   it('signs a person in through the real round trip at the issuer, from the script, and seats them as the owner', async () => {
