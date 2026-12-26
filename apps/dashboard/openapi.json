@@ -34009,6 +34009,9 @@
                           },
                           "name": {
                             "type": "string"
+                          },
+                          "canExport": {
+                            "type": "boolean"
                           }
                         },
                         "required": [

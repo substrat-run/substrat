@@ -680,10 +680,11 @@ describe('the installs a vertical still backs', () => {
     planeAnswers = (method, path) => (method === 'GET' && path === `/tenants/${a.tenant}/plugin-hosts` ? Response.json({ plugins: [], installs: [plugin] }) : undefined);
     const retire = (body: object) => req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body });
     const refused = await retire({ scopeIds: [plugin, ordinary], confirm: '2' });
+    // An install made elsewhere has no app page in this dashboard, so it cannot be exported from here, and the row says so.
     expect(await refused.json()).toMatchObject({
       retired: [],
-      needsExport: [{ scopeId: plugin, name: expect.any(String) }],
-      failure: { scopeId: plugin, message: expect.stringContaining('is a plugin') },
+      needsExport: [{ scopeId: plugin, name: expect.any(String), canExport: false }],
+      failure: { scopeId: plugin, message: expect.stringMatching(/is a plugin.*no app page in this dashboard.*cannot be exported from here.*Nothing was retired/) },
     });
     // Nothing was touched, the ordinary install in the same list included.
     expect([(await host.admin.getScopeRecord(staff, a.tenant, plugin))?.status, (await host.admin.getScopeRecord(staff, a.tenant, ordinary))?.status]).toEqual(['archived', 'active']);
@@ -695,6 +696,20 @@ describe('the installs a vertical still backs', () => {
     expect(answer.failure, JSON.stringify(answer)).toBeNull();
     expect([...answer.retired].sort()).toEqual([plugin, ordinary].sort());
     expect([(await host.admin.getScopeRecord(staff, a.tenant, plugin))?.status, (await host.admin.getScopeRecord(staff, a.tenant, ordinary))?.status]).toEqual(['reaped', 'reaped']);
+  });
+
+  it('a plugin the dashboard has an app page for is offered its export; one it has none for is not', async () => {
+    const { a } = await teams();
+    const withPage = await install(a, a.vertical, 'hr');
+    const without = await install(a, a.vertical, 'sales');
+    const owner = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: owner, roleKey: 'owner', node: { tenantId: a.tenant, scopeId: null } });
+    await (await host.getScope(owner, a.tenant, a.dashScope)).invoke('dashboard/adopt-app', { appScopeId: withPage, verticalSlug: a.vertical, name: 'Hr', hostname: null });
+    planeAnswers = (method, path) => (method === 'GET' && path === `/tenants/${a.tenant}/plugin-hosts` ? Response.json({ plugins: [], installs: [withPage, without] }) : undefined);
+    const refused = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body: { scopeIds: [withPage, without], confirm: '2' } });
+    const { needsExport } = (await refused.json()) as { needsExport: Array<{ scopeId: string; canExport: boolean }> };
+    expect(Object.fromEntries(needsExport.map((p) => [p.scopeId, p.canExport]))).toEqual({ [withPage]: true, [without]: false });
+    expect((await host.admin.getScopeRecord(staff, a.tenant, withPage))?.status).toBe('active');
   });
 
   it('moves the team’s own install onto another of the team’s verticals, and answers 200 { moved, refusal }', async () => {

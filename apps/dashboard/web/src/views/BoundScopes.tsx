@@ -86,7 +86,7 @@ export function BoundScopes({
   const [reviewChanged, setReviewChanged] = useState(false);
   const [typed, setTyped] = useState('');
   // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
-  const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string }[]>([]);
+  const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string; canExport?: boolean }[]>([]);
   const [exportErr, setExportErr] = useState<string | null>(null);
   const [withoutExport, setWithoutExport] = useState(false);
   const [showForks, setShowForks] = useState(false);
@@ -199,12 +199,17 @@ export function BoundScopes({
     }
   };
 
-  const exportOne = async (scopeId: string) => {
+  const exportOne = async (scopeId: string, name: string) => {
     setExportErr(null);
     try {
       if (!DEV_MOCK) await downloadAppExport(teamId, scopeId);
     } catch (e) {
-      setExportErr(e instanceof Error ? e.message : String(e));
+      // Only found out here when the page was read before it was known (an older answer): said as the row says it.
+      const noPage = e instanceof Error && /app not found/i.test(e.message);
+      setExportErr(
+        `${name} could not be exported${noPage ? `: it has no app page in this dashboard` : e instanceof Error ? `: ${e.message}` : ''}. ` +
+          'Nothing has been retired or removed. Retire without an export only if you do not need its data.',
+      );
     }
   };
 
@@ -491,8 +496,16 @@ export function BoundScopes({
               {pluginAmong.map((p) => (
                 <div key={p.scopeId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <MonoTag>{p.name}</MonoTag>
-                  <span style={{ color: 'var(--text-tertiary)' }}>is a plugin; its data is deleted with it.</span>
-                  <Button variant="ghost" onClick={() => void exportOne(p.scopeId)}>Export</Button>
+                  {p.canExport === false ? (
+                    <span style={{ color: 'var(--text-tertiary)' }}>
+                      is a plugin; its data is deleted with it. It has no app page in this dashboard, so it cannot be exported from here.
+                    </span>
+                  ) : (
+                    <>
+                      <span style={{ color: 'var(--text-tertiary)' }}>is a plugin; its data is deleted with it.</span>
+                      <Button variant="ghost" onClick={() => void exportOne(p.scopeId, p.name)}>Export</Button>
+                    </>
+                  )}
                 </div>
               ))}
               {exportErr && <div style={{ color: 'var(--status-danger-fg)' }}>{exportErr}</div>}
