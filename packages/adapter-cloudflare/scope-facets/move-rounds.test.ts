@@ -410,3 +410,44 @@ it.each([
   // The run's own first check, then where it compared the counts.
   expect(seen).toEqual(['source check counted', ...expected]);
 });
+
+it('counts again in a copy started over, though the copy it continued had counted', async () => {
+  const { t, s } = await existingScope();
+  let progress: FacetMoveCopyProgress | undefined;
+  const paused = await copyAndSeal({
+    scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised',
+    onProgress: async (p) => {
+      progress = p;
+    },
+    keepCopying: () => progress?.caughtUp !== true,
+  }).then(() => expect.unreachable('sealed'), (err: unknown) => (err instanceof FacetMovePaused ? err.progress : Promise.reject(err)));
+  expect(paused.counted).toBe(true);
+  // The continuing run's first attempt meets a write just before its seal, so it copies again from the start.
+  const seen: string[] = [];
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const changes = from.exportDumpChanges.bind(from);
+  from.exportDumpChanges = async (copyId, seq, opts) => {
+    const reply = await changes(copyId, seq, opts);
+    if (opts?.counts) seen.push('counts');
+    return reply;
+  };
+  const wipe = from.wipeCarried.bind(from);
+  let written = false;
+  from.wipeCarried = async (...args) => {
+    if (!written) {
+      written = true;
+      await invoke(routed, t, s, 'facets/touch', { noteId: 'late' });
+    }
+    return wipe(...args);
+  };
+  let attempt = 0;
+  const sealed = await copyAndSeal({
+    scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised', resume: paused,
+    beforeAttempt: async () => {
+      seen.push(`attempt ${++attempt}`);
+    },
+  });
+  expect(sealed).toMatchObject({ attempt: 2 });
+  // The first attempt trusts the count of the copy it continues; the copy started over counts its own.
+  expect(seen).toEqual(['attempt 1', 'attempt 2', 'counts']);
+});
