@@ -1499,6 +1499,7 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
     'refuses app/%s, naming the file and the exact way out',
     (lockfile) => {
       const dir = vertical();
+      writeFileSync(join(dir, 'app', 'package.json'), '{"name":"x-app"}');
       writeFileSync(join(dir, 'app', lockfile), '{}');
       let message = '';
       try {
@@ -1513,6 +1514,14 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
       expect(message).not.toContain('later version');
     },
   );
+
+  it('does not count a lockfile in a directory with no package.json (a fixture, a vendored example)', () => {
+    const dir = vertical();
+    mkdirSync(join(dir, 'fixtures', 'sample'), { recursive: true });
+    writeFileSync(join(dir, 'fixtures', 'sample', 'package-lock.json'), '{}');
+    writeFileSync(join(dir, 'app', 'yarn.lock'), '');
+    expect(() => assertNoNestedLockfile(dir)).not.toThrow();
+  });
 
   it('passes the root lockfile, app/ as a listed member without one, and lockfiles under node_modules or a dot directory', () => {
     const dir = vertical();

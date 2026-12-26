@@ -1462,17 +1462,22 @@ const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.loc
  * else says it is wrong. It warned for one release
  * (0.104.0, #5131) and refuses since. The root's own lockfile is the push's to judge (#2959), not this one's.
  *
+ * Only a lockfile whose directory also holds a `package.json` counts: that pair is a project of its
+ * own, while a fixture, a static folder or a vendored example with a stray lockfile is not one.
+ *
  * Skipped: `node_modules` (dependencies ship their own) and every dot directory (`.git`, a tool's
  * cache). Symlinks are not followed, so a linked package elsewhere is not read as part of the tree.
  */
 export function assertNoNestedLockfile(dir: string): void {
   const found: string[] = [];
   const walk = (at: string, nested: boolean): void => {
-    for (const entry of readdirSync(at, { withFileTypes: true })) {
+    const entries = readdirSync(at, { withFileTypes: true });
+    const isProject = entries.some((e) => e.isFile() && e.name === 'package.json');
+    for (const entry of entries) {
       if (entry.isDirectory()) {
         if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
         walk(join(at, entry.name), true);
-      } else if (nested && entry.isFile() && LOCKFILES.has(entry.name)) {
+      } else if (nested && isProject && entry.isFile() && LOCKFILES.has(entry.name)) {
         found.push(relative(dir, join(at, entry.name)).split('\\').join('/'));
       }
     }
@@ -1491,6 +1496,7 @@ export function assertNoNestedLockfile(dir: string): void {
     '',
     "  Move its dependencies into the root package.json and build it from the root (for an app/,",
     '  `"build": "vite build app"`), or list it in the app\'s pnpm-workspace.yaml as a member.',
+    '  (A lockfile in a directory with no package.json is not counted; delete one that is only a leftover.)',
     '  Then delete its lockfile, run `pnpm install` at the root, and change `runtimeNeeds.build`',
     '  in package.json from `npm --prefix app …` to `vite build app`.',
   ];
