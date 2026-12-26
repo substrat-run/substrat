@@ -48,8 +48,11 @@
     "test:contract-hosts": "vitest run test/contract-hosts.test.ts",
     "test:contract-switch": "vitest run test/contract-switch.test.ts",
     "test:contract-data": "vitest run test/contract-data.test.ts",
-    "test:rest-1": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=1/2",
-    "test:rest-2": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=2/2 && vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts && vitest run -c vitest.egress-gate.config.ts && vitest run -c vitest.store-entry.config.ts",
+    "test:rest-1": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=1/4",
+    "test:rest-2": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=2/4",
+    "test:rest-3": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=3/4",
+    "test:rest-4": "vitest run --exclude test/contract-hosts.test.ts --exclude test/contract-switch.test.ts --exclude test/contract-data.test.ts --shard=4/4",
+    "test:extras": "vitest run -c vitest.supplied-sweeper.config.ts && vitest run -c vitest.scope-facets.config.ts && vitest run -c vitest.broker-facets.config.ts && vitest run -c vitest.egress-gate.config.ts && vitest run -c vitest.store-entry.config.ts",
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "dependencies": {

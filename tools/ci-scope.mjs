@@ -280,39 +280,54 @@ export function lockfileScope(baseText, headText) {
 // length of whichever shard it landed in: no amount of balancing the other packages could shorten
 // it. Its files cannot run side by side inside vitest either — every file shares one
 // workerd and its heap, which runs out at two workers — so the split is across jobs. Its
-// contract suites are three files, each a part; every other file is split in two by vitest's own
-// `--shard`. The scripts partition the suite by construction: the contract parts name their files,
+// contract suites are three files, each a part; every other file is split in four by vitest's own
+// `--shard`, and the five extra vitest configs its `test` script runs are a part of their own. The scripts partition the suite by construction: the contract parts name their files,
 // the rest parts exclude exactly those files and take one `--shard` each, so a new test file lands
 // in a rest part and is never lost.
 
 export const PARTS = {
   'packages/adapter-cloudflare': [
-    'test:contract-hosts', 'test:contract-switch', 'test:contract-data', 'test:rest-1', 'test:rest-2',
+    'test:contract-hosts', 'test:contract-switch', 'test:contract-data',
+    'test:rest-1', 'test:rest-2', 'test:rest-3', 'test:rest-4', 'test:extras',
   ],
 };
 
+// The heaviest parts get a shard each, so two of them never queue behind one another; the
+// lighter ones are balanced by weight with everything else.
 export const PINNED = {
   'packages/adapter-cloudflare#test:contract-hosts': 0,
   'packages/adapter-cloudflare#test:contract-switch': 1,
-  'packages/adapter-cloudflare#test:contract-data': 2,
   'packages/adapter-cloudflare#test:rest-1': 3,
   'packages/adapter-cloudflare#test:rest-2': 4,
+  'packages/adapter-cloudflare#test:rest-3': 5,
 };
 
+// Seconds per unit that it adds to its shard, from main's run 51870386292 (2026-12-26). A shard runs
+// its whole packages side by side (`pnpm -r`) and then each part alone, so a part weighs its vitest
+// Duration plus ~10 s for its process and workerd, and a whole package 0.6 of its Duration, the
+// overlap measured over the six shards. apps/control-plane is the exception: one package long enough
+// to set the length of that side-by-side phase, so it weighs its whole Duration.
 export const WEIGHTS = {
-  'packages/adapter-cloudflare#test:contract-hosts': 360, 'packages/adapter-cloudflare#test:contract-switch': 285,
-  'packages/adapter-cloudflare#test:contract-data': 165, 'packages/adapter-cloudflare#test:rest-1': 437,
-  'packages/adapter-cloudflare#test:rest-2': 363,
-  'demos/ticket0': 223, 'apps/control-plane': 126, 'packages/control-plane-api': 69, 'demos/auth-server': 102,
-  'packages/adapter-sqlite': 87, 'apps/dashboard': 63, 'packages/kernel': 60, 'packages/cli': 73,
-  'demos/manyfold': 58, 'packages/attachment-extractors': 57, 'apps/dashboard/web': 25,
-  'packages/vertical-host': 35, 'engines/notifications': 17, 'demos/todo': 12, 'packages/builder-workspace': 22,
-  'connectors/microsoft365': 17, 'engines/booking': 6, 'packages/vertical-auth': 6, 'packages/contracts': 13,
-  'demos/tock': 17, 'engines/invites': 5, 'connectors/scrive': 11,
-  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'engines/workorder': 11,
-  'engines/invoicing': 8, 'engines/assistant': 8, 'engines/absence': 8, 'apps/router': 6, 'engines/metering': 5,
-  'packages/oidc-rp': 6, 'connectors/fortnox': 4, 'connectors/planima': 6, 'packages/model-emit': 3,
-  'apps/vertical-egress': 6,
+  'packages/adapter-cloudflare#test:contract-hosts': 474, 'packages/adapter-cloudflare#test:contract-switch': 397,
+  'packages/adapter-cloudflare#test:contract-data': 199, 'packages/adapter-cloudflare#test:rest-1': 580,
+  'packages/adapter-cloudflare#test:rest-2': 485, 'packages/adapter-cloudflare#test:rest-3': 470,
+  'packages/adapter-cloudflare#test:rest-4': 355, 'packages/adapter-cloudflare#test:extras': 255,
+  'apps/control-plane': 509, 'apps/dashboard': 136, 'packages/control-plane-api': 130, 'demos/auth-server': 168,
+  'demos/ticket0': 110, 'packages/adapter-sqlite': 109, 'apps/builder': 61, 'packages/cli': 61,
+  'demos/todo': 62, 'packages/kernel': 48, 'packages/attachment-extractors': 37, 'packages/builder-workspace': 35,
+  'packages/vertical-host': 32, 'apps/dashboard/web': 28, 'demos/manyfold': 25, 'packages/template-check': 25,
+  'packages/contracts': 24, 'apps/vertical-egress': 20, 'demos/tock': 20, 'connectors/microsoft365': 17,
+  'connectors/fortnox': 17, 'connectors/scrive': 17, 'engines/protocol': 15, 'connectors/woocommerce': 13,
+  'apps/console': 13, 'apps/router': 11, 'connectors/mail-in': 11, 'engines/notifications': 11,
+  'engines/invoicing': 11, 'connectors/stripe': 10, 'engines/metering': 10, 'engines/booking': 10,
+  'engines/absence': 9, 'demos/notes': 9, 'packages/vertical-auth': 8, 'packages/platform-host': 8,
+  'apps/tcp-bridge': 8, 'packages/elements': 7, 'connectors/bolagsverket': 7, 'engines/assistant': 7,
+  'connectors/planima': 6, 'packages/model-emit': 6, 'engines/workorder': 5, 'engines/invites': 5,
+  'connectors/ics': 4, 'connectors/shopify': 4, 'demos/start': 4, 'packages/builder-generator': 4,
+  'packages/app-client': 4, 'packages/dev-issuer': 4, 'apps/billing': 3, 'packages/contract-tests': 3,
+  'packages/control-plane-client': 3, 'packages/model-providers': 3, 'apps/social-relay': 2,
+  'packages/oidc-rp': 2, 'packages/console-data': 2, 'apps/docs': 1, 'packages/model-view': 1,
+  'apps/builder/web': 1, 'packages/imap-server': 1,
 };
 export const DEFAULT_WEIGHT = 3;
 

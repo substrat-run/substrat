@@ -714,9 +714,9 @@ jobs:
   #
   # Six slices of one selection, run side by side; the matrix below is the only place
   # the count is written. Serially the suites add up to about forty minutes, eighteen of
-  # them adapter-cloudflare's alone, so that one is tested in five parts (tools/ci-scope.mjs
-  # PARTS: its three contract files, and every other file in two vitest shards), each pinned
-  # to its own shard; ci-scope spreads the rest by recorded duration and refuses to answer
+  # them adapter-cloudflare's alone, so that one is tested in eight parts (tools/ci-scope.mjs
+  # PARTS: its three contract files, every other file in four vitest shards, and its five
+  # extra vitest configs), the heaviest pinned to a shard each; ci-scope spreads the rest by recorded duration and refuses to answer
   # unless the slices partition the selection exactly. A shard whose slice of a scoped PR
   # is empty installs, finds nothing to do, and passes.
   test-shard:
