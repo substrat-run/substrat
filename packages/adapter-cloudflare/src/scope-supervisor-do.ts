@@ -335,6 +335,9 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'stageDumpChangesPlatform',
   'commitStagedDumpJudgedPlatform',
   'commitStagedDumpCheckedPlatform',
+  'discardStagedDumpPlatform',
+  'wipeCarriedPlatform',
+  'releaseKeptCopyPlatform',
   'loadStagedStep',
   'discardStagedDump',
   'wipeCarried',
@@ -1126,7 +1129,7 @@ export function defineScopeSupervisorDO(
         }
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
-        if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();
+        if ((method === 'wipeCarried' || method === 'wipeCarriedPlatform') && reply.value === true) this.#closeMoved();
         return reply;
       } finally {
         this.#inflight -= 1;

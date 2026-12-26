@@ -168,6 +168,49 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(batch).exportScopeChangesLocal(s, 'c1', 1)).rejects.not.toThrow(FINALLY);
   });
 
+  it("holds what a carry leaves behind, and the copies let go of, to the control plane's signed call", async () => {
+    const { t, s } = await freshScope();
+    const get = (path: string) => ({ method: 'GET' as const, target: `${path}?scopeId=${s}` });
+    // The kept-copy read: unsigned refused, signed once, and a route that does not reach it refused.
+    await expect(host.withPlatformProof(null).keptCopyLocal(s)).rejects.toThrow(FOR_NOW);
+    const kept = await signed(t, s, get('/internal/kept-copy'));
+    expect(await host.withPlatformProof(kept).keptCopyLocal(s)).toBeNull();
+    const wrongRoute = await signed(t, s, get('/internal/load-marker'));
+    await expect(host.withPlatformProof(wrongRoute).keptCopyLocal(s)).rejects.toThrow(FINALLY);
+
+    // A capture that is not open and a stage that is not held end as nothing; asked for another, refused.
+    const end = await signed(t, s, post('/internal/capture/end', { scopeId: s, copyId: 'c1' }));
+    await expect(host.withPlatformProof(null).endScopeCaptureLocal(s, 'c1')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(end).endScopeCaptureLocal(s, 'c2')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(end).endScopeCaptureLocal(s, 'c1')).toEqual({ ended: false });
+    const discard = await signed(t, s, post('/internal/stage/discard', { scopeId: s, stageId: 'st1' }));
+    await expect(host.withPlatformProof(discard).discardStagedScopeLocal(s, 'st2')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(discard).discardStagedScopeLocal(s, 'st1')).toEqual({ discarded: false });
+
+    // A kept copy released or discarded: each argument is the signed one, and the load stamp is part of it.
+    const release = await signed(t, s, post('/internal/kept-copy/release', { scopeId: s, revision: 'r1', loadStamp: 'l1' }));
+    await expect(host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r2', undefined, 'l1')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r1')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r1', undefined, 'l1')).toEqual({ refused: 'not-kept' });
+    const away = { carriedTo: 'another-script', at: '2026-01-01T00:00:00.000Z' };
+    const discardKept = await signed(t, s, post('/internal/kept-copy/discard', { scopeId: s, revision: 'r1', ...away }));
+    await expect(host.withPlatformProof(discardKept).discardKeptCopyLocal(s, 'r1', { to: 'elsewhere', at: away.at })).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(discardKept).discardKeptCopyLocal(s, 'r1', { to: away.carriedTo, at: away.at })).toEqual({ refused: 'not-kept' });
+
+    // The wipe: the stamp, the revision fence, the tombstone and whether it protects a changed copy are each the signed one.
+    const wipeBody = { scopeId: s, expectLoadStamp: null, expectRevision: 'r1', protectIfChanged: true, ...away };
+    const wipe = await signed(t, s, post('/internal/wipe-carried', wipeBody));
+    await expect(host.withPlatformProof(null).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, {})).rejects.toThrow(FOR_NOW);
+    const asked = { expectRevision: 'r1', protectIfChanged: true };
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, 'other', { to: away.carriedTo, at: away.at }, asked)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, { expectRevision: 'r1' })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: 'elsewhere', at: away.at }, asked)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, { ...asked, protectIfChanged: false })).rejects.toThrow(FINALLY);
+    // The signed one runs: the store has moved since revision `r1`, so the wipe refuses (false) and destroys nothing.
+    expect(await host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, asked)).toBe(false);
+    expect(await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'after' })).toBeDefined();
+  });
+
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {
     // A supervisor with the switch off, and an app running both classes whose object form serves the
     // scope: the stub leaves the dump out whenever it carries a proof, so each reads it from the body.
