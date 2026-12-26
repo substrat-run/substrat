@@ -503,6 +503,7 @@ import {
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
+  deploymentRefProblem,
   environmentServingRefFor,
   majorServingRefFor,
   stableDeploymentRefFor,
@@ -15828,6 +15829,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     input.verticalSlug = slug;
+    const refProblem = deploymentRefProblem(slug, input.id, input.deploymentRef);
+    if (refProblem) return refuse(c, 'validation_failed', refProblem);
     let sentRegistry: unknown;
     let publishedManifest: StoredDeployManifest | undefined;
     let scopeStores: readonly ScopeStoreNeed[] = [];

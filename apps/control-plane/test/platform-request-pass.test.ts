@@ -287,10 +287,10 @@ describe('pendingWrites: the pass settles its ledger writes before it returns (#
       landed.push('late');
       // A write made while the pass is settling, tracked after `settle` began and landing on a
       // later task than everything `settle` saw first.
-      writes.track(new Promise((resolve) => setTimeout(resolve, 0)).then(() => landed.push('follow-up')));
+      void writes.track(new Promise((resolve) => setTimeout(resolve, 0)).then(() => landed.push('follow-up')));
     });
-    writes.track(late);
-    writes.track(Promise.reject(new Error('directory unavailable')));
+    void writes.track(late);
+    void writes.track(Promise.reject(new Error('directory unavailable')));
     let settled = false;
     const settling = writes.settle().then(() => (settled = true));
     await Promise.resolve();
@@ -298,6 +298,14 @@ describe('pendingWrites: the pass settles its ledger writes before it returns (#
     releaseLate();
     await settling;
     expect(landed).toEqual(['late', 'follow-up']);
+  });
+
+  it('hands back the write it tracks, so a connector sweep closes its attempt only once its row has landed', async () => {
+    const writes = pendingWrites();
+    const write = new Promise<string>((resolve) => setTimeout(() => resolve('landed'), 0));
+    const handed = writes.track(write);
+    expect(handed).toBe(write);
+    await expect(handed).resolves.toBe('landed');
   });
 });
 
