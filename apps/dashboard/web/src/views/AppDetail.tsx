@@ -3,6 +3,7 @@ import { deleteUnfinished } from '../lib/fleet-rows';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type OutsideClientsView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
+import { downloadAppExport } from '../lib/export-download';
 import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, issuerScopeNote, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat, visitTarget } from '../lib/owner-seat';
@@ -2747,18 +2748,6 @@ function Previews({ teamId, app, canClaimOwnerSeat }: { teamId: string; app: App
  * the Previews tab). Import is a team owner's or admin's (#2573): a restore replaces
  * the app's permission state with the file's too.
  */
-/** Fetch the app export and hand it to the browser as a `.dump.json`; the dump says whether it is masked. */
-async function downloadAppExport(teamId: string, app: AppRow) {
-  const dump = await teamApi(teamId).exportInstalledApp({ scopeId: app.app_scope_id });
-  const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${dump.tenantId}__${dump.scopeId}.dump.json`;
-  a.click();
-  URL.revokeObjectURL(a.href);
-  return dump;
-}
-
 function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow; canRestore: boolean }) {
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -2774,7 +2763,7 @@ function ExportImport({ teamId, app, canRestore }: { teamId: string; app: AppRow
         setNote('Export is not available in the preview.');
         return;
       }
-      const dump = await downloadAppExport(teamId, app);
+      const dump = await downloadAppExport(teamId, app.app_scope_id);
       const rows = dump.tables.reduce((n, t) => n + t.rows.length, 0);
       setNote(
         dump.masked
@@ -4318,7 +4307,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
     try {
       if (DEV_MOCK) setExported('Export is not available in the preview.');
       else {
-        const dump = await downloadAppExport(teamId, app);
+        const dump = await downloadAppExport(teamId, app.app_scope_id);
         setExported(`Exported ${dump.tables.length} tables${dump.masked ? ', with recognized personal data pseudonymized' : ', full fidelity'}.`);
       }
     } catch (e) {

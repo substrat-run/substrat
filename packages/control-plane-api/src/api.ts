@@ -399,6 +399,7 @@ import {
   namedAppsOf,
   offeringInstallsIn,
   pluginHostsOf,
+  pluginInstallsOf,
   retireBlockersOf,
   runningContractsOf,
   usesContracts,
@@ -11621,7 +11622,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
   app.get('/tenants/:tenantId/plugin-hosts', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-    return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
+    // `installs`: every plugin install short of reaped, bound or not, which is what a delete's export prompt reads.
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    return c.json({ plugins: await pluginHostsOf(deps, tenantId), installs: await pluginInstallsOf(deps, tenantId) });
   });
 
   for (const [action, run] of Object.entries(transitions)) {
