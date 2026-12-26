@@ -10,7 +10,7 @@ export { MAX_MAILBOX_NAME, decodeMailboxName, encodeMailboxName } from './utf7.j
 export type { Connection, ConnectionInfo, Handler } from './contract.js';
 export { MAX_WILDCARDS, collapseWildcards, matchGlob, wildcardCount, type Meter } from './glob.js';
 export { DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_PRE_AUTH_MS, ImapHandler, MAX_FAILURES, accountTopic, quote, type ImapDeps, type ImapState, type SessionRegistry } from './handler.js';
-export { DEFAULT_LOGIN_LIMITS, MemoryAttemptStore, limitLogins, passwordAuthenticator, sourceKeys, type AttemptChange, type AttemptStore, type LoginLimiterOptions, type LoginLimits, type SlowKey } from './login-limit.js';
+export { DEFAULT_LOGIN_LIMITS, MemoryAttemptStore, ceilingOf, limitLogins, passwordAuthenticator, sourceKeys, type AttemptChange, type AttemptRow, type AttemptStore, type LoginLimiterOptions, type LoginLimits, type SlowKey } from './login-limit.js';
 export { MemoryStore } from './memory-store.js';
 export type { Authenticator, FolderInfo, LoginResult, MailStore } from './store.js';
 export { MAX_ADDRESSES, MAX_BOUNDARY, MAX_HEADERS, MAX_HEADER_BLOCK, MAX_HEADER_VALUE, MAX_PARAMS, type ParseMeter, MAX_NESTING, MAX_PARTS, bodyStructure, envelope, nstring, parseAddresses, parseMessage, sectionOf, toBinaryString, fromBinaryString, type Header, type MimePart, type ParsedMessage } from './mime.js';

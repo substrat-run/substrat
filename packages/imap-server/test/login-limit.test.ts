@@ -1,19 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LOGIN_LIMITS, MemoryAttemptStore, limitLogins, passwordAuthenticator, sourceKeys, type AttemptStore, type Authenticator } from '../src/index.js';
+import { DEFAULT_LOGIN_LIMITS, MemoryAttemptStore, ceilingOf, limitLogins, passwordAuthenticator, sourceKeys, type AttemptStore, type Authenticator } from '../src/index.js';
 
 const PASSWORD = 'correct horse battery';
 
-function world(o: { store?: AttemptStore } = {}) {
+function world<S extends AttemptStore = MemoryAttemptStore>(o: { store?: S } = {}) {
   let clock = 1_000_000;
   const waits: number[] = [];
   const checked: string[] = [];
   const inner: Authenticator = {
     async login(user, password) {
       checked.push(user);
-      return user === 'ann@example.test' && password === PASSWORD ? { ok: true, account: 'ann' } : { ok: false, reason: 'invalid' };
+      if (password !== PASSWORD) return { ok: false, reason: 'invalid' };
+      if (user === 'ann@example.test') return { ok: true, account: 'ann' };
+      return /^u\d+@office\.test$/.test(user) ? { ok: true, account: user } : { ok: false, reason: 'invalid' };
     },
   };
-  const store = o.store ?? new MemoryAttemptStore();
+  const store = (o.store ?? new MemoryAttemptStore()) as S;
   const auth = limitLogins(inner, {
     store,
     now: () => clock,
@@ -22,7 +24,7 @@ function world(o: { store?: AttemptStore } = {}) {
     },
   });
   const login = (user: string, password: string, address = '192.0.2.1') => auth.login(user, password, { address, connection: 'c' });
-  return { login, waits, checked, store, advance: (ms: number) => (clock += ms) };
+  return { login, waits, checked, store, now: () => clock, advance: (ms: number) => (clock += ms) };
 }
 
 describe('the login limiter', () => {
@@ -88,10 +90,79 @@ describe('the login limiter', () => {
   it('keeps no user name or address in the store', async () => {
     const keys: string[] = [];
     const inner = new MemoryAttemptStore();
-    const w = world({ store: { add: (changes, now) => (keys.push(...changes.map((c) => c.key)), inner.add(changes, now)) } });
+    const w = world<AttemptStore>({ store: { add: (changes, now) => (keys.push(...changes.map((c) => c.key)), inner.add(changes, now)) } });
     await w.login('ann@example.test', 'wrong', '2001:db8:1:2::3');
     expect(keys.every((k) => /^[0-9a-f]{64}$/.test(k))).toBe(true);
-    expect(keys).toHaveLength(4);
+    expect(new Set(keys).size).toBe(4);
+  });
+});
+
+describe('what a stranger can make the store hold', () => {
+  const { source, network, account, pair } = DEFAULT_LOGIN_LIMITS;
+  const lifetime = Math.max(
+    ceilingOf(source.slowAfter) * source.decayMs,
+    network.ceiling! * network.decayMs,
+    ceilingOf(account.slowAfter) * account.decayMs,
+    ceilingOf(pair.refuseAfter) * pair.decayMs,
+  );
+
+  it('leaves a bounded number of rows and writes for 10,000 random names from one source, and none once they decay', async () => {
+    const w = world();
+    for (let i = 0; i < 10_000; i++) await w.login(`n${i}@example.test`, 'x');
+    const bound = 1 + 2 * (ceilingOf(source.slowAfter) - 1);
+    expect(w.store.size).toBeLessThanOrEqual(bound);
+    const writes = [...w.store.writes.values()].sort((a, b) => b - a);
+    expect(writes[0]).toBe(10_000); // the source's own row
+    expect(writes.slice(1).reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(bound - 1);
+    w.advance(lifetime);
+    w.store.sweep(w.now(), 100_000);
+    expect(w.store.size).toBe(0);
+  });
+
+  it('bounds the rows of every /64 in one /48 together, and there only slows a pair with no row', async () => {
+    const w = world();
+    for (let i = 0; i < 2_000; i++) await w.login(`n${i}@example.test`, 'x', `2001:db8:1:${i.toString(16)}::1`);
+    expect(w.store.size).toBeLessThanOrEqual(1 + 3 * (network.ceiling! - 1));
+    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:ffff::1')).toEqual({ ok: true, account: 'ann' });
+    expect(w.waits.at(-1)).toBe(DEFAULT_LOGIN_LIMITS.slow.maxMs);
+  });
+
+  it('refuses a target tried from a source that random names filled, after no more than five password checks', async () => {
+    const w = world();
+    for (let i = 0; i < ceilingOf(source.slowAfter); i++) await w.login(`n${i}@example.test`, 'x');
+    const checked = w.checked.length;
+    for (let i = 0; i < 50; i++) await w.login('ann@example.test', 'guess');
+    expect(w.checked.length - checked).toBeLessThanOrEqual(pair.refuseAfter);
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual({ ok: false, reason: 'throttled' });
+    expect(await w.login('ann@example.test', PASSWORD, '198.51.100.7')).toEqual({ ok: true, account: 'ann' });
+  });
+
+  it('lets an office of 50 known users sign in at once while a stranger on the same address floods', async () => {
+    const w = world();
+    const office = Array.from({ length: 50 }, (_, i) => `u${i}@office.test`);
+    for (const u of office) expect(await w.login(u, PASSWORD)).toMatchObject({ ok: true });
+    for (let i = 0; i < 1_000; i++) await w.login(`n${i}@example.test`, 'x');
+    const waited = w.waits.length;
+    expect(await Promise.all(office.map((u) => w.login(u, PASSWORD)))).toEqual(office.map((u) => ({ ok: true, account: u })));
+    expect(w.waits.length).toBe(waited);
+    // A known pair still refuses past its own limit.
+    for (let i = 0; i < pair.refuseAfter; i++) await w.login(office[0]!, 'wrong');
+    expect(await w.login(office[0]!, PASSWORD)).toEqual({ ok: false, reason: 'throttled' });
+  });
+
+  it('never fills its source from one client looping on an old password', async () => {
+    const w = world();
+    for (let i = 0; i < 1_000; i++) await w.login('ann@example.test', 'old');
+    expect(await w.login('bob@example.test', 'x')).toEqual({ ok: false, reason: 'invalid' });
+    expect(w.waits).toEqual([]);
+    expect(w.checked).toHaveLength(pair.refuseAfter + 1);
+  });
+
+  it('holds a hammered pair at its ceiling, so it recovers in bounded time', async () => {
+    const w = world();
+    for (let i = 0; i < 100; i++) await w.login('ann@example.test', 'wrong');
+    w.advance((ceilingOf(pair.refuseAfter) - pair.refuseAfter + 1) * pair.decayMs);
+    expect(await w.login('ann@example.test', PASSWORD)).toEqual({ ok: true, account: 'ann' });
   });
 });
 
