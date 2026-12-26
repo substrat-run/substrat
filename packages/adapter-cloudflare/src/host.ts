@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -330,6 +330,7 @@ import {
   outboundOfManifestJson,
   SCOPE_GATE_REASONS,
   substratError,
+  FACET_ROUTE_REFUSED,
   MODULE_OBJECTS_NOT_CARRIED,
   type ModuleObjectsRecord,
   errorCodeOf,
@@ -2631,7 +2632,7 @@ interface ScopeStubRpc {
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }>;
+  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -15905,7 +15906,13 @@ export class CloudflareScopeHost implements ScopeHost {
           // Only to the load the facet's seal names.
           const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
           const routed = await to.setScopeClassHere('object', fence, sealedLoad);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
+          if ('refused' in routed) {
+            const said = `the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`;
+            // A later holder took the scope over: its own run moves the route.
+            if (routed.refused === 'superseded') throw new FacetMoveError(said);
+            // Served by neither until a person acts: its own reason, which the state read explains (`routeBack`).
+            throw substratError('conflict', said, { reason: FACET_ROUTE_REFUSED });
+          }
           routedBack = true;
         };
         const sealed = await copyAndSeal({
@@ -15991,7 +15998,7 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
+  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld }> {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 

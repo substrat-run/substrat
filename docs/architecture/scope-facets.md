@@ -315,7 +315,7 @@ in the object form: the facet answers that it is sealed toward the object form a
 from then on refuses a tombstone under a lower one. The facet's tombstone names the load it hands the scope to
 (`CarriedAway.loaded`), and the route moves back only to a whole store holding that load: never to a tombstone or
 an empty object (`no-rows`), a copy still loading (`loading`) or another load (`other-load`), each refusal saying
-in words what state the scope is left in (`ROUTE_BACK_STATE`). A stage left beside the load is dropped. A tombstone
+in words what state the scope is left in (`ROUTE_BACK_STATE`). The platform's call answers such a refusal `conflict` with the reason `facet_route_refused` (a superseded one stays a plain refusal), and the scope's move state shows it to staff, read live while the facet is sealed toward the object form and the route has not moved back (`routeBack`). A stage left beside the load is dropped. A tombstone
 written before it names no load, so there the whole store is the only check, as it was.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The

@@ -1,4 +1,4 @@
-import type { EntityGrantShape, FacetMoveRunProgress, RoleDefinition } from '@substrat-run/contracts';
+import type { EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, RoleDefinition } from '@substrat-run/contracts';
 import { REWIND_REFUSED } from './rewind-refusal.js';
 import { EXECUTOR_ROUTE_NOT_DUE, type ExecutorRouteNotDue } from './executor-route.js';
 import { SYSTEM_DOOR_MOVED, type SystemDoorMoved } from './system-door.js';
@@ -489,6 +489,7 @@ import {
   FACET_ROLLBACK_KEY,
   type FacetRollbackFence,
   type RouteBackRefusal,
+  ROUTE_BACK_STATE,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -15622,6 +15623,22 @@ function scopeClass(
     }
 
     /**
+     * Why the route may not move back to this store, or null: only to a whole store, never to a tombstone or
+     * an empty object, never to a copy still loading, and never to another load than the facet's seal handed
+     * the scope to. Such a copy is not the scope, and the facet keeps refusing calls until a rollback lands
+     * the right one. Reads only, for the route and for the state read alike.
+     */
+    private routeBackRefusal(sealedLoad?: LoadMarker): 'no-rows' | 'loading' | 'other-load' | null {
+      if (this.loadInPieces) return 'loading';
+      if (this.metaValue(CARRIED_AWAY_KEY) !== null || this.provisionedFor() === null) return 'no-rows';
+      if (sealedLoad) {
+        const here = this.loadMarker();
+        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return 'other-load';
+      }
+      return null;
+    }
+
+    /**
      * Move the route (`scope-facet-move.ts`). `supervised` only once this store is a move's sealed
      * tombstone, so the route never leaves rows behind it; `object` only where this store holds the
      * scope (a rollback's load landed here), never over a tombstone, so it never routes to one.
@@ -15648,15 +15665,8 @@ function scopeClass(
         await this.recordSupervised();
         return { class: 'supervised' };
       }
-      // Only to a whole store: never to a tombstone or an empty object, never to a copy still loading, and
-      // never to another load than the facet's seal handed the scope to. Such a copy is not the scope, and
-      // the facet keeps refusing calls until a rollback lands the right one.
-      if (this.loadInPieces) return { refused: 'loading' };
-      if (away !== null || this.provisionedFor() === null) return { refused: 'no-rows' };
-      if (sealedLoad) {
-        const here = this.loadMarker();
-        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'other-load' };
-      }
+      const refused = this.routeBackRefusal(sealedLoad);
+      if (refused) return { refused };
       // A stage another run left beside the whole store holds rows nothing will load.
       const stage = this.stageHead();
       if (stage) this.discardStagedDump(stage.stageId);
@@ -16190,11 +16200,29 @@ function scopeClass(
      * one under way has come (`facetMoveProgressOf`). Reads only: the registration, the seal, the capture's
      * last touch and the newest outbox id, each kept by the move or the scope anyway.
      */
-    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
+    async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld }> {
       this.assertObjectForm('facetMoveState');
       const registration = (await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY)) ?? null;
       const progress = registration ? facetMoveProgressOf(registration, this.facetMoveProgressFacts(registration)) : null;
-      return { class: await this.scopeClassHere(), registration, ...(progress ? { progress } : {}) };
+      const cls = await this.scopeClassHere();
+      const routeBack = cls === 'supervised' ? await this.routeBackHeld() : null;
+      return { class: cls, registration, ...(progress ? { progress } : {}), ...(routeBack ? { routeBack } : {}) };
+    }
+
+    /**
+     * A rollback's route the object form refuses after the facet's seal, read live: only where a rollback's
+     * copy is marked here and the facet answers that it is sealed toward this object. Nothing else pays the
+     * facet's read.
+     */
+    private async routeBackHeld(): Promise<FacetRouteBackHeld | null> {
+      const scopeId = this.ctx.storage.kv.get<string>(OBJECT_COPY_KEY);
+      const target = this.env.SCOPE_SUPERVISED;
+      if (!scopeId || !target) return null;
+      const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
+      const sealed = unwrapReply(await facet.moveCheck());
+      if (sealed.carriedAwayTo !== classMoveTarget('object')) return null;
+      const refused = this.routeBackRefusal(sealed.carriedAwayLoaded);
+      return refused ? { refused, state: ROUTE_BACK_STATE[refused] } : null;
     }
 
     /** What the state read knows of a move under way besides its registration, read and never written. */

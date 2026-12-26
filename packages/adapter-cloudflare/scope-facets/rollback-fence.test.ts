@@ -220,7 +220,13 @@ it('never routes back to a copy still loading or to another than the seal names,
   // The object form's wake does not route there, and neither does the platform's next call.
   const after = await outcome(t, s);
   expect(after).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(loading\): the object form is in the middle of loading a copy/);
+  expect(await routed.rollbackScopeFromFacetLocal(s).then(() => null, (err: unknown) => err)).toMatchObject({
+    code: 'conflict',
+    extensions: { reason: 'facet_route_refused' },
+    message: expect.stringMatching(/did not move back \(loading\): the object form is in the middle of loading a copy/),
+  });
+  // Staff read the same state from the scope's move state.
+  expect((await routed.facetMoveStateLocal(s)).routeBack).toEqual({ refused: 'loading', state: expect.stringMatching(/in the middle of loading a copy/) });
   expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'loading' });
   expect(await routed.scopeClassLocal(s)).toBe('supervised');
 });
@@ -249,7 +255,13 @@ it('refuses to route back to a whole load other than the one the seal names', as
   expect(await objectForm(s).setScopeClassHere('object', undefined, sealedLoad)).toEqual({ refused: 'other-load' });
   expect((await outcome(t, s)).class).toBe('supervised');
   // Nor the platform's next call, which finds the facet sealed and has only its route left to move.
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(other-load\)/);
+  expect(await routed.rollbackScopeFromFacetLocal(s).then(() => null, (err: unknown) => err)).toMatchObject({
+    code: 'conflict',
+    extensions: { reason: 'facet_route_refused' },
+    message: expect.stringMatching(/did not move back \(other-load\)/),
+  });
+  // Staff read the same state from the scope's move state.
+  expect((await routed.facetMoveStateLocal(s)).routeBack).toEqual({ refused: 'other-load', state: expect.stringMatching(/holds another load than the one the facet's seal names/) });
   expect([await routed.scopeClassLocal(s), await objectNotes(s)]).toEqual(['supervised', 20]);
 });
 

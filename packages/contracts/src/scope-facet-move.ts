@@ -82,11 +82,26 @@ export const facetMoveRunProgress = z.object({
 });
 export type FacetMoveRunProgress = z.infer<typeof facetMoveRunProgress>;
 
+/**
+ * The `conflict` reason a rollback answers when the facet is sealed toward the scope's object form and the
+ * route did not move back: the scope is served by neither until a person acts (`routeBack` says why).
+ */
+export const FACET_ROUTE_REFUSED = 'facet_route_refused';
+
+/**
+ * A facet sealed toward the scope's object form whose route has not moved back, and why the object form
+ * refuses it: `no-rows`, `loading` or `other-load`, with the state in words. Read live, never stored.
+ */
+export const facetRouteBackHeld = z.object({ refused: z.string().min(1), state: z.string() });
+export type FacetRouteBackHeld = z.infer<typeof facetRouteBackHeld>;
+
 /** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
 export const facetMoveState = z.object({
   class: scopeClass,
   registration: facetMoveRegistration.nullable(),
   progress: facetMoveRunProgress.optional().catch(undefined),
+  /** A rollback's route that the object form refuses after the facet's seal (absent from an older adapter). */
+  routeBack: facetRouteBackHeld.optional().catch(undefined),
 });
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 

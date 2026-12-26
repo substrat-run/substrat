@@ -14,3 +14,14 @@ describe('facetMoveState reads a move\'s progress leniently', () => {
     expect(parsed).toEqual({ class: 'object', registration, ...(read ? { progress: read } : {}) });
   });
 });
+
+// A route back held after the facet's seal is read the same way: what staff are shown never fails the read.
+describe("facetMoveState reads a held route back leniently", () => {
+  it.each([
+    ['a refusal a later adapter names is kept, with its words', { refused: 'other-shape', state: 'in words' }, { refused: 'other-shape', state: 'in words' }],
+    ['a route back of another shape is left out', { refused: 3 }, undefined],
+  ])('%s', (_name, routeBack, read) => {
+    const parsed = facetMoveState.parse({ class: 'supervised', registration: null, routeBack });
+    expect(parsed).toEqual({ class: 'supervised', registration: null, ...(read ? { routeBack: read } : {}) });
+  });
+});
