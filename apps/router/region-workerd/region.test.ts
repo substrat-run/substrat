@@ -41,11 +41,13 @@ export class AppFacet extends DurableObject {
 export default { fetch: () => new Response('not an entry') };
 `;
 
+/** The platform's own binary, not the npm launcher in front of it: killing the launcher leaves the native process running. */
 const workerdBin = () => {
   const pnpm = join(ROOT, 'node_modules/.pnpm');
-  const found = readdirSync(pnpm).filter((d) => d.startsWith('workerd@')).sort().reverse()
-    .map((d) => join(pnpm, d, 'node_modules/workerd/bin/workerd')).find((f) => existsSync(f));
-  if (!found) throw new Error('no workerd under node_modules/.pnpm');
+  const platform = `${process.platform}-${process.arch}`;
+  const found = readdirSync(pnpm).filter((d) => d.startsWith(`@cloudflare+workerd-${platform}@`)).sort().reverse()
+    .map((d) => join(pnpm, d, `node_modules/@cloudflare/workerd-${platform}/bin/workerd`)).find((f) => existsSync(f));
+  if (!found) throw new Error(`no workerd binary for ${platform} under node_modules/.pnpm`);
   return found;
 };
 
@@ -62,12 +64,12 @@ let port = 0;
 let log = '';
 
 const call = (path: string, init: { method?: string; host?: string; body?: string } = {}) =>
-  new Promise<{ status: number; text: string }>((ok, fail) => {
+  new Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }>((ok, fail) => {
     const req = httpRequest({ host: '127.0.0.1', port, path, method: init.method ?? 'GET', headers: {
       host: init.host ?? HOST, ...(init.body ? { 'content-length': String(Buffer.byteLength(init.body)) } : {}) } }, (res) => {
       let text = '';
       res.on('data', (c) => (text += c));
-      res.on('end', () => ok({ status: res.statusCode!, text }));
+      res.on('end', () => ok({ status: res.statusCode!, text, headers: res.headers }));
     });
     req.on('error', fail);
     req.end(init.body);
@@ -143,6 +145,18 @@ it('a publish, a rollback and a withdrawal are seen by the very next request', a
   expect(JSON.parse((await call('/')).text)).toMatchObject({ release: 'r1' });
   expect((await publish(at + 2, null)).status).toBe(204);
   expect((await call('/')).status).toBe(404);
+});
+
+it('a directory naming a release this bundle does not hold is refused with a wait, and the held release serves again once it is named', async () => {
+  const at = Date.now() - 100;
+  expect((await publish(at, 'r1')).status).toBe(204);
+  expect(JSON.parse((await call('/')).text)).toMatchObject({ release: 'r1' });
+  expect((await publish(at + 1, 'not-in-this-bundle')).status).toBe(204);
+  const refused = await call('/');
+  expect(refused.status).toBe(503);
+  expect(refused.headers['retry-after']).toBe('5');
+  expect((await publish(at + 2, 'r1')).status).toBe(204);
+  expect(JSON.parse((await call('/')).text)).toMatchObject({ release: 'r1' });
 });
 
 it('answers a fresh health probe from the owner of the directory', async () => {

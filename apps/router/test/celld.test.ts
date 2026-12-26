@@ -90,7 +90,7 @@ it('pins the supervisor and code to the installation and keeps the scope databas
 
 it('keeps the release active until the last response chunk is delivered', async () => {
   const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
-  const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: () => install }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const stream = new TransformStream<Uint8Array, Uint8Array>();
   const writer = stream.writable.getWriter();
@@ -120,7 +120,7 @@ it('refuses a delayed ref still installed for another scope, including on cold s
     ['install/["tenant","todo","other"]', a],
     ['install/["tenant","todo","moved"]', b],
   ]);
-  const env = { ROUTES: { get: (key: string) => rows.get(key) } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: (key: string) => rows.get(key) }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const get = vi.fn(() => ({ fetch: () => new Response(null) }));
   const ctx = { facets: { get, abort } } as unknown as DurableObjectState;
@@ -148,6 +148,7 @@ it('accepts only fresh publications for this region and never falls back to cach
       get: (key: string) => JSON.parse(rows.get(key) ?? 'null'),
       put: (key: string, value: string) => rows.set(key, value),
     },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => ({ fetch: (req: Request) => new Response(req.headers.get('x-substrat-placement')) }) },
     DIRECTORY: { getByName: () => writer },
   } as unknown as Parameters<typeof region.fetch>[1];
@@ -200,6 +201,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const env = {
     ...managedRegion(secret),
     ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => supervisor },
   } as unknown as Parameters<typeof region.fetch>[1];
   const supervisor = new AppSupervisor({

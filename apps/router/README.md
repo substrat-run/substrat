@@ -99,6 +99,9 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
   (`workerd serve --env-file`, or `EnvironmentFile=` in the unit), mode 0600, never the command line, never the bucket
   (a KV value in a cluster is stored in the bucket), never a log line. Turn core dumps off for the unit
   (`LimitCORE=0`), since a dump holds the environment.
+- Bundle first, previous release kept: a directory naming a release the bundle does not hold gets `503` with
+  `Retry-After` before the working facet is touched, so the app keeps its release until a bundle holding the new one
+  is in. The directory's owner not answering gives the same `503` for a request and for the health probe.
 - Not built there: the operator-staged adoption row (it lived in KV) and the egress binding of #4648.
 
 A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls

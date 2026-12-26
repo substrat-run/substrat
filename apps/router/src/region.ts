@@ -201,9 +201,14 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     if (before?.id !== id) {
       // A delayed placement must not reopen an upgraded database under old code.
       // Check on cold start too. Another call may have switched or entered while KV answered.
-      const latest = this.env.REGION_ID
-        ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
-        : await installation(this.env.ROUTES!, tenant, app, scope);
+      let latest;
+      try {
+        latest = this.env.REGION_ID
+          ? publishedInstall(await directoryEntry(this.env, new URL(request.url).hostname), tenant, app, scope)
+          : await installation(this.env.ROUTES!, tenant, app, scope);
+      } catch {
+        return unreachable();
+      }
       current = this.active.get(name);
       if (
         latest?.team !== team || latest.deploymentRef !== deploymentRef ||
@@ -212,6 +217,13 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
         return answerProblem(503, 'Application release changing. Retry shortly.');
       }
     }
+    // Bundle first, previous release kept: a release this bundle does not hold is refused BEFORE the working
+    // facet is aborted, so the app keeps serving the release it has until a bundle that holds the new one is in.
+    const releaseKey = JSON.stringify([app, release]);
+    const source = current?.id === id ? undefined : typeof __REGION_RELEASES__ === 'undefined'
+      ? await this.env.RELEASES?.get(releaseKey)
+      : __REGION_RELEASES__[releaseKey];
+    if (current?.id !== id && !source) return answerProblem(503, 'Application release not available in this region. Retry shortly.', { 'retry-after': '5' });
     if (current?.id !== id) {
       if (current?.calls) return answerProblem(503, 'Application release changing. Retry shortly.');
       if (current) this.ctx.facets.abort(name, new Error('Application release changed'));
@@ -223,15 +235,14 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
     try {
       const facet = this.ctx.facets.get(name, () => {
         const worker = this.env.LOADER.get(id, async () => {
-          const key = JSON.stringify([app, release]);
-          const source = typeof __REGION_RELEASES__ === 'undefined'
-            ? await this.env.RELEASES?.get(key)
-            : __REGION_RELEASES__[key];
-          if (!source) throw new Error('Missing region release');
+          const held = source ?? (typeof __REGION_RELEASES__ === 'undefined'
+            ? await this.env.RELEASES?.get(releaseKey)
+            : __REGION_RELEASES__[releaseKey]);
+          if (!held) throw new Error('Missing region release');
           return {
             compatibilityDate: '2026-01-01',
             mainModule: 'app.js',
-            modules: { 'app.js': source },
+            modules: { 'app.js': held },
             env: this.env.REGION_ID && app === 'meridian' ? {
               ISSUER: (this.ctx.exports as unknown as {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
@@ -259,6 +270,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 }
 
+const unreachable = () => answerProblem(503, 'Regional directory unavailable.', { 'retry-after': '1' });
+
 // No cross-script directory on celld. An unpublished hostname has no route.
 const noDirectory = {
   idFromName: (name: string) => name,
@@ -279,9 +292,15 @@ export default {
     if (managed && (!env.REGION_ID || !env.REGION_PLATFORM_SECRET || env.REGION_PLATFORM_SECRET.length < 32)) {
       return answerProblem(503, 'Regional directory unavailable.');
     }
-    if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env);
+    // The directory's owner not answering is a wait, not a fault: a request and the health probe get 503 with Retry-After.
+    if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env).catch(unreachable);
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
-    const entry = managed ? await directoryEntry(env, url.hostname) : undefined;
+    let entry;
+    try {
+      entry = managed ? await directoryEntry(env, url.hostname) : undefined;
+    } catch {
+      return unreachable();
+    }
     return router.fetch(request, {
       ...(managed ? { regionResolve: async hostname => hostname === entry?.hostname ? entry.target : undefined } : { ROUTES: env.ROUTES! }),
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
