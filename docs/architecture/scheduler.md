@@ -506,21 +506,23 @@ owner's rule of 2026-12-25, deploy, test, activate: the forced cases run once, a
      calls it late (overdue) and sets it again; one just due, or one whose run is in progress, is not`, and `a
      pass during the back-off does not call the alarm lost: its run met the attempt and chose to wait`
      (cadence-due.test.ts);
+   - a retry due while a new version is served: `%s: a retry due while a new version is served is made
+     exactly once` (cadence-due.test.ts);
    - a switch turned with no push: `SUBSTRAT_EXECUTOR_FIRST_DUE turned %s, with no push: the first attempt is
      made once, by one side`, and `%s: a switch unbound with no push sends the scope back to every pass,
      which makes what the alarm no longer does` (cadence-due.test.ts).
-2. *In TEST, once, on one fixture app.* Both settings name it, `compare:` first, and it is pushed. Then, each
+2. *In TEST, once, on one app that already declares schedules* (tock: nothing is added to it). Both settings
+   name it, `compare:` first, and it is pushed. Then, each
    read on the script's `scope-sweep-net` lines (`missed`, `overdue`, `repaired`, `passMs`), in Operations →
    Sweeps (`substrat:sweep-net` rows), and in the scope-work points (`trigger` `due` or `cadence`):
-   - *a sweeper stopped*: no pass for over twenty minutes; the alarm alone makes the work that comes due, and
-     the first pass after reads `overdue: 0`;
-   - *a retry due during a deploy*: work in the fixture's own code fails once, and the app is pushed while it
-     is due again; after the push it is made once, and the new version's first pass visits the scope;
    - *an app not pushed*: another app's script, uploaded before the settings, has neither binding; its passes
      visit every scope and write no net line.
    Each passes with `missed: 0` and `overdue: 0` on every line and no `substrat:sweep-net` row. Then `on:` for
-   the same app, pushed, and the sweeper-stopped case once more: `skipped` above zero, `passMs` under fifty
-   seconds, no app reading "sweeper silent" on the dashboard, and the same zeros.
+   the same app, pushed. *A sweeper stopped* is read here with no door: the net leaves a proven scope unvisited
+   for twenty minutes, which for that scope is a sweeper that does not pass. Work that comes due inside that
+   time (tock's cadences) is made by the scope's alarm alone (`trigger` `due` or `cadence`, no visit between),
+   and the net's next visit reads `overdue: 0`. With it: `skipped` above zero, `passMs` under fifty seconds, no
+   app reading "sweeper silent" on the dashboard, and the same zeros.
 3. *In production, one app first*, with both settings naming it and the app pushed: its `scope-sweep-net`
    lines read for an hour (six pulse windows) with the same zeros. Then `all`, each app taking it at its next
    push or serve. A `substrat:sweep-net` row stays the alert.

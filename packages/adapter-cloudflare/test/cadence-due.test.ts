@@ -969,6 +969,29 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       expect({ scope: tallyOf(`scope-${mode}`), net: tallyOf(`net-${mode}`) }).toEqual({ scope: scopeRows, net: { alarm: 1 } });
     });
 
+    it.each(['compare', 'on'] as const)('%s: a retry due while a new version is served is made exactly once', async (mode) => {
+      const { s, netPass } = await provenIn(mode);
+      Object.assign(executor(), { failures: 1, delivered: [] });
+      // A first attempt the tail missed, made by the alarm and failed: its retry is written.
+      const id = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      await fireFd(s);
+      expect(await attempts(fdSql, s, id)).toMatchObject({ attempts: 1, error: expect.stringMatching(/provider is down/) });
+      // The retry comes due, its alarm with it, and the version changes under it: a promote serves new code.
+      await fdSql(s, `UPDATE _substrat_deliveries SET next_attempt_at = ? WHERE consumer_module = 'executor:ticked-out' AND event_id = ?`, new Date(Date.now() - 1_000).toISOString(), id);
+      await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now()));
+      firstDueScript().version = `v-${ulid().toLowerCase()}`;
+      // The new version's mark does not hold, so the pass visits; whichever of it and the alarm makes the retry, once.
+      const visited = await netPass();
+      expect(visited.skipped).toBe(0);
+      await vi.waitFor(() => expect(deliveredTimes(id)).toBe(1), { timeout: 5_000, interval: 50 });
+      expect(await attempts(fdSql, s, id)).toMatchObject({ attempts: 2, error: null });
+      // Neither a later pass, the alarm, nor an operation's own drain (which reads every due delivery) makes it again.
+      await netPass();
+      await fireFd(s);
+      expect((await fdHost.drainDue(tenant, s)).attempted).toBe(0);
+      expect(deliveredTimes(id)).toBe(1);
+    });
+
     it.each(['compare', 'on'] as const)('%s: a promote moves the version, so the next pass visits the scope, and work its alarm holds is not lost', async (mode) => {
       const { s, netPass } = await provenIn(mode);
       firstDueScript().version = `v-${ulid().toLowerCase()}`;
