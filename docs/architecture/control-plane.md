@@ -1470,7 +1470,7 @@ tenant reads like a missing one at the gate but is still visible as a tombstone 
    console arms it with the same type-the-slug gate the scope reap uses. Skips the grace window.
 2. **The grace-window sweep** — `runPlatformSweep`'s tenant-reap phase reaps any `deleting`
    tenant whose `deletingAt` is older than `TENANT_RETENTION_DAYS` (the tenant counterpart of
-   `SCOPE_RETENTION_DAYS`). **Opt-in and unset by default** — the reap is irreversible, so a
+   `SCOPE_RETENTION_DAYS`, a day at least: `0` reads as unset, since the sweep takes no copy). **Opt-in and unset by default** — the reap is irreversible, so a
    deployment must name a window before the sweep ever destroys a tenant; a null `deletingAt`
    (marked before the column shipped) is never auto-reaped. The default reaper composes the
    scope-reap seam (archive-if-needed → wipe each scope's DO in its app deployment →

@@ -616,9 +616,11 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Archiving suspends the scope and starts its auto-reap clock (§4.4). It is{' '}
-            <strong>reversible</strong> — Restore brings it back and replays migrations on next
-            access — but the app goes offline until then.
+            Archiving suspends the scope (§4.4). It is <strong>reversible</strong> — Restore brings it back
+            and replays migrations on next access — but the app goes offline until then.{' '}
+            {retention?.archivedScopeDays != null
+              ? `Left archived for ${retention.archivedScopeDays} day${retention.archivedScopeDays === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
+              : 'This platform sets no window: an archived scope is kept until it is reaped by hand.'}
           </p>
           {bound.length > 0 ? (
             <div

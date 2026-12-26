@@ -2807,7 +2807,8 @@ export class ControlPlaneDO extends DurableObject {
     if (!raw?.trim()) return undefined;
     const days = Number(raw);
     const dueAt = at + days * 86_400_000;
-    return Number.isInteger(days) && days >= 0 && dueAt <= 8.64e15 ? dueAt : undefined;
+    // The scope window is a day at least: its sweep takes no copy, so `0` would erase on the next pass.
+    return Number.isInteger(days) && days >= (setting === 'SCOPE_RETENTION_DAYS' ? 1 : 0) && dueAt <= 8.64e15 ? dueAt : undefined;
   }
 
   private armSnapshotReap(scopeId: string, expiresAt: string | null): void {

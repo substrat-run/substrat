@@ -3927,6 +3927,17 @@ function parseRetentionDays(raw: string | undefined): number | undefined {
 }
 
 /**
+ * `SCOPE_RETENTION_DAYS`: the archive retention, one day at least. The sweep takes no backup, so a
+ * window of `0` would erase a scope on the next pass after it is archived, with nothing to restore and
+ * no time to unarchive it. `0` is therefore read as not configured (no automatic reap), never as
+ * "at once" — an operator who wants the erase asks for it by name (the reap, with its copy).
+ */
+export function parseScopeRetentionDays(raw: string | undefined): number | undefined {
+  const days = parseRetentionDays(raw);
+  return days !== undefined && days >= 1 ? days : undefined;
+}
+
+/**
  * `PROVISION_RECONCILE_BATCH` → the sweep's `provisionReconcileBatch` (#1653), or
  * `undefined` for the kernel's default. The same parse as the retention windows, for the
  * same reason: `0` is honored (here, the pause), and anything garbled is the default — a
@@ -5630,7 +5641,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       if (!isSnapshotReapDue(record, now)) return { at: Date.parse(due) };
       await reapExpiredSnapshot({ ...deps, issuerClient: resolveVerticalForScopeFor(env) }, t, s);
     } else {
-      const days = parseRetentionDays(env.SCOPE_RETENTION_DAYS);
+      const days = parseScopeRetentionDays(env.SCOPE_RETENTION_DAYS);
       const due = retentionReapDueAt(record, days);
       if (due === null || days === undefined) return 'done';
       if (!isRetentionReapDue(record, days, nowMs)) return { at: Date.parse(due) };
@@ -7496,7 +7507,7 @@ export default {
         // (its storage is CP-less), then the in-process reapScope for the directory
         // transition + audit. Left unset ⇒ the kernel skips the phase, so a deployment that
         // has not chosen a retention window never auto-deletes an app's data.
-        reapArchivedAfterDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS),
+        reapArchivedAfterDays: parseScopeRetentionDays(env.SCOPE_RETENTION_DAYS),
         reapScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId),
         // The tenant reap's per-scope reap: the same, holding the tenant to `deleting` (D-71).
         reapTenantScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId, { whileTenantDeleting: true }),
@@ -9870,7 +9881,7 @@ export default {
         platformRuntime: platformRuntimeFor(env),
         // The windows the sweep below reaps and prunes by, so the console can say until when a delete is undone.
         platformRetention: {
-          archivedScopeDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
+          archivedScopeDays: parseScopeRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
           scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
         },
         doNamespaces: doNamespacesFor(env),
