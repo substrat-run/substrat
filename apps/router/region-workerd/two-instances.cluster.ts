@@ -316,6 +316,38 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       }, 300_000);
     }
 
+    // (b2) many objects; `killAfter` is the process manager's stop time: the node is killed that long after the signal if it has not exited.
+    for (const [count, killAfter] of [[2000, null], [2000, 8000], [2000, 2000]] as const) {
+      it(`PROBE (b2) ${count} objects, ${killAfter === null ? 'left to exit' : `killed ${killAfter} ms after the signal`}`, async () => {
+        const tag = `p${count}-${killAfter ?? 'free'}`;
+        const names = Array.from({ length: count }, (_, i) => `${tag}-${i}`);
+        const par = async <T>(items: string[], width: number, work: (s: string) => Promise<T>) => {
+          const out: T[] = [];
+          let next = 0;
+          await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) { const k = items[next++]!; out.push(await work(k)); } }));
+          return out;
+        };
+        await par(names, 50, (k) => obj(a, k, 'hit', 60_000));
+        const t0 = Date.now();
+        let exitAt = 0;
+        let killed = false;
+        const exited = stop(a, 'SIGTERM').then(() => { exitAt = Date.now(); });
+        const killer = killAfter === null ? undefined : setTimeout(() => { if (a.child && a.child.exitCode === null) { killed = true; a.child.kill('SIGKILL'); } }, killAfter);
+        const lat = await par(names, 50, async (k) => {
+          const began = Date.now();
+          try { const r = await obj(b, k, 'hit', 90_000); return { ms: Date.now() - began, ok: r.status === 200 }; } catch { return { ms: Date.now() - began, ok: false }; }
+        });
+        const answeredMs = Date.now() - t0;
+        await exited;
+        if (killer) clearTimeout(killer);
+        const exitMs = exitAt - t0;
+        const after = await par(names, 50, async (k) => { try { return (JSON.parse((await obj(b, k, 'hit', 90_000)).text) as { hits: number }).hits; } catch { return -1; } });
+        const ms = lat.map((l) => l.ms).sort((x, y) => x - y);
+        note(`(b2) ${count} objects ${killAfter === null ? 'free' : `killed at ${killAfter}`}`, { exitMs, killed, allAnsweredMs: answeredMs, failed: lat.filter((l) => !l.ok).length, over5s: ms.filter((m) => m > 5000).length, over10s: ms.filter((m) => m > 10_000).length, over19s: ms.filter((m) => m > 19_000).length, p50: ms[Math.floor(ms.length / 2)], p99: ms[Math.floor(ms.length * 0.99)], max: ms.at(-1), lostWrites: after.filter((h) => h < 3).length });
+        await settle(a);
+      }, 400_000);
+    }
+
     it('PROBE (c) a request of 3 s and one of 10 s in flight when SIGTERM arrives', async () => {
       await obj(a, 's3', 'hit'); await obj(a, 's10', 'hit'); await obj(a, 'v3', 'hit'); await obj(a, 'v10', 'hit');
       const result: Record<string, unknown> = {};
