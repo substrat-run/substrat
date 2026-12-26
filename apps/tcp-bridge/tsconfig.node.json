@@ -8,5 +8,5 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["scripts", "test"]
+  "include": ["scripts", "test", "load"]
 }
