@@ -487,6 +487,7 @@ import {
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
+  type FacetRollbackFence,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -15153,6 +15154,23 @@ function scopeClass(
     // -- Track B: an existing scope moved into a facet, and back (`scope-facet-move.ts`) -------
 
     /**
+     * The facet's answer to a rollback's new claim holder, before that holder touches the facet: decided
+     * here, where the rollback's seal is written, in one synchronous step. `sealed` when this store's
+     * tombstone toward the object form is written; otherwise the token is admitted, so a tombstone under a
+     * lower one (a holder whose lease lapsed) is refused from now on (`admitTransitionFence`), and `fenced`.
+     */
+    async fenceRollback(fence: number): Promise<FacetRollbackFence> {
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      if (away && (JSON.parse(away) as CarriedAway).to === classMoveTarget('object')) return { sealed: true };
+      try {
+        this.admitTransitionFence(fence);
+      } catch {
+        return { refused: 'superseded' };
+      }
+      return { fenced: true };
+    }
+
+    /**
      * What a move checks on each side: the rows a dump of this store moves, per table (the count
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
@@ -15174,6 +15192,7 @@ function scopeClass(
           tables: counted.tables.map(({ name, rows }) => ({ name, rows })),
           newestOutbox: newest?.id ?? null,
           carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
+          ...(away && (JSON.parse(away) as CarriedAway).loaded ? { carriedAwayLoaded: (JSON.parse(away) as CarriedAway).loaded! } : {}),
           revision: this.metaValue(WRITE_REVISION_KEY),
           scopeType: this.scopeType(),
           parentScope: this.scopeParent(),
@@ -15608,7 +15627,10 @@ function scopeClass(
       to: ScopeClass,
       /** The transition claim's fencing token: a superseded attempt's route is refused. */
       fence?: number,
-    ): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }> {
+      /** `object`: the load the facet's tombstone names (`CarriedAway.loaded`). The route moves back only to
+       *  that load, and drops a stage left beside it; to any other it is refused `not-the-sealed-copy`. */
+      sealedLoad?: LoadMarker,
+    ): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' | 'not-the-sealed-copy' }> {
       this.assertObjectForm('setScopeClassHere');
       if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
         return { refused: 'superseded' };
@@ -15623,6 +15645,18 @@ function scopeClass(
         return { class: 'supervised' };
       }
       if (away !== null) return { refused: 'no-rows' };
+      // Never to a copy still loading, nor to another than the facet's seal handed the scope to: such a
+      // copy is not the scope, and the facet keeps refusing calls until a rollback lands the right one.
+      if (this.loadInPieces) return { refused: 'not-the-sealed-copy' };
+      if (sealedLoad) {
+        const here = this.loadMarker();
+        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'not-the-sealed-copy' };
+        // A stage another run left beside the sealed load holds rows nothing will load.
+        const stage = this.stageHead();
+        if (stage) this.discardStagedDump(stage.stageId);
+      } else if (this.stageHead() !== null) {
+        return { refused: 'not-the-sealed-copy' };
+      }
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
@@ -15760,9 +15794,10 @@ function scopeClass(
       const scopeId = kv.get<string>(OBJECT_COPY_KEY);
       const target = this.env.SCOPE_SUPERVISED;
       if (!scopeId || !target) return;
-      if (this.carriedAwayCopy || this.loadInPieces || this.stageHead() !== null) return;
+      if (this.carriedAwayCopy || this.loadInPieces) return;
       const facet = target.get(target.idFromName(scopeId)) as unknown as FacetMoveSide;
-      if (unwrapReply(await facet.moveCheck()).carriedAwayTo !== classMoveTarget('object')) {
+      const sealed = unwrapReply(await facet.moveCheck());
+      if (sealed.carriedAwayTo !== classMoveTarget('object')) {
         // Not sealed yet: a rollback still holding its claim may seal it, so come back when its lease ends.
         // With none, nothing is left to finish here: the platform's next rollback continues the copy.
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
@@ -15777,7 +15812,8 @@ function scopeClass(
         return;
       }
       try {
-        await this.setScopeClassHere('object', claimed.fence);
+        // Only to the load the facet's seal names; to any other copy it is refused, and the scope waits for a person.
+        await this.setScopeClassHere('object', claimed.fence, sealed.carriedAwayLoaded);
       } finally {
         await this.releaseScopeTransition(claim);
       }
