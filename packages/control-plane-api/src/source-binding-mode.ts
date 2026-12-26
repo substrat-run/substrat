@@ -19,6 +19,7 @@ import {
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { auditedChange } from './audited-change.js';
 import { isConnectionHolder } from './connection-shares.js';
+import { sourceConnectionLive } from './source-connection-live.js';
 import { sourceUploadRefusal } from './source-upload-relay.js';
 import type { SourceUploadPrepared } from './vertical-connectors.js';
 
@@ -84,7 +85,7 @@ type Bound = { connection: Connection; prepared: Extract<SourceUploadPrepared, {
 
 async function boundForUploads(host: ScopeHost, actor: PlatformActorId, target: SourceBindingModeTarget, options: SourceBindingModeOptions): Promise<Bound> {
   const connection = (await host.admin.listConnections(actor, { tenantId: target.tenantId })).find((c) => c.id === target.connectionId);
-  if (!connection || connection.status !== 'active') throw sourceUploadRefusal(SOURCE_READ_REASON.disconnected);
+  if (!connection || !sourceConnectionLive(connection)) throw sourceUploadRefusal(SOURCE_READ_REASON.disconnected);
   if (!isVerticalConnectorProvider(connection.provider)) throw sourceUploadRefusal(SOURCE_READ_REASON.presignUnsupported);
   const prepared = await options.uploader(connection, target.scopeId);
   if (!prepared.ok) throw sourceUploadRefusal(prepared.why === 'disconnected' ? SOURCE_READ_REASON.disconnected : SOURCE_READ_REASON.presignUnsupported);
