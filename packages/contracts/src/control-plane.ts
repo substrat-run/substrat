@@ -2405,7 +2405,7 @@ export const connectionCheckoutLine = z
   .strict();
 export type ConnectionCheckoutLine = z.infer<typeof connectionCheckoutLine>;
 
-/** At most 5000 characters: what Stripe's Checkout Session object holds for `success_url` and `cancel_url` (its published OpenAPI spec, `checkout.session`), the longest a provider here keeps. */
+/** At most 5000 characters: the `maxLength` Stripe's published OpenAPI spec gives `success_url` and `cancel_url` on its Checkout Session object, and its general ceiling for a string. Its create-call reference documents no lower limit for these two fields, and none is confirmed for them. */
 const checkoutReturnUrl = z
   .string()
   .max(5000)
