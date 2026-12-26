@@ -249,6 +249,48 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     }
   });
 
+  // A cost probe, not a gate (`REGION_CLUSTER_PLANNED=1`): what one node's clean stop costs the region while clients keep calling both
+  // nodes, with and without the router first taking no new work for that node. Numbers go to `REGION_CLUSTER_NUMBERS`.
+  it.skipIf(process.env.REGION_CLUSTER_PLANNED !== '1')('PROBE planned stop: clean, and drained first', async () => {
+    for (const drained of [false, true]) {
+      const leaving = drained ? b : a;
+      const staying = drained ? a : b;
+      // The leaving node leads the object: the first calls land there.
+      for (let i = 0; i < 3; i += 1) await call(leaving, '/');
+      let routing = true; // the router's view: does the leaving node still get new work
+      let toLeaving = 0;
+      let toLeavingFailed = 0;
+      // Clients of the leaving node, as a router would send them, until it takes no new work.
+      const clients = (async () => {
+        while (routing) {
+          try { const r = await call(leaving, '/', {}, 2500); if (r.status === 200) toLeaving += 1; else toLeavingFailed += 1; } catch { toLeavingFailed += 1; }
+          await sleep(100);
+        }
+      })();
+      const stopped = { at: 0, exitMs: 0, drainMs: 0 };
+      const run = await stream(staying, async () => {
+        await sleep(1000);
+        if (drained) {
+          const t = Date.now();
+          routing = false; // no new work; what was in flight finishes
+          await sleep(1000);
+          stopped.drainMs = Date.now() - t;
+        }
+        stopped.at = Date.now();
+        await stop(leaving, 'SIGTERM');
+        stopped.exitMs = Date.now() - stopped.at;
+        routing = false;
+        await sleep(25_000);
+      });
+      await clients;
+      const restarted = Date.now();
+      await start(leaving);
+      note(drained ? 'planned stop, drained' : 'planned stop, clean', { exitMs: stopped.exitMs, drainMs: stopped.drainMs, failedViaStaying: run.failed, kinds: run.kinds, longestGapMs: run.longestGapMs, toLeaving, toLeavingFailed, restartMs: Date.now() - restarted });
+      console.log(`planned stop ${drained ? 'drained' : 'clean'} of ${leaving.name}: exit after ${stopped.exitMs} ms, via ${staying.name} ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms; to the leaving node ${toLeaving} ok ${toLeavingFailed} failed`);
+      await sleep(3000);
+    }
+  }, 180_000);
+
   it('an app reaches a declared public host through the region, and a declared name answering a shut address is refused', async () => {
     const egress = async (u: string) => JSON.parse((await call(a, `/?egress=${encodeURIComponent(u)}`, {}, 15_000)).text) as { status?: number; text?: string; error?: string };
     const open = await egress(`https://${PUBLIC}/`);
