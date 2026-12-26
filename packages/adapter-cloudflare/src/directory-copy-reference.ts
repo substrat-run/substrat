@@ -84,6 +84,7 @@ export const DIRECTORY_COPY_BY_REFERENCE: Readonly<Record<string, DirectoryRefer
   },
   _substrat_sweep_runs: {
     kind: 'log',
+    rewrittenBy: ['directory-tenant-ledgers.ts'],
     why:
       'One row per unit outcome, kept 14 days: inserted (OR IGNORE), and a scope\'s liveness pulse is moved on ' +
       'in place (its time only) while it is the scope\'s newest schedule row; removed only by that retention, ' +
