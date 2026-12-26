@@ -386,6 +386,36 @@ describe('the pass box counts egress on the pass record (D-85, K-70)', () => {
     await reader.cancel();
   });
 
+  it("flushes a run's open bodies in the box's own fail(), before the pass is failed", async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const r = (await exit('on', 1_000_000, undefined, 'r16').fetch(new Request('https://example.com/big'))).body!.getReader();
+    await r.read();
+    await r.read();
+    const before = counted.length;
+    const { passBox, state } = box();
+    await passBox.start(launch('r16'));
+    state.monitors[0]!.reject(new Error('the image has not been prepared'));
+    await settled();
+    expect(failed.map((f) => f.runId)).toEqual(['r16']);
+    expect(counted.slice(before)).toEqual([{ runId: 'r16', host: 'example.com', bytes: 2048, requests: 0 }]);
+    expect(servedWhenCounted.at(-1)).toBe(before + 1);
+  });
+
+  it('writes nothing while another body of the run is open, and the last to end writes for all', async () => {
+    globalThis.fetch = open(2) as typeof fetch;
+    const readers = [];
+    for (let i = 0; i < 2; i++) {
+      const r = (await exit('on', 1_000_000, undefined, 'r17').fetch(new Request('https://example.com/big'))).body!.getReader();
+      await r.read();
+      await r.read();
+      readers.push(r);
+    }
+    await readers[0]!.cancel();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([]);
+    await readers[1]!.cancel();
+    expect(counted.filter((c) => c.requests === 0)).toEqual([{ runId: 'r17', host: 'example.com', bytes: 4096, requests: 0 }]);
+  });
+
   it('still stops a body at its cap, counting in memory, and records once what was handed over', async () => {
     globalThis.fetch = (async () =>
       new Response(

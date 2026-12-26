@@ -404,8 +404,11 @@ interface EgressProps {
  * pass's own close, since the record takes nothing once it is closed), a body's time limit, or
  * `EGRESS_FLUSH_BYTES` unwritten bytes of a host (so a box that dies loses less than that per host,
  * and the writes of a download grow with its size over that, not with its chunks). Per isolate, as the
- * door and the egress hop are two entrypoints of the one script; a door in another isolate cannot see
- * it, and the bytes then land when the bodies end.
+ * door and the egress hop are two entrypoints of the one script. Where a commit or fail is handled
+ * without sight of the open bodies (the box's own `fail()` or a door in another isolate), or the isolate
+ * is evicted, the unflushed bytes are LOST, not landed later: the ledger takes nothing once the pass is
+ * closed. That under-counts the pass record only (bounded by the 8 MiB flush, per host); the daily
+ * budget still counts them, since each hop is settled at what it carried.
  *
  * The run's flushes are one chain (`flushing`): each waits for the one before it, so the flush ahead
  * of a commit never finds nothing owed while an earlier write is still in flight. A write that throws
@@ -484,7 +487,7 @@ function flushPassEgress(runId: string): Promise<void> {
  * grew with the size of a download). The bound: a host's unwritten bytes never pass `EGRESS_FLUSH_BYTES`
  * (8 MiB) when a chunk is handed to the container, so a box or isolate that dies mid-pass leaves the
  * record short by less than that per host, and the bytes in `job.pass-ended` are a lower bound in that
- * case alone. A body that ends, is cancelled or fails, a commit or a fail at the door and a body's time
+ * case alone (the budget still counts them). A body that ends, is cancelled or fails, a commit or a fail at the door and a body's time
  * limit write what is owed first. Writes per body: the request, one per 8 MiB, one at its end: 2 for a
  * 5 000-chunk 5 MiB body, 129 for a 1 GiB one in 1 MiB chunks (1 025 before).
  *
