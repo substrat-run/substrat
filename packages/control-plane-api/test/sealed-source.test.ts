@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { carriedAwayDump, metaValueIn, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
+  ControlPlaneError,
   createR2BackupStore,
   deploymentRefFor,
   DEV_ACTOR_HEADER,
@@ -45,6 +46,13 @@ describe('a copy marked as carried away is refused as a source', () => {
   /** The copy a call to `sc` reaches in script `ref`. */
   const served = (ref: string, sc: string) => (twoClass.has(ref) && of(facets, ref).has(sc) ? of(facets, ref) : of(objects, ref));
   const read = (ref: string, sc: string) => served(ref, sc).get(sc) ?? [];
+  /** What the next reads of a scope's mark answer instead of the mark: a status each, in turn. */
+  const markFails = new Map<string, number[]>();
+  /** Scopes whose copy is read in pages, so a move stages it at its destination. */
+  const paged = new Set<string>();
+  /** The stages a destination holds, by script, scope and stage id; and how many pages were staged. */
+  const stages = new Map<string, ScopeDumpTable[][]>();
+  let pagesStaged = 0;
 
   const clientFor = (ref: string) =>
     ({
@@ -60,8 +68,26 @@ describe('a copy marked as carried away is refused as a source', () => {
         return { tables: tables.length };
       },
       readTombstoneTable: async (sc: string) => {
+        const fail = markFails.get(sc)?.shift();
+        if (fail !== undefined) throw new ControlPlaneError(fail, `the mark could not be read (${fail})`);
         const meta = read(ref, sc).find((t) => t.name === '_substrat_meta');
         return { table: '_substrat_meta', columns: meta?.columns ?? ['key', 'value'], rows: meta?.rows ?? [] };
+      },
+      // Two pages for a scope in `paged`: everything it holds, then nothing; any other reads as whole.
+      exportScopePage: async (sc: string, cursor: string | null) => {
+        if (!paged.has(sc)) return 'predates';
+        return cursor === null
+          ? { tables: read(ref, sc), next: 'p1', loadStamp: 'l', revision: 'r' }
+          : { tables: [], next: null, loadStamp: 'l', revision: 'r' };
+      },
+      stageScopePage: async (into: string, stageId: string, _seq: number, tables: ScopeDumpTable[]) => {
+        pagesStaged++;
+        const key = `${ref}|${into}|${stageId}`;
+        stages.set(key, [...(stages.get(key) ?? []), tables]);
+        return { staged: true };
+      },
+      discardStagedScope: async (into: string, stageId: string) => {
+        stages.delete(`${ref}|${into}|${stageId}`);
       },
       wipeCarriedCopy: async () => 'unfenced',
       loadMarker: async () => 'unfenced',
@@ -75,6 +101,7 @@ describe('a copy marked as carried away is refused as a source', () => {
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
+      provisionRetryDelaysMs: [1, 1],
       deployVertical: async () => undefined,
       fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
       resolveVerticalRef: async (ref) => clientFor(ref),
@@ -165,12 +192,25 @@ describe('a copy marked as carried away is refused as a source', () => {
       const { s, ref } = await w.install('sealed', { legacy: true });
       const res = await post(w, s, 'adopt-serving', {});
       expect(res.status, await res.clone().text()).toBe(412);
-      expect(await detailOf(res)).toContain('carried to another script');
+      const detail = await detailOf(res);
+      expect(detail).toContain("moved into the scope's facet");
+      expect(detail).not.toContain('another script');
       const after = await host.admin.getScopeRecord(staff, w.t, s);
       expect(after?.servingRef ?? null).toBeNull();
       expect(after?.verticalVersionId).toBe(w.v1.id);
       expect(of(objects, w.stable).has(s)).toBe(false);
       expect(of(facets, ref).get(s)).toEqual(notes(`${s} rows`));
+    });
+
+    it('discards the stage a refused move made at its destination', async () => {
+      const w = await world();
+      const { s } = await w.install('sealed', { legacy: true });
+      paged.add(s);
+      const staged = pagesStaged;
+      const res = await post(w, s, 'adopt-serving', {});
+      expect(res.status, await res.clone().text()).toBe(412);
+      expect(pagesStaged).toBeGreaterThan(staged);
+      expect([...stages.keys()].filter((k) => k.includes(s))).toEqual([]);
     });
 
     it('twin: moves a scope its script serves from the facet, and one never moved', async () => {
@@ -193,8 +233,26 @@ describe('a copy marked as carried away is refused as a source', () => {
       const { s } = await w.install('sealed');
       const res = await post(w, s, 'backups', {});
       expect(res.status, await res.clone().text()).toBe(412);
-      expect(await detailOf(res)).toContain('carried to another script');
+      expect(await detailOf(res)).toContain("moved into the scope's facet");
       expect(await backups.list({ tenantId: w.t, scopeId: s })).toEqual([]);
+      // A carry's mark (#1722) names the script the data went to.
+      const carried = await w.install('plain');
+      of(objects, w.stable).set(carried.s, carriedAwayDump({ to: 'some-script', at: new Date().toISOString() }));
+      const refused = await post(w, carried.s, 'backups', {});
+      expect(refused.status).toBe(412);
+      expect(await detailOf(refused)).toContain('carried to another script');
+    });
+
+    it('a reap that asks for a backup of a sealed copy says the scope was not reaped, and the way past', async () => {
+      const w = await world();
+      const { s } = await w.install('sealed');
+      await host.admin.archiveScope(staff, w.t, s);
+      const res = await post(w, s, 'reap', { backup: true });
+      expect(res.status, await res.clone().text()).toBe(412);
+      const detail = await detailOf(res);
+      expect(detail).toContain('it was NOT reaped');
+      expect(detail).toContain('backup=false');
+      expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ status: 'archived' });
     });
 
     it('refuses a snapshot of a sealed copy, and keeps no fork', async () => {
@@ -203,7 +261,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       const v2 = await w.push('0.2.0', 'g2');
       const res = await post(w, s, 'version', { versionId: v2.id, snapshot: true });
       expect(res.status, await res.clone().text()).toBe(412);
-      expect(await detailOf(res)).toContain('carried to another script');
+      expect(await detailOf(res)).toContain("moved into the scope's facet");
       expect(await w.forksOf(s)).toEqual([]);
       expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ verticalVersionId: w.v1.id });
     });
@@ -242,13 +300,54 @@ describe('a copy marked as carried away is refused as a source', () => {
         safetyCopiesSkipped?: { scopeId: string; reason: string }[];
       };
       expect(body.safetyCopiesSkipped?.map((x) => x.scopeId).sort()).toEqual([sealed.s, pinned.s].sort());
-      for (const skipped of body.safetyCopiesSkipped ?? []) expect(skipped.reason).toContain('carried to another script');
+      for (const skipped of body.safetyCopiesSkipped ?? []) expect(skipped.reason).toContain("moved into the scope's facet");
       expect(body.safetyCopies?.map((x) => x.scopeId)).toEqual([plain.s]);
       expect(await backups.list({ tenantId: w.t, scopeId: sealed.s })).toEqual([]);
       expect(await w.forksOf(pinned.s)).toEqual([]);
       for (const { s } of [sealed, pinned, plain]) {
         expect(await host.admin.getScopeRecord(staff, w.t, s)).toMatchObject({ verticalVersionId: v2.id });
       }
+    });
+
+    it('a promote whose read of the mark fails refuses as a failed copy, and skips nothing', async () => {
+      const w = await world();
+      const pinned = await w.install('plain', { jurisdiction: 'eu' });
+      markFails.set(pinned.s, [500, 500, 500]);
+      const v2 = await w.push('0.2.0', 'g2');
+      const res = await w.promote(v2.id, await w.acked(v2.id));
+      expect(res.status, await res.clone().text()).toBe(412);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ reason: 'pre_promote_copy_failed', scopeId: pinned.s });
+      expect(body).not.toHaveProperty('safetyCopiesSkipped');
+      expect(await host.admin.getScopeRecord(staff, w.t, pinned.s)).toMatchObject({ verticalVersionId: w.v1.id });
+      expect(await w.forksOf(pinned.s)).toEqual([]);
+      markFails.delete(pinned.s);
+    });
+
+    it('a transient failure of that read is asked again, and the copy is taken', async () => {
+      const w = await world();
+      const pinned = await w.install('plain', { jurisdiction: 'eu' });
+      markFails.set(pinned.s, [503]);
+      const v2 = await w.push('0.2.0', 'g2');
+      const res = await w.promote(v2.id, await w.acked(v2.id));
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(((await res.json()) as { safetyCopies?: PromoteSafetyCopy[] }).safetyCopies?.map((x) => x.scopeId)).toEqual([pinned.s]);
+    });
+  });
+
+  describe('a deployment that cannot read the mark (404, 501) holds none', () => {
+    it.each([404, 501])('a snapshot and a restore go ahead when the read answers %i', async (status) => {
+      const w = await world();
+      const { s } = await w.install('plain');
+      const v2 = await w.push('0.2.0', 'g2');
+      markFails.set(s, [status]);
+      const bound = await post(w, s, 'version', { versionId: v2.id, snapshot: true });
+      expect(bound.status, await bound.clone().text()).toBe(200);
+      expect(await w.forksOf(s)).toHaveLength(1);
+      markFails.set(s, [status]);
+      const restored = await post(w, s, 'restore', await host.admin.exportScope(staff, w.t, s));
+      expect(restored.status, await restored.clone().text()).toBe(200);
+      markFails.delete(s);
     });
   });
 
@@ -303,6 +402,15 @@ describe('a copy marked as carried away is refused as a source', () => {
         expect(((await res.json()) as { tables: ScopeDumpTable[] }).tables).toContainEqual(notes(`${s} rows`)[0]);
       }
       twoClass.delete(w.stable);
+    });
+
+    it('refuses a tenant export holding a sealed scope', async () => {
+      const w = await world();
+      await w.install('plain');
+      const sealed = await w.install('sealed');
+      const res = await app.request(`/tenants/${w.t}/export?full=true`, { headers: auth });
+      expect(res.status, await res.clone().text()).toBe(409);
+      expect(await detailOf(res)).toContain(sealed.s);
     });
   });
 });

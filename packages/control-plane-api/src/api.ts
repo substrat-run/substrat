@@ -2551,13 +2551,35 @@ class ReapBackupRefused extends ControlPlaneError {
  * meets one is how such a scope is served from its data again.
  */
 class SealedCopyRefused extends ControlPlaneError {
-  constructor(scopeId: string, what: string) {
+  constructor(
+    scopeId: string,
+    what: string,
+    /** The mark's stored value, which says where the data went (`carriedAwayPhrase`). */
+    readonly mark: string | null,
+  ) {
     super(
       412,
-      `the copy of scope ${scopeId} its script serves was carried to another script and wiped: it holds only the ` +
+      `the copy of scope ${scopeId} its script serves was ${carriedAwayPhrase(mark)} and wiped: it holds only the ` +
         `carried_away mark and none of the scope's data, so ${what}`,
     );
   }
+}
+
+/**
+ * The `to` a class move writes into its mark: adapter-cloudflare's `classMoveTarget`, which never
+ * names a script (a script name holds no colon), so a carry's mark (#1722) is never read as one.
+ */
+const CLASS_MOVE_MARK_PREFIX = 'scope-class:';
+
+/** Where a copy's data went, by its `carried_away` mark's stored value: into the scope's facet, or another script. */
+function carriedAwayPhrase(mark: string | null): string {
+  let to: unknown;
+  try {
+    to = mark === null ? null : (JSON.parse(mark) as { to?: unknown }).to;
+  } catch {
+    to = null;
+  }
+  return typeof to === 'string' && to.startsWith(CLASS_MOVE_MARK_PREFIX) ? "moved into the scope's facet" : 'carried to another script';
 }
 
 const reapScopeBody = z
@@ -8436,11 +8458,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // #1722, as `carryFinish` refuses it: a copy marked as carried away holds none of the scope's
       // data, so restoring it and routing the scope there would serve it empty while its rows stay
       // where nothing routes. Refused before anything is restored or routed.
-      if (dumpMetaValue(meta, CARRIED_AWAY_KEY) !== null) {
+      const mark = dumpMetaValue(meta, CARRIED_AWAY_KEY);
+      if (mark !== null) {
         if (!Array.isArray(dump)) await abandonCopy({ dest }, { from: scopeId, into: scopeId, stageId: dump.stageId });
         throw new ControlPlaneError(
           412,
-          `the copy of scope ${scopeId} in '${sourceRef}' was already carried to another script and wiped, so nothing ` +
+          `the copy of scope ${scopeId} in '${sourceRef}' was already ${carriedAwayPhrase(mark)} and wiped, so nothing ` +
             `was moved or bound (#1722). Reload the scope and retry.`,
         );
       }
@@ -9055,31 +9078,35 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   };
 
   /**
-   * `isCarriedAway` for a door that reads or writes the store a scope's calls reach: a snapshot and a
-   * restore. A script serving both scope classes sends the read on to the facet holding the scope,
-   * so only a script that answers from a sealed copy itself says so. A deployment that cannot answer
-   * the read (404, 501), or a client assembled from part of one, is read as holding no mark, as
-   * before this check.
-   */
-  /**
    * An export read from a copy marked as carried away holds only the mark: handed over, a person
    * would keep a file with none of the scope's data in it as theirs. Refused (409), nothing exported.
    */
   const refuseSealedExport = (tables: readonly ScopeDumpTable[], scopeId: string): void => {
-    if (dumpMetaValue(tables, CARRIED_AWAY_KEY) === null) return;
+    const mark = dumpMetaValue(tables, CARRIED_AWAY_KEY);
+    if (mark === null) return;
     throw new ControlPlaneError(
       409,
-      `scope ${scopeId} is served from a copy that was carried away and wiped, and its data is held elsewhere, so ` +
+      `scope ${scopeId} is served from a copy that was ${carriedAwayPhrase(mark)} and wiped, so ` +
         'nothing was exported. Export it again once a version serving the scope where its data is serves it',
     );
   };
 
-  const holdsSealedCopy = async (holder: VerticalClient, scope: Scope): Promise<boolean> => {
-    if (typeof holder.readTombstoneTable !== 'function') return false;
+  /**
+   * The `carried_away` mark of the store a scope's calls reach, or null, for a door that reads or
+   * writes it without a dump in hand: a snapshot and a restore. A script serving both scope classes
+   * sends the read on to the facet holding the scope, so only a script that answers from a marked
+   * copy itself returns one. A transient failure is asked again. A deployment that cannot answer the
+   * read (404: its tables route predates the mark, so it cannot hold one; 501), or a client assembled
+   * from part of one, reads as no mark, as before this check. Any other failure is thrown: the door
+   * fails, and never reads it as a copy to skip.
+   */
+  const sealedMarkOf = async (holder: VerticalClient, scope: Scope): Promise<string | null> => {
+    if (typeof holder.readTombstoneTable !== 'function') return null;
     try {
-      return await isCarriedAway(holder, scope);
+      const page = await retryTransient(() => holder.readTombstoneTable(scope.id, { table: '_substrat_meta', limit: 100, offset: 0 }));
+      return metaValueIn(page.rows, page.columns, CARRIED_AWAY_KEY);
     } catch (e) {
-      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return false;
+      if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
       throw e;
     }
   };
@@ -9091,10 +9118,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const sealedRestoreRefusal = async (c: ReqCtx, scope: Scope): Promise<ControlPlaneError | null> => {
     const vertical = await verticalForScope(c, scope);
-    if (!vertical || !(await holdsSealedCopy(vertical, scope))) return null;
+    const mark = vertical ? await sealedMarkOf(vertical, scope) : null;
+    if (mark === null) return null;
     return new ControlPlaneError(
       409,
-      `scope ${scope.id} is served from a copy that was carried away and wiped, and its data is held elsewhere, so a ` +
+      `scope ${scope.id} is served from a copy that was ${carriedAwayPhrase(mark)} and wiped, so a ` +
         `restore here would be hidden from it. Nothing was written. Serve a version that serves the scope where its ` +
         `data is first (for a scope moved into its facet, one that serves both scope classes), then restore again`,
     );
@@ -11453,7 +11481,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // A copy marked as carried away holds none of the scope's data: a fork of it would be kept as a
     // copy of the scope and hold nothing. Refused before the fork's row is written.
-    if (await holdsSealedCopy(copier, scope)) throw new SealedCopyRefused(scope.id, 'no snapshot was taken');
+    const mark = await sealedMarkOf(copier, scope);
+    if (mark !== null) throw new SealedCopyRefused(scope.id, 'no snapshot was taken', mark);
     // #2207: the stores are resolved before anything is written, so one that cannot be named
     // refuses the snapshot rather than leave a fork row behind.
     const reach = await platformStoresOf(c, scope);
@@ -12026,6 +12055,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return taken.backup;
     } catch (e) {
+      // No earlier backup stands in here: the scope's data is not in the store the reap reads.
+      if (e instanceof SealedCopyRefused) {
+        throw new SealedCopyRefused(
+          scope.id,
+          'no backup was taken, and it was NOT reaped. Reap this scope with backup=false to accept an unrecoverable wipe',
+          e.mark,
+        );
+      }
       const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
       if (earlier) return earlier;
       throw e;
@@ -12114,9 +12151,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // A copy marked as carried away holds none of the scope's data. Stored, it would be listed as a
       // good copy, count toward the scope's retention and age a real one out, so nothing is kept.
-      if (transferred && dumpMetaValue(transferred.meta, CARRIED_AWAY_KEY) !== null) {
-        throw new SealedCopyRefused(scope.id, 'no backup was stored');
-      }
+      const mark = transferred ? dumpMetaValue(transferred.meta, CARRIED_AWAY_KEY) : null;
+      if (mark !== null) throw new SealedCopyRefused(scope.id, 'no backup was stored', mark);
       if (opts.refuseEmpty && !backup.holdsData()) {
         throw new ReapBackupRefused(
           'backup_empty',
@@ -17621,7 +17657,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // the class that holds it). Refusing would block that, and storing the copy would keep an
           // empty one as good, so the install is named as skipped, and staff see it on an ops row.
           if (cause instanceof SealedCopyRefused) {
-            safetyCopiesSkipped.push({ scopeId: scope.id, reason: cause.message });
+            safetyCopiesSkipped.push({
+              scopeId: scope.id,
+              reason: `its script serves a copy that was ${carriedAwayPhrase(cause.mark)} and wiped, which holds none of its data`,
+            });
             recordFailure({
               actor: c.get('actor'),
               operation: 'promote.serve',
