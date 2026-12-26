@@ -675,6 +675,7 @@ import {
   type UndrainedRead,
   type OutboxSubscriber,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   outboxSubscribersOf,
   pruneInputOf,
   type SwitchOutcome,
@@ -3030,7 +3031,7 @@ interface ScopeStubRpc {
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
-  /** #3540: the same prune, with the scope's alarm prune judged beside it and nothing more deleted. */
+  /** #3540 (c): the prune handed to the scope's own alarm, or done here where the scope refuses it. */
   takeOutboxPruneHandOff(
     versionId: string,
     leaseMs: number,
@@ -3038,7 +3039,7 @@ interface ScopeStubRpc {
     limit: number,
     executors: readonly OutboxSubscriber[],
     due?: boolean,
-  ): Promise<{ pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string }>;
+  ): Promise<OutboxPruneHandOffAnswer>;
   pruneDrainedEventsCompared(
     drainedBefore: string,
     limit: number,

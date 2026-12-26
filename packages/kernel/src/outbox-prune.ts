@@ -192,8 +192,26 @@ export const outboxPruneAlarmAnswer = z.object({
       dueDiffers: z.boolean().optional(),
     })
     .optional(),
+  /** (c): whole days an `overdue` run is late, from the hour it was armed for. */
+  lateDays: z.number().int().min(0).optional(),
+  /** (c): whole days the scope's prune lap has stayed open after this visit; absent where none is open. */
+  lapDays: z.number().int().min(0).optional(),
 });
 export type OutboxPruneAlarmAnswer = z.infer<typeof outboxPruneAlarmAnswer>;
+
+/**
+ * #3540 (c): a scope's answer to the pass handing it its outbox prune. Taken, it pruned nothing (its alarm
+ * prunes); refused, it pruned as the pass would, in the same call. `lapDays` and `lateDays` say how far
+ * behind it is, as in {@link outboxPruneAlarmAnswer}.
+ */
+export const outboxPruneHandOffAnswer = z.object({
+  pruned: z.number().int().min(0),
+  handedOver: z.boolean(),
+  reason: z.string().max(300).optional(),
+  lapDays: z.number().int().min(0).optional(),
+  lateDays: z.number().int().min(0).optional(),
+});
+export type OutboxPruneHandOffAnswer = z.infer<typeof outboxPruneHandOffAnswer>;
 
 /** #3540: a digest of a prune's subscribers, in no particular order, so two callers' lists compare by value. */
 export async function outboxSubscriberDigest(subscribers: readonly OutboxSubscriber[]): Promise<string> {

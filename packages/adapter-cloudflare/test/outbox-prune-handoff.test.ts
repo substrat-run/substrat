@@ -7,8 +7,15 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PLATFORM_LAKE_PRUNE_HANDOFF_MARK, permissionKey, principalId, scopeId, SCOPE_DUE_HOST_KEY, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, ulid, type OutboxSubscriber } from '@substrat-run/kernel';
-import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_LAP_MS, type OutboxPruneAlarmState, type OutboxPruneHandOff } from '../src/outbox-prune-alarm.js';
+import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneHour, outboxPruneHourStart, ulid, type OutboxPruneHandOffAnswer, type OutboxSubscriber } from '@substrat-run/kernel';
+import {
+  OUTBOX_PRUNE_ALARM_KEY,
+  OUTBOX_PRUNE_HANDOFF_KEY,
+  OUTBOX_PRUNE_LAP_KEY,
+  outboxPruneNextHour,
+  type OutboxPruneAlarmState,
+  type OutboxPruneHandOff,
+} from '../src/outbox-prune-alarm.js';
 import { purgeDueHost, ScopeDO } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
@@ -21,10 +28,9 @@ const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const tenant = tenantId.parse(ulid());
 const owner = principalId.parse(ulid());
 
-type TakeAnswer = { pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string };
 interface HandOffScope {
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
-  takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<TakeAnswer>;
+  takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<OutboxPruneHandOffAnswer>;
 }
 const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
 const stub = (s: ScopeId) => scopeDo(s) as unknown as HandOffScope;
@@ -40,8 +46,10 @@ afterAll(() => {
   delete slot[KEY];
 });
 
-const freshScope = async (): Promise<ScopeId> => {
-  const scope = scopeId.parse(ulid());
+/** A scope whose prune hour is now, or (`inHour` false) is not: a hand-over is taken in its own hour only. */
+const freshScope = async (inHour = true): Promise<ScopeId> => {
+  let scope = scopeId.parse(ulid());
+  while ((outboxPruneHour(scope) === new Date().getUTCHours()) !== inHour) scope = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: tenant, scopeId: scope, owner, roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }], ownerRoleKey: 'boxer' });
   return scope;
 };
@@ -90,13 +98,14 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect(await pruneState(s)).toMatchObject({ deleted: 1, last: { count: 1 } });
   });
 
-  it('refuses it, and prunes in the same call, for another version, other subscribers, or no host to name them', async () => {
+  it('refuses it, and prunes in the same call, for another version, other subscribers, outside its own hour, or no host to name them', async () => {
     executors = [MAIL];
-    for (const [label, over, reason] of [
-      ['another version', { versionId: '01JOTHERVRSN000000000000AA' }, /another version/],
-      ['other subscribers', { executors: [] }, /subscribers/],
+    for (const [label, over, reason, inHour] of [
+      ['another version', { versionId: '01JOTHERVRSN000000000000AA' }, /another version/, true],
+      ['other subscribers', { executors: [] as OutboxSubscriber[] }, /subscribers/, true],
+      ['outside its own hour', {}, /prune hour by its own clock/, false],
     ] as const) {
-      const s = await freshScope();
+      const s = await freshScope(inHour);
       await plant(s);
       const answer = await take(s, over);
       expect(answer, label).toMatchObject({ handedOver: false, reason: expect.stringMatching(reason) });
@@ -141,17 +150,32 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
       })],
     ]));
 
-  it('deletes nothing once another version runs, or a promote added an executor', () =>
+  it('deletes nothing once another version runs, a promote added an executor, or the clock went back', () =>
     deletesNothingAfter([
       ['another version', (s) => runInDurableObject(scopeDo(s), (_i, state) => {
         state.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { ...state.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY)!, versionId: '01JOTHERVRSN000000000000AA' });
+      })],
+      ['a clock gone back', (s) => runInDurableObject(scopeDo(s), (_i, state) => {
+        state.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { ...state.storage.kv.get<OutboxPruneHandOff>(OUTBOX_PRUNE_HANDOFF_KEY)!, grantedAt: Date.now() + DAY });
       })],
       ['a promote', async () => {
         executors = [MAIL, { deliveryId: 'executor:sms', eventType: 'b.sent' }];
       }],
     ]));
 
-  it('continues a lap its cap stopped at the next wake, a quarter hour on', async () => {
+  it("grants no lease past an hour after its next prune hour, whatever the pass asks, and refuses while its alarm is overdue", async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    const now = Date.now();
+    expect(await take(s, { leaseMs: 7 * DAY })).toEqual({ pruned: 0, handedOver: true });
+    expect((await handOffOf(s))!.leaseUntil).toBe(outboxPruneHourStart(s, now) + DAY + 2 * 3_600_000);
+    await runInDurableObject(scopeDo(s), (_i, state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 3 * DAY, ranAt: Date.now() - 4 * DAY }));
+    await plant(s);
+    expect(await take(s)).toMatchObject({ pruned: 1, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 3 });
+    expect(await handOffOf(s)).toBeUndefined();
+  });
+
+  it('continues a lap its cap stopped at the next whole hour, and says how many days the lap has run', async () => {
     executors = [MAIL];
     const s = await freshScope();
     expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
@@ -168,7 +192,9 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     await runAlarmPrune(s);
     const state = await pruneState(s);
     expect(state?.deleted).toBe(OUTBOX_PRUNE_BATCH);
-    expect(state!.armedFor - before).toBeGreaterThanOrEqual(OUTBOX_PRUNE_LAP_MS - 1000);
-    expect(state!.armedFor - before).toBeLessThan(OUTBOX_PRUNE_LAP_MS + 60_000);
+    expect([outboxPruneNextHour(before), outboxPruneNextHour(Date.now())]).toContain(state!.armedFor);
+    // The lap opened two days ago by its record: the next hand-over says so.
+    await runInDurableObject(scopeDo(s), (_i, st) => st.storage.kv.put(OUTBOX_PRUNE_LAP_KEY, Date.now() - 2 * DAY - 1000));
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true, lapDays: 2 });
   });
 });

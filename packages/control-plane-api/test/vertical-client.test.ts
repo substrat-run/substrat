@@ -672,6 +672,28 @@ describe('VerticalClient.pruneDrainedEvents (#1334)', () => {
     await expect(client.pruneDrainedEventsCompared(s, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
     expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, alarmCompare: true }]);
   });
+
+  // #3540 (c): the hand-over rides the same prune. An older deployment strips it and prunes plainly, which
+  // reads as refused; an answer that does not parse is never read as taken.
+  it.each([
+    [JSON.stringify({ pruned: 2 }), { pruned: 2, handedOver: false, reason: 'this deployment cannot take it' }],
+    [JSON.stringify({ pruned: 0, handedOver: true, lapDays: 1 }), { pruned: 0, handedOver: true, lapDays: 1 }],
+    [JSON.stringify({ pruned: 3, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2 }), { pruned: 3, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2 }],
+    [JSON.stringify({ pruned: 0, handedOver: 'yes' }), { pruned: 0, handedOver: false, reason: 'its answer does not parse' }],
+  ])('handed over, reads %s', async (body, expected) => {
+    const sent: unknown[] = [];
+    const client = new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+    const s = scopeId.parse(ulid());
+    const handOff = { versionId: '01JTESTVRSN0000000000000AA', leaseMs: 93_600_000 };
+    await expect(client.takeOutboxPruneHandOff(s, handOff, '2026-01-01T00:00:00.000Z', 500, true)).resolves.toEqual(expected);
+    expect(sent).toEqual([{ scopeId: s, drainedBefore: '2026-01-01T00:00:00.000Z', limit: 500, due: true, handOff }]);
+  });
 });
 
 /**

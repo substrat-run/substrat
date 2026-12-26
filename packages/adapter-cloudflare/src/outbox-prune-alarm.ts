@@ -34,14 +34,40 @@ export interface OutboxPruneAlarmState {
   deleted?: number;
 }
 
-/** (c): how soon a lap the batch cap stopped asks to continue, as the pass's cadence did. */
-export const OUTBOX_PRUNE_LAP_MS = 15 * 60_000;
-
-/** What a compare visit reports of the alarm's state (`OutboxPruneAlarmAnswer.state`). */
+/**
+ * What a compare visit reports of the alarm's state (`OutboxPruneAlarmAnswer.state`). `ran` holds only until
+ * an hour past the hour it is armed for: a run that has not come by then reads `armed`, which no pass counts
+ * as done, and `overdue` past the day's grace.
+ */
 export function outboxPruneAlarmStateOf(state: OutboxPruneAlarmState | undefined, nowMs: number): OutboxPruneAlarmAnswer['state'] {
   if (!state) return 'never';
   if (nowMs > state.armedFor + OUTBOX_PRUNE_LATE_MS + OVERDUE_SLACK_MS) return 'overdue';
-  return state.ranAt === undefined ? 'armed' : 'ran';
+  return state.ranAt === undefined || nowMs > state.armedFor + OVERDUE_SLACK_MS ? 'armed' : 'ran';
+}
+
+/** Whole days an overdue run is late, counted from the hour it was armed for. */
+export function outboxPruneLateDays(state: OutboxPruneAlarmState, nowMs: number): number {
+  return Math.max(0, Math.floor((nowMs - state.armedFor) / 86_400_000));
+}
+
+/**
+ * (c): the next whole hour after `nowMs`, where a lap its batch cap stopped continues. A whole hour, so a
+ * repeated ask for the same lap writes the same time and the slot sees no new write (245's S3).
+ */
+export function outboxPruneNextHour(nowMs: number): number {
+  return Math.floor(nowMs / 3_600_000) * 3_600_000 + 3_600_000;
+}
+
+/**
+ * (c): where a scope keeps when its open prune lap began, in the synchronous key-value storage, written in
+ * the same transaction as the prune that opened it and removed by the one that closes it. Absent: no lap is
+ * open, or one opened before this was kept, which the next prune that sees it open records from then.
+ */
+export const OUTBOX_PRUNE_LAP_KEY = 'substrat:outbox-prune-lap';
+
+/** Whole days the open lap has run: past its hour and still open is a scope behind its prune. */
+export function outboxPruneLapDays(openedAt: number, nowMs: number): number {
+  return Math.max(0, Math.floor((nowMs - openedAt) / 86_400_000));
 }
 
 /**
@@ -66,6 +92,17 @@ export interface OutboxPruneHandOff {
   digest: string;
   /** Past this the hand-over is void until the pass grants it again. */
   leaseUntil: number;
+  /** When the scope's own clock granted it: a clock read before this has gone back, and holds none. */
+  grantedAt: number;
+}
+
+/**
+ * (c): how long a hand-over granted now lasts. Never past an hour after the end of the scope's next prune
+ * hour by its own clock, whatever lease the pass asked for: a missed hour lapses it, so a clock that jumps or
+ * an hour without a pass delays a prune and never extends a hand-over.
+ */
+export function outboxPruneLeaseUntil(hourStart: number, nowMs: number, leaseMs: number): number {
+  return Math.min(nowMs + leaseMs, hourStart + 86_400_000 + 2 * 3_600_000);
 }
 
 /** Why a scope's alarm may not delete under this hand-over now, or null when it may. Every check is a refusal. */
@@ -76,6 +113,7 @@ export function outboxPruneHandOffRefusal(
   if (!handOff) return 'not handed over';
   if (at.versionId === null || at.versionId !== handOff.versionId) return 'another version runs than the one handed over';
   if (at.nowMs >= handOff.leaseUntil) return 'the hand-over lapsed';
+  if (!(at.nowMs >= handOff.grantedAt)) return 'the clock reads before the hand-over was granted';
   if (at.digest === null || at.digest !== handOff.digest) return 'its subscribers are not the ones handed over';
   return null;
 }

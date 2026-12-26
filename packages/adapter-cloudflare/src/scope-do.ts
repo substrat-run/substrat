@@ -216,6 +216,7 @@ import {
   OUTBOX_PRUNE_BATCH,
   OUTBOX_RETENTION_DAYS,
   type OutboxPruneAlarmAnswer,
+  type OutboxPruneHandOffAnswer,
   type SwitchedOff,
   type PeerGrantsRow,
   type SystemGrantsEntry,
@@ -841,7 +842,20 @@ import {
 import type { DeliveryBrokerRpc } from './delivery-broker-do.js';
 import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
-import { OUTBOX_PRUNE_ALARM_KEY, OUTBOX_PRUNE_HANDOFF_KEY, OUTBOX_PRUNE_LAP_MS, outboxPruneAlarmStateOf, outboxPruneHandOffRefusal, outboxPruneWakeWanted, type OutboxPruneAlarmState, type OutboxPruneHandOff } from './outbox-prune-alarm.js';
+import {
+  OUTBOX_PRUNE_ALARM_KEY,
+  OUTBOX_PRUNE_HANDOFF_KEY,
+  OUTBOX_PRUNE_LAP_KEY,
+  outboxPruneAlarmStateOf,
+  outboxPruneHandOffRefusal,
+  outboxPruneLapDays,
+  outboxPruneLateDays,
+  outboxPruneLeaseUntil,
+  outboxPruneNextHour,
+  outboxPruneWakeWanted,
+  type OutboxPruneAlarmState,
+  type OutboxPruneHandOff,
+} from './outbox-prune-alarm.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
 import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
@@ -4507,7 +4521,8 @@ function scopeClass(
         this.revision.transactionSync(() => {
           // (c): a pass that prunes here holds the prune itself: a hand-over goes in the same transaction.
           this.dropOutboxPruneHandOff();
-          return pruneDrainedOutbox(this.switchSql(), {
+          const sql = this.switchSql();
+          const n = pruneDrainedOutbox(sql, {
             drainedBefore,
             limit,
             due,
@@ -4516,6 +4531,8 @@ function scopeClass(
             subscribers: [...outboxSubscribersOf(this.modulesRun(), []), ...executors],
             exportTypes: this.crossVertical.exportTypes(),
           });
+          this.noteOutboxPruneLap(sql, Date.now());
+          return n;
         }),
       );
       if ((await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY)) !== undefined) {
@@ -4584,6 +4601,7 @@ function scopeClass(
       let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
       const passDigest = await outboxSubscriberDigest(passSubscribers);
       const answer: OutboxPruneAlarmAnswer = { state: outboxPruneAlarmStateOf(state, now) };
+      if (answer.state === 'overdue' && state) answer.lateDays = outboxPruneLateDays(state, now);
       // Unknown is never agreement: a visit that cannot name the executors, and a last run that could not.
       if ('unavailable' in alarmIn) answer.unavailable = alarmIn.unavailable;
       else if (state?.unavailable !== undefined) answer.unavailable = `its last run: ${state.unavailable}`.slice(0, 300);
@@ -4633,11 +4651,32 @@ function scopeClass(
             };
           }
           this.dropOutboxPruneHandOff();
-          return { pruned: pruneDrainedOutbox(sql, passInput), compare };
+          const pruned = pruneDrainedOutbox(sql, passInput);
+          return { pruned, compare, lapDays: this.noteOutboxPruneLap(sql, now) };
         }),
       );
       if (done.compare) answer.compare = done.compare;
+      if (done.lapDays !== undefined) answer.lapDays = done.lapDays;
       return { pruned: done.pruned, alarm: answer };
+    }
+
+    /**
+     * (c): keep when the open prune lap began, inside the prune's transaction, and answer the whole days it
+     * has run; undefined when no lap is open, which forgets the start. A facet keeps none.
+     */
+    private noteOutboxPruneLap(sql: SwitchSql, now: number): number | undefined {
+      if (runtime === 'facet') return undefined;
+      const openedAt = this.ctx.storage.kv.get<number>(OUTBOX_PRUNE_LAP_KEY);
+      if (!outboxPruneLapOpen(sql)) {
+        if (openedAt !== undefined) this.ctx.storage.kv.delete(OUTBOX_PRUNE_LAP_KEY);
+        return undefined;
+      }
+      if (openedAt === undefined || !(openedAt <= now)) {
+        // First seen open, or a start the clock now reads ahead of: from now, never further back.
+        this.ctx.storage.kv.put(OUTBOX_PRUNE_LAP_KEY, now);
+        return 0;
+      }
+      return outboxPruneLapDays(openedAt, now);
     }
 
     /** (c): forget a hand-over, inside the caller's transaction. A facet never holds one. */
@@ -4659,40 +4698,55 @@ function scopeClass(
       limit: number,
       executors: readonly OutboxSubscriber[],
       due = true,
-    ): Promise<{ pruned: number; handedOver: true } | { pruned: number; handedOver: false; reason: string }> {
+    ): Promise<OutboxPruneHandOffAnswer> {
       const scope = scopeIdOf.safeParse(this.ctx.id.name);
       const handedOffThrough = await this.pruneHandedOffThrough();
       const passSubscribers = [...outboxSubscribersOf(this.modulesRun(), []), ...executors];
       const passDigest = await outboxSubscriberDigest(passSubscribers);
       const alarmIn = await this.alarmPruneSubscribers();
       const now = Date.now();
+      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
+      const hourStart = scope.success ? outboxPruneHourStart(scope.data, now) : 0;
+      // The lease the scope grants is its own clock's, capped by its next hour (`outboxPruneLeaseUntil`).
+      const leaseUntil = outboxPruneLeaseUntil(hourStart, now, leaseMs);
       const refusal =
         runtime === 'facet' ? "a facet's alarm cannot prune"
         : !scope.success ? 'the scope id does not parse'
         : !Number.isFinite(leaseMs) || leaseMs <= 0 || leaseMs > 7 * 86_400_000 ? 'the lease is out of range'
+        // Granted and renewed in the scope's own prune hour only, so no other visit, and no clock but its own, extends it.
+        : now - hourStart >= 3_600_000 ? "not this scope's prune hour by its own clock"
         : 'unavailable' in alarmIn ? alarmIn.unavailable
-        : outboxPruneHandOffRefusal({ versionId, digest: passDigest, leaseUntil: now + leaseMs }, { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now });
+        : outboxPruneAlarmStateOf(state, now) === 'overdue' ? 'its alarm prune is overdue'
+        : outboxPruneHandOffRefusal(
+            { versionId, digest: passDigest, leaseUntil, grantedAt: now },
+            { versionId: this.env.SUBSTRAT_VERSION_ID ?? null, digest: alarmIn.digest, nowMs: now },
+          );
       const exportTypes = this.crossVertical.exportTypes();
       const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
-      const pruned = await this.queue.enqueue(() =>
+      const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
+          const sql = this.switchSql();
           if (refusal === null && !('unavailable' in alarmIn)) {
-            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil: now + leaseMs } satisfies OutboxPruneHandOff);
-            return 0;
+            this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now } satisfies OutboxPruneHandOff);
+            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now) };
           }
           this.dropOutboxPruneHandOff();
-          return pruneDrainedOutbox(this.switchSql(), { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
+          const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
+          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now) };
         }),
       );
-      if (refusal !== null) return { pruned, handedOver: false, reason: refusal.slice(0, 300) };
+      const lap = done.lapDays === undefined ? {} : { lapDays: done.lapDays };
+      if (refusal !== null) {
+        const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
+        return { pruned: done.pruned, handedOver: false, reason: refusal.slice(0, 300), ...lap, ...late };
+      }
       // Taken: the alarm prune is armed where nothing has, and a lost wake armed again.
-      let state = await this.ctx.storage.get<OutboxPruneAlarmState>(OUTBOX_PRUNE_ALARM_KEY);
       if (!state && scope.success) {
-        state = { armedFor: outboxPruneHourStart(scope.data, now) + 86_400_000 };
+        state = { armedFor: hourStart + 86_400_000 };
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, state);
       }
       if (state) await this.armOutboxPrune(state.armedFor);
-      return { pruned, handedOver: true };
+      return { pruned: done.pruned, handedOver: true, ...lap };
     }
 
     /**
@@ -4737,14 +4791,15 @@ function scopeClass(
               });
               if (refused !== null) return { ids, deleted: undefined, lapOpen: false };
               const deleted = pruneDrainedOutbox(sql, input);
+              this.noteOutboxPruneLap(sql, now);
               return { ids, deleted, lapOpen: outboxPruneLapOpen(sql) };
             }),
           );
           next.last = outboxPruneSummaryOf(judged.ids, alarmIn.digest);
           if (judged.deleted !== undefined) {
             next.deleted = judged.deleted;
-            // A lap its cap stopped continues at the next wake that comes, a quarter hour on at the earliest.
-            if (judged.lapOpen) next.armedFor = now + OUTBOX_PRUNE_LAP_MS;
+            // A lap its cap stopped continues at the next wake that comes, the next whole hour at the earliest.
+            if (judged.lapOpen) next.armedFor = outboxPruneNextHour(now);
           }
         }
         await this.ctx.storage.put(OUTBOX_PRUNE_ALARM_KEY, next);

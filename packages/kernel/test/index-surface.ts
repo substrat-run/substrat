@@ -1359,6 +1359,7 @@ export const INDEX_VALUE_EXPORTS = [
   'orphanSweepVersionRefusal',
   // #3540: the scope alarm's dry run beside the pass's prune: its answer, hour, lap and summaries.
   'outboxPruneAlarmAnswer',
+  'outboxPruneHandOffAnswer',
   'outboxPruneHour',
   'outboxPruneHourStart',
   'outboxPruneLapOpen',

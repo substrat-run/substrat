@@ -219,9 +219,9 @@ import {
   type ScopeCopyEstimate,
   type ScopeDumpSample,
 } from '@substrat-run/contracts';
-import type { OutboxPruneAlarmAnswer } from '@substrat-run/kernel';
+import type { OutboxPruneAlarmAnswer, OutboxPruneHandOffAnswer } from '@substrat-run/kernel';
 import type { AttachmentTextCarryPage, AttachmentTextCarryRow, ContractBindingTo, CopyRestoreFence, DeadlineOptions, FetchLike, IncrementalSha256, KeptCopy, LoadMarker, OpenedAttachment, OpenedAttachmentStream, OrphanSweepReport, RoleState, SubjectRedactionCounts, UndrainedEvents, UndrainedRead } from '@substrat-run/kernel';
-import { outboxPruneAlarmAnswer, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
+import { outboxPruneAlarmAnswer, outboxPruneHandOffAnswer, STREAM_IDLE_TIMEOUT_MS, STREAM_MAX_DURATION_MS, attachmentSha256, deadlineFetch, isSizedByteStream, knownLengthInit, runtimeSha256, scopeNotHeldRefusal, seatedContractsOf, ulid, unknownScopeRefusal, undrainedEventsOf, verifiedStream, type ByteBody, type SizedByteStream } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { enforcesOf, type ConfigureAnswer } from './configure-answer.js';
 
@@ -3351,16 +3351,18 @@ export class VerticalClient {
     drainedBefore: string,
     limit: number,
     due?: boolean,
-  ): Promise<{ pruned: number; handedOver: boolean; reason?: string } | null> {
+  ): Promise<OutboxPruneHandOffAnswer | null> {
     try {
-      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown; reason?: unknown }>(
+      const answer = await this.postInternal<{ pruned: number; handedOver?: unknown }>(
         '/internal/prune-drained',
         { scopeId, drainedBefore, limit, ...(due === undefined ? {} : { due }), handOff },
         'prune-drained',
       );
-      if (answer.handedOver === true) return { pruned: answer.pruned, handedOver: true };
-      const reason = typeof answer.reason === 'string' ? answer.reason.slice(0, 300) : answer.handedOver === false ? 'refused' : 'this deployment cannot take it';
-      return { pruned: answer.pruned, handedOver: false, reason };
+      // A deployment older than the hand-over strips it and prunes plainly: no `handedOver`, so refused.
+      if (answer.handedOver === undefined) return { pruned: answer.pruned, handedOver: false, reason: 'this deployment cannot take it' };
+      const parsed = outboxPruneHandOffAnswer.safeParse(answer);
+      // Pruned or not, an answer that does not parse is never read as taken.
+      return parsed.success ? parsed.data : { pruned: answer.pruned, handedOver: false, reason: 'its answer does not parse' };
     } catch (err) {
       if (err instanceof ControlPlaneError && (err.status === 404 || err.status === 501)) return null;
       throw err;
