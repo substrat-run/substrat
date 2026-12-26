@@ -522,8 +522,9 @@ sealed facet. The supervisor answers it "moved", and the route asks the object f
 record still naming the facet, the object form finishes the route back as the scope's next wake would
 (`routeSealedRollback`, the same function: its own transition claim, the seal checked, the route fenced and only to
 the load the seal names), or waits once for the run holding the claim to move it, at most
-`FACET_ROUTE_BACK_WAIT_MS` (500 ms), and serves the call only once the route is back. A call that waited that long,
-or whose route back is refused, is refused in words that say so, and ran nowhere. Only that second ask does any
+`FACET_ROUTE_BACK_WAIT_MS` (500 ms), and serves the call only once the route is back. A call that waited that long is refused
+as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
+the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
 of this, so a call to a moved scope that is not mid-rollback pays nothing for it
 (`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
 rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm

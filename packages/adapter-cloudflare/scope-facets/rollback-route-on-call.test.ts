@@ -10,13 +10,12 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import {
   copyAndSeal,
   FACET_ROUTE_BACK_PENDING,
-  FACET_ROUTE_BACK_WAIT_MS,
   SCOPE_TRANSITION_ISSUED_KEY,
   SCOPE_TRANSITION_KEY,
   type FacetMoveSide,
@@ -26,36 +25,41 @@ import type { FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 const owner = principalId.parse(ulid());
-const routed = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, supervisedScope: e.SCOPE });
-for (const m of MODULES) routed.registerModule(m);
-const stub = (s: ScopeId) => e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+/** The app that runs both classes, over the object form `objects` (the fixture's, unless a test names another). */
+const hostOver = (objects: DurableObjectNamespace = e.OBJECT_SCOPE) => {
+  const h = new CloudflareScopeHost({ scope: objects, permissions, supervisedScope: e.SCOPE });
+  for (const m of MODULES) h.registerModule(m);
+  return h;
+};
+const routed = hostOver();
+/** The object form whose call waits 60 ms for the route back, not the production bound. */
+const quick = e.OBJECT_SCOPE_QUICK_ROUTE_BACK;
+const stub = (s: ScopeId, objects = e.OBJECT_SCOPE) => objects.get(objects.idFromName(s));
 const side = (ns: DurableObjectNamespace, s: ScopeId) => ns.get(ns.idFromName(s)) as unknown as FacetMoveSide;
-const claimOf = (s: ScopeId) =>
-  (stub(s) as unknown as { claimScopeTransition(id: string, to: 'object'): Promise<{ claimed: true; fence: number } | { refused: string }> })
+const claimOf = (s: ScopeId, objects = e.OBJECT_SCOPE) =>
+  (stub(s, objects) as unknown as { claimScopeTransition(id: string, to: 'object'): Promise<{ claimed: true; fence: number } | { refused: string }> })
     .claimScopeTransition(ulid(), 'object');
 /** A fresh host for each call, so no call learns a moved hint from another, and each is routed as a first call. */
-const touch = (t: TenantId, s: ScopeId, noteId: string) => {
-  const h = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions, supervisedScope: e.SCOPE });
-  for (const m of MODULES) h.registerModule(m);
-  return h.getScope(owner, t, s).then((scope) => scope.invoke('facets/touch', { noteId }));
-};
+const touch = (t: TenantId, s: ScopeId, noteId: string, objects = e.OBJECT_SCOPE) =>
+  hostOver(objects).getScope(owner, t, s).then((scope) => scope.invoke('facets/touch', { noteId }));
 /** The object form's own rows, read in its store: what a call that ran there wrote. */
-const objectRows = (s: ScopeId) =>
-  runInDurableObject(stub(s), (_i, state) => state.storage.sql.exec('SELECT id, n FROM fixture_notes ORDER BY id').toArray());
+const objectRows = (s: ScopeId, objects = e.OBJECT_SCOPE) =>
+  runInDurableObject(stub(s, objects), (_i, state) => state.storage.sql.exec('SELECT id, n FROM fixture_notes ORDER BY id').toArray());
 const issued = (s: ScopeId) => runInDurableObject(stub(s), (_i, state) => state.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0);
 
 /** A scope moved into its facet with one note, then rolled back by a run that stopped after its seal. */
-async function sealedNotRouted() {
+async function sealedNotRouted(objects = e.OBJECT_SCOPE) {
+  const routed = hostOver(objects);
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
   await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'a' });
   await routed.moveScopeIntoFacetLocal(s);
-  await runInDurableObject(stub(s), (_i, state) => state.storage.deleteAlarm());
-  const claimed = await claimOf(s);
+  await runInDurableObject(stub(s, objects), (_i, state) => state.storage.deleteAlarm());
+  const claimed = await claimOf(s, objects);
   if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
-  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence: claimed.fence });
-  await runInDurableObject(stub(s), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+  await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(objects, s), toClass: 'object', fence: claimed.fence });
+  await runInDurableObject(stub(s, objects), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
   expect(await routed.scopeClassLocal(s)).toBe('supervised');
   return { t, s };
 }
@@ -75,22 +79,24 @@ it.each([
   expect(await objectRows(s)).toEqual([{ id: 'a', n: 1 }, { id: 'b', n: 1 }, { id: 'c', n: 1 }]);
 });
 
-it("refuses a call, in words saying the scope is moving back, when another run holds the claim past the call's wait, and nothing runs", async () => {
-  const { t, s } = await sealedNotRouted();
-  const held = await claimOf(s);
+it("refuses a call as unavailable, in words saying the scope is moving back, when another run holds the claim past the call's wait, and nothing runs", async () => {
+  // An object form whose call waits 60 ms (`routeBackWaitMs`); the production bound is held below.
+  const { t, s } = await sealedNotRouted(quick);
+  const held = await claimOf(s, quick);
   expect(held).toMatchObject({ claimed: true });
   const asked = Date.now();
-  const refused = await touch(t, s, 'b').then(() => null, (err: unknown) => String(err));
-  expect(refused).toContain(FACET_ROUTE_BACK_PENDING);
-  expect(refused).not.toContain('migration failed');
-  expect(Date.now() - asked).toBeGreaterThanOrEqual(FACET_ROUTE_BACK_WAIT_MS);
-  expect(await routed.scopeClassLocal(s)).toBe('supervised');
-  expect(await objectRows(s)).toEqual([{ id: 'a', n: 1 }]);
+  const refused = await touch(t, s, 'b', quick).then(() => null, (err: unknown) => err);
+  expect(errorCodeOf(refused)).toBe('unavailable');
+  expect(String(refused)).toContain(FACET_ROUTE_BACK_PENDING);
+  expect(String(refused)).not.toContain('migration failed');
+  expect(Date.now() - asked).toBeGreaterThanOrEqual(60);
+  expect(await hostOver(quick).scopeClassLocal(s)).toBe('supervised');
+  expect(await objectRows(s, quick)).toEqual([{ id: 'a', n: 1 }]);
   // Once that run lets the claim go, the next call moves the route back and runs.
-  await runInDurableObject(stub(s), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
-  await touch(t, s, 'b');
-  expect(await routed.scopeClassLocal(s)).toBe('object');
-  expect(await objectRows(s)).toEqual([{ id: 'a', n: 1 }, { id: 'b', n: 1 }]);
+  await runInDurableObject(stub(s, quick), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+  await touch(t, s, 'b', quick);
+  expect(await hostOver(quick).scopeClassLocal(s)).toBe('object');
+  expect(await objectRows(s, quick)).toEqual([{ id: 'a', n: 1 }, { id: 'b', n: 1 }]);
 });
 
 it('refuses a call when the route cannot move back to the load the seal names, writes nothing, and lets the claim go', async () => {

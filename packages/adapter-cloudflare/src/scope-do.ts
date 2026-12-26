@@ -16302,7 +16302,7 @@ function scopeClass(
         if ((await this.scopeClassHere()) !== 'supervised') return true;
         const held = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
         // The holder let the claim go without moving the route, or the wait is over: answered, not tried again.
-        if (!held || held.until <= Date.now() || Date.now() >= until) throw substratError('conflict', FACET_ROUTE_BACK_PENDING);
+        if (!held || held.until <= Date.now() || Date.now() >= until) throw substratError('unavailable', FACET_ROUTE_BACK_PENDING);
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }

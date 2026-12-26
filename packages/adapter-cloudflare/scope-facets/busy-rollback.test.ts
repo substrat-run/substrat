@@ -169,7 +169,10 @@ describe('a busy scope rolled back out of its facet (scope-facets.md §6)', () =
 
   it.each(routes)('holds a write %s until the bound or the route back, when the rollback never releases it', async (label, writer) => {
     const { t, s } = await movedScope();
-    const holdMs = 200;
+    // The bound is what lets the write in here, so it has to outlast the rollback's way from its hold to its seal
+    // with room to spare: that took 57-158 ms locally, and a bound it outran let the write in before the seal,
+    // which copied a third time. A second, well over a slow runner's, is the bound this case waits out.
+    const holdMs = 1_000;
     const { ns, writes, waited, sealedAfter } = writtenBeforeEverySeal(writer(t, s), { keepHold: true });
     expect(await hostOver(ns).rollbackScopeFromFacetLocal(s, { holdCallsMs: holdMs })).toMatchObject({ class: 'object', attempt: 2 });
     await Promise.all(writes);
@@ -180,7 +183,7 @@ describe('a busy scope rolled back out of its facet (scope-facets.md §6)', () =
     expect(waited).toHaveLength(1);
     expect(waited[0]).toBeGreaterThanOrEqual(label === 'with a moved hint' ? holdMs : Math.min(holdMs, sealedAfter[0]!));
     expect(await notes(t, s)).toEqual([4, 4]);
-  });
+  }, 10_000);
 
   it.each(routes)('serves a write %s that the hold lets in between the seal and the route back, once the route is back', async (label, writer) => {
     const { t, s } = await movedScope();
