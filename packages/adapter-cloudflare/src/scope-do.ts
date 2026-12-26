@@ -992,6 +992,17 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+/**
+ * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
+ * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
+ * alarm about to fire is not one.
+ */
+export const OVERDUE_SLACK_MS = 30_000;
+/**
+ * K-69: where a pass's arm found work due that the alarm did not cover (`armAlarmBy`), until a pass's
+ * answer takes it (`takeOverdueSeen`). KV, so it is the object's alone.
+ */
+export const OVERDUE_SEEN_KEY = 'substrat:alarm-overdue-seen';
 
 /** #3540: what `PURGE_ALARM_KEY` holds. */
 export interface PurgeAlarmState {
@@ -1081,6 +1092,8 @@ export interface DueScheduleGate {
   readonly dueAt: number | null;
   /** The pass runs nothing: the scope's alarm runs it, and was armed for it. */
   readonly byAlarm?: true;
+  /** K-69: with `byAlarm`, the alarm's work was already overdue and the alarm unset or later: the pass re-armed it. */
+  readonly overdue?: true;
   /** To the scope's alarm: this schedule is the alarm's, and its cadence says when (`CADENCE_DUE_BINDING`). */
   readonly byCadence?: true;
 }
@@ -2979,6 +2992,9 @@ function scopeClass(
     #alarmByCadence = false;
     /** K-69, K-74: the deliveries the alarm's own drain asked about this run (`pendingExecutorDeliveries`), else null. */
     #firstAttemptsAsked: Map<string, string> | null = null;
+    /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
+    /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
+    #alarmRuns = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -6658,7 +6674,14 @@ function scopeClass(
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
-    private async armAlarmBy(at: number): Promise<void> {
+    /** K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`); taken once. */
+    private takeOverdueSeen(): boolean {
+      if (runtime === 'facet' || this.ctx.storage.kv.get(OVERDUE_SEEN_KEY) === undefined) return false;
+      this.ctx.storage.kv.delete(OVERDUE_SEEN_KEY);
+      return true;
+    }
+
+    private async armAlarmBy(at: number, byPass = false): Promise<void> {
       if (runtime === 'facet') {
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
@@ -6666,6 +6689,15 @@ function scopeClass(
         return;
       }
       const current = await this.ctx.storage.getAlarm();
+      // K-69: a pass arming for work due now that the alarm does not cover (unset while no run is in
+      // progress, or set well after it): a lost or late alarm, which this arm repairs. Noted until a
+      // pass's answer takes it, so its sweeper sees what it rescued. Only a pass's arms are judged, and
+      // passed as an argument rather than read off the object: a pass's calls interleave with the
+      // alarm's own run, which arms for what it leaves due.
+      const missing = current === null ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS;
+      if (byPass && at <= Date.now() + OVERDUE_SLACK_MS && missing) {
+        this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
+      }
       if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     }
 
@@ -6680,10 +6712,15 @@ function scopeClass(
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
-      await this.armLiveExpiry();
-      await this.runScopeWake();
-      await this.retryHandoff();
-      await this.runPurgeAlarm();
+      this.#alarmRuns++;
+      try {
+        await this.armLiveExpiry();
+        await this.runScopeWake();
+        await this.retryHandoff();
+        await this.runPurgeAlarm();
+      } finally {
+        this.#alarmRuns--;
+      }
     }
 
     // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
@@ -7161,14 +7198,16 @@ function scopeClass(
     private async leavesFirstAttempts(deliveryId: string, eventType: string): Promise<boolean> {
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.firstAttemptsMayBeAlarms(held)) return false;
-      if (held.firstAttempts?.[deliveryId] !== eventType) {
+      const handedOver = held.firstAttempts?.[deliveryId] === eventType;
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           ...held,
           firstAttempts: { ...(held.firstAttempts ?? {}), [deliveryId]: eventType },
         } satisfies PurgeAlarmState);
       }
       const at = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
-      if (at !== null) await this.armAlarmBy(at);
+      // K-69: judged only where the alarm held it already; a first handover is not a lost alarm.
+      if (at !== null) await this.armAlarmBy(at, handedOver);
       return true;
     }
 
@@ -7235,7 +7274,7 @@ function scopeClass(
      * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
      */
     async freshnessByAlarm(windows: Record<string, number>): Promise<
-      | { byAlarm: true }
+      | { byAlarm: true; overdue?: true }
       | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
     > {
       const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
@@ -7243,12 +7282,13 @@ function scopeClass(
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.alarmTakesPassWork(held)) return probe();
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
-      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+      const handedOver = JSON.stringify(held.freshness) === JSON.stringify(windows);
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
       }
       const at = this.freshnessDueAt(Date.now(), windows);
-      if (at !== null) await this.armAlarmBy(at);
-      return { byAlarm: true };
+      if (at !== null) await this.armAlarmBy(at, handedOver);
+      return { byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
     }
 
     /**
@@ -7293,7 +7333,7 @@ function scopeClass(
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
       if (!held.retries) await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
       const at = this.executorRetryDueAt();
-      if (at !== null) await this.armAlarmBy(at);
+      if (at !== null) await this.armAlarmBy(at, held.retries === true);
       return true;
     }
 
@@ -7357,7 +7397,8 @@ function scopeClass(
       const lifted = cadenceAt !== undefined && held?.untilPass === true;
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted) {
+      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
@@ -7370,7 +7411,8 @@ function scopeClass(
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
-      await this.armAlarmBy(Math.max(at, notBefore ?? 0));
+      // K-69: a pass's arm is judged only where the alarm held this work already.
+      await this.armAlarmBy(Math.max(at, notBefore ?? 0), fromPass && !handover);
       return true;
     }
 
@@ -10938,7 +10980,7 @@ function scopeClass(
       // K-69: not where the scope lacks the platform's word that it is served here: the pass runs it.
       if (mode === 'deferrable' && this.purgeDueByEvent() && !this.servedNoteMissing()) {
         await this.armPurgeAlarm(tenantId, scopeId, false, true);
-        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true };
+        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       const due = purgeDueOf(
         doSpineSql(this.sql),
@@ -11023,7 +11065,7 @@ function scopeClass(
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
         await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
-        if (row.established || byCadence) return { ...row, byAlarm: true };
+        if (row.established || byCadence) return { ...row, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
     }
@@ -12080,11 +12122,13 @@ function scopeClass(
       undecodable: { eventId: string; error: string }[];
       retriesOnAlarm?: true;
       firstAttemptsOnAlarm?: true;
+      overdue?: true;
     }> {
       const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
       if (firstOnly && (await this.leavesFirstAttempts(deliveryId, eventType))) {
         // The pass reads nothing for this delivery: its retries and its first attempts are the alarm's.
-        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true };
+        // K-69: said overdue where the alarm had lost work that was due, which an arm since repaired.
+        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       let firstBefore: string | null = null;
       if (alarmDrain && !leaveRetries) {

@@ -15,6 +15,9 @@ import {
   type PlatformSweepReport,
   type ScheduleRegistration,
   type ScheduleRunReport,
+  type ExecutorDrainReport,
+  type FreshnessReport,
+  type FreshnessRegistration,
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
@@ -1370,6 +1373,107 @@ export const TickSweeperDO = defineScopeSweeperDO<Record<string, never>>({
     };
   },
 });
+
+/**
+ * K-69: the sweeper's net (`SUBSTRAT_SWEEP_NET`, sweep-net.test.ts), over a FAKE host whose answers
+ * for each scope the suite sets, and which counts each visit (its lifecycle read, which every visit starts with). The switch is read from
+ * the same shared state on every pass, so one class serves off, `compare` and `on`. A net of a minute,
+ * so it is never aligned to the pulse window, and no pulse.
+ */
+export const SWEEP_NET_TEST = Symbol.for('substrat.test.sweep-net');
+export interface SweepNetAnswer {
+  drain?: ExecutorDrainReport;
+  schedules?: ScheduleRunReport;
+  freshness?: FreshnessReport;
+  held?: boolean;
+  /** The visit's schedule or freshness call throws. */
+  throws?: 'schedules' | 'freshness';
+}
+export interface SweepNetTestState {
+  mode: string | undefined;
+  /** The switches the net's proof rests on, as the script's env holds them. */
+  switches: { firstDue?: string; cadence?: string; purge?: string };
+  version: string | null;
+  answers: Record<string, SweepNetAnswer>;
+  visits: Record<string, number>;
+}
+export const sweepNetTest = (): SweepNetTestState =>
+  ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
+export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
+const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
+  intervalMs: 3_600_000,
+  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+  schedulePulse: () => false,
+  versionId: () => sweepNetTest().version,
+  host: () => {
+    const state = sweepNetTest();
+    const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
+    return {
+      // Every visit starts here, a held scope's too.
+      lifecycleHeld: async (s) => {
+        state.visits[s] = (state.visits[s] ?? 0) + 1;
+        return answer(s).held === true;
+      },
+      drainDue: async (_t, s) => answer(s).drain ?? { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0, alarmOwned: true },
+      runDueJobs: async () => {
+        throw new Error('the net sweeper drives no jobs');
+      },
+      registeredSchedules: () => [{ moduleId: '@test/net', schedules: [{ operation: 'net/x' }] }] as unknown as ScheduleRegistration[],
+      runDueSchedules: async (_m, _t, s) => {
+        if (answer(s).throws === 'schedules') throw new Error('the scope did not answer');
+        return answer(s).schedules ?? { fired: 0, skipped: 1, failed: 0, errors: [], byAlarm: 1 };
+      },
+      registeredFreshness: () => [{ moduleId: '@test/net', freshness: [{ eventType: 'net.x', within: { hours: 1 } }] }] as unknown as FreshnessRegistration[],
+      checkFreshness: async (_m, _t, s) => {
+        if (answer(s).throws === 'freshness') throw new Error('the scope did not answer');
+        return answer(s).freshness ?? { checks: [], byAlarm: true };
+      },
+    };
+  },
+});
+export class NetSweeperDO extends NetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, {
+      ...env,
+      get SUBSTRAT_SWEEP_NET() {
+        return sweepNetTest().mode;
+      },
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return sweepNetTest().switches.firstDue;
+      },
+      get SUBSTRAT_CADENCE_DUE() {
+        return sweepNetTest().switches.cadence;
+      },
+      get SUBSTRAT_PURGE_DUE() {
+        return sweepNetTest().switches.purge;
+      },
+    });
+  }
+}
+
+/**
+ * K-69: the net over real scopes (`FirstDueScopeDO`, every kind of work on the scope's alarm), so the
+ * suite can lose, delay and repeat that alarm and see that the net still gets the work done. Its mode
+ * is the shared `FIRST_DUE_NET_MODE` slot (`on` unless a test sets it), read on every pass.
+ */
+export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
+const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
+  intervalMs: 3_600_000,
+  host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
+});
+export class FirstDueNetSweeperDO extends FirstDueNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_PURGE_DUE: 'event',
+      SUBSTRAT_CADENCE_DUE: 'alarm',
+      SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+      get SUBSTRAT_SWEEP_NET() {
+        return ((globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_MODE] as string | undefined) ?? 'on';
+      },
+    } as CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace });
+  }
+}
 
 // -- the cross-vertical kick's global bound (vertical-events.test.ts, #1705 PR 2) ----------
 

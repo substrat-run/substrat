@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sourceBuildService } from '@substrat-run/control-plane-api';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, PLATFORM_IDENTITY_PROVIDER, migrationDigestOf, channelHistoryEntry, opsFailureEntry, platformActorId, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { channelHistoryRow, dashboardRoutes, deployFailureRow } from '../src/routes.js';
@@ -511,6 +511,21 @@ describe('deployments: reads and the two writes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ promoted: true });
     expect(effects).toEqual([`POST /verticals/${encodeURIComponent(b.vertical)}/channels/prod/promote`]);
+  });
+
+  it('a rollback refused while installs live in facets answers 409 with the plane\'s sentence and its reason (Track B)', async () => {
+    const { a } = await teams();
+    const said = facetScopesWithoutClassRefusal({ inFacets: 2, unread: 0 })!;
+    planeAnswers = (method, path) =>
+      method === 'POST' && path.endsWith('/channels/prod/promote')
+        ? Response.json(
+            { type: 'https://substrat.net/errors/conflict', title: 'Conflict', status: 409, code: 'conflict', detail: said, error: said, reason: FACET_SCOPES_NEED_CLASS_REASON },
+            { status: 409, headers: { 'content-type': 'application/problem+json' } },
+          )
+        : undefined;
+    const res = await req('POST', inTeam(a, `${slugPath(a.vertical)}/promote`), { body: { channel: 'prod', versionId: 'v1' } });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: said, reason: FACET_SCOPES_NEED_CLASS_REASON });
   });
 
   it('a listed vertical is not promoted or deleted self-serve, in its own team', async () => {

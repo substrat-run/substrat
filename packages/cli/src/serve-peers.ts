@@ -269,9 +269,14 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
     } finally {
       inFlight.delete(flight);
     }
-    const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { result?: unknown; detail?: unknown } | null;
     if (!response.ok) {
-      const detail = typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`;
+      const detail =
+        typeof body?.detail === 'string'
+          ? body.detail
+          : response.status === 500
+            ? 'internal error'
+            : `the call was refused (${response.status})`;
       log(`peer call ${caller.slug} → ${target.slug} ${operation}: ${response.status} ${detail}`);
       return relayed(response.status, 'refused', detail);
     }

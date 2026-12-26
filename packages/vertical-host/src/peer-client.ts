@@ -114,7 +114,7 @@ export function peerClient(target: PeerTarget, options: PeerClientOptions = {}):
           ...(invokeOptions?.onBehalf === undefined ? {} : { onBehalf: { token: invokeOptions.onBehalf.token } }),
         }),
       });
-      const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
+      const body = (await response.json().catch(() => null)) as { result?: unknown; detail?: unknown } | null;
       if (!response.ok) {
         // The platform's own words reach the caller: an undeclared target says what to
         // declare, a preview says to use the local broker, an ambiguous tenant says to bind
@@ -122,9 +122,11 @@ export function peerClient(target: PeerTarget, options: PeerClientOptions = {}):
         // sentence a builder needs.
         throw substratError(
           REFUSAL_BY_STATUS[response.status] ?? 'internal',
-          typeof body?.error === 'string'
-            ? body.error
-            : `the call to '${vertical}' was refused (${response.status})`,
+          typeof body?.detail === 'string'
+            ? body.detail
+            : response.status === 500
+              ? 'internal error'
+              : `the call to '${vertical}' was refused (${response.status})`,
         );
       }
       const parsed = peerCallResponse.safeParse(body);

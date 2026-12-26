@@ -141,3 +141,45 @@ export const facetMoveProgress = z.object({
   nextCursor: z.string().nullable(),
 });
 export type FacetMoveProgress = z.infer<typeof facetMoveProgress>;
+
+/**
+ * Why a change to what serves an app is refused while some of its scopes live in facets (Track B): a
+ * version whose bundle does not export the supervisor class (`SUPERVISED_SCOPE_CLASS`) cannot serve a
+ * scope a facet holds. Nothing deletes the class or its storage (a served class is never taken back),
+ * but the scope would stop answering. The control plane refuses, before anything is uploaded, bound or
+ * copied, every door that would make such a version serve a scope recorded as supervised, moving into a
+ * facet or rolling back out of one, and one whose standing it could not read. There is no override.
+ */
+export const FACET_SCOPES_NEED_CLASS_REASON = 'facet_scopes_need_class';
+
+/** What the refusal counts: scopes in (or moving into or out of) a facet, and scopes whose standing could not be read. */
+export interface FacetScopesStanding {
+  inFacets: number;
+  unread: number;
+}
+
+const installs = (n: number) => `${n} install${n === 1 ? '' : 's'}`;
+
+/**
+ * The refusal's text, the same for the terminal, the dashboard and the API. Null when nothing is
+ * refused. The wording names no app and no tenant: a confined caller may be told the counts only.
+ */
+export function facetScopesWithoutClassRefusal(standing: FacetScopesStanding): string | null {
+  const { inFacets, unread } = standing;
+  if (inFacets <= 0 && unread <= 0) return null;
+  const lead = 'A version without the class cannot serve scopes that live in facets (the class is SupervisedScopeDO)';
+  if (inFacets > 0) {
+    const one = inFacets === 1;
+    return (
+      `${lead}: ${installs(inFacets)} of this app ${one ? 'lives' : 'live'} in a facet or ${one ? 'is' : 'are'} moving into or out of one` +
+      (unread > 0 ? `, and where ${installs(unread)} more ${unread === 1 ? 'stands' : 'stand'} could not be read` : '') +
+      `. Nothing was moved or changed. Push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it; ` +
+      `moving ${one ? 'it' : 'them'} back out of ${one ? 'its facet' : 'their facets'} is done by platform staff.`
+    );
+  }
+  return (
+    `${lead}, and whether ${installs(unread)} of this app ${unread === 1 ? 'lives' : 'live'} in one could not be read: ` +
+    `the platform could not tell where ${unread === 1 ? 'it stands' : 'they stand'}, so it refuses rather than guess. Nothing was moved or changed. ` +
+    'Try again once it can be read, or push a version whose package.json keeps substrat.entry.scopes: "new-supervised" (that declaration is the class) and promote it.'
+  );
+}
