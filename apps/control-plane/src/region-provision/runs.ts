@@ -156,10 +156,15 @@ const liveOf = (runs: readonly StoredRun[], except?: string): string[] =>
   runs.filter((r) => (r.status === 'planned' || r.status === 'running') && r.runId !== except).map((r) => r.runId);
 
 /** Earlier runs that may still cost: stopped and not undone, or undone with the bucket kept. */
-/** Earlier runs that may still cost, each with its steps that may have made something no list shows yet: those are reserved. */
+/**
+ * Earlier runs that may still cost. A stopped one comes with its steps that may have made something no list
+ * shows yet, and those are reserved. An undone one comes without: ending it took the person's word that
+ * what no list showed is not there (an undo going on without it, and revoking anyway), and that releases
+ * the reservation.
+ */
 const earlierOf = (runs: readonly StoredRun[], deps: RegionRunsDeps): EarlierRun[] =>
   runs.filter((r) => r.status === 'stopped' || (r.status === 'undone' && (r.kept ?? 0) > 0)).map((r) => {
-    const open = r.record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE)).map((s) => s.key);
+    const open = r.status === 'stopped' ? r.record.steps.filter((s) => stepOpen(s, deps.now(), deps.settle ?? UNCERTAIN_SETTLE)).map((s) => s.key) : [];
     return { runId: r.runId, form: r.record.form, ...(open.length > 0 ? { open } : {}) };
   });
 
