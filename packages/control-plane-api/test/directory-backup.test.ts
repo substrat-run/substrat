@@ -467,3 +467,45 @@ describe('scheduled directory backup (#40)', () => {
     expect(found).toMatchObject({ unfinishedAttempt: t0.toISOString(), taken: { capturedAt: sixHoursOn.toISOString() } });
   });
 });
+
+describe('what a copy by reference holds of the tables it refers to (#3389)', () => {
+  const NOW = new Date('2026-12-27T00:00:00.000Z');
+  const reference = (rows: number, kind: 'append-only' | 'log' = 'append-only') => (seq: number): Partial<DirectoryDumpPage> =>
+    seq === 0 ? { referenceTables: [{ table: 'tenants', kind, rows }] } : {};
+
+  it('a whole copy carries its verdict, listed beside it, and a copy that read nothing by reference carries none', async () => {
+    const { store } = fakeStore();
+    const result = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(3)), store, actor: ACTOR, byReference: 'on', now: () => NOW });
+    const verdict = { tables: [{ table: 'tenants', kind: 'append-only', expected: 3, read: 3 }], whole: true, problems: [] };
+    expect(result.taken?.reference).toEqual(verdict);
+    expect((await store.list())[0]!.reference).toEqual(verdict);
+
+    const plain = fakeStore();
+    const off = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW), store: plain.store, actor: ACTOR, now: () => NOW });
+    expect(off.taken?.reference).toBeUndefined();
+  });
+
+  it('a missing referred part is not stored as a whole copy, and a log table that lost rows to a drain is', async () => {
+    const lost = fakeStore();
+    await expect(
+      backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(4)), store: lost.store, actor: ACTOR, byReference: 'on', now: () => NOW }),
+    ).rejects.toThrow(/tenants lost 1 row\(s\)/);
+    expect(await lost.held()).toEqual([]);
+
+    const drained = fakeStore();
+    const result = await backupDirectoryIfDue({ admin: pagedAdmin(() => NOW, reference(5, 'log')), store: drained.store, actor: ACTOR, byReference: 'on', now: () => NOW });
+    expect(result.taken?.reference).toMatchObject({ whole: true, tables: [{ expected: 5, read: 3 }] });
+  });
+
+  it('keeps counting across a pause, so a copy resumed in a later pass is judged on all its pages', async () => {
+    const { store } = fakeStore();
+    let clock = NOW;
+    const admin = pagedAdmin(() => clock, reference(3));
+    const paused = await backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', budgetMs: 0, now: () => clock });
+    expect(paused.paused).toBeDefined();
+    clock = new Date(NOW.getTime() + 60_000);
+    const done = await backupDirectoryIfDue({ admin, store, actor: ACTOR, byReference: 'on', budgetMs: 1e9, now: () => clock });
+    expect(done.resumed).toBe(true);
+    expect(done.taken?.reference).toEqual({ tables: [{ table: 'tenants', kind: 'append-only', expected: 3, read: 3 }], whole: true, problems: [] });
+  });
+});
