@@ -2940,6 +2940,8 @@ interface ScopeStubRpc {
   releaseKeptCopyPlatform: ScopeStubRpc['releaseKeptCopy'];
   discardStagedDumpPlatform(stageId: string): Promise<{ discarded: boolean }>;
   endDumpCapturePlatform(copyId: string): Promise<{ ended: boolean }>;
+  revokeEntityGrantPlatform: ScopeStubRpc['revokeTuple'];
+  revokeCapabilityPlatform: ScopeStubRpc['revokeCapabilityAsPlatform'];
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
   exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
   /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
@@ -5659,7 +5661,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async revokeEntityGrantLocal(raw: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
     const r = entityGrantRevokeRequest.parse(raw);
     await this.refuseOutsideTenant(r.tenantId, r.scopeId, 'revokeEntityGrantLocal', 'revoked');
-    const changed = await this.scopeStub(r.scopeId).revokeTuple(
+    const changed = await this.scopeStub(r.scopeId).revokeEntityGrantPlatform(
       `principal:${r.principalId}`, `granted:${r.permission}`, entityObjectRef(r.entity, 'revokeEntityGrant'),
       new Date().toISOString(), { ...this.roleWriter('revokeEntityGrant', r.actor), tenantId: r.tenantId },
     );
@@ -5675,7 +5677,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId?: TenantId,
   ): Promise<CapabilityRecord | null> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal', 'revoked');
-    return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
+    return this.scopeStub(scopeId).revokeCapabilityPlatform(capabilityId, actor);
   }
 
   /**

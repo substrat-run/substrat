@@ -20,7 +20,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 97;
+const UNHELD = 94;
 
 function internalRoutes(): string[] {
   const app = new Hono<{ Bindings: { PLATFORM_SECRET: string } }>();

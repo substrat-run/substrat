@@ -18,7 +18,7 @@
  */
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -209,6 +209,34 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     // The signed one runs: the store has moved since revision `r1`, so the wipe refuses (false) and destroys nothing.
     expect(await host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, asked)).toBe(false);
     expect(await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'after' })).toBeDefined();
+  });
+
+  it("holds a lifecycle, one entity grant's revoke and one capability's revoke to the control plane's signed call", async () => {
+    const { t, s } = await freshScope();
+    const staff = platformActorId.parse(ulid());
+    const lifecycle = { scope: 'active', tenant: 'active', at: '2026-10-01T00:00:00.000Z', revision: { epoch: 0, scope: 1, tenant: 0 } } as const;
+    const later = { ...lifecycle, revision: { epoch: 0, scope: 2, tenant: 0 } };
+    const delivery = await signed(t, s, post('/internal/lifecycle', { scopeId: s, lifecycle, tenantId: t }));
+    await expect(host.withPlatformProof(null).setLifecycleLocal(s, lifecycle as never, t)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(delivery).setLifecycleLocal(s, later as never, t)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(delivery).setLifecycleLocal(s, lifecycle as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(delivery).setLifecycleLocal(s, lifecycle as never, t)).toBeDefined();
+
+    const grant = { tenantId: t, scopeId: s, principalId: owner, permission: 'fixture:read', entity: { entityType: 'note', entityId: 'n1' }, actor: staff };
+    const revoke = await signed(t, s, post('/internal/entity-grants/revoke', grant));
+    const other = { ...grant, entity: { entityType: 'note', entityId: 'n2' } };
+    await expect(host.withPlatformProof(null).revokeEntityGrantLocal(grant as never)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal(other as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal({ ...grant, permission: 'fixture:write' } as never)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(revoke).revokeEntityGrantLocal({ ...grant, actor: platformActorId.parse(ulid()) } as never)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(revoke).revokeEntityGrantLocal(grant as never)).toEqual({ changed: false });
+
+    const capability = ulid() as never;
+    const gone = await signed(t, s, post('/internal/capabilities/revoke', { scopeId: s, capabilityId: capability, actor: staff }));
+    await expect(host.withPlatformProof(null).revokeCapabilityLocal(s, capability, staff, t)).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, ulid() as never, staff, t)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

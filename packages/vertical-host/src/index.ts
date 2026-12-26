@@ -3161,8 +3161,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/capabilities/revoke', async (c) => {
     const body = capabilityRevokeRequest.parse(await c.req.json());
     const tenant = c.req.query('tenantId');
-    const before = await deps
-      .hostFor(c.env)
+    const before = await (await signedHostFor(c))
       .revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor, tenant === undefined ? undefined : tenantIdOf.parse(tenant));
     return c.json(capabilityRevokeAnswer.parse({ before }));
   });
@@ -3174,7 +3173,7 @@ export function mountPlatformSurface<Env extends object>(
   // already revoked, is `{ changed: false }`, never a 404, which is how a deployment built before
   // this route (or on a host without the verb) answers.
   app.post('/internal/entity-grants/revoke', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.revokeEntityGrantLocal) return c.notFound();
     const body = entityGrantRevokeRequest.parse(await c.req.json());
     return c.json(entityGrantRevokeAnswer.parse(await host.revokeEntityGrantLocal(body)));
@@ -3564,7 +3563,7 @@ export function mountPlatformSurface<Env extends object>(
   // push (`applied: false`, still a 200). 501 is a deployment built before the route.
   app.post('/internal/lifecycle', async (c) => {
     const body = lifecycleBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.setLifecycleLocal) {
       return refuseStatus(c, 501, 'this deployment cannot hold a scope by its lifecycle (#1713) — redeploy it');
     }

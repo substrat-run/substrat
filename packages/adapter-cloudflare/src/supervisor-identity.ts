@@ -44,6 +44,8 @@ import {
   type SignedPlatformProof,
   type SignedRelayProof,
   type VerticalCaller,
+  entityObjectRef,
+  scopeLifecycle,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
@@ -348,6 +350,10 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/kept-copy/discard': ['discardKeptCopy'],
   '/internal/stage/discard': ['discardStagedDumpPlatform'],
   '/internal/capture/end': ['endDumpCapturePlatform'],
+  // The platform's own policy writes on a scope: a lifecycle delivered, one entity grant and one capability revoked.
+  '/internal/lifecycle': ['setLifecycle'],
+  '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
+  '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
 });
 
 /**
@@ -618,6 +624,33 @@ function signedArguments(
         args[3] === (body.markCopy !== undefined) &&
         (body.loadStamp === undefined || same(args[4], body.loadStamp)),
       );
+    case 'setLifecycle': {
+      // The host passes the lifecycle as the schema parses it, so the body's is judged parsed the same way.
+      const asked = scopeLifecycle.safeParse(body.lifecycle);
+      return held(args.length === 2 && asked.success && same(args[0], asked.data) && (args[1] ?? null) === (body.tenantId ?? null));
+    }
+    case 'revokeCapabilityPlatform':
+      return held(args.length === 2 && args[0] === body.capabilityId && args[1] === body.actor);
+    case 'revokeEntityGrantPlatform': {
+      const writer = args[4] as { tenantId?: unknown; door?: unknown; actor?: unknown } | undefined;
+      let object: string;
+      try {
+        object = entityObjectRef(body.entity as never, 'revokeEntityGrant');
+      } catch {
+        return null;
+      }
+      return held(
+        args.length === 5 &&
+        args[0] === `principal:${String(body.principalId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        args[2] === object &&
+        typeof args[3] === 'string' &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.tenantId === body.tenantId &&
+        writer.door === 'revokeEntityGrant' &&
+        writer.actor === body.actor,
+      );
+    }
     case 'discardStagedDumpPlatform':
       return held(args.length === 1 && typeof body.stageId === 'string' && args[0] === body.stageId);
     case 'endDumpCapturePlatform':
