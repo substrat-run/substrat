@@ -207,5 +207,13 @@ describe("a worker's calls to the platform", () => {
       expect(err).toMatchObject({ code: 'unavailable', message: expect.stringContaining('CONTROL_PLANE_URL') });
       expect(err).not.toBeInstanceOf(TypeError);
     });
+
+    it('an app on its own worker answers as it always did: any string is used, an empty one included', async () => {
+      const seen: string[] = [];
+      const fetchImpl = (async (url: string) => (seen.push(url), new Response(JSON.stringify({ bindings: [] }), { status: 200 }))) as unknown as typeof fetch;
+      await listBindings({ ...ids, controlPlaneUrl: '', fetchImpl });
+      await listBindings({ ...ids, controlPlaneUrl: 'https://cp.example//', fetchImpl });
+      expect(seen).toEqual(['/internal/connections/bindings', 'https://cp.example/internal/connections/bindings']);
+    });
   });
 });
