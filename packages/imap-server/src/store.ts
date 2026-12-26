@@ -12,6 +12,8 @@ export interface FolderInfo {
   firstUnseen: number | null;
   specialUse?: '\\Sent' | '\\Drafts' | '\\Trash' | '\\Junk' | '\\Archive' | '\\All' | '\\Flagged';
   subscribed: boolean;
+  /** SELECT answers READ-ONLY, as EXAMINE does. */
+  readOnly?: boolean;
 }
 
 /** A message as a list shows it: what FETCH answers without reading its bytes. */

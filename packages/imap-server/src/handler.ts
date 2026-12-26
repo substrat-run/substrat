@@ -36,6 +36,16 @@ export interface ImapDeps {
    * byte received. Unset, none: the host's own idle limit applies (RFC 3501 §5.4 asks for 30 minutes at least).
    */
   idleMs?: number;
+  /**
+   * Asks whether an account may still be served, before each chunk a signed-in client sends and every
+   * `everyMs` while it is signed in, even when it sends nothing (an IDLE); it is also the app's chance to
+   * renew the connection's session claim. A connection whose account is
+   * no longer allowed (or whose check throws: it fails closed) is sent a goodbye and closed, so ending
+   * access ends the sessions within about `everyMs`.
+   */
+  watch?: { everyMs: number; allowed(account: string, connection: string): Promise<boolean> };
+  /** The clock `watch` and the silence limit read, in epoch milliseconds. Default `Date.now`. */
+  now?(): number;
 }
 
 /**
@@ -55,12 +65,22 @@ export const accountTopic = (account: string): string => `imap-account/${account
 
 export const DEFAULT_PRE_AUTH_MS = 15_000;
 export const DEFAULT_MAX_SESSIONS_PER_ACCOUNT = 20;
+/**
+ * How long a client may sit in IDLE saying nothing before it is closed, when `idleMs` names no other limit.
+ * RFC 2177 has a client end and re-issue IDLE at least every 29 minutes, which is what keeps this and the
+ * bridge's 31-minute idle limit from ever being reached by a client that is alive.
+ */
+export const IDLE_SILENCE_MS = 30 * 60_000;
 
 export interface ImapState {
   phase: 'notauth' | 'auth' | 'selected' | 'logout';
   account?: string;
   failures: number;
   selected?: { name: string; readOnly: boolean };
+  /** Set between an IDLE and the DONE that ends it: the tag of the IDLE. */
+  idle?: { tag: string };
+  /** When the last chunk arrived (epoch ms), kept only under `watch`, which needs it to judge silence. */
+  last?: number;
 }
 
 export const MAX_FAILURES = 3;
@@ -74,7 +94,11 @@ const SMALL_LITERAL = 8 * 1024;
 const MAX_LITERALS = 8;
 /** What one command may hold in memory, its lines and literals together, once signed in. */
 const MAX_COMMAND = 1024 * 1024;
-const CAPABILITIES = 'IMAP4rev1 ID NAMESPACE CHILDREN UNSELECT SPECIAL-USE LITERAL+';
+const CAPABILITIES = 'IMAP4rev1 ID IDLE NAMESPACE CHILDREN UNSELECT SPECIAL-USE LITERAL+';
+/** What changes mail: this server does none of it, and says so rather than call the command unknown. */
+const WRITES = new Set(['STORE', 'EXPUNGE', 'COPY', 'MOVE', 'APPEND', 'CREATE', 'DELETE', 'RENAME', 'SUBSCRIBE', 'UNSUBSCRIBE']);
+/** The commands that may follow a UID prefix. */
+const UID_COMMANDS = new Set(['FETCH', 'SEARCH', ...['STORE', 'COPY', 'MOVE', 'EXPUNGE']]);
 const FLAGS = '(\\Seen \\Answered \\Flagged \\Deleted \\Draft)';
 const STATUS_ITEMS = new Set(['MESSAGES', 'RECENT', 'UIDNEXT', 'UIDVALIDITY', 'UNSEEN']);
 /** How many messages one FETCH reads from the store at a time. */
@@ -147,8 +171,11 @@ export class ImapHandler implements Handler<ImapState> {
   async data(c: Connection<ImapState>, bytes: Uint8Array): Promise<void> {
     // A session that is closing reads nothing more: what the client pipelined behind a goodbye is not run.
     if (c.state.phase === 'logout') return;
-    if (this.deps.idleMs && c.state.phase !== 'notauth') c.deadline(this.deps.idleMs);
     this.signedIn = c.state.phase !== 'notauth';
+    if (this.signedIn && this.deps.watch) {
+      if (!(await this.stillAllowed(c))) return this.ended(c);
+      c.save({ ...c.state, last: this.now() });
+    }
     for (const ev of this.reader.push(bytes)) {
       if ((c.state.phase as ImapState['phase']) === 'logout') break;
       if (!(await this.event(c, ev))) break;
@@ -159,6 +186,37 @@ export class ImapHandler implements Handler<ImapState> {
     if (pending && !this.holding) c.hold();
     if (!pending && this.holding) c.release();
     this.holding = pending;
+    this.arm(c);
+  }
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  /** The silence a signed-in connection may keep: what `idleMs` says, else the IDLE limit while idling, else the host's. */
+  private silence(s: ImapState): number | null {
+    return this.deps.idleMs ?? (s.idle ? IDLE_SILENCE_MS : null);
+  }
+
+  /** Sets the deadline of a signed-in connection: its silence limit, or the next access check if that comes sooner. */
+  private arm(c: Connection<ImapState>): void {
+    const s = c.state;
+    if (s.phase === 'notauth' || s.phase === 'logout') return;
+    const silence = this.silence(s);
+    const every = this.deps.watch?.everyMs;
+    c.deadline(every === undefined ? silence : Math.min(every, silence ?? every));
+  }
+
+  private async stillAllowed(c: Connection<ImapState>): Promise<boolean> {
+    const account = c.state.account;
+    if (!this.deps.watch || account === undefined) return true;
+    return this.deps.watch.allowed(account, c.id).catch(() => false);
+  }
+
+  private async ended(c: Connection<ImapState>): Promise<void> {
+    this.deps.log?.({ event: 'access-ended', connection: c.id });
+    await c.write('* BYE access to this account has ended\r\n');
+    this.closing(c, 'access ended');
   }
 
   async end(c: Connection<ImapState>): Promise<void> {
@@ -178,6 +236,12 @@ export class ImapHandler implements Handler<ImapState> {
   }
 
   async timeout(c: Connection<ImapState>): Promise<void> {
+    const s = c.state;
+    if (this.deps.watch && s.account !== undefined && s.phase !== 'notauth' && s.phase !== 'logout') {
+      if (!(await this.stillAllowed(c))) return this.ended(c);
+      const silence = this.silence(s);
+      if (silence === null || this.now() - (s.last ?? this.now()) < silence) return this.arm(c);
+    }
     await c.write('* BYE timed out\r\n');
     this.closing(c, 'timeout');
   }
@@ -204,6 +268,7 @@ export class ImapHandler implements Handler<ImapState> {
         await c.write(`${ev.tag ?? '*'} ${ev.code === 'TOOBIG' ? 'NO [TOOBIG]' : 'BAD'} ${ev.text}\r\n`);
         return true;
       case 'command':
+        if (c.state.idle) return this.idling(c, ev.command);
         try {
           await this.command(c, ev.command);
         } catch (e) {
@@ -214,6 +279,16 @@ export class ImapHandler implements Handler<ImapState> {
     }
   }
 
+  /** What a connection in IDLE may send: DONE. Anything else ends the IDLE as a mistake, and is not run. */
+  private async idling(c: Connection<ImapState>, cmd: ParsedCommand): Promise<boolean> {
+    const { tag } = c.state.idle!;
+    const { idle: _, ...rest } = c.state;
+    c.save(rest);
+    if (cmd.name === '' && cmd.args.length === 0 && cmd.tag.toUpperCase() === 'DONE') await c.write(`${tag} OK IDLE terminated\r\n`);
+    else await c.write(`${tag} BAD IDLE ends with DONE, nothing else\r\n`);
+    return true;
+  }
+
   private async command(c: Connection<ImapState>, cmd: ParsedCommand): Promise<void> {
     const { tag, args } = cmd;
     const s: ImapState = { ...c.state };
@@ -222,7 +297,7 @@ export class ImapHandler implements Handler<ImapState> {
     const bad = (t: string) => c.write(`${tag} BAD ${t}\r\n`);
 
     // A UID prefix only means something to the commands that take one: FETCH so far.
-    if (cmd.uid && cmd.name !== 'FETCH') return bad(`UID does not go with ${cmd.name || 'that'}`);
+    if (cmd.uid && !UID_COMMANDS.has(cmd.name)) return bad(`UID does not go with ${cmd.name || 'that'}`);
     switch (cmd.name) {
       case 'CAPABILITY':
         await c.write(`* CAPABILITY ${CAPABILITIES}\r\n`);
@@ -242,9 +317,16 @@ export class ImapHandler implements Handler<ImapState> {
         return this.login(c, s, cmd);
     }
     if (s.phase === 'notauth') return bad('authenticate first');
+    if (WRITES.has(cmd.name)) return no('[READ-ONLY] this server does not change mail');
     const store = this.deps.store(s.account!);
 
     switch (cmd.name) {
+      case 'IDLE':
+        if (args.length !== 0) return bad('IDLE takes no arguments');
+        // Nothing here changes while it waits, so there is nothing to announce: the connection is held open, and DONE ends it.
+        s.idle = { tag };
+        c.save(s);
+        return void (await c.write('+ idling\r\n'));
       case 'NAMESPACE':
         await c.write('* NAMESPACE (("" "/")) NIL NIL\r\n');
         return ok('NAMESPACE completed');
@@ -293,7 +375,7 @@ export class ImapHandler implements Handler<ImapState> {
         const name = mailboxName(args[0]);
         const f = await store.folder(name);
         if (!f) return no('[NONEXISTENT] no such mailbox');
-        const readOnly = cmd.name === 'EXAMINE';
+        const readOnly = cmd.name === 'EXAMINE' || f.readOnly === true;
         s.phase = 'selected';
         s.selected = { name, readOnly };
         c.save(s);
@@ -319,6 +401,23 @@ export class ImapHandler implements Handler<ImapState> {
           ranges = after(ranges, by === 'uid' ? last.uid : last.seq);
         }
         return ok(`${cmd.uid ? 'UID ' : ''}FETCH completed`);
+      }
+      case 'SEARCH': {
+        if (s.phase !== 'selected') return bad('no mailbox selected');
+        const f = await store.folder(s.selected!.name);
+        if (!f) return no('mailbox is gone');
+        const test = parseSearch(args, f);
+        if (typeof test === 'string') return no(`[CANNOT] ${test}`);
+        const found: number[] = [];
+        let ranges: [number, number][] = [[1, f.exists]];
+        for (;;) {
+          const page = await store.messages(s.selected!.name, { by: 'seq', ranges }, FETCH_PAGE);
+          for (const m of page) if (test(m)) found.push(cmd.uid ? m.uid : m.seq);
+          if (page.length < FETCH_PAGE) break;
+          ranges = after(ranges, page.at(-1)!.seq);
+        }
+        await c.write(`* SEARCH${found.map((n) => ` ${n}`).join('')}\r\n`);
+        return ok(`${cmd.uid ? 'UID ' : ''}SEARCH completed`);
       }
       case 'UNSELECT':
       case 'CLOSE':
@@ -418,8 +517,9 @@ export class ImapHandler implements Handler<ImapState> {
       }
       s.phase = 'auth';
       s.account = r.account;
+      if (this.deps.watch) s.last = this.now();
       c.save(s);
-      c.deadline(this.deps.idleMs ?? null);
+      this.arm(c);
       c.signedIn?.();
       this.deps.log?.({ event: 'login', outcome: 'ok', connection: c.id, client: c.client.address });
       return void (await c.write(`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed\r\n`));
@@ -452,4 +552,53 @@ function selectResponse(f: FolderInfo): string {
     (f.firstUnseen === null ? '' : `* OK [UNSEEN ${f.firstUnseen}] first unseen\r\n`) +
     `* OK [PERMANENTFLAGS ()] flags cannot be changed yet\r\n* OK [UIDVALIDITY ${f.uidValidity}] UIDs valid\r\n* OK [UIDNEXT ${f.uidNext}] predicted next UID\r\n`
   );
+}
+
+/**
+ * SEARCH as far as a mail client needs it to open a mailbox: ALL, the flag keys, a message-number set and
+ * `UID set`, joined by AND. Nothing that reads a message is searched. Returns the reason a key is refused
+ * as text, since a client takes a NO as "do it yourself" and a BAD as a fault.
+ */
+function parseSearch(args: Token[], f: FolderInfo): ((m: MessageInfo) => boolean) | string {
+  const tests: ((m: MessageInfo) => boolean)[] = [];
+  const flag = (name: string, want: boolean) => (m: MessageInfo) => m.flags.some((x) => x.toLowerCase() === name) === want;
+  const FLAG_KEYS: Record<string, [string, boolean]> = {
+    SEEN: ['\\seen', true],
+    UNSEEN: ['\\seen', false],
+    ANSWERED: ['\\answered', true],
+    UNANSWERED: ['\\answered', false],
+    FLAGGED: ['\\flagged', true],
+    UNFLAGGED: ['\\flagged', false],
+    DELETED: ['\\deleted', true],
+    UNDELETED: ['\\deleted', false],
+    DRAFT: ['\\draft', true],
+    UNDRAFT: ['\\draft', false],
+  };
+  const inRanges = (ranges: [number, number][], n: number) => ranges.some(([a, b]) => n >= a && n <= b);
+  const list = args.length >= 2 && args[0]!.t === 'atom' && args[0]!.v.toUpperCase() === 'CHARSET' ? args.slice(2) : args;
+  if (list.length === 0) return 'SEARCH needs a key';
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i]!;
+    if (t.t !== 'atom') return 'only plain search keys are understood';
+    const key = t.v.toUpperCase();
+    try {
+      if (key === 'ALL') continue;
+      if (FLAG_KEYS[key]) {
+        const [name, want] = FLAG_KEYS[key]!;
+        tests.push(flag(name, want));
+      } else if (key === 'UID') {
+        const set = list[++i];
+        if (set?.t !== 'atom') return 'UID takes a set';
+        const ranges = resolveSequenceSet(parseSequenceSet(set.v), f.uidNext - 1);
+        tests.push((m) => inRanges(ranges, m.uid));
+      } else if (/^[0-9*:,]+$/.test(key)) {
+        const ranges = resolveSequenceSet(parseSequenceSet(key), f.exists);
+        tests.push((m) => inRanges(ranges, m.seq));
+      } else return `the search key ${key.length <= 20 && /^[A-Z.]+$/.test(key) ? key : '(unreadable)'} is not supported`;
+    } catch (e) {
+      if (e instanceof ImapSyntaxError) return e.message;
+      throw e;
+    }
+  }
+  return (m) => tests.every((t) => t(m));
 }

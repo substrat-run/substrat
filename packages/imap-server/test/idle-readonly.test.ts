@@ -1,0 +1,240 @@
+import { ImapFlow } from 'imapflow';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IDLE_SILENCE_MS, ImapHandler, MemoryStore, type Authenticator, type ImapDeps } from '../src/index.js';
+import { raw, serve, type TestHost } from './harness.js';
+
+const auth: Authenticator = { async login(user, password) { return user === 'ann' && password === 'pw' ? { ok: true, account: 'ann' } : { ok: false, reason: 'invalid' }; } };
+const enc = new TextEncoder();
+const mail = new MemoryStore([{ name: 'INBOX', readOnly: true }, { name: 'Drafts' }]);
+for (const [i, flags] of [[1, ['\\Seen']], [2, []], [3, ['\\Seen']], [4, []]] as const)
+  mail.deliver('INBOX', enc.encode(`From: a@example.test\r\nSubject: m${i}\r\n\r\nbody ${i}\r\n`), { flags: [...flags] });
+
+let allowed = true;
+let allowedThrows = false;
+let clock = 0;
+const seen: [string, number][] = [];
+const deps = (over: Partial<ImapDeps> = {}): ImapDeps => ({ auth, store: () => mail, preAuthMs: 5000, ...over });
+
+let host: TestHost;
+let watched: TestHost;
+let short: TestHost;
+beforeAll(async () => {
+  host = await serve(() => new ImapHandler(deps()), { sleep: true });
+  watched = await serve(
+    () =>
+      new ImapHandler(
+        deps({
+          now: () => clock,
+          idleMs: 10_000,
+          watch: {
+            everyMs: 100,
+            allowed: async (account, connection) => {
+              seen.push([account, connection.length]);
+              if (allowedThrows) throw new Error('store down');
+              return allowed;
+            },
+          },
+        }),
+      ),
+    { sleep: true },
+  );
+  short = await serve(() => new ImapHandler(deps({ idleMs: 250 })), { sleep: true });
+});
+afterAll(async () => {
+  await Promise.all([host.stop(), watched.stop(), short.stop()]);
+});
+
+async function signedIn(h: TestHost, select = true) {
+  const s = await raw(h.port);
+  await s.until(/ready/);
+  s.send('l LOGIN ann pw\r\n');
+  await s.until(/l OK/);
+  if (select) {
+    s.send('s SELECT INBOX\r\n');
+    await s.until(/s OK/);
+  }
+  return s;
+}
+
+describe('IDLE', () => {
+  it('waits, ends on DONE even when it arrives in two pieces across a sleep, and the next command runs', async () => {
+    const s = await signedIn(host);
+    expect(s.text()).toContain('IDLE');
+    s.send('i IDLE\r\n');
+    await s.until(/\+ idling\r\n/);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(s.text()).not.toContain('i OK');
+    s.send('DO');
+    await new Promise((r) => setTimeout(r, 50));
+    s.send('ne\r\nn NOOP\r\n');
+    const t = await s.until(/n OK NOOP completed/);
+    expect(t).toContain('i OK IDLE terminated');
+    s.destroy();
+  });
+
+  it('is refused before sign-in, takes no argument, and a line that is not DONE ends it as a mistake without running that line', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send('1 IDLE\r\n');
+    await s.until(/1 BAD authenticate first/);
+    s.send('2 LOGIN ann pw\r\n3 IDLE now\r\n4 IDLE\r\n');
+    await s.until(/\+ idling/);
+    expect(s.text()).toContain('3 BAD IDLE takes no arguments');
+    s.send('5 NOOP\r\n6 NOOP\r\n');
+    const t = await s.until(/6 OK NOOP/);
+    expect(t).toContain('4 BAD IDLE ends with DONE');
+    expect(t).not.toContain('5 OK');
+    s.destroy();
+  });
+
+  it('keeps a real client waiting and answering: it idles after opening the mailbox, and reads when it wakes', async () => {
+    const c = new ImapFlow({ host: '127.0.0.1', port: host.port, secure: false, doSTARTTLS: false, auth: { user: 'ann', pass: 'pw' }, logger: false, disableCompression: true });
+    await c.connect();
+    expect(c.capabilities.has('IDLE')).toBe(true);
+    await c.mailboxOpen('INBOX');
+    await new Promise((r) => setTimeout(r, 400));
+    const m = await c.fetchOne('2', { envelope: true });
+    expect(m && m.envelope?.subject).toBe('m2');
+    await c.logout();
+  });
+
+  it('closes a client that is silent past the limit, in IDLE or not', async () => {
+    const s = await signedIn(short);
+    s.send('i IDLE\r\n');
+    await s.until(/\+ idling/);
+    await s.until(/\* BYE timed out/);
+    await s.closed();
+  });
+
+  it('has a default silence limit under the bridge’s 31 minutes and over the 29 a client re-issues in', () => {
+    expect(IDLE_SILENCE_MS).toBeGreaterThan(29 * 60_000);
+    expect(IDLE_SILENCE_MS).toBeLessThan(31 * 60_000);
+  });
+});
+
+describe('a mailbox that is read-only', () => {
+  it('answers READ-ONLY to SELECT, and a folder that is not marked answers READ-WRITE', async () => {
+    const s = await signedIn(host, false);
+    s.send('1 SELECT INBOX\r\n2 SELECT Drafts\r\n');
+    const t = await s.until(/2 OK/);
+    expect(t).toContain('1 OK [READ-ONLY] SELECT completed');
+    expect(t).toContain('2 OK [READ-WRITE] SELECT completed');
+    s.destroy();
+  });
+
+  it('refuses every write with a NO that says so, with a UID prefix too, and after sign-in only', async () => {
+    const s = await raw(host.port);
+    await s.until(/ready/);
+    s.send('0 STORE 1 +FLAGS (\\Seen)\r\n');
+    await s.until(/0 BAD authenticate first/);
+    s.send('l LOGIN ann pw\r\ns SELECT INBOX\r\n');
+    await s.until(/s OK/);
+    const writes = ['STORE 1 +FLAGS (\\Deleted)', 'UID STORE 1 +FLAGS (\\Deleted)', 'EXPUNGE', 'COPY 1 Drafts', 'UID MOVE 1 Drafts', 'CREATE X', 'DELETE Drafts', 'RENAME Drafts X', 'SUBSCRIBE X', 'UNSUBSCRIBE X'];
+    s.send(writes.map((w, i) => `w${i} ${w}\r\n`).join('') + 'a APPEND INBOX {2+}\r\nhi\r\nz NOOP\r\n');
+    const t = await s.until(/z OK NOOP/);
+    for (let i = 0; i < writes.length; i++) expect(t, writes[i]).toContain(`w${i} NO [READ-ONLY] this server does not change mail\r\n`);
+    expect(t).toContain('a NO [READ-ONLY]');
+    s.destroy();
+  });
+
+  it('is read-only to a real client, which knows it', async () => {
+    const c = new ImapFlow({ host: '127.0.0.1', port: host.port, secure: false, doSTARTTLS: false, auth: { user: 'ann', pass: 'pw' }, logger: false, disableCompression: true });
+    await c.connect();
+    expect((await c.mailboxOpen('INBOX')).readOnly).toBe(true);
+    expect(await c.messageFlagsAdd('1', ['\\Seen'])).toBe(false);
+    await c.logout();
+  });
+});
+
+describe('SEARCH as far as a client needs it to open a mailbox', () => {
+  it('answers ALL, the flag keys, numbers and UID sets, joined, with sequence numbers or UIDs', async () => {
+    const s = await signedIn(host);
+    let n = 0;
+    const ask = async (line: string) => {
+      const tag = `q${++n}`;
+      const before = s.text().length;
+      s.send(`${tag} ${line}\r\n`);
+      const t = (await s.until(new RegExp(`\\r\\n${tag} (OK|NO|BAD)[^\\r]*\\r\\n`))).slice(before);
+      return { line: /^(\* SEARCH[^\r]*)\r\n/m.exec(t)?.[1] ?? null };
+    };
+    expect((await ask('SEARCH ALL')).line).toBe('* SEARCH 1 2 3 4');
+    expect((await ask('SEARCH UNSEEN')).line).toBe('* SEARCH 2 4');
+    expect((await ask('SEARCH SEEN UNDELETED')).line).toBe('* SEARCH 1 3');
+    expect((await ask('SEARCH 2:3')).line).toBe('* SEARCH 2 3');
+    expect((await ask('SEARCH UNSEEN UID 3:*')).line).toBe('* SEARCH 4');
+    expect((await ask('UID SEARCH UID 2:*')).line).toBe('* SEARCH 2 3 4');
+    expect((await ask('SEARCH CHARSET UTF-8 UNSEEN')).line).toBe('* SEARCH 2 4');
+    expect((await ask('SEARCH DELETED')).line).toBe('* SEARCH');
+    s.destroy();
+  });
+
+  it('refuses a key it does not know with a NO a client reads as "do it yourself", a missing one as a mistake, and needs a mailbox', async () => {
+    const s = await signedIn(host);
+    s.send('1 SEARCH SUBJECT hello\r\n2 SEARCH\r\n3 SEARCH UID\r\n4 SEARCH 0\r\n');
+    const t = await s.until(/4 (OK|NO|BAD)/);
+    expect(t).toContain('1 NO [CANNOT] the search key SUBJECT is not supported');
+    expect(t).toContain('2 NO [CANNOT] SEARCH needs a key');
+    expect(t).toContain('3 NO [CANNOT] UID takes a set');
+    expect(t).toContain('4 NO [CANNOT] invalid sequence set');
+    s.destroy();
+    const n = await signedIn(host, false);
+    n.send('5 SEARCH ALL\r\n');
+    await n.until(/5 BAD no mailbox selected/);
+    n.destroy();
+  });
+
+  it('is what a real client asks to find what is new', async () => {
+    const c = new ImapFlow({ host: '127.0.0.1', port: host.port, secure: false, doSTARTTLS: false, auth: { user: 'ann', pass: 'pw' }, logger: false, disableCompression: true });
+    await c.connect();
+    await c.mailboxOpen('INBOX');
+    expect(await c.search({ seen: false }, { uid: true })).toEqual([2, 4]);
+    expect(await c.search({ all: true })).toEqual([1, 2, 3, 4]);
+    await c.logout();
+  });
+});
+
+describe('ending access ends the session', () => {
+  it('closes an idle session within the check interval of the account being refused, and not before', async () => {
+    allowed = true;
+    allowedThrows = false;
+    const s = await signedIn(watched);
+    s.send('i IDLE\r\n');
+    await s.until(/\+ idling/);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(s.text()).not.toContain('BYE');
+    expect(seen.at(-1)).toEqual(['ann', 32]);
+    allowed = false;
+    const t0 = Date.now();
+    await s.until(/\* BYE access to this account has ended/, 2000);
+    await s.closed();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    allowed = true;
+  });
+
+  it('refuses the next command of a signed-in session once access has ended, without running it', async () => {
+    const s = await signedIn(watched);
+    allowed = false;
+    s.send('n NOOP\r\n');
+    await s.until(/\* BYE access to this account has ended/);
+    expect(s.text()).not.toContain('n OK');
+    await s.closed();
+    allowed = true;
+  });
+
+  it('closes when the check itself fails, rather than keep a session it cannot vouch for', async () => {
+    const s = await signedIn(watched);
+    allowedThrows = true;
+    await s.until(/\* BYE access to this account has ended/, 2000);
+    allowedThrows = false;
+  });
+
+  it('keeps counting silence by the clock it is given: a quiet session is closed when the limit has passed', async () => {
+    clock = 1_000_000;
+    const s = await signedIn(watched);
+    s.send('i IDLE\r\n');
+    await s.until(/\+ idling/);
+    clock += 11_000;
+    await s.until(/\* BYE timed out/, 2000);
+    await s.closed();
+  });
+});
