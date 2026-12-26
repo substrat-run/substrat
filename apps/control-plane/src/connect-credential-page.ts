@@ -1,4 +1,4 @@
-import { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD, type ConnectCredentialAnswer, type ConnectCredentialUploadQuestion } from '@substrat-run/control-plane-api';
+import { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_BOUND_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD, type ConnectCredentialAnswer, type ConnectCredentialUploadQuestion } from '@substrat-run/control-plane-api';
 import type { ConnectCredentialRefusal } from '@substrat-run/contracts';
 
 /**
@@ -227,6 +227,7 @@ function uploadQuestion(q: ConnectCredentialUploadQuestion): string {
   return (
     `<fieldset style="margin:1rem 0;padding:.75rem;border:1px solid #ccc"><legend style="font-weight:600">May the app upload to this folder${folder}?</legend>` +
     `<p>${now} A new key sets it back to read only unless you choose otherwise here. ${overwriteSentence(q.conditionalCreate)}</p>` +
+    (q.boundAt ? `<input type="hidden" name="${CONNECT_CREDENTIAL_BOUND_FIELD}" value="${escapeHtml(q.boundAt)}">` : '') +
     `<p><label><input type="radio" name="${name}" value="read" checked> No, read only</label></p>` +
     `<p><label><input type="radio" name="${name}" value="read-write"${q.mayAllowUploads ? '' : ' disabled'}> Yes, it may upload</label></p>` +
     (q.mayAllowUploads ? '' : '<p>This form cannot let the app upload for this account: part of its key comes from the account’s sign-in, not from what is typed here.</p>') +

@@ -76,7 +76,7 @@ export {
   connectCredentialExpiry,
 } from './connect-credential.js';
 export type { ConnectCredentialAnswer, ConnectCredentialDeps, ConnectCredentialStored, ConnectCredentialUploadQuestion } from './connect-credential.js';
-export { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD } from './connect-credential.js';
+export { CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_BOUND_FIELD, CONNECT_CREDENTIAL_UPLOAD_FIELD } from './connect-credential.js';
 export { GENERATION_UNREADABLE, raiseCredentialGeneration } from './credential-generation.js';
 // #4315: a person's upload choice for a scope's bound folder, asked for by writing, made on the platform's page.
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';

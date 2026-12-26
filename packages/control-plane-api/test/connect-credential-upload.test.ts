@@ -245,7 +245,8 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
   const intent = async (id: string) => (await host.listPlatformRequestHistory(t1, space)).find((r) => r.id === id) as PlatformRequest;
   const mode = async () => (await modes.uploader(conn, space)) as Extract<SourceUploadPrepared, { ok: true }>;
   const generation = async () => storedCredentialGeneration.safeParse(await host.admin.getConnectorState(conn.id, SOURCE_CREDENTIAL_GENERATION_KEY, { tenantId: t1 }));
-  const answer = (n: string, choice?: string) => new Map([...key(n), ...(choice ? [['_upload', choice] as const] : [])]);
+  /** A key and, when given, the answer to the question, posted with the binding the form showed. */
+  const answer = (n: string, choice?: string) => new Map([...key(n), ...(choice ? [['_upload', choice] as const, ['_bound', BOUND_AT] as const] : [])]);
   /** The app's own server: no key, so it rotates with one it made up, through the relay or the form. */
   const appRelay = (n: string) => store()({ tenantId: t1, scopeId: space, provider: PROVIDER, secret: Object.fromEntries(key(n)), createdBy: holder, owner: 'scope' });
 
@@ -486,6 +487,20 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
     expect((await mode()).mode).toBe('read');
   });
 
+  it('leaves read a folder bound again between the form and its submit, whose answer was for the binding before', async () => {
+    const id = await askKey(holder);
+    expect(await openConnectCredentialForm(deps(), ids(id))).toMatchObject({ upload: { boundAt: BOUND_AT } });
+    const of = { tenantId: t1 };
+    const rebound = verticalConnectorBinding.parse({ scopeId: space, operation: 'files/land', permission: 'files:manage', options: { root: 'elsewhere' }, declared: {}, boundAt: '2026-12-02T00:00:00.000Z' });
+    try {
+      await host.admin.putConnectorState(conn.id, verticalConnectorBindingKey(space), rebound, of);
+      expect(await submitConnectCredentialForm(deps(), ids(id), answer('real', 'read-write'))).toMatchObject({ kind: 'stored', upload: 'read' });
+      expect((await mode()).mode).toBe('read');
+    } finally {
+      await host.admin.putConnectorState(conn.id, verticalConnectorBindingKey(space), verticalConnectorBinding.parse({ ...rebound, options: { root: 'team' }, boundAt: BOUND_AT }), of);
+    }
+  });
+
   it('sets the folder read only without a key, spending nothing (N1)', async () => {
     await submitConnectCredentialForm(deps(), ids(await askKey(holder)), answer('real', 'read-write'));
     const id = await askKey(holder);
@@ -557,7 +572,7 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
 
     it("keeps the folder read when the app's server posts read-write on a typed submit that keeps the token (C2)", async () => {
       const id = await (await host.getScope(holder, t1, space)).invoke<string>('files/ask-key', { provider: PROVIDER, owner: 'scope', externalAccountRef: 'acct' });
-      const typed = new Map([['signingSecret', 'whsec'], ['id', 'i-typed'], ['key', 'k-typed'], ['zone', 'z'], ['_upload', 'read-write']]);
+      const typed = new Map([['signingSecret', 'whsec'], ['id', 'i-typed'], ['key', 'k-typed'], ['zone', 'z'], ['_upload', 'read-write'], ['_bound', BOUND_AT]]);
       const answered = await submitConnectCredentialForm(deps({ declarationOf: async () => ({ declaration: roundFiles }), upsert: roundStore() }), ids(id), typed);
       expect(answered).toMatchObject({ kind: 'stored' });
       expect(answered).not.toMatchObject({ upload: 'read-write' });

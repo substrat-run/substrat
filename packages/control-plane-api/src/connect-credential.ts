@@ -111,11 +111,18 @@ export type ConnectCredentialAnswer =
  */
 export interface ConnectCredentialUploadQuestion {
   folder: string | null;
+  /**
+   * The binding the question is about (its `boundAt`), posted back with the answer: a yes counts only if the folder
+   * is still bound that way at the submit, so a folder bound again between the form and its submit stays read.
+   */
+  boundAt: string | null;
   current: SourceBindingMode;
   conditionalCreate: boolean;
   mayAllowUploads: boolean;
 }
 
+/** The form field the upload question's binding is posted back in ({@link ConnectCredentialUploadQuestion.boundAt}). */
+export const CONNECT_CREDENTIAL_BOUND_FIELD = '_bound';
 /** The form field the upload question posts; never a key a credential field may take (those start with a letter). */
 export const CONNECT_CREDENTIAL_UPLOAD_FIELD = '_upload';
 /** The form field of the button that sets the folder to read only without a key (#4315, N1). */
@@ -396,7 +403,14 @@ async function rotatedUploadQuestion(
     const folder = binding.success
       ? sourceBindingRootText(binding.data, await deps.host.admin.getConnectorState(connection.id, sourceBindingLabelKey(of.scopeId), { tenantId: of.tenantId }))
       : null;
-    return { connectionId: connection.id, folder, current: view.mode, conditionalCreate: view.conditionalCreate, mayAllowUploads: of.mayAllowUploads };
+    return {
+      connectionId: connection.id,
+      folder,
+      boundAt: binding.success ? binding.data.boundAt : null,
+      current: view.mode,
+      conditionalCreate: view.conditionalCreate,
+      mayAllowUploads: of.mayAllowUploads,
+    };
   } catch {
     // Not bound here, or it cannot upload: the form asks nothing, as before.
     return null;
@@ -539,7 +553,9 @@ export async function submitConnectCredentialForm(
     upload = 'read';
     const chosen = sourceBindingMode.safeParse(values.get(CONNECT_CREDENTIAL_UPLOAD_FIELD));
     const credential = stored.credential;
-    if (chosen.success && chosen.data === 'read-write' && found.upload.mayAllowUploads && credential?.fresh && credential.generation) {
+    // The answer is for the binding the form showed: one made again since (another `boundAt`) stays read.
+    const sameBinding = found.upload.boundAt !== null && values.get(CONNECT_CREDENTIAL_BOUND_FIELD) === found.upload.boundAt;
+    if (chosen.success && chosen.data === 'read-write' && sameBinding && found.upload.mayAllowUploads && credential?.fresh && credential.generation) {
       try {
         await setSourceBindingMode(
           deps.host,

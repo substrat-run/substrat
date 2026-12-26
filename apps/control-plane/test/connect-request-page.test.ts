@@ -206,23 +206,24 @@ describe('the app-defined connector OAuth round', () => {
 describe('the credential form’s upload question', () => {
   const requestId = ulid();
   const token = 'c'.repeat(32);
-  const form = (upload: { folder: string | null; current: 'read' | 'read-write'; conditionalCreate: boolean; mayAllowUploads: boolean }) =>
+  const form = (upload: { folder: string | null; boundAt: string | null; current: 'read' | 'read-write'; conditionalCreate: boolean; mayAllowUploads: boolean }) =>
     connectCredentialResponse({ kind: 'form', provider: 'acme.files', label: 'Files', fields: [{ key: 'key', label: 'Key', secret: true }], upload }, { requestId, token });
 
   it('asks with read checked, names the folder escaped, and cannot be framed', async () => {
-    const res = form({ folder: 'root: <team>', current: 'read-write', conditionalCreate: false, mayAllowUploads: true });
+    const res = form({ folder: 'root: <team>', boundAt: '2026-12-01T00:00:00.000Z', current: 'read-write', conditionalCreate: false, mayAllowUploads: true });
     expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(res.headers.get('x-frame-options')).toBe('DENY');
     const html = await res.text();
     expect(html).toContain('name="_upload" value="read" checked');
     expect(html).toMatch(/name="_upload" value="read-write">/);
     expect(html).toContain('root: &lt;team&gt;');
+    expect(html).toContain('name="_bound" value="2026-12-01T00:00:00.000Z"');
     expect(html).toContain('can replace a file');
     expect(html).toMatch(/name="_action" value="read-only" formnovalidate/);
   });
 
   it('offers no upload where the form cannot store the whole key, and no read-only button for a folder already read', async () => {
-    const html = await form({ folder: null, current: 'read', conditionalCreate: true, mayAllowUploads: false }).text();
+    const html = await form({ folder: null, boundAt: null, current: 'read', conditionalCreate: true, mayAllowUploads: false }).text();
     expect(html).toMatch(/value="read-write" disabled/);
     expect(html).toContain('part of its key comes from');
     expect(html).not.toContain('name="_action"');
