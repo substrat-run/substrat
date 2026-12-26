@@ -37,7 +37,10 @@ import {
   platformRequestInput,
   platformRequestId,
   MAX_PENDING_SWEEP_RUNS,
+  SWEEP_IDLE_HOLD_MS,
   SWEEP_RUNS_KIND,
+  sweepRunsPayload,
+  type SweepRunsPayload,
   type DomainEvent,
   type DomainEventInput,
   type PlatformRequestInput,
@@ -1035,6 +1038,20 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+
+/**
+ * Per schedule, in the scope's own key-value storage: the last sweep row this scope filed for it
+ * (`SWEEP_IDLE_HOLD_MS`). Written only when a row is filed, so a held run writes nothing: the run itself
+ * is in `_substrat_schedule_state.last_run_at`. Store-local, as the alarm's state is: a dump never
+ * carries it, so a copy files its first run.
+ */
+export const LAST_FILED_PREFIX = 'substrat:last-filed:';
+export interface LastFiled {
+  /** When the row was filed (ms). */
+  at: number;
+  outcome: string;
+  version: string | null;
+}
 /**
  * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
  * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
@@ -13056,18 +13073,28 @@ function scopeClass(
       if (reports >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
+      // Idle ok runs are held back, at most one row per schedule per window; past the cap above, so a
+      // dropped report never moves the mark. Nothing left to file files nothing. The marks are written
+      // after the report's row, in one transaction with it: a row that is not filed moves no mark.
       const now = instant.parse(new Date().toISOString());
-      const id = platformRequestId.parse(this.mintIntentId());
-      this.sql.exec(
-        `INSERT INTO _substrat_platform_requests
-           (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
-         VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
-        id,
-        SWEEP_RUNS_KIND,
-        payload,
-        requestedBy,
-        now,
-      );
+      const id = this.revision.transactionSync(() => {
+        const filed = this.holdIdleRuns(payload);
+        if (filed === null) return null;
+        const id = platformRequestId.parse(this.mintIntentId());
+        this.sql.exec(
+          `INSERT INTO _substrat_platform_requests
+             (id, kind, payload, requested_by, impersonation, status, attempts, requested_at)
+           VALUES (?, ?, ?, ?, NULL, 'pending', 0, ?)`,
+          id,
+          SWEEP_RUNS_KIND,
+          filed.payload,
+          requestedBy,
+          now,
+        );
+        for (const [key, mark] of filed.marks) this.ctx.storage.kv.put(key, mark);
+        return id;
+      });
+      if (id === null) return null;
       // #4282: the reports that landed long ago go as new ones come, one bounded batch each time. The
       // scope that files them is the one that holds them. Never in the way of the report just filed.
       try {
@@ -13080,6 +13107,46 @@ function scopeClass(
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * The report as it is filed, or null when every entry was held. A schedule's idle ok run (`idle`)
+     * is held while the last row filed for it went ok, under the same version, less than
+     * `SWEEP_IDLE_HOLD_MS` ago (`LAST_FILED_PREFIX`). Any other entry of the schedule is filed at once:
+     * a first run, a failure, an ok after a failure, a new version, a run that did something. A held run
+     * writes nothing. A reason-less skipped entry (the pulse) passes untouched and moves no mark.
+     * Writes nothing itself: the marks of the filed entries are returned, for the caller to write with
+     * the report's row.
+     */
+    private holdIdleRuns(payload: string): { payload: string; marks: Map<string, LastFiled> } | null {
+      const marks = new Map<string, LastFiled>();
+      // A report this scope cannot read is filed as it came, as it always was: the drain judges it.
+      let parsed: ReturnType<typeof sweepRunsPayload.safeParse>;
+      try {
+        parsed = sweepRunsPayload.safeParse(JSON.parse(payload));
+      } catch {
+        return { payload, marks };
+      }
+      if (!parsed.success) return { payload, marks };
+      const report = parsed.data;
+      const kv = this.ctx.storage.kv;
+      const nowMs = Date.now();
+      const entries: SweepRunsPayload['entries'] = [];
+      for (const { idle, ...entry } of report.entries) {
+        if (entry.kind !== 'schedule' || !entry.operation || (entry.outcome === 'skipped' && !entry.error)) {
+          entries.push(entry);
+          continue;
+        }
+        const key = `${LAST_FILED_PREFIX}${entry.operation}`;
+        // An earlier entry of this report counts as filed already.
+        const last = marks.get(key) ?? kv.get<LastFiled>(key);
+        const age = last ? nowMs - last.at : -1;
+        if (idle && entry.outcome === 'ok' && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
+        entries.push(entry);
+        marks.set(key, { at: nowMs, outcome: entry.outcome, version: report.version });
+      }
+      if (entries.length === 0) return null;
+      return { payload: JSON.stringify({ ...report, entries }), marks };
     }
 
     /**
