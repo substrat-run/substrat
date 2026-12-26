@@ -1,0 +1,63 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, expect, it } from 'vitest';
+import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
+import { warmControlPlane } from './do-warmup.js';
+
+// What an adapter older than the pulse window sends for a scope with nothing due: after the platform's
+// own filter (`sweepRunsHandler`), one `skipped` schedule entry per request, every pass inside the
+// first three minutes of each ten, and passes are two minutes apart, so a scope pulses twice a window.
+const SCOPES = 256;
+const PASS_MS = 120_000;
+const HOUR_START = Date.parse('2030-01-01T10:00:00.000Z');
+const scopes = Array.from({ length: SCOPES }, (_, i) => `01SCOPE${String(i).padStart(19, '0')}`);
+
+type Cp = { recordSweepRun(row: object): unknown };
+const inCp = <T>(f: (cp: Cp, state: DurableObjectState) => Promise<T> | T): Promise<T> =>
+  runInDurableObject(env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')), (i, s) => f(i as unknown as Cp, s));
+
+const pulse = (scope: string, atMs: number) => ({
+  id: `${atMs}-${scope}`, kind: 'schedule', unit: `${scope}:tick`, outcome: 'skipped', tenant_id: null, scope_id: scope,
+  vertical: 'acme', version: 'v1', operation: 'tick', connection_id: null, error: null, elapsed_ms: null,
+  request_id: `req-${atMs}-${scope}`, event_type: null, observed_at: null, platform_requests: null, at: new Date(atMs).toISOString(),
+});
+
+beforeAll(async () => {
+  await warmControlPlane(env.CONTROL_PLANE);
+});
+
+it('an hour of idle pulses from 256 scopes, as an older adapter sends them, writes one row a window per scope, not one per pulse', async () => {
+  const out = await inCp(async (cp, state) => {
+    const counter = countRowsWritten(() => state.storage);
+    let sent = 0;
+    for (let at = HOUR_START; at < HOUR_START + 3_600_000; at += PASS_MS) {
+      if (at % 600_000 >= 180_000) continue; // `schedulePulseDue`
+      for (const scope of scopes) { sent += 1; await cp.recordSweepRun(pulse(scope, at)); }
+    }
+    const written = counter.total();
+    counter.stop();
+    return { sent, written };
+  });
+  expect(out.sent).toBe(SCOPES * 12);
+  // Before: a row for every pulse, 12 a scope, 6 rows each (the table and its five indexes): 18,432.
+  const sweepRows = Object.entries(out.written).filter(([t]) => t.includes('_substrat_sweep_runs')).reduce((n, [, v]) => n + v, 0);
+  expect(sweepRows, `rows written per table: ${JSON.stringify(out.written)}`).toBeLessThanOrEqual(SCOPES * 6 * 6);
+}, 120_000);
+
+it('a pulse is written again once the scope’s newest is a window old, and a pulse with a reason or a failure is never held back', async () => {
+  const out = await inCp(async (cp, state) => {
+    const scope = '01SCOPEREASON0000000000001';
+    const t = HOUR_START + 4 * 3_600_000;
+    await cp.recordSweepRun(pulse(scope, t));
+    await cp.recordSweepRun(pulse(scope, t + 2 * 60_000)); // held back
+    await cp.recordSweepRun({ ...pulse(scope, t + 3 * 60_000), error: 'switched off or held on this scope' });
+    await cp.recordSweepRun({ ...pulse(scope, t + 4 * 60_000), outcome: 'failed', error: 'x' });
+    await cp.recordSweepRun(pulse(scope, t + 10 * 60_000)); // a window on
+    return state.storage.sql.exec(`SELECT outcome, error IS NULL AS plain FROM _substrat_sweep_runs WHERE scope_id = ? ORDER BY id`, scope).toArray();
+  });
+  expect(out).toEqual([
+    { outcome: 'skipped', plain: 1 },
+    { outcome: 'skipped', plain: 0 },
+    { outcome: 'failed', plain: 0 },
+    { outcome: 'skipped', plain: 1 },
+  ]);
+});

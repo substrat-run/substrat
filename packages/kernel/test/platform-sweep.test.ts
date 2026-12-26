@@ -1673,6 +1673,23 @@ describe('runPlatformSweep — recurring schedules (#383)', () => {
     vi.useRealTimers();
   });
 
+  it('labels each skipped run by its own reason, and names the queue only for a deferred purge', async () => {
+    const recorded: import('../src/scope-host.js').SweepRunInput[] = [];
+    const host = schedHost({
+      scopes: [{ id: sid(), forkedFrom: null }],
+      // A mixed pass: the lifecycle refused one fire mid-pass, so the report's own flag says held.
+      run: async () => ({
+        fired: 0, skipped: 2, failed: 0, errors: [], lifecycleHeld: true as const, deferred: 1,
+        runs: [{ operation: 'p/purge', outcome: 'skipped' as const, reason: 'deferred' as const }, { operation: 'p/tick', outcome: 'skipped' as const, reason: 'lifecycle' as const }],
+      }),
+    });
+    await runPlatformSweep(host, opts({ recordSweepRun: (e) => void recorded.push(e) }));
+    expect(Object.fromEntries(recorded.map((e) => [e.operation, e.error]))).toEqual({
+      'p/purge': 'deferred: the platform-request queue is full',
+      'p/tick': "held by the scope's lifecycle",
+    });
+  });
+
   it('never fires a schedule on a fork/snapshot (forkedFrom set)', async () => {
     const calls: string[] = [];
     const host = schedHost({

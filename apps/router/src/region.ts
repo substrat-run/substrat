@@ -1,7 +1,7 @@
 import { jwtDecrypt } from 'jose';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
-import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
+import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
 import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type DirectoryEnv } from './region-directory.js';
 
@@ -162,6 +162,17 @@ export class RegionalIssuer extends WorkerEntrypoint<RegionEnv, { tenant: string
   }
 }
 
+/**
+ * The env an app's facet starts with. Beside what the region binds for it, one plain value names what
+ * this region does not offer (`REGION_UNAVAILABLE_BINDING`). The bindings themselves stay absent, not
+ * stood in for: the demos' mail and model code, the model host's `aiBinding`, the attachment sweep and
+ * the broker telemetry all ask "is it there?" and degrade, and a stand-in that throws would turn each
+ * of those into a failure. A stand-in for telemetry would also cost a call across the isolate per point.
+ */
+export function regionFacetEnv(bound: Record<string, unknown>): Record<string, unknown> {
+  return { ...bound, [REGION_UNAVAILABLE_BINDING]: regionUnavailableValue() };
+}
+
 /** One supervisor per team and app. Keep the database identity independent of the release. */
 export class AppSupervisor extends DurableObject<RegionEnv> {
   private readonly active = new Map<string, { id: string; calls: number }>();
@@ -230,11 +241,11 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
             compatibilityDate: '2026-01-01',
             mainModule: 'app.js',
             modules: { 'app.js': source },
-            env: this.env.REGION_ID && app === 'meridian' ? {
+            env: regionFacetEnv(this.env.REGION_ID && app === 'meridian' ? {
               ISSUER: (this.ctx.exports as unknown as {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
               }).RegionalIssuer({ props: { tenant } }),
-            } : {},
+            } : {}),
             globalOutbound: null,
           };
         });

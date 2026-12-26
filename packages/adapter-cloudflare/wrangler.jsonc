@@ -127,6 +127,11 @@
       // K-69: scopes whose version identity the test moves — reconcile-on-wake.test.ts.
       { "name": "WAKE_VERSION_SCOPE", "class_name": "WakeVersionScopeDO" },
       { "name": "METERED_SCOPE", "class_name": "MeteredScopeDO" },
+      // The control plane's own objects' rows per method — platform-object-work.test.ts.
+      { "name": "METER_PROBE", "class_name": "MeterProbeDO" },
+      { "name": "UNBOUND_PROBE", "class_name": "UnboundProbeDO" },
+      { "name": "METERED_REGISTRY", "class_name": "MeteredRegistryDO" },
+      { "name": "METERED_CP", "class_name": "MeteredControlPlaneDO" },
       { "name": "UNMETERED_SCOPE", "class_name": "UnmeteredScopeDO" },
       // K-69: scopes that wake themselves for their pending work — scope-wake.test.ts.
       { "name": "WAKE_SCOPE", "class_name": "WakeScopeDO" },
@@ -421,6 +426,10 @@
     {
       "tag": "v56",
       "new_sqlite_classes": ["NetSweeperDO", "FirstDueNetSweeperDO"]
+    },
+    {
+      "tag": "v57",
+      "new_sqlite_classes": ["MeterProbeDO", "UnboundProbeDO", "MeteredRegistryDO", "MeteredControlPlaneDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

@@ -5,7 +5,8 @@
  * `@substrat-run/platform-host`'s `dist/platform-host.js`, by its sha256.
  *
  *   pnpm lint:platform-host-builds --check            every row well formed, no digest or version twice
- *   pnpm lint:platform-host-builds --base <ref>       and against the base branch: rows only appended, a
+ *   pnpm lint:platform-host-builds --base <ref>       and against the merge-base of <ref> and HEAD (a main
+ *                                                     that moved on is not charged to the branch): rows only appended, a
  *                                                     row never changed but trusted → revoked, a revoked
  *                                                     row never trusted again, and a new row only for the
  *                                                     package's current version, with the digest this
@@ -25,6 +26,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { baseCommit } from './export-schema-diff.mts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const TABLE = 'packages/contracts/src/platform-host-builds.ts';
@@ -182,9 +184,22 @@ function servedDigest(version: string): string | null {
   }
 }
 
-function baseSource(ref: string): string {
+/**
+ * The table at the merge-base of `ref` and HEAD, not at `ref`: a branch is judged against the main it
+ * left, so a row a release added to main after this branch left it is never read as one this branch
+ * removed (#5393 failed on the Version PR's row that way). A row this branch really removes or edits is
+ * in the merge-base, so it is still refused. `root` is where git runs.
+ */
+export function baseSource(ref: string, root: string = ROOT): string {
+  let commit: string;
   try {
-    return execFileSync('git', ['show', `${ref}:${TABLE}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    commit = baseCommit(ref, root, 'without it no row the base trusts could be held');
+  } catch (e) {
+    console.error(`platform-host-builds: cannot run — ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(2);
+  }
+  try {
+    return execFileSync('git', ['show', `${commit}:${TABLE}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
     // A table the base has not got yet has no rows to keep; any other failure is the base missing.
     const err = String((e as { stderr?: unknown }).stderr ?? e);

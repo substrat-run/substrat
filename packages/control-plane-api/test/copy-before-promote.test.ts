@@ -388,7 +388,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     const token = await mintPushToken(SECRET, { actor: await pushActorFor(w.t), tenantId: w.t, tenantSlug: w.slug.split('/')[0]! });
     const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
     expect(refused.status, await refused.clone().text()).toBe(403);
-    expect(((await refused.json()) as { detail: string }).detail).toContain('given by a person');
+    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
   });
 
   it('a tenant credential that names no person may not acknowledge a skipped copy', async () => {
@@ -398,7 +398,7 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     const token = await mintTenantToken(TENANT_SECRET, { tenantId: w.t });
     const refused = await w.promote(v2.id, { ...(await w.acked(v2.id)), copySkipped: [s] }, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
     expect(refused.status, await refused.clone().text()).toBe(403);
-    expect(((await refused.json()) as { detail: string }).detail).toContain('given by a person');
+    expect(((await refused.json()) as { detail: string }).detail).toContain('acknowledged by a person');
     expect((await w.prod()).versionId).toBe(w.v1.id);
   });
 

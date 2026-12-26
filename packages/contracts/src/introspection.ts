@@ -627,8 +627,68 @@ export const directoryDumpPage = z.object({
   bookmark: z.string().min(1).nullable().optional(),
   /** #3325: on the last page of a `verify` copy, what a by-reference copy would have held instead. */
   referenceCheck: z.array(directoryCopyReferenceCheck).optional(),
+  /** #3389: on the first page of an `on` copy, each table read by reference and the rows it held at the copy's instant. */
+  referenceTables: z.array(z.object({ table: z.string().min(1), kind: z.enum(['append-only', 'log']), rows: z.number().int().nonnegative() })).optional(),
 });
 export type DirectoryDumpPage = z.infer<typeof directoryDumpPage>;
+
+/**
+ * What a copy that read tables by reference holds of them (#3389). `expected` is the rows the table held at
+ * the copy's instant (its horizon), `read` the rows the copy carries.
+ */
+export const directoryCopyReferenceTable = z.object({
+  table: z.string().min(1),
+  kind: z.enum(['append-only', 'log']),
+  expected: z.number().int().nonnegative(),
+  read: z.number().int().nonnegative(),
+});
+export type DirectoryCopyReferenceTable = z.infer<typeof directoryCopyReferenceTable>;
+
+/**
+ * The verdict a by-reference copy carries (#3389), stored with it: `whole` when every append-only table holds
+ * exactly the rows it held at the copy's instant, and a log table holds no more than it did (rows that left
+ * during the read, by drain or retention, are expected and are not a problem). A copy that is not whole is never
+ * stored as one, so `problems` is for a copy a person reads about later.
+ */
+export const directoryCopyReferenceSummary = z.object({
+  tables: z.array(directoryCopyReferenceTable),
+  whole: z.boolean(),
+  problems: z.array(z.string()),
+});
+export type DirectoryCopyReferenceSummary = z.infer<typeof directoryCopyReferenceSummary>;
+
+/**
+ * What staff read to rely on the daily copy's by-reference read (#3389): whether the last copy that read by
+ * reference was whole and when, whether a restore from it finds everything it refers to, and the faults filed
+ * against it. `verdict` says it in one word; `note` says what a person does about it.
+ *
+ * - `whole`: the last copy by reference holds every row it should.
+ * - `not-whole`: it does not (`problems`).
+ * - `none`: no stored copy was taken by reference (the switch is off, or has not yet run).
+ * - `newest-not-by-reference`: the switch is on but the newest copy was taken the old way, so the last
+ *   by-reference copy is older than the newest copy.
+ */
+export const directoryCopyReferenceReadout = z.object({
+  /** The switch as this control plane reads it: `off`, `verify` or `on`. */
+  mode: directoryCopyByReference,
+  verdict: z.enum(['whole', 'not-whole', 'none', 'newest-not-by-reference']),
+  /** The newest stored copy of either kind. */
+  newestCapturedAt: z.string().min(1).nullable(),
+  lastByReference: z
+    .object({
+      capturedAt: z.string().min(1),
+      whole: z.boolean(),
+      problems: z.array(z.string()),
+      tables: z.array(directoryCopyReferenceTable),
+      /** Whether a PITR rewind to this copy's instant was recorded; rewinds are possible for 30 days. */
+      bookmark: z.boolean(),
+    })
+    .nullable(),
+  /** Faults filed against the by-reference read in the last seven days, newest first. */
+  faults: z.array(z.object({ at: z.string().min(1), cause: z.string().nullable(), message: z.string() })),
+  note: z.string(),
+});
+export type DirectoryCopyReferenceReadout = z.infer<typeof directoryCopyReferenceReadout>;
 
 /**
  * One stored DIRECTORY backup, as the list surface reports it (#40) — metadata about a
@@ -648,6 +708,8 @@ export const directoryBackup = z.object({
    * within Cloudflare's 30 days instead of a restore. Absent on a copy taken without PITR or before it.
    */
   bookmark: z.string().min(1).optional(),
+  /** #3389: what the copy holds of the tables it read by reference. Absent on a copy that read none. */
+  reference: directoryCopyReferenceSummary.optional(),
 });
 export type DirectoryBackup = z.infer<typeof directoryBackup>;
 
