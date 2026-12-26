@@ -6,6 +6,7 @@
  * back as the mounts answer it from a worker, in the platform's code and reason alone.
  */
 import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
 import { scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { RoutesDoorCalls, ROUTES_FACET_DOOR_BINDING, ROUTES_NODE_HEADER } from '../src/routes-door.js';
@@ -62,6 +63,13 @@ const ask = (path: string, init: RequestInit & { on?: ScopeId } = {}) =>
 const raw = async (name: string, ...args: unknown[]) => (await ask(`/raw/${name}`, { method: 'POST', body: JSON.stringify({ args }) })).json() as Promise<Record<string, unknown>>;
 
 describe('the source calls through the door handle (25d A)', () => {
+  it('a mount with neither relay nor access refuses when it is set up, not at the first request', () => {
+    const person = async () => null;
+    const app = new Hono();
+    expect(() => mountSourceUpload(app, { path: '/u/:step', operations: OPS, person })).toThrow(/relay/);
+    expect(() => mountSourceItemOpen(app, { path: '/o/:entityId', operation: 'o', person })).toThrow(/relay/);
+  });
+
   it('an upload through the mount makes each step for the handle\'s tenant and the routed scope: control data only, no credential', async () => {
     sent = [];
     answer = () => new Response(JSON.stringify({ sessionId: 'S1', plan: { kind: 'single' }, expiresAt: '2026-12-25T10:00:00.000Z' }), { status: 200 });

@@ -170,6 +170,9 @@ export function mountSourceItemOpen<E extends Env>(app: Hono<E>, options: Source
   if (!options.path.includes(':entityId')) {
     throw new Error(`mountSourceItemOpen: the path '${options.path}' names no :entityId — the route is named by the app's entity`);
   }
+  if (options.relay === undefined && options.access === undefined) {
+    throw new Error('mountSourceItemOpen: name `relay` (routes that run in their facet, door.platform.presignSourceItem) or `access` (a worker, CONTROL_PLANE_URL) — the route has no way to reach the platform');
+  }
   app.get(options.path, async (c) => {
     try {
       // A browser session only: a bearer token is what an agent or a script holds (§4.2).

@@ -91,6 +91,9 @@ export function mountSourceUpload<E extends Env>(app: Hono<E>, options: SourceUp
   if (!options.path.includes(':step')) {
     throw new Error(`mountSourceUpload: the path '${options.path}' names no :step — the route is named by the upload's step`);
   }
+  if (options.relay === undefined && options.access === undefined) {
+    throw new Error('mountSourceUpload: name `relay` (routes that run in their facet, door.platform.uploadSourceItem) or `access` (a worker, CONTROL_PLANE_URL) — the route has no way to reach the platform');
+  }
   const maxBytes = options.maxBodyBytes ?? SOURCE_UPLOAD_BODY_MAX_BYTES;
   app.post(options.path, async (c) => {
     const headers: Record<string, string> = { 'cache-control': 'no-store' };

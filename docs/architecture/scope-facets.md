@@ -1443,6 +1443,9 @@ answers that the call is not available, so the group is additive. The mounts tak
 `mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })` and
 `mountSourceItemOpen(app, { …, relay: door.platform.presignSourceItem })`; they answer a refusal in the
 platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text.
+A mount given neither `relay` nor `access` refuses when it is set up, so it fails as the app starts. One given an `access` that reads
+`CONTROL_PLANE_URL` from a facet's env cannot be told from one on a worker, neither by the mount nor by the build check, so it
+fails at the first request with the helper's own error ("none was given").
 What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
 upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
 and app, and refused for another (`apps/vertical-egress/test/relay-from-handle.workerd.test.ts`). It does not show
