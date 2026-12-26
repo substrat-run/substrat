@@ -207,7 +207,10 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         // takes, not an error (S3 may answer 200 and then an error), with exactly one UploadId child.
         const parsed = parseS3Xml(r.text);
         if (parsed === null) return notS3();
-        if (parsed.name === 'Error') return { ok: false, refused: refusalOf(xmlChild(parsed, 'Code')?.text ?? null) ?? notS3() };
+        if (parsed.name === 'Error') {
+          // Only a refused credential means something to a person who is just starting: 'exists' or 'incomplete' would say something false.
+          return refusalOf(xmlChild(parsed, 'Code')?.text ?? null) === 'credential' ? { ok: false, refused: 'credential' } : notS3();
+        }
         // Another S3 document (a page of parts, a list of uploads) carries an UploadId too: it is not this answer.
         if (parsed.children.some((child) => child.name === 'Part' || child.name === 'Upload' || child.name === 'IsTruncated')) return notS3();
         const ids = xmlChildren(parsed, 'UploadId');
