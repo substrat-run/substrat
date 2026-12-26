@@ -74,7 +74,7 @@ import type { DeliveryModeState, HandoffState } from './delivery-handoff.js';
 import { unwrapReply, type DoReply } from './do-reply.js';
 import type { PurgeAlarmState } from './scope-do.js';
 import { SCOPE_RPC } from './scope-facets.js';
-import { PLATFORM_HELD_SCOPE_METHODS } from './supervisor-identity.js';
+import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_READ_TWINS } from './supervisor-identity.js';
 import { withoutSignedTables } from './signed-dump.js';
 import type { ScopeWakeState } from './scope-wake.js';
 
@@ -463,6 +463,8 @@ export function servingScopeStub<T extends object>(
   if (!supervised && platformProof === undefined) return objectForm;
   const object = objectForm as unknown as AnyRpc;
   const signed = (method: string) => platformProof !== undefined && PLATFORM_HELD_SCOPE_METHODS.has(method);
+  // A host serving the control plane's call makes a read the platform holds by its `…Platform` twin.
+  const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
     throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
@@ -471,8 +473,9 @@ export function servingScopeStub<T extends object>(
     return new Proxy(
       {},
       {
-        get(_target, method) {
-          if (typeof method !== 'string' || method === 'then') return undefined;
+        get(_target, asked) {
+          if (typeof asked !== 'string' || asked === 'then') return undefined;
+          const method = named(asked);
           return async (...args: unknown[]) =>
             signed(method)
               ? served((await object.serveSigned!(method, withoutSignedTables(method, args, platformProof), null, platformProof)) as ServedCall, method)
@@ -518,7 +521,7 @@ export function servingScopeStub<T extends object>(
     {
       get(_target, method) {
         if (typeof method !== 'string' || method === 'then') return undefined;
-        return (...args: unknown[]) => call(method, args);
+        return (...args: unknown[]) => call(named(method), args);
       },
     },
   ) as T;

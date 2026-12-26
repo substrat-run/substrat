@@ -15457,6 +15457,67 @@ function scopeClass(
       return this.importCursorMove(input);
     }
 
+    /** The platform's reads of one scope (`PLATFORM_READ_TWINS`): each does what its plain twin does. */
+    introspectTablesIfHeldPlatform(): Promise<ScopeTable[] | null> {
+      return this.introspectTablesIfHeld();
+    }
+
+    introspectTableIfHeldPlatform(table: string, limit: number, offset: number): Promise<DoReply<ScopeTablePage> | null> {
+      return this.introspectTableIfHeld(table, limit, offset);
+    }
+
+    introspectQueryIfHeldPlatform(sql: string, params?: ScopeQueryParams): Promise<DoReply<ScopeQueryResult> | null> {
+      return params === undefined ? this.introspectQueryIfHeld(sql) : this.introspectQueryIfHeld(sql, params);
+    }
+
+    entityHistoryIfHeldPlatform(input: { entityType: string; entityId: string; limit?: number; cursor?: string }): Promise<Page<HistoryEntry> | null> {
+      return this.entityHistoryIfHeld(input);
+    }
+
+    appliedMigrationsIfHeldPlatform(): ReturnType<ScopeDO['appliedMigrationsIfHeld']> {
+      return this.appliedMigrationsIfHeld();
+    }
+
+    databaseSizeIfHeldPlatform(): Promise<number | null> {
+      return this.databaseSizeIfHeld();
+    }
+
+    migrationBookmarksIfHeldPlatform(): ReturnType<ScopeDO['migrationBookmarksIfHeld']> {
+      return this.migrationBookmarksIfHeld();
+    }
+
+    eventEffectsIfHeldPlatform(input: { eventId: EventId; maxNodes?: number }): Promise<EffectsTree | null> {
+      return this.eventEffectsIfHeld(input);
+    }
+
+    deadLettersIfHeldPlatform(input: { limit?: number; cursor?: string }): Promise<Page<DeadLetter> | null> {
+      return this.deadLettersIfHeld(input);
+    }
+
+    undrainedEventsReadIfHeldPlatform(limit: number, offset?: number): Promise<UndrainedRead | null> {
+      return this.undrainedEventsReadIfHeld(limit, offset);
+    }
+
+    invocationEventsIfHeldPlatform(input: { invocationId: string; limit?: number }): Promise<InvocationEvents | null> {
+      return this.invocationEventsIfHeld(input);
+    }
+
+    eventCauseIfHeldPlatform(input: { eventId: EventId; maxDepth?: number }): Promise<CauseChain | null> {
+      return this.eventCauseIfHeld(input);
+    }
+
+    facetEventsIfHeldPlatform(input: EventFacetInput): Promise<EventFacetResult | null> {
+      return this.facetEventsIfHeld(input);
+    }
+
+    lifecycleFlowIfHeldPlatform(input: LifecycleFlowInput): Promise<LifecycleFlowResult | null> {
+      return this.lifecycleFlowIfHeld(input);
+    }
+
+    operationSeriesIfHeldPlatform(input: OperationSeriesInput): Promise<OperationSeriesResult | null> {
+      return this.operationSeriesIfHeld(input);
+    }
+
     /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
     revokeScopeRolesBoundedPlatform(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,

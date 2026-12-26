@@ -12,7 +12,8 @@ import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 // The route table's source, as text: which host a route serves with is not visible from outside it.
 import source from '../../vertical-host/src/index.ts?raw';
-import { PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
+import hostSource from '../src/host.ts?raw';
+import { PLATFORM_READ_TWINS, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 
 /** The routes whose callee is the app's own code and which reach no scope method, with their caller. */
 const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
@@ -23,7 +24,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 76;
+const UNHELD = 60;
 
 /** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
 function internalRoutes(supplied = false): string[] {
@@ -69,9 +70,30 @@ describe('the control plane routes the supervisor holds', () => {
   it('serves every held route with the proof of the call, or the supervisor refuses all of it', () => {
     for (const r of held) {
       // From the route's registration to the next one: the route's own block.
-      const at = [...(source as string).matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) => \\{\\n([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
+      const at = [...(source as string).replaceAll('`${STAFF_READ_PATH}:name`', "'/internal/staff-read/:name'").matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) =>([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
       expect(at.length, r).toBeGreaterThan(0);
       for (const m of at) expect(m[0], r).toContain('signedHostFor(c)');
+    }
+  });
+
+  it("asks the plain host for none of the host methods that reach a twin's plain name", () => {
+    // With the relay on a plain name that has a twin is refused to every caller, so a route that reaches one of these
+    // methods through `deps.hostFor` (rather than the host made for the call) fails on a supervised scope. The methods
+    // are read off the host: each one whose body asks a stub for a twin's plain name.
+    const methods = new Set<string>();
+    for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
+      const at = (hostSource as string).indexOf(`.${plain}(`);
+      expect(at, plain).toBeGreaterThan(-1);
+      const before = (hostSource as string).slice(0, at);
+      const owner = [...before.matchAll(/\n  async (\w+)\(/g)].at(-1)?.[1];
+      expect(owner, plain).toBeDefined();
+      methods.add(owner!);
+    }
+    expect(methods.size).toBeGreaterThan(10);
+    const blocks = (source as string).split(/\n  app\.(?=get|post)/);
+    for (const block of blocks) {
+      if (!block.includes('deps.hostFor(')) continue;
+      for (const method of methods) expect(block.includes(`.${method}(`), `${block.slice(0, 60)} … ${method}`).toBe(false);
     }
   });
 
@@ -106,5 +128,14 @@ describe('the control plane routes the supervisor holds', () => {
     ]);
     expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200]);
     expect(touched).toEqual([]);
+  });
+
+  it('has no caller of a held read by its plain name but the one host method that serves its route', () => {
+    // The plain name is refused to everyone once the relay is on, so a second caller (the host admin's
+    // reads, say) would break with the switch. Each is called from one place in the host: the `…Local` read.
+    for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
+      const calls = [...(hostSource as string).matchAll(new RegExp(`\\.${plain}\\(`, 'g'))].length;
+      expect(calls, plain).toBe(plain === 'introspectQueryIfHeld' ? 2 : 1);
+    }
   });
 });

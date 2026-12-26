@@ -15,7 +15,7 @@ export interface Row {
   /** The arguments that call asks for. */
   readonly args: (t: string, s: string) => Args;
   /** One change per compared field of the signed call, each answering the arguments with that field changed. */
-  readonly vary: Readonly<Record<string, (args: Args, t: string, s: string) => Args>>;
+  readonly vary: Readonly<Record<string, (args: Args, t: string, s: string) => Args | { readonly call: Call; readonly args?: Args }>>;
   /**
    * What the supervisor leaves free, by path into the arguments (`3.tenantId`), each with its reason: the suite
    * changes every other leaf of the baseline arguments once, so a compared field nobody names here is held or the
@@ -52,6 +52,18 @@ const REF = { entityType: 'note', entityId: 'n1' };
 /** A time the host stamps itself, near now: the supervisor holds it to its own clock, so a row asks with one. */
 const stamp = () => new Date().toISOString();
 const q = (path: string, params: Record<string, string> = {}) => (s: string) => `${path}?${new URLSearchParams({ scopeId: s, ...params }).toString()}`;
+/** A row for a GET read whose arguments are what its query parses to; `change` maps a query key to its other value. */
+const readRow = (method: string, path: string, params: Record<string, string>, args: (t: string, s: string) => Args, change: Record<string, string>): Row => ({
+  method,
+  call: get(q(path, params)),
+  args,
+  vary: Object.fromEntries(
+    Object.entries(change).map(([key, other]) => [
+      key,
+      (_a: Args, _t: string, s: string) => ({ call: { method: 'GET' as const, target: q(path, { ...params, [key]: other })(s) }, args: _a }),
+    ]),
+  ),
+});
 const bare = (method: string, path: string): Row => ({ method, call: get(q(path)), args: () => [], vary: {} });
 const LIFECYCLE = { scope: 'active', tenant: 'active', at: WHEN, revision: { epoch: 1, scope: 1, tenant: 1 } };
 
@@ -132,6 +144,75 @@ const CURSOR = { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge
 
 const E1 = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const E2 = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+
+const FLOW = { entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: WHEN, until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 };
+const SERIES = { moves: [{ entityType: 'note', operation: 'notes/touch' }], since: WHEN, until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 };
+const bodyRow = (method: string, path: string, body: Record<string, unknown>, change: Record<string, unknown>): Row => ({
+  method,
+  call: posted(path, (_t, s) => ({ scopeId: s, ...body })),
+  args: () => [body],
+  vary: Object.fromEntries(Object.entries(change).map(([key, other]) => [key, (a: Args) => within(a, 0, key, other)])),
+});
+
+const READ_ROWS: readonly Row[] = [
+  readRow('eventEffectsIfHeldPlatform', '/internal/effects', { eventId: E1, maxNodes: '5' }, () => [{ eventId: E1, maxNodes: 5 }], { eventId: E2, maxNodes: '6' }),
+  readRow('deadLettersIfHeldPlatform', '/internal/dead-letters', { limit: '5', cursor: 'c1' }, () => [{ limit: 5, cursor: 'c1' }], { limit: '6', cursor: 'c2' }),
+  {
+    ...readRow('undrainedEventsReadIfHeldPlatform', '/internal/undrained-events', { limit: '50', offset: '0' }, () => [50, 0], { limit: '51', offset: '1' }),
+  },
+  readRow('invocationEventsIfHeldPlatform', '/internal/invocation', { invocationId: 'call-1', limit: '5' }, () => [{ invocationId: 'call-1', limit: 5 }], { invocationId: 'call-2', limit: '6' }),
+  readRow('eventCauseIfHeldPlatform', '/internal/cause', { eventId: E1, maxDepth: '3' }, () => [{ eventId: E1, maxDepth: 3 }], { eventId: E2, maxDepth: '4' }),
+  readRow(
+    'facetEventsIfHeldPlatform',
+    '/internal/facets',
+    { groupBy: 'type', type: 'note.touched', since: WHEN, until: '2026-01-02T00:00:00.000Z', limit: '5' },
+    () => [{ groupBy: { kind: 'type' }, type: 'note.touched', since: WHEN, until: '2026-01-02T00:00:00.000Z', limit: 5 }],
+    { groupBy: 'actor', type: 'note.other', since: '2026-01-01T00:00:01.000Z', until: '2026-01-02T00:00:01.000Z', limit: '6' },
+  ),
+  readRow(
+    'entityHistoryIfHeldPlatform',
+    '/internal/history',
+    { entityType: 'note', entityId: 'n1', limit: '5', cursor: 'c1' },
+    () => [{ entityType: 'note', entityId: 'n1', limit: 5, cursor: 'c1' }],
+    { entityType: 'task', entityId: 'n2', limit: '6', cursor: 'c2' },
+  ),
+  bodyRow('lifecycleFlowIfHeldPlatform', '/internal/lifecycle-flow', FLOW, {
+    entityType: 'task',
+    lifecycle: { ...FLOW.lifecycle, field: 'state' },
+    since: '2026-01-01T00:00:01.000Z',
+    until: '2026-01-02T00:00:01.000Z',
+    stuckLimit: 6,
+  }),
+  bodyRow('operationSeriesIfHeldPlatform', '/internal/operation-series', SERIES, {
+    moves: [{ entityType: 'note', operation: 'notes/other' }],
+    since: '2026-01-01T00:00:01.000Z',
+    until: '2026-01-02T00:00:01.000Z',
+    bucketMinutes: 30,
+  }),
+];
+
+const READ_BARE_ROWS: readonly Row[] = [
+  bare('migrationBookmarksIfHeldPlatform', '/internal/bookmarks'),
+  bare('introspectTablesIfHeldPlatform', '/internal/tables'),
+  bare('appliedMigrationsIfHeldPlatform', '/internal/migrations'),
+  bare('databaseSizeIfHeldPlatform', '/internal/database-size'),
+  {
+    method: 'introspectTableIfHeldPlatform',
+    call: get(q('/internal/tables/notes', { held: '1', limit: '10', offset: '5' })),
+    args: () => ['notes', 10, 5],
+    vary: {
+      held: (a, _t, s) => ({ call: { method: 'GET', target: q('/internal/tables/notes', { limit: '10', offset: '5' })(s) }, args: a }),
+      limit: (a) => at(a, 1, 11),
+      offset: (a) => at(a, 2, 6),
+    },
+  },
+  {
+    method: 'introspectQueryIfHeldPlatform',
+    call: posted('/internal/query', (_t, s) => ({ scopeId: s, sql: 'SELECT 1' })),
+    args: () => ['SELECT 1'],
+    vary: { sql: (a) => at(a, 0, 'SELECT 2') },
+  },
+];
 
 const BOOKKEEPING_ROWS: readonly Row[] = [
   { method: 'markCopyPlatform', call: posted('/internal/mark-copy', (_t, s) => ({ scopeId: s, lineage: { kind: 'preview', forkedFrom: null } })), args: () => [], vary: { lineage: () => ['unasked'] } },
@@ -400,6 +481,8 @@ export const ROWS: readonly Row[] = [
   },
   bare('systemGrantsStatusPlatform', '/internal/system-grants'),
   bare('peerGrantsStatusPlatform', '/internal/peer-grants'),
+  ...READ_ROWS,
+  ...READ_BARE_ROWS,
   ...BOOKKEEPING_ROWS,
   wholeRestore('importDumpChecked', false),
   wholeRestore('importDumpJudged', true),
