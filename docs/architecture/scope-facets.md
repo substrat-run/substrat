@@ -1467,7 +1467,9 @@ needed:
   no fixture to push exists as `examples/supervised-broker` does for the broker.
 - The switches, all off today. For a push from the CLI: the control plane's `ROUTES_FACETS` and
   `PLATFORM_HOST`, beside its `SCOPE_FACETS`, which is on in TEST. For a source push, the builder's
-  `ROUTES_FACETS` and `PLATFORM_HOST` too. For a call out to carry the mark: the app named in the control plane's
+  `ROUTES_FACETS` and `PLATFORM_HOST` too. The control plane names the switches that are on with every request to the
+  builder (`PLATFORM_SWITCHES_HEADER`), and the builder refuses a build before it starts when its own differ, naming
+  the setting, so a pair that disagrees is a refusal of the platform and no longer an app's entry refused. For a call out to carry the mark: the app named in the control plane's
   `FACET_EGRESS_APPS` (the uploader then sets `SUBSTRAT_FACET_EGRESS=gate` on its script), and the fence's
   `GATED_FENCE=on`.
 - A measure of the host's startup. The host is 4.9 MB minified and builds the app at module scope, and nothing

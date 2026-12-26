@@ -82,7 +82,8 @@ import {
 	type SessionUser,
 } from '@substrat-run/oidc-rp';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { BUILT_FOR_SCOPE_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
+import { switchesDisagree, type ScopeFacetSwitches } from './scope-facets-switch.js';
+import { BUILT_FOR_SCOPE_HEADER, PLATFORM_SWITCHES_HEADER, scopeId as scopeIdSchema, tenantId as tenantIdSchema, type TenantId } from '@substrat-run/contracts';
 import {
 	clientRefused,
 	reasonOf,
@@ -115,7 +116,7 @@ export class BuildSandbox extends Sandbox {}
 // conversation (src/record.ts). The module list is src/studio.ts's.
 export const ScopeDO = defineScopeDO(STUDIO_MODULES, {});
 
-export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv {
+export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv, ScopeFacetSwitches {
 	BUILDER_AGENT: DurableObjectNamespace;
 	/** The studio's own kernel scope (#646) — usage metering and the conversation record live here. */
 	SCOPE: DurableObjectNamespace;
@@ -320,6 +321,12 @@ app.all('/internal/*', async (c) => {
 	// A waited-for build that keeps its place is published or ended (#4443).
 	const buildOver = c.req.method === 'POST' && path === '/internal/build-over';
 	if (path !== '/internal/build' && !buildOver && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
+	// A build the control plane asks for is refused, before anything is built, when its switches and this builder's
+	// part company: the control plane would refuse the release at upload, or this builder the entry at build.
+	if (path === '/internal/build' || acceptBuild) {
+		const disagrees = switchesDisagree(c.env, c.req.header(PLATFORM_SWITCHES_HEADER));
+		if (disagrees) return refuse(409, disagrees);
+	}
 	// D-94: a build of a plugin made for one scope keeps its source in that scope's own workspace.
 	const named = c.req.header(BUILT_FOR_SCOPE_HEADER);
 	const builtFor = named === undefined ? undefined : scopeIdSchema.safeParse(named);

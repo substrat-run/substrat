@@ -1,3 +1,5 @@
+import { platformSwitchesDisagreement } from '@substrat-run/contracts';
+
 /**
  * The builder's two Track B switches (#3466), kept apart (owner decision 2026-12-21).
  *
@@ -48,4 +50,18 @@ export function buildsRoutesFacets(env: ScopeFacetSwitches): boolean {
 /** May this builder build a release that runs on the platform's own host? */
 export function buildsPlatformHost(env: ScopeFacetSwitches): boolean {
 	return buildsRoutesFacets(env) && env.PLATFORM_HOST === 'on';
+}
+
+/**
+ * Do the control plane's switches (what it sent with a build request) and this builder's part company?
+ * The sentence names the platform's setting, or `undefined`: they agree, or the request carries none
+ * (a control plane from before the header).
+ */
+export function switchesDisagree(env: ScopeFacetSwitches, sent: string | null | undefined): string | undefined {
+	if (sent === null || sent === undefined) return undefined;
+	return platformSwitchesDisagreement(
+		sent,
+		{ SCOPE_FACETS: buildsScopeFacets(env), ROUTES_FACETS: buildsRoutesFacets(env), PLATFORM_HOST: buildsPlatformHost(env) },
+		{ SCOPE_FACETS: env.SCOPE_FACETS === 'on', ROUTES_FACETS: env.ROUTES_FACETS === 'on', PLATFORM_HOST: env.PLATFORM_HOST === 'on' },
+	);
 }

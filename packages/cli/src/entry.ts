@@ -1211,7 +1211,8 @@ export async function entryVerdict(
       line: 'entry: refused\n  ✗ substrat.entry.platformHost is true, and this build is not told the platform uploads it',
       refusal:
         "the release runs on the platform's own host, and this build is not told the platform uploads one. " +
-        'Remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
+        "If the platform you push to does ship it, that is a setting of the platform's build service (PLATFORM_HOST), not a fault in the app: tell the platform's operator. " +
+        'If it does not ship it yet, remove substrat.entry.platformHost, run `substrat entry`, commit the result and push again.',
     };
   }
   // Before the re-emit: a supervised entry is refused however current it is, unless the build is told
@@ -1223,7 +1224,7 @@ export async function entryVerdict(
   if (routesFacet) {
     return {
       line: 'entry: refused\n  ✗ substrat.entry.routesFacet is true, and this build is not told the platform ships it',
-      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} Remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
+      refusal: `the release's worker entry runs its routes in their facet: ${routesFacet} If the platform you push to does ship it, that is a setting of the platform's build service (ROUTES_FACETS), not a fault in the app: tell the platform's operator. If it does not ship it yet, remove substrat.entry.routesFacet, run \`substrat entry\`, commit the result and push again.`,
     };
   }
   const brokerSupervised = options.scopeFacets ? null : supervisedBrokerRefusal(decl);

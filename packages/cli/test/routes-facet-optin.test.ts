@@ -200,7 +200,7 @@ describe('the routes facet opt-in', () => {
     expect(declaresRoutesFacet(root)).toBe(true);
     expect(() => assertScopesDeployable(root)).toThrow(/substrat push --check refused: substrat\.entry\.routesFacet is true[^]*remove substrat\.entry\.routesFacet/);
     // A build told the plane ships scope facets is still not told it ships the routes facet.
-    expect((await entryVerdict(root, () => undefined, { scopeFacets: true }))?.refusal).toMatch(/runs its routes in their facet[^]*Remove substrat\.entry\.routesFacet/);
+    expect((await entryVerdict(root, () => undefined, { scopeFacets: true }))?.refusal).toMatch(/runs its routes in their facet[^]*setting of the platform's build service \(ROUTES_FACETS\), not a fault in the app[^]*remove substrat\.entry\.routesFacet/);
     const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
     expect(told?.refusal).not.toMatch(/routes in their facet/);
   });
@@ -209,7 +209,7 @@ describe('the routes facet opt-in', () => {
     write(root, 'package.json', JSON.stringify({ name: 'acme-desk', substrat: { entry: { ...ENTRY, platformHost: true } } }));
     const routesOnly = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true });
     expect(routesOnly?.line).toMatch(/platformHost is true, and this build is not told the platform uploads it/);
-    expect(routesOnly?.refusal).toMatch(/runs on the platform's own host[^]*Remove substrat\.entry\.platformHost/);
+    expect(routesOnly?.refusal).toMatch(/runs on the platform's own host[^]*setting of the platform's build service \(PLATFORM_HOST\), not a fault in the app[^]*remove substrat\.entry\.platformHost/);
     const told = await entryVerdict(root, () => undefined, { scopeFacets: true, routesFacets: true, platformHost: true });
     expect(told?.refusal).not.toMatch(/platform's own host/);
   });

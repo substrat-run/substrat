@@ -457,6 +457,56 @@ export const sourceBuilderToolchain = z.object({
 export type SourceBuilderToolchain = z.infer<typeof sourceBuilderToolchain>;
 
 /**
+ * The platform's own switches a build depends on, in the order each needs the one before it
+ * (scope-facets.md §9): the supervised scopes, the routes facet, the platform's own host. The control
+ * plane and the build service each hold them in their own environment, and a release is built by one
+ * and uploaded by the other, so they have to agree.
+ */
+export const PLATFORM_SWITCHES = ['SCOPE_FACETS', 'ROUTES_FACETS', 'PLATFORM_HOST'] as const;
+export type PlatformSwitch = (typeof PLATFORM_SWITCHES)[number];
+
+/**
+ * Sent by the control plane with every request to the build service: which of `PLATFORM_SWITCHES` are
+ * `on` in the control plane's own environment, comma-separated, empty when none is. The build service
+ * refuses a request whose switches it does not share before anything is built, naming the setting
+ * (`platformSwitchesDisagreement`). Absent, a control plane from before it, nothing is compared.
+ */
+export const PLATFORM_SWITCHES_HEADER = 'x-substrat-platform-switches';
+
+/** The header's value for an environment: the switches that are `on`, in `PLATFORM_SWITCHES` order. */
+export function platformSwitchesHeaderValue(env: Partial<Record<PlatformSwitch, string | undefined>>): string {
+  return PLATFORM_SWITCHES.filter((name) => env[name] === 'on').join(',');
+}
+
+/**
+ * Where the control plane's switches (the header's value) and the build service's own part company, in
+ * a sentence that names the platform's setting, or `undefined` when they agree. `builds` is what the
+ * build service is set to build, with each switch's prerequisite counted (the routes facet needs the
+ * supervised scopes). A switch the control plane has off and the build service has on is a
+ * disagreement too, for the two the platform has set in no environment before (`ROUTES_FACETS`,
+ * `PLATFORM_HOST`): the release it builds would be refused at upload. `SCOPE_FACETS` is judged one way
+ * only, since a build service has long been set for it beside a plane that is not.
+ */
+export function platformSwitchesDisagreement(
+  header: string,
+  builds: Readonly<Record<PlatformSwitch, boolean>>,
+  setOn: Readonly<Record<PlatformSwitch, boolean>>,
+): string | undefined {
+  const plane = new Set(header.split(',').map((name) => name.trim()).filter((name) => name !== ''));
+  const lacks = PLATFORM_SWITCHES.find((name) => plane.has(name) && !builds[name]);
+  if (lacks) {
+    return `the control plane has ${lacks} on and this build service does not: that is a setting of the platform, not a fault in the app. ` +
+      `Set ${lacks}${lacks === 'SCOPE_FACETS' ? '' : ' (and the switches before it)'} to on in the build service's environment as in the control plane's, or turn it off in both.`;
+  }
+  const extra = (['ROUTES_FACETS', 'PLATFORM_HOST'] as const).find((name) => setOn[name] && !plane.has(name));
+  if (extra) {
+    return `this build service has ${extra} on and the control plane does not: that is a setting of the platform, not a fault in the app. ` +
+      `Set ${extra} to on in the control plane's environment as in the build service's, or turn it off in both.`;
+  }
+  return undefined;
+}
+
+/**
  * The scope a build or a read of one is for (D-94), where the caller may build for that scope alone.
  * The studio keeps such a person's projects apart from their tenant's, in a workspace of the scope's
  * own, so the builder has to be told which one holds the source.
