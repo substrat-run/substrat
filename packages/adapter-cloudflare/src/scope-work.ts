@@ -81,12 +81,14 @@ export const SCOPE_WORK_ORIGINS = {
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
   'event-import': ['importApply', 'importPushed', 'importCursorMove', 'importStateRead'],
-  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump'],
+  export: ['exportDump', 'exportDumpPage', 'exportDumpChanges', 'exportDumpStamped', 'endDumpCapture', 'estimateDump', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'endDumpCapturePlatform'],
   load: [
     'importDump', 'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'stageDumpPage', 'stageDumpChanges',
     'commitStagedDumpChecked', 'commitStagedDumpJudged', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
     'discardKeptCopy', 'wipeCarried', 'loadMarker', 'markCopy', 'clearCopyMark', 'isCopy', 'isCleanRoomCopy',
     'worldBuildOpenedAt', 'openWorldBuild', 'closeWorldBuild',
+    'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'discardStagedDumpPlatform',
+    'keptCopyPlatform', 'releaseKeptCopyPlatform', 'wipeCarriedPlatform', 'loadMarkerPlatform',
   ],
   lifecycle: ['lifecycle', 'setLifecycle'],
   sweep: [
@@ -117,7 +119,7 @@ export const SCOPE_WORK_ORIGINS = {
     'systemAttachmentRemove', 'systemAttachmentRemoveReply', 'systemAttachmentAddReply',
     'attachmentCheckWriteReply', 'attachmentSearch', 'attachmentTextSource', 'attachmentTextRecord',
     'attachmentTextBackfillStart', 'attachmentTextBackfillBatch', 'attachmentTextRecheckPage', 'attachmentTextRequeueUnsupported', 'capabilityAttachmentList', 'capabilityAttachmentOpen',
-    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite',
+    'capabilityAttachmentSearch', 'capabilityAttachmentRefuseWrite', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform',
   ],
   erasure: ['redactSubject', 'readSubject'],
   observe: [

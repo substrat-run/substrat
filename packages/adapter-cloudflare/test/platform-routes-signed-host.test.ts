@@ -34,6 +34,12 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/stage-changes': { body: { scopeId, stageId: 'st1', seq: 1, tables: [{ ...page, deleted: [] }] } },
   'POST /internal/restore-staged': { body: { ...load, stageId: 'st1' } },
   'GET /internal/load-marker': { query: { scopeId } },
+  'POST /internal/wipe-carried': { body: { scopeId, expectLoadStamp: null, carriedTo: 'script-b', at: '2026-01-01T00:00:00.000Z' } },
+  'GET /internal/kept-copy': { query: { scopeId } },
+  'POST /internal/kept-copy/release': { body: { scopeId, revision: null } },
+  'POST /internal/kept-copy/discard': { body: { scopeId, revision: null, carriedTo: 'script-b', at: '2026-01-01T00:00:00.000Z' } },
+  'POST /internal/stage/discard': { body: { scopeId, stageId: 'st1' } },
+  'POST /internal/capture/end': { body: { scopeId, copyId: 'cp1' } },
 };
 
 /** What a host was asked, by which of the two hosts answered. */

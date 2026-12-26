@@ -388,6 +388,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'migrationBookmarksIfHeld',
       'loadMarker',
       'loadMarkerPlatform',
+      'keptCopyPlatform',
+      'endDumpCapturePlatform',
       // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
       'downloadLinkResolveReply',
       'uploadLinkInspectReply',

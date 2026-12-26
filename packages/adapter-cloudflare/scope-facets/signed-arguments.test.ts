@@ -16,10 +16,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
+import { type ClockSkew, HOST_STAMP_MARGIN_MS, PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS, signedArguments } from '../src/supervisor-identity.js';
 import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from './signed-support.js';
 import hostSource from '../src/host.ts?raw';
-import { at, DERIVED_ARGUMENTS, ROWS, type Args, type Row } from './signed-rows.js';
+import { at, DERIVED_ARGUMENTS, ROWS, within, type Args, type Row } from './signed-rows.js';
 
 /** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, and empty ones. */
 function leafPaths(value: unknown, prefix: string[] = []): string[] {
@@ -172,6 +172,12 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/stage-changes': () => none.stageScopeChangesLocal(s, 'stage-1', 1, []),
       '/internal/restore-staged': () => none.restoreStagedScopeLocal(s, 'stage-1', { tenantId: t }),
       '/internal/load-marker': () => none.loadMarkerLocal(s),
+      '/internal/wipe-carried': () => none.wipeCarriedLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }, {}),
+      '/internal/kept-copy': () => none.keptCopyLocal(s),
+      '/internal/kept-copy/release': () => none.releaseKeptCopyLocal(s, null),
+      '/internal/kept-copy/discard': () => none.discardKeptCopyLocal(s, null, { to: 'script-b', at: '2026-01-01T00:00:00.000Z' }),
+      '/internal/stage/discard': () => none.discardStagedScopeLocal(s, 'stage-1'),
+      '/internal/capture/end': () => none.endScopeCaptureLocal(s, 'copy-1'),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.
@@ -200,5 +206,28 @@ describe("every argument of the control plane's signed calls, changed once", () 
     for (const plain of Object.keys(PLATFORM_ONLY_NAMES)) {
       expect([...(hostSource as string).matchAll(new RegExp(`\\.${plain}\\(`, 'g'))].length, `${plain} is never sent by the host`).toBe(0);
     }
+  });
+  it('holds the host-stamped switch-off time to the margin of the supervisor clock, and says clock when that alone is refused', () => {
+    const row = ROWS.find((r) => r.method === 'importDumpChecked')!;
+    const [t, s] = ['tenant-a', 'scope-a'];
+    const call = row.call(t, s);
+    const body = JSON.parse(call.body!) as Record<string, unknown>;
+    const asked = row.args(t, s);
+    const stamp = Date.parse((asked[2] as { switchOff: { at: string } }).switchOff.at);
+    const judge = (offsetMs: number, args: Args = asked) => {
+      const skew: ClockSkew = { refused: false };
+      const out = signedArguments(row.method, args, body, s, new URLSearchParams(), stamp + offsetMs, skew);
+      return { admitted: out !== null, skew: skew.refused };
+    };
+    const min = 60 * 1000;
+    expect(HOST_STAMP_MARGIN_MS).toBe(5 * min);
+    for (const offset of [0, 4 * min, -4 * min]) expect(judge(offset), `${offset} ms`).toEqual({ admitted: true, skew: false });
+    // Without a skew to fill in, a time out of the margin is refused as an argument always was.
+    for (const offset of [6 * min, -6 * min]) {
+      expect(judge(offset), `${offset} ms`).toEqual({ admitted: true, skew: true });
+      expect(signedArguments(row.method, asked, body, s, new URLSearchParams(), stamp + offset)).toBeNull();
+    }
+    // Out of the margin and wrong in another way: the argument's refusal, not the clock's.
+    expect(judge(6 * min, within(asked, 2, 'exact', false))).toEqual({ admitted: false, skew: true });
   });
 });

@@ -147,7 +147,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // checkpoints answer 4xx with the digests that need acknowledging (#971) — and, since
     // #1677, with the two diffs those digests stand for, so `--ack-*` is an informed answer.
     // An export-break refusal (#1705 PR 3) carries its own listing of the apps it breaks.
-    let parsed: { entitlementRename?: unknown; exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
+    let parsed: { entitlementRename?: unknown; exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string; installsNotMoved?: { scopeId: string; reason: string }[] } = {};
     try {
       parsed = JSON.parse(body) as typeof parsed;
     } catch {
@@ -158,7 +158,10 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
       : parsed.exportBreaksUnavailable
         ? `\n  (${parsed.exportBreaksUnavailable}; re-run with --ack-export-break to promote anyway)`
         : '';
-    const message = failureMessage('promote failed', e.status, body);
+    // A refusal after the serve (a stranded export break) also names the installs it left behind for a
+    // marked copy: said as a live promote says them, under the refusal's own sentence.
+    const notMovedText = Array.isArray(parsed.installsNotMoved) ? parsed.installsNotMoved.map((s) => `\n${notMovedLine(s)}`).join('') : '';
+    const message = failureMessage('promote failed', e.status, body) + notMovedText;
     const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
     const refused = {
       permission: message.includes('changes the permission surface'),
@@ -239,10 +242,26 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
     `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. ` +
     (unmoved.has(skip.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it' : 'The migration runs on it without a copy'),
   );
-  const notMoved = (result.installsNotMoved ?? []).map(
-    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`,
-  );
-  return [...taken, ...skipped, ...notMoved];
+  return [...taken, ...skipped, ...(result.installsNotMoved ?? []).map(notMovedLine)];
+}
+
+/**
+ * The one line `push --json` prints. `installsNotMoved` is there only when a live promote left some
+ * install behind, so a script reading stdout that never met one sees the shape it always did.
+ */
+export function pushResultBody(
+  outcome: 'live' | 'waiting' | 'failed',
+  version: string | null,
+  needs: string[],
+  review: unknown,
+  installsNotMoved: { scopeId: string; reason: string }[] = [],
+): string {
+  return JSON.stringify({ outcome, version, needs, review, ...(installsNotMoved.length > 0 ? { installsNotMoved } : {}) });
+}
+
+/** One install a promote did not move onto the new version, in the words a live promote and a refused one share. */
+function notMovedLine(skip: { scopeId: string; reason: string }): string {
+  return `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`;
 }
 
 /**

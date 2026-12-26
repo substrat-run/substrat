@@ -17,7 +17,7 @@
  * Every scope is fresh: storage carries across `it`s in this pool.
  */
 import { env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
@@ -166,6 +166,81 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(null).exportScopeChangesLocal(s, 'c1', 1)).rejects.toThrow(FOR_NOW);
     await expect(host.withPlatformProof(batch).exportScopeChangesLocal(s, 'c2', 1)).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(batch).exportScopeChangesLocal(s, 'c1', 1)).rejects.not.toThrow(FINALLY);
+  });
+
+  it("holds what a carry leaves behind, and the copies let go of, to the control plane's signed call", async () => {
+    const { t, s } = await freshScope();
+    const get = (path: string) => ({ method: 'GET' as const, target: `${path}?scopeId=${s}` });
+    // The kept-copy read: unsigned refused, signed once, and a route that does not reach it refused.
+    await expect(host.withPlatformProof(null).keptCopyLocal(s)).rejects.toThrow(FOR_NOW);
+    const kept = await signed(t, s, get('/internal/kept-copy'));
+    expect(await host.withPlatformProof(kept).keptCopyLocal(s)).toBeNull();
+    const wrongRoute = await signed(t, s, get('/internal/load-marker'));
+    await expect(host.withPlatformProof(wrongRoute).keptCopyLocal(s)).rejects.toThrow(FINALLY);
+
+    // A capture that is not open and a stage that is not held end as nothing; asked for another, refused.
+    const end = await signed(t, s, post('/internal/capture/end', { scopeId: s, copyId: 'c1' }));
+    await expect(host.withPlatformProof(null).endScopeCaptureLocal(s, 'c1')).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(end).endScopeCaptureLocal(s, 'c2')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(end).endScopeCaptureLocal(s, 'c1')).toEqual({ ended: false });
+    const discard = await signed(t, s, post('/internal/stage/discard', { scopeId: s, stageId: 'st1' }));
+    await expect(host.withPlatformProof(discard).discardStagedScopeLocal(s, 'st2')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(discard).discardStagedScopeLocal(s, 'st1')).toEqual({ discarded: false });
+
+    // A kept copy released or discarded: each argument is the signed one, and the load stamp is part of it.
+    const release = await signed(t, s, post('/internal/kept-copy/release', { scopeId: s, revision: 'r1', loadStamp: 'l1' }));
+    await expect(host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r2', undefined, 'l1')).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r1')).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(release).releaseKeptCopyLocal(s, 'r1', undefined, 'l1')).toEqual({ refused: 'not-kept' });
+    const away = { carriedTo: 'another-script', at: '2026-01-01T00:00:00.000Z' };
+    const discardKept = await signed(t, s, post('/internal/kept-copy/discard', { scopeId: s, revision: 'r1', ...away }));
+    await expect(host.withPlatformProof(discardKept).discardKeptCopyLocal(s, 'r1', { to: 'elsewhere', at: away.at })).rejects.toThrow(FINALLY);
+    expect(await host.withPlatformProof(discardKept).discardKeptCopyLocal(s, 'r1', { to: away.carriedTo, at: away.at })).toEqual({ refused: 'not-kept' });
+
+    // The wipe: the stamp, the revision fence, the tombstone and whether it protects a changed copy are each the signed one.
+    const wipeBody = { scopeId: s, expectLoadStamp: null, expectRevision: 'r1', protectIfChanged: true, ...away };
+    const wipe = await signed(t, s, post('/internal/wipe-carried', wipeBody));
+    await expect(host.withPlatformProof(null).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, {})).rejects.toThrow(FOR_NOW);
+    const asked = { expectRevision: 'r1', protectIfChanged: true };
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, 'other', { to: away.carriedTo, at: away.at }, asked)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, { expectRevision: 'r1' })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: 'elsewhere', at: away.at }, asked)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, { ...asked, protectIfChanged: false })).rejects.toThrow(FINALLY);
+    // The signed one runs: the store has moved since revision `r1`, so the wipe refuses (false) and destroys nothing.
+    expect(await host.withPlatformProof(wipe).wipeCarriedLocal(s, null, { to: away.carriedTo, at: away.at }, asked)).toBe(false);
+    expect(await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'after' })).toBeDefined();
+  });
+
+  it('closes the sockets of a supervised scope the signed wipe tombstoned, and keeps them when it refused', async () => {
+    const away = { carriedTo: 'another-script', at: '2026-01-01T00:00:00.000Z' };
+    const subscribe = async (t: TenantId, s: ScopeId) => {
+      const response = await host.liveReads.subscribe({
+        tenantId: t,
+        scopeId: s,
+        principal: owner,
+        request: new Request('https://app.test/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
+      });
+      const ws = response.webSocket!;
+      const closes: number[] = [];
+      ws.accept();
+      ws.addEventListener('close', (event) => closes.push((event as CloseEvent).code));
+      return closes;
+    };
+    // A wipe the store's revision refuses (it keeps the copy) leaves the scope served here, and its socket open.
+    const a = await freshScope();
+    const open = await subscribe(a.t, a.s);
+    const refused = await signed(a.t, a.s, post('/internal/wipe-carried', { scopeId: a.s, expectLoadStamp: null, expectRevision: 'r1', protectIfChanged: true, ...away }));
+    expect(await host.withPlatformProof(refused).wipeCarriedLocal(a.s, null, { to: away.carriedTo, at: away.at }, { expectRevision: 'r1', protectIfChanged: true })).toBe(false);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(open).toEqual([]);
+    // One that tombstones the scope closes it: the supervised scope is no longer served here.
+    const b = await freshScope();
+    const closes = await subscribe(b.t, b.s);
+    const marked = await signed(b.t, b.s, { method: 'GET', target: `/internal/load-marker?scopeId=${b.s}` });
+    const stamp = (await host.withPlatformProof(marked).loadMarkerLocal(b.s))?.loadStamp ?? null;
+    const wipe = await signed(b.t, b.s, post('/internal/wipe-carried', { scopeId: b.s, expectLoadStamp: stamp, ...away }));
+    expect(await host.withPlatformProof(wipe).wipeCarriedLocal(b.s, stamp, { to: away.carriedTo, at: away.at }, {})).toBe(true);
+    await vi.waitFor(() => expect(closes).toEqual([1012]), { timeout: 10_000 });
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

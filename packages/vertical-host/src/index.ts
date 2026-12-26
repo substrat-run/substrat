@@ -2328,7 +2328,7 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/capture/end', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.endScopeCaptureLocal) return refuseStatus(c, 501, 'this deployment captures nothing (#2450) — redeploy it');
     const body = z.object({ scopeId: scopeIdOf, copyId: z.string().min(1) }).parse(await c.req.json());
     return c.json(await host.endScopeCaptureLocal(body.scopeId, body.copyId));
@@ -2416,7 +2416,7 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/stage/discard', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.discardStagedScopeLocal) return refuseStatus(c, 501, 'this deployment stages nothing (#2450) — redeploy it');
     const body = z.object({ scopeId: scopeIdOf, stageId: z.string().min(1) }).parse(await c.req.json());
     return c.json(await host.discardStagedScopeLocal(body.scopeId, body.stageId));
@@ -2439,7 +2439,7 @@ export function mountPlatformSurface<Env extends object>(
   // staff resolution that wipes it, fenced on the revision the operator read. Both behind the
   // same platform gate; the control plane's staff-only route is the only caller.
   app.get('/internal/kept-copy', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.keptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json({ kept: await host.keptCopyLocal(scopeIdOf.parse(c.req.query('scopeId'))) });
   });
@@ -2454,7 +2454,7 @@ export function mountPlatformSurface<Env extends object>(
         loadStamp: z.string().min(1).nullable().optional(),
       })
       .parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.releaseKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json(
       await host.releaseKeptCopyLocal(
@@ -2468,7 +2468,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/kept-copy/discard', async (c) => {
     const body = discardKeptBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.discardKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json(
       await host.discardKeptCopyLocal(
@@ -2488,7 +2488,7 @@ export function mountPlatformSurface<Env extends object>(
   // restore like any scope, which `/internal/delete-scope` (a reap) would not.
   app.post('/internal/wipe-carried', async (c) => {
     const body = wipeCarriedBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.wipeCarriedLocal) {
       return refuseStatus(c, 501, 'this deployment cannot fence a carried copy\'s wipe (#1722) — redeploy it');
     }

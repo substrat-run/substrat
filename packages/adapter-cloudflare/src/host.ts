@@ -2931,6 +2931,16 @@ interface ScopeStubRpc {
   commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
   commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
   loadMarkerPlatform(): Promise<LoadMarker>;
+  wipeCarriedPlatform(
+    scopeId: ScopeId,
+    expectLoadStamp: string | null,
+    carriedAway: CarriedAway,
+    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean },
+  ): Promise<boolean>;
+  keptCopyPlatform: ScopeStubRpc['keptCopy'];
+  releaseKeptCopyPlatform: ScopeStubRpc['releaseKeptCopy'];
+  discardStagedDumpPlatform(stageId: string): Promise<{ discarded: boolean }>;
+  endDumpCapturePlatform(copyId: string): Promise<{ ended: boolean }>;
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
   exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
   /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
@@ -5936,7 +5946,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** End the capture `copyId` of this scope (#2450), if it is still open: a copy that stopped. */
   async endScopeCaptureLocal(scopeId: ScopeId, copyId: string): Promise<{ ended: boolean }> {
-    return this.scopeStub(scopeId).endDumpCapture(copyId);
+    return this.scopeStub(scopeId).endDumpCapturePlatform(copyId);
   }
 
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
@@ -5996,7 +6006,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Drop the dump staged under `stageId` (#2450), if it is still there. */
   async discardStagedScopeLocal(scopeId: ScopeId, stageId: string): Promise<{ discarded: boolean }> {
-    return this.scopeStub(scopeId).discardStagedDump(stageId);
+    return this.scopeStub(scopeId).discardStagedDumpPlatform(stageId);
   }
 
   /** The restore both `restoreScopeLocal` and `restoreStagedScopeLocal` run around their load. */
@@ -6069,7 +6079,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The kept-copy marker of this scope's store in THIS deployment (#1722), or null. */
   async keptCopyLocal(scopeId: ScopeId): Promise<KeptCopy | null> {
-    return this.scopeStub(scopeId).keptCopy();
+    return this.scopeStub(scopeId).keptCopyPlatform();
   }
 
   /**
@@ -6126,7 +6136,7 @@ export class CloudflareScopeHost implements ScopeHost {
     } = {},
   ): Promise<boolean> {
     if (opts.markCopy) assertCopyLineage(opts.markCopy);
-    return this.scopeStub(scopeId).wipeCarried(scopeId, expectLoadStamp, carriedAway, {
+    return this.scopeStub(scopeId).wipeCarriedPlatform(scopeId, expectLoadStamp, carriedAway, {
       ...(opts.expectRevision !== undefined ? { expectRevision: opts.expectRevision } : {}),
       ...(opts.protectIfChanged !== undefined ? { protectIfChanged: opts.protectIfChanged } : {}),
       markCopy: opts.markCopy !== undefined,
@@ -6143,7 +6153,7 @@ export class CloudflareScopeHost implements ScopeHost {
     loadStamp?: string | null,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     if (markCopy) assertCopyLineage(markCopy);
-    return this.scopeStub(scopeId).releaseKeptCopy(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
+    return this.scopeStub(scopeId).releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
   }
 
   /**
