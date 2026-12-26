@@ -509,11 +509,11 @@ boundary, since a pause would end it; that runs a wake past its budget by at mos
 way to seal, never what keeps a write: the seal is still fenced on the final batch's revision, so a write
 that reaches the source past the door (a caller addressing the object form directly) or after the bound
 still makes the attempt copy again. A seal that outlasts the bound meets the released writes. The first time,
-the attempt copies again; the second time in a move, the move stops at once (`FacetMoveWindowOverrun`, its
+the attempt copies again; the second time in one try, the move stops at once (`FacetMoveWindowOverrun`, its
 reason `tries`), with both numbers in its detail: how long the last steps took and the bound they outlasted. A
 window that long once will be that long again, so copying again would only hold the calls again for nothing.
-The count is kept in the copy's progress (`overruns`), and a wake that continues a try whose last error was
-an overrun starts from it. A write the hold did not cover before its bound (one past the door) copies again
+The count is kept in the copy's progress (`overruns`), so a copy paused and continued within the try keeps
+it, and a new try starts at zero. A write the hold did not cover before its bound (one past the door) copies again
 as before and counts no overrun. The source stays whole and serving as before. Shown in local workerd
 (`move-rounds.test.ts`, `move-try-bound.test.ts`, `busy-move.test.ts`). A reset of the source's
 isolate ends the hold and the calls it held, which fail for their callers and ran nowhere. The platform's own

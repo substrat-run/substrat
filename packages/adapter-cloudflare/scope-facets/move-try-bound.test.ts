@@ -191,7 +191,11 @@ it('stops a move at once, in its first try, when its last steps outlast the 50 m
     },
   });
   expect(writes).toHaveLength(2);
+  // The hold may leave the scope's alarm armed for its end, not yet run when the stop is recorded: run it, and the
+  // stopped move copies nothing and arms nothing after it.
   const stub = e.OBJECT_SCOPE_SHORT_HOLD.get(e.OBJECT_SCOPE_SHORT_HOLD.idFromName(s));
+  await runDurableObjectAlarm(stub);
+  expect(await held.facetMoveStateLocal(s)).toEqual(state);
   expect(await runInDurableObject(stub, (_i, st) => st.storage.getAlarm())).toBeNull();
   expect(await facetRows(s)).toBe(0);
   expect(await notes(held, t, s)).toBe(21 + writes.length);

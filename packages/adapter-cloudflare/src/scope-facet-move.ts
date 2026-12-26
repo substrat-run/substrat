@@ -738,21 +738,16 @@ export class FacetMoveStalled extends Error {
 
 /**
  * A window (the last steps from the hold to the seal) that took longer than the source's calls may be held, the
- * second time in one move: the hold ran out by its own bound, the calls went in, and a write refused the seal. A
+ * second time in one try: the hold ran out by its own bound, the calls went in, and a write refused the seal. A
  * window does not get shorter by copying again, so the move stops here rather than copy the scope again and again.
  */
 export class FacetMoveWindowOverrun extends Error {
-  /** Said in each copy again it causes and in the stop, so a later try can tell (`was`). */
   static readonly MARK = " ms the app's calls may be held";
   constructor(readonly tookMs: number, readonly boundMs: number) {
     super(`${FacetMoveWindowOverrun.reason(tookMs, boundMs)}, a second time; the move stopped, and the source still serves the scope, whole`);
   }
   static reason(tookMs: number, boundMs: number): string {
     return `the last step took ${tookMs} ms, longer than the ${boundMs}${FacetMoveWindowOverrun.MARK}`;
-  }
-  /** Whether a recorded error says a window outlasted its hold: the try before this one ended on one. */
-  static was(lastError: string | undefined): boolean {
-    return lastError?.includes(FacetMoveWindowOverrun.MARK) === true;
   }
 }
 
@@ -1054,11 +1049,6 @@ export interface CopyAndSealInput {
    * facet, at the supervisor's on a rollback (`holdCalls`, `CallDoor` on both). Absent or 0: no hold.
    */
   holdCallsMs?: number;
-  /**
-   * The try before this one ended on a window that outlasted its hold (`FacetMoveWindowOverrun.was`): this try's
-   * first such window then stops it. Absent: the try counts its own.
-   */
-  overranBefore?: boolean;
   /** The rows the source's capture may log while a move follows it (`CAPTURE_FOLLOW_MAX_ROWS` at the source). Absent: that. */
   followMaxRows?: number;
   /**
@@ -1192,7 +1182,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
   async function attemptCopies(): Promise<CopyAndSealAnswer> {
     let restarts = input.resume?.restarts ?? 0;
     /** Windows this try's hold did not cover (`FacetMoveWindowOverrun`): the second stops the move. */
-    let overruns = input.resume?.overruns ?? (input.overranBefore ? 1 : 0);
+    // Counted within the try (a paused copy carries it); a new try starts at zero.
+    let overruns = input.resume?.overruns ?? 0;
     /** Why this try takes the frozen load, once it does; never cleared, so a try falls back at most once. */
     let frozenWhy: string | null = input.resume?.frozen ?? null;
     /** The attempt copies again from the start, unless this try has done so as often as it may. */

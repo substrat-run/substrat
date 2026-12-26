@@ -17370,8 +17370,6 @@ function scopeClass(
           from: this as unknown as FacetMoveSide,
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
-          // A try that ended on a window its hold did not cover makes this try's first such window the stop.
-          ...(FacetMoveWindowOverrun.was(registration.lastError) ? { overranBefore: true } : {}),
           fence: claimed.fence,
           keepCopying: () => Date.now() < copyUntil,
           // Recorded at every boundary, not only at a pause: a wake evicted between two steps leaves the
