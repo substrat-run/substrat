@@ -194,18 +194,18 @@ export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: Only
     // pulse (the time of the scope's newest row) reads it from the same row, so an older reader is unaffected.
     // Only while it is also the scope's newest schedule row by id, whatever the operation or outcome: the dashboard's
     // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
-    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
-    const newestOfScope = newest
-      ? (store.sql
+    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index, and a later id in it is one covering-index read that stops at its first hit.)
+    const laterRow = newest
+      ? store.sql
           .exec(
-            `SELECT id FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND scope_id = ? ORDER BY id DESC LIMIT 1`,
+            `SELECT 1 FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ? AND unit < ? AND id > ? LIMIT 1`,
             `${row.scope_id}:`,
             `${row.scope_id};`,
-            row.scope_id,
+            newest.id,
           )
-          .toArray()[0] as { id: string } | undefined)
-      : undefined;
-    if (newest && newestOfScope?.id === newest.id && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
+          .toArray().length > 0
+      : true;
+    if (newest && !laterRow && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
       store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
       store.touched?.(SWEEP_RUNS, [newest.id]);
       return;
