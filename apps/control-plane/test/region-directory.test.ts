@@ -53,7 +53,7 @@ it('refreshes both regions on the three-minute cron with one access summary and 
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
   try {
     await worker.scheduled({ cron: '*/3 * * * *' } as ScheduledController, { ...env, ...secrets } as never);
-    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(4); // a health probe and a directory for each region
     expect(await host.admin.accessLog(actor, { method: 'listHostnames' })).toHaveLength(0);
     expect(await host.admin.accessLog(actor, { method: 'summarizedReads' })).toHaveLength(1);
   } finally {
@@ -128,7 +128,7 @@ it('holds back a release that uses what regions do not support yet, scope by sco
   const sent: string[] = [];
   let status = 204;
   const publish = () => publishRegionDirectories(db, admin, actor, secrets, async (url, init) => {
-    if (!String(url).includes('west')) return new Response(null, { status: 204 });
+    if (!String(url).includes('west') || !String(url).includes('region-directory')) return new Response(null, { status: 204 });
     if (status === 204) sent.push(String(init?.body));
     return new Response(null, { status });
   });
@@ -286,6 +286,68 @@ it('a scope a check skips for one pass, or whose names are not active, keeps its
   await pass();
   expect(await row()).toEqual({ s: 'r1', h: 'r2' });
   await db.prepare('DELETE FROM fleet_region_releases').run();
+});
+
+it('judges a release by what the region says its build runs: a region that says nothing, or said it long ago, runs nothing, and what is served is never taken away', async () => {
+  const { db, actor, west, scope, secrets, westKey } = fixture;
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_status').run();
+  let route = 'r1';
+  const manifests: Record<string, string> = { r1: '{"declaredEvents":[]}', r2: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }), r3: JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }) };
+  const admin = {
+    manifestOf: async (_v: string, id: string) => manifests[id] ?? null,
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
+    listScopes: async () => [{ id: scope }],
+    readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving' } }),
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
+  // What the region says when probed: a build claim, none (an old region), or nothing at all (unreachable).
+  let says: { runs: string[] } | 'old' | 'down' = 'old';
+  let served: Record<string, string> = {};
+  const send = async (url: RequestInfo | URL, init?: RequestInit) => {
+    const target = String(url);
+    if (!target.includes('west.example.test')) return new Response(null, { status: 204 });
+    if (target.includes('region-health')) {
+      if (says === 'down') return new Response(null, { status: 503 });
+      const key = await fleetHealthKey('west', westKey);
+      const { payload } = await jwtDecrypt(String(init?.body), key, { audience: 'west', subject: 'probe' });
+      const claims = says === 'old' ? { state: 'ready' } : { state: 'ready', build: { version: '2.0', runs: says.runs, nodes: 2, held: [] } };
+      return new Response(await new EncryptJWT(claims).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('health').setJti(String(payload.jti)).setIssuedAt().setExpirationTime('30s').encrypt(key));
+    }
+    const { payload } = await jwtDecrypt(String(init?.body), await fleetDirectoryKey('west', westKey), { audience: 'west' });
+    served = Object.fromEntries(fleetDirectory.parse(payload.directory).entries.map(e => [e.hostname, e.release]));
+    return new Response(null, { status: 204 });
+  };
+  const pass = () => publishRegionDirectories(db, admin, actor, secrets, send as typeof fetch);
+  const status = () => db.prepare('SELECT build, answered_at a, accepted_pass_at p FROM fleet_region_status WHERE region_id = ?').bind('west').first<{ build: string | null; a: string | null; p: string | null }>();
+  const row = () => db.prepare('SELECT serving_release s, held_release h FROM fleet_region_releases WHERE tenant_id = ?').bind(west).first();
+
+  await pass();
+  expect(served).toEqual({ west: 'r1' });
+  expect(await status()).toMatchObject({ build: null, a: expect.any(String), p: expect.any(String) });
+  // An old region (no build claim) runs nothing: a release with schedules is held and r1 keeps serving.
+  route = 'r2';
+  await pass();
+  expect(served).toEqual({ west: 'r1' });
+  expect(await row()).toEqual({ s: 'r1', h: 'r2' });
+  // The region says it now runs schedules (its build was upgraded): the held release goes out on the next pass.
+  says = { runs: ['schedules'] };
+  await pass();
+  expect(served).toEqual({ west: 'r2' });
+  expect(await row()).toEqual({ s: 'r2', h: null });
+  expect(JSON.parse((await status())!.build!)).toMatchObject({ runs: ['schedules'], nodes: 2 });
+  // Silent for more than a quarter hour counts as running nothing, for a NEW release only: r2 stays served, r3 is held.
+  says = 'down';
+  await db.prepare("UPDATE fleet_region_status SET answered_at = ? WHERE region_id = 'west'").bind(new Date(Date.now() - 16 * 60_000).toISOString()).run();
+  route = 'r3';
+  await pass();
+  expect(served).toEqual({ west: 'r2' });
+  expect(await row()).toEqual({ s: 'r2', h: 'r3' });
+  // Silent for less than that, the last answer still stands.
+  await db.prepare("UPDATE fleet_region_status SET answered_at = ? WHERE region_id = 'west'").bind(new Date(Date.now() - 60_000).toISOString()).run();
+  await pass();
+  expect(served).toEqual({ west: 'r3' });
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_status').run();
 });
 
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {

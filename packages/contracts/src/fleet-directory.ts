@@ -27,6 +27,18 @@ export const FLEET_HEALTH_PATH = '/internal/region-health';
 export const fleetHealthKey = (regionId: string, secret: string) =>
   controlKey('substrat/region-health/v1', regionId, secret);
 export const fleetDirectoryHealth = z.enum(['ready', 'missing', 'expired']);
+/**
+ * What a region's build can do, as the region itself answers a probe: `runs` is the intersection over every node of the region (a node
+ * that has not said what it runs counts as running nothing), `version` the answering node's build, and `held` the nodes (three at most)
+ * that run less than another node does, so a region held back by one old node names it. A reply with no build is an old region: it runs nothing.
+ */
+export const fleetRegionBuild = z.object({
+  version: z.string().max(64),
+  runs: z.array(z.string().max(32)).max(16),
+  nodes: z.number().int().min(0).max(64),
+  held: z.array(z.object({ node: z.string().max(64), version: z.string().max(64), runs: z.array(z.string().max(32)).max(16) })).max(3),
+});
+export type FleetRegionBuild = z.infer<typeof fleetRegionBuild>;
 export type FleetRegionHealth = z.infer<typeof fleetDirectoryHealth> | 'unconfigured' | 'unreachable';
 
 export const FLEET_CONFIGURE_PATH = '/internal/configure';

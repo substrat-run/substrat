@@ -1,0 +1,82 @@
+import { DurableObject } from 'cloudflare:workers';
+import type { FleetRegionBuild } from '@substrat-run/contracts';
+
+/**
+ * What this build runs, by name. A region says it to the control plane (`fleetRegionBuild`), which holds a release back from a region
+ * that does not run what the release declares. Empty until the work behind a name is built into the region: add the name in the change
+ * that makes it run, never before.
+ */
+export const REGION_RUNS: readonly string[] = [];
+
+declare const __REGION_VERSION__: string | undefined;
+export const REGION_VERSION = typeof __REGION_VERSION__ === 'undefined' ? 'dev' : __REGION_VERSION__;
+
+export interface BuildEnv {
+  /** This node's own name, set by its boot. Without it a node cannot be told from another, so it claims to run nothing. */
+  REGION_NODE_ID?: string;
+  BUILDS?: DurableObjectNamespace<RegionBuilds>;
+}
+
+interface NodeBuild { node: string; version: string; runs: string[] }
+
+/**
+ * One object for the whole cluster: each node writes its own record here when it boots, keyed by its name and overwriting its earlier one.
+ * A record only ever restricts: a node that crashed keeps its record until its machine is replaced or provisioning forgets it, which can
+ * hold a region back and never claims something a live node lacks.
+ */
+export class RegionBuilds extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    ctx.storage.sql.exec('create table if not exists builds (node text primary key, version text not null, runs text not null)');
+  }
+
+  register(node: string, version: string, runs: string[]): void {
+    this.ctx.storage.sql.exec('insert or replace into builds (node, version, runs) values (?, ?, ?)', node, version, JSON.stringify(runs));
+  }
+
+  forget(node: string): void {
+    this.ctx.storage.sql.exec('delete from builds where node = ?', node);
+  }
+
+  summary(): { nodes: number; runs: string[]; held: NodeBuild[] } {
+    const records = this.ctx.storage.sql.exec('select node, version, runs from builds order by node').toArray()
+      .map((r) => ({ node: String(r.node), version: String(r.version), runs: JSON.parse(String(r.runs)) as string[] }));
+    const union = new Set(records.flatMap((r) => r.runs));
+    const runs = [...union].filter((name) => records.every((r) => r.runs.includes(name))).sort();
+    return { nodes: records.length, runs, held: records.filter((r) => r.runs.length < union.size).slice(0, 3) };
+  }
+}
+
+let registered = false;
+let cached: { at: number; value: FleetRegionBuild } | undefined;
+/** The intersection is kept this long by the node that answers, so a probe does not wake the cluster-wide object each time. */
+export const REGION_BUILD_KEEP_MS = 60_000;
+
+/** Say what this node runs, once for the isolate; a request that finds it not done tries again. */
+export async function registerNode(env: BuildEnv): Promise<void> {
+  if (registered || !env.REGION_NODE_ID || !env.BUILDS) return;
+  await env.BUILDS.getByName('region').register(env.REGION_NODE_ID, REGION_VERSION, [...REGION_RUNS]);
+  registered = true;
+}
+
+/** What the region's build runs, for a probe's answer: nothing, whenever the node cannot say who it is or reach the record. */
+export async function regionBuild(env: BuildEnv): Promise<FleetRegionBuild> {
+  const none: FleetRegionBuild = { version: REGION_VERSION, runs: [], nodes: 0, held: [] };
+  if (!env.REGION_NODE_ID || !env.BUILDS) return none;
+  const now = Date.now();
+  if (cached && now - cached.at < REGION_BUILD_KEEP_MS) return cached.value;
+  try {
+    await registerNode(env);
+    const summary = await env.BUILDS.getByName('region').summary();
+    cached = { at: now, value: { version: REGION_VERSION, ...summary } };
+    return cached.value;
+  } catch {
+    return none;
+  }
+}
+
+/** Test seam: forget this isolate's registration and kept answer. */
+export function resetRegionBuild(): void {
+  registered = false;
+  cached = undefined;
+}
