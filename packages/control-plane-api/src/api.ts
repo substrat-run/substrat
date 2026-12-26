@@ -459,7 +459,7 @@ import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
 import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { provisionSiblingScope } from './platform-drain.js';
+import { provisionSiblingScope, routeDueFailed } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
 import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './errors.js';
 import { maskDump, maskRecords } from './mask.js';
@@ -10455,7 +10455,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       } else {
         ({ moved } = await vertical.retryExecutorDelivery(tenantId, scopeId, named.eventId, named.executorId));
         // Due again: routed now, so the drain below finds it as an intent.
-        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch(() => null);
+        if (moved) await vertical.routeDueDeliveries(tenantId, scopeId).catch((err: unknown) => routeDueFailed({ tenantId, scopeId }, err));
       }
     } catch (e) {
       if (e instanceof ControlPlaneError) return relayRefusal(c, e);
