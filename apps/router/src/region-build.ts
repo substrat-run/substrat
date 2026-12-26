@@ -6,9 +6,9 @@ import { fleetRegionBuild, type FleetRegionBuild } from '@substrat-run/contracts
  * that does not run what the release declares. Empty until the work behind a name is built into the region: add the name in the change
  * that makes it run, never before.
  */
-declare const __REGION_BUILD_RUNS_TEST__: string | undefined;
+declare const __REGION_RUNS_TEST__: string | undefined;
 /** A test builds a second, newer bundle with a define; nothing else sets it. */
-export const REGION_BUILD_RUNS: readonly string[] = typeof __REGION_BUILD_RUNS_TEST__ === 'undefined' ? [] : JSON.parse(__REGION_BUILD_RUNS_TEST__);
+export const REGION_BUILD_RUNS: readonly string[] = typeof __REGION_RUNS_TEST__ === 'undefined' ? [] : JSON.parse(__REGION_RUNS_TEST__);
 
 declare const __REGION_VERSION__: string | undefined;
 export const REGION_VERSION = typeof __REGION_VERSION__ === 'undefined' ? 'dev' : __REGION_VERSION__;
