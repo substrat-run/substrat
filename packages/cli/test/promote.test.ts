@@ -649,13 +649,14 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     expect(safetyCopyLines({
       safetyCopies: [{ kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' }],
       safetyCopiesSkipped: [{ scopeId: 's2', reason: 'its script serves a copy that was moved into the scope\'s facet and wiped, which holds none of its data' }],
-      installsNotMoved: [{ scopeId: 's3', reason: 'its script serves a copy that was moved into the scope\'s facet and wiped, which holds none of its data' }],
+      installsNotMoved: [{ scopeId: 's3', reason: 'the copy its script serves was moved into the scope\'s facet and holds only that mark; its data is not lost, it is held where it went' }],
     })).toEqual([
       '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
       '  did NOT copy install s2 before the release: its script serves a copy that was moved into the scope\'s facet and wiped, ' +
         'which holds none of its data. The migration runs on it without a copy',
-      '  did NOT move install s3 onto the new version: its script serves a copy that was moved into the scope\'s facet and wiped, ' +
-        'which holds none of its data. The release is live and the other installs moved; this one stays where it was',
+      '  did NOT move install s3 onto the new version: the copy its script serves was moved into the scope\'s facet and holds only that mark; ' +
+        'its data is not lost, it is held where it went. The release is live and the other installs moved. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is',
     ]);
   });
 });

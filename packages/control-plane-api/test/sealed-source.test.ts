@@ -48,6 +48,12 @@ describe('a copy marked as carried away is refused as a source', () => {
   const read = (ref: string, sc: string) => served(ref, sc).get(sc) ?? [];
   /** What the next reads of a scope's mark answer instead of the mark: a status each, in turn. */
   const markFails = new Map<string, number[]>();
+  /** A scope whose export answers a status instead of its copy. */
+  const exportFails = new Map<string, number>();
+  const exportGate = (sc: string) => {
+    const status = exportFails.get(sc);
+    if (status !== undefined) throw new ControlPlaneError(status, `the export answered ${status}`);
+  };
   /** Scopes whose copy is read in pages, so a move stages it at its destination. */
   const paged = new Set<string>();
   /** The stages a destination holds, by script, scope and stage id; and how many pages were staged. */
@@ -56,8 +62,8 @@ describe('a copy marked as carried away is refused as a source', () => {
 
   const clientFor = (ref: string) =>
     ({
-      exportScope: async (sc: string) => read(ref, sc),
-      exportScopeStamped: async (sc: string) => ({ tables: read(ref, sc), loadStamp: null, revision: null }),
+      exportScope: async (sc: string) => (exportGate(sc), read(ref, sc)),
+      exportScopeStamped: async (sc: string) => (exportGate(sc), { tables: read(ref, sc), loadStamp: null, revision: null }),
       snapshotScope: async ({ sourceScopeId, newScopeId }: { sourceScopeId: string; newScopeId: string }) => {
         const tables = read(ref, sourceScopeId);
         of(objects, ref).set(newScopeId, structuredClone(tables));
@@ -75,6 +81,7 @@ describe('a copy marked as carried away is refused as a source', () => {
       },
       // Two pages for a scope in `paged`: everything it holds, then nothing; any other reads as whole.
       exportScopePage: async (sc: string, cursor: string | null) => {
+        exportGate(sc);
         if (!paged.has(sc)) return 'predates';
         return cursor === null
           ? { tables: read(ref, sc), next: 'p1', loadStamp: 'l', revision: 'r' }
@@ -238,12 +245,28 @@ describe('a copy marked as carried away is refused as a source', () => {
       const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string }[] };
       expect(body.installsNotMoved?.map((x) => x.scopeId)).toEqual([sealed.s]);
       expect(body.installsNotMoved?.[0]?.reason).toContain("moved into the scope's facet");
+      expect(body.installsNotMoved?.[0]?.reason).toContain('its data is not lost');
       const rows = await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' });
       expect(rows.filter((r) => r.stage === 'adopt-skipped').map((r) => r.scopeId)).toEqual([sealed.s]);
       expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(v2.id);
       expect((await host.admin.getScopeRecord(staff, w.t, sealed.s))?.servingRef ?? null).toBeNull();
       expect(of(facets, sealed.ref).get(sealed.s)).toEqual(notes(`${sealed.s} rows`));
       expect(await host.admin.getScopeRecord(staff, w.t, plain.s)).toMatchObject({ servingRef: w.stable });
+    });
+
+    // Only the marked-copy refusal is skipped: any other failure of an install's move still ends the
+    // promote as before, and names nothing as not moved.
+    it.each([412, 500])('a promote still fails when an unpinned install\'s move fails with %i for another reason', async (status) => {
+      const w = await world();
+      const broken = await w.install('plain', { legacy: true });
+      // The same migrations, so no safety copy is asked first: the move is where it fails.
+      const v2 = await w.push('0.2.0', 'g1');
+      exportFails.set(broken.s, status);
+      const res = await w.promote(v2.id);
+      exportFails.delete(broken.s);
+      expect(res.status, await res.clone().text()).toBe(502);
+      expect(await res.text()).not.toContain('installsNotMoved');
+      expect((await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' })).filter((r) => r.stage === 'adopt-skipped')).toEqual([]);
     });
 
     it('twin: moves a scope its script serves from the facet, and one never moved', async () => {

@@ -238,7 +238,7 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
     (skip) => `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. The migration runs on it without a copy`,
   );
   const notMoved = (result.installsNotMoved ?? []).map(
-    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live and the other installs moved; this one stays where it was`,
+    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live and the other installs moved. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`,
   );
   return [...taken, ...skipped, ...notMoved];
 }

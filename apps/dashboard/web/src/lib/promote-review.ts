@@ -431,7 +431,7 @@ export function promotedToast(
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
   const lines = [
     ...skipped.map((s) => `Install ${s.scopeId} was not copied before the release: ${s.reason}. The migration runs on it without a copy.`),
-    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. It stays on the version it had; the other installs moved.`),
+    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The other installs moved. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.`),
   ];
   const said = [
     ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),

@@ -833,11 +833,12 @@ describe('the toast after a promote (K-79)', () => {
     expect(toast.detail).toContain(
       'Install s2 was not copied before the release: its script serves a copy that holds none of its data. The migration runs on it without a copy.',
     );
-    const moved = promotedToast('acme/helpdesk', 'prod', [], [{ scopeId: 's3', reason: 'its script serves a copy that holds none of its data' }]);
+    const moved = promotedToast('acme/helpdesk', 'prod', [], [{ scopeId: 's3', reason: 'the copy its script serves holds only a mark; its data is not lost' }]);
     expect(moved.status).toBe('warning');
     expect(moved.title).toBe('Promoted to prod, 1 install not moved');
     expect(moved.detail).toContain(
-      'Install s3 was not moved onto the new version: its script serves a copy that holds none of its data. It stays on the version it had; the other installs moved.',
+      'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The other installs moved. ' +
+        'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
     );
   });
 });

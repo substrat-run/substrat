@@ -8267,8 +8267,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }
       } catch (e) {
         if (e instanceof ExportBreakRefused) refused.push(...e.breaks);
-        else if (e instanceof CarriedAwaySource || e instanceof SealedCopyRefused) {
-          notMoved.push({ scopeId: s.id, reason: `its script serves a copy that was ${carriedAwayPhrase(e.mark)} and wiped, which holds none of its data` });
+        else if (e instanceof CarriedAwaySource) {
+          // Only the move's own refusal (the adoption reaches `moveOntoServing` alone): any other failure still ends the promote.
+          notMoved.push({ scopeId: s.id, reason: `the copy its script serves was ${carriedAwayPhrase(e.mark)} and holds only that mark; its data is not lost, it is held where it went` });
           recordFailure({
             actor: c.get('actor'),
             operation: 'promote.serve',
