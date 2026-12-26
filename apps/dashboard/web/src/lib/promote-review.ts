@@ -423,11 +423,19 @@ export function promotedToast(
   slug: string,
   channel: string,
   skipped: readonly SkippedSafetyCopy[] = [],
+  /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
+  notMoved: readonly SkippedSafetyCopy[] = [],
 ): { status: 'success' | 'warning'; title: string; detail: string } {
   const served = `${slug} now serves ${channel} from this version.`;
-  if (skipped.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
-  const lines = skipped.map(
-    (s) => `Install ${s.scopeId} was not copied before the release: ${s.reason}. The migration runs on it without a copy.`,
-  );
-  return { status: 'warning', title: `Promoted to ${channel}, without a copy of ${skipped.length === 1 ? '1 install' : `${skipped.length} installs`}`, detail: [served, ...lines].join(' ') };
+  if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
+  const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
+  const lines = [
+    ...skipped.map((s) => `Install ${s.scopeId} was not copied before the release: ${s.reason}. The migration runs on it without a copy.`),
+    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. It stays on the version it had; the other installs moved.`),
+  ];
+  const said = [
+    ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),
+    ...(notMoved.length > 0 ? [`${count(notMoved.length)} not moved`] : []),
+  ];
+  return { status: 'warning', title: `Promoted to ${channel}, ${said.join(', ')}`, detail: [served, ...lines].join(' ') };
 }

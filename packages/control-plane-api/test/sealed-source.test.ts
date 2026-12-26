@@ -213,6 +213,39 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect([...stages.keys()].filter((k) => k.includes(s))).toEqual([]);
     });
 
+    it('discards the stage a refused carry made at its destination', async () => {
+      const w = await world();
+      const { s } = await w.install('sealed', { legacy: true });
+      const v2 = await w.push('0.2.0', 'g2');
+      paged.add(s);
+      const staged = pagesStaged;
+      const res = await post(w, s, 'version', { versionId: v2.id });
+      expect(res.status, await res.clone().text()).toBe(412);
+      expect(await detailOf(res)).toContain('already carried to another script');
+      expect(pagesStaged).toBeGreaterThan(staged);
+      expect([...stages.keys()].filter((k) => k.includes(s))).toEqual([]);
+    });
+
+    // The promote's adoption of an unpinned install runs after the serve, so a refusal there is
+    // named and the rest moves on: it must not answer 502 over a version that is already served.
+    it('a promote still finishes when an unpinned install it adopts holds a sealed copy, and names it', async () => {
+      const w = await world();
+      const sealed = await w.install('sealed', { legacy: true });
+      const plain = await w.install('plain', { legacy: true });
+      const v2 = await w.push('0.2.0', 'g2');
+      const res = await w.promote(v2.id, await w.acked(v2.id));
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string }[] };
+      expect(body.installsNotMoved?.map((x) => x.scopeId)).toEqual([sealed.s]);
+      expect(body.installsNotMoved?.[0]?.reason).toContain("moved into the scope's facet");
+      const rows = await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' });
+      expect(rows.filter((r) => r.stage === 'adopt-skipped').map((r) => r.scopeId)).toEqual([sealed.s]);
+      expect((await host.admin.listChannels(staff, w.slug)).find((c) => c.channel === 'prod')?.versionId).toBe(v2.id);
+      expect((await host.admin.getScopeRecord(staff, w.t, sealed.s))?.servingRef ?? null).toBeNull();
+      expect(of(facets, sealed.ref).get(sealed.s)).toEqual(notes(`${sealed.s} rows`));
+      expect(await host.admin.getScopeRecord(staff, w.t, plain.s)).toMatchObject({ servingRef: w.stable });
+    });
+
     it('twin: moves a scope its script serves from the facet, and one never moved', async () => {
       const w = await world();
       const facet = await w.install('sealed', { legacy: true });

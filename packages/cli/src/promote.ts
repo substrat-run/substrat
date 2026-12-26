@@ -227,7 +227,7 @@ export function withoutCopyCommand(opts: Pick<PromoteOptions, 'slug' | 'versionI
 }
 
 /** What a promote says of the copies it took, and of each install it took none of, one line each (K-79). */
-export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped'>): string[] {
+export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'safetyCopiesSkipped' | 'installsNotMoved'>): string[] {
   const taken = (result.safetyCopies ?? []).map((copy) => {
     const until = `kept until ${copy.expiresAt.slice(0, 10)}`;
     return copy.kind === 'backup'
@@ -237,7 +237,10 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
   const skipped = (result.safetyCopiesSkipped ?? []).map(
     (skip) => `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. The migration runs on it without a copy`,
   );
-  return [...taken, ...skipped];
+  const notMoved = (result.installsNotMoved ?? []).map(
+    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live and the other installs moved; this one stays where it was`,
+  );
+  return [...taken, ...skipped, ...notMoved];
 }
 
 /**
