@@ -102,6 +102,8 @@ describe('mountSourceItemOpen (#4315, §4.12)', () => {
     const text = await res.text();
     expect(text).not.toContain('q3.pdf');
     expect(text).not.toContain('X-Amz');
+    // The platform's reason is the only addition: it names a state, never the item.
+    expect(JSON.parse(text)).toMatchObject({ code: 'not_found', reason: 'source_item_gone' });
   });
 
   describe('the one-use token, for a browser that sends no Sec-Fetch-Site', () => {

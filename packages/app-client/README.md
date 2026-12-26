@@ -77,3 +77,23 @@ An app that does not serve `POST /api/reads` still works. Each read is then made
 
 The reference is [substrat.net/reference/app-client](https://substrat.net/reference/app-client), and the design
 is [the RFC](https://github.com/substrat-run/substrat/blob/main/docs/rfc/live-client.md).
+
+## Uploading a large file to the customer's storage
+
+`@substrat-run/app-client/source-upload` slices a `File` with `Blob.slice`, sends the parts straight to
+the customer's storage a few at a time, retries a part on a fresh link, and resumes after a reload. It has
+no dependency and holds no credential: the app supplies its five steps (its own operations and routes,
+each minting the proof for the signed-in person).
+
+```ts
+import { uploadSourceFile } from '@substrat-run/app-client/source-upload';
+
+const result = await uploadSourceFile(file, steps, {
+  signal: cancel.signal, // abort the upload and its session
+  onProgress: ({ loaded, total }) => draw(loaded / total),
+  onSession: (session) => localStorage.setItem('upload', JSON.stringify(session)), // to resume after a reload
+});
+```
+
+See [Files at the source](https://substrat.net/concepts/files-at-source) for the steps, the storage's CORS
+rule and which refusals are retried.

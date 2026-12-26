@@ -405,6 +405,7 @@ import {
 } from '@substrat-run/kernel';
 import { BEFORE_CONNECTIONS_END_MS, beforeConnectionsEnd, refuseWhileManaging, type BeforeConnectionsEnd, type ConnectionsEnding } from '@substrat-run/kernel';
 import { withStoreAppHold } from '@substrat-run/kernel';
+import type { AttachmentTextCarryPage, AttachmentTextCarryRow } from '@substrat-run/kernel';
 import { sourceReadRefused, sourceUploadRefused } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
@@ -2921,6 +2922,13 @@ interface ScopeStubRpc {
   ): Promise<Awaited<ReturnType<ScopeStubRpc['importDumpChecked']>> & { tables?: number }>;
   /** #2450: drop the stage, if it is still this one. */
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
+  /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
+  exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
+  /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
+  takeAttachmentTextPlatform(
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
+  ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>>;
   /** #1722: wipe a carried copy if nothing was loaded since `expectLoadStamp`; false when refused. */
   wipeCarried(
     scopeId: ScopeId,
@@ -5843,6 +5851,9 @@ export class CloudflareScopeHost implements ScopeHost {
       tenantId?: TenantId;
       /** #1722: the copy move's lease; the store refuses a load after `notAfter`. */
       fence?: CopyRestoreFence;
+      /** #5260: a carry onto another script, whose attachment text follows the load page by page
+       *  (`takeAttachmentTextLocal`): the load queues no extraction for the attachments it brings. */
+      carriesAttachmentText?: boolean;
       /** #2531: the vertical's role definitions, the restore's role repair. Given (with `tenantId`),
        *  the repair is judged on the seats the load writes and projected in the load's own
        *  transaction, and the answer says `rolesProjected: true`; the caller then has no
@@ -5932,6 +5943,37 @@ export class CloudflareScopeHost implements ScopeHost {
     );
   }
 
+  /**
+   * One page of this scope's attachment text (#5260), behind the vertical's `/internal/attachment-text`:
+   * what a carry onto another script reads after its final batch, since no dump carries it. Each row
+   * names the digest of the bytes it was read from. Reads only.
+   */
+  async exportAttachmentTextPageLocal(scopeId: ScopeId, after: string | null, opts?: { maxBytes?: number }): Promise<AttachmentTextCarryPage> {
+    return unwrapReply(await this.scopeStub(scopeId).exportAttachmentTextPlatform(after, opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}));
+  }
+
+  /**
+   * Take one page of a carried scope's attachment text here (#5260), after the load that said it
+   * `carriesAttachmentText`. Only a row whose attachment holds the same digest is taken; `first`
+   * replaces whatever text this store held, and `last` queues extraction for every attachment left
+   * without a row, so what was not carried is read again rather than left out of the index. `expect`:
+   * the marker the previous call answered (or the one read after the load), refused as `changed` if
+   * anything loaded or wrote here since.
+   */
+  async takeAttachmentTextLocal(
+    scopeId: ScopeId,
+    rows: readonly AttachmentTextCarryRow[],
+    opts: { first: boolean; last: boolean; expect?: LoadMarker },
+  ): Promise<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }> {
+    return unwrapReply(
+      await this.scopeStub(scopeId).takeAttachmentTextPlatform(rows, {
+        first: opts.first,
+        last: opts.last,
+        ...(opts.expect ? { expect: opts.expect } : {}),
+      }),
+    );
+  }
+
   /** Drop the dump staged under `stageId` (#2450), if it is still there. */
   async discardStagedScopeLocal(scopeId: ScopeId, stageId: string): Promise<{ discarded: boolean }> {
     return this.scopeStub(scopeId).discardStagedDump(stageId);
@@ -5963,6 +6005,7 @@ export class CloudflareScopeHost implements ScopeHost {
       loadStamp: opts?.loadStamp,
       markCopy: opts?.markCopy !== undefined,
       provisionedFor: opts?.tenantId,
+      ...(opts?.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
     };
     // The refusals come back as values (a throw over the RPC carries only its message) and are
     // thrown here, in the vertical's own isolate, so its route answers 409 or 412, not a fault.
@@ -15668,8 +15711,9 @@ export class CloudflareScopeHost implements ScopeHost {
     } catch (err) {
       // A move that did not finish leaves no copy in the facet: wiped once the claim is released, and
       // only while the object form serves. One that cannot be wiped now stays marked for the next try,
-      // an erasure or a deletion to reach.
-      await from.wipeFacetCopy().catch(() => undefined);
+      // an erasure or a deletion to reach. Through a stub of its own: `from` may be the one that saw the
+      // object reset, and workerd refuses every later call on it.
+      await this.objectFormStub(scopeId).wipeFacetCopy().catch(() => undefined);
       throw err;
     }
   }
@@ -15775,8 +15819,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // A copy left in the object form serves nothing and holds the scope's rows: wiped where it cannot
       // be continued (the rollback gave up, or a side refused it). An error that says nothing about it (a
       // lost connection, an object reset) keeps it and the record of how far it got, for the next
-      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach.
-      if (definiteMoveFailure(err)) await to.wipeObjectCopy().catch(() => undefined);
+      // rollback to continue. Either way it stays marked, for an erasure or a deletion to reach. Through
+      // a stub of its own, as the claim's release is: `to` may be the one that saw the object reset.
+      if (definiteMoveFailure(err)) await this.objectFormStub(scopeId).wipeObjectCopy().catch(() => undefined);
       throw err;
     }
   }
@@ -15810,7 +15855,12 @@ export class CloudflareScopeHost implements ScopeHost {
     try {
       return await run(async () => void (await claimNow()), fence);
     } finally {
-      await objectForm.releaseScopeTransition(claim);
+      // Through a stub of its own: one that saw the object reset has every later call refused by workerd
+      // ('Application called abort() to reset Durable Object.'), and the claim would hold every next move
+      // and rollback off for its whole lease. The release names this run's claim, so one another run took
+      // since this lease lapsed stays. One that cannot be made at all leaves the claim to its lease, and
+      // never stands in for the run's own answer or error.
+      await this.objectFormStub(scopeId).releaseScopeTransition(claim).catch(() => undefined);
     }
   }
 

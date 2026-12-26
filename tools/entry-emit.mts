@@ -69,6 +69,8 @@ interface EntryDeclaration {
   routes?: string;
   door?: string;
   host?: string;
+  /** A module exporting `mcpAppRoutes(c)`, the register of the person's other apps at /api/mcp (#4532). */
+  mcpApps?: string;
   services?: string;
   people?: { resolve?: string; profile?: string };
   refreshTokens?: boolean;
@@ -291,6 +293,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     }
   }
 
+  // The master half of the MCP chain (#4532, D-96 step 6): the register of the person's other apps.
+  if (decl.mcpApps !== undefined) {
+    if (decl.mcpApps === out) cannot(`${rel}: substrat.entry.mcpApps names the emitted entry itself; name the module that exports mcpAppRoutes`);
+    const mod = await load(rel, dir, 'substrat.entry.mcpApps', decl.mcpApps);
+    if (typeof mod.mcpAppRoutes !== 'function') {
+      cannot(`${rel}: substrat.entry.mcpApps names ${decl.mcpApps}, which exports no mcpAppRoutes function`);
+    }
+  }
+
   // The vertical's service accounts (#3524): one per role the provision module exports as
   // SERVICE_ROLES, each a role it defines, recorded under the declared key.
   if (decl.services !== undefined) {
@@ -491,6 +502,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.routes !== undefined ? { routes: specifierFor(out, decl.routes) } : {}),
       ...(decl.door !== undefined ? { door: specifierFor(out, decl.door) } : {}),
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
+      ...(decl.mcpApps !== undefined ? { mcpApps: specifierFor(out, decl.mcpApps) } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(delegated ? { delegations: true } : {}),
