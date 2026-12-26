@@ -267,40 +267,45 @@ the /64; an IPv4 /24, then the address in it. Among sources holding the same, th
 from the source holding most, or from one that holds as much as it, is **refused** (`pre-auth`, or `total`): closing its own oldest would only end the connection about to sign in. The rule keeps no memory: what a source holds
 now is all that counts, so there is no table to grow, a person who retries is a newcomer holding one,
 a source that closes its connections and opens them again gains nothing by it, and neither does one
-that moves to a new network each time, as long as it holds more than a person does. A calm node (the
+that moves to a new network each time while it holds more than a person does. A calm node (the
 share not full) closes no one.
 
 What a person gets is **an equal part**: the share ends up divided about equally between the sources
 that are trying. A person with one connection is not closed by any source holding more. A person
-opening ten connections among twenty sources gets all ten; among fifty about four at once, and a
-client that reconnects the refused ones after a second has all ten signed in within 15 seconds,
-because its own retries never close what it holds (oldest-first closes all ten against sources that
-rotate networks, and none are signed in). With thirty connections the first signed in are about ten
-among twenty sources, and all thirty within 15 s. An office reconnecting **during** an attack gets its equal part
-too, so it is slow (a sixth to a twentieth of 200 in 3 seconds against twenty to fifty sources
-holding connections, simulated in `load/share-sim.ts`, slower still with a 2 second sign-in), and on a calm node it is all of
-them. Against sources that rotate networks oldest-first lets none of the office in, which is why the rule is
-this one.
+opening several connections at once gets all of them while few sources are trying and an equal part when many
+are; a client that reconnects the refused ones a moment later gets the rest in as places free, because
+its own retries never close what it holds (a rule that closed the oldest regardless would close the
+client's own, and, against sources that rotate networks, all of them). An office reconnecting
+**during** an attack gets its equal part too, so it is slow, slower still with a slow sign-in, and on a calm node it
+is all of them; against sources that rotate networks the oldest-first rule lets none of the office in,
+which is why the rule is this one. `load/share-sim.ts` runs these cases against the real class.
 
-**The bound, stated.** With share `S` (250 at 1,000), a sign-in time `t` and one connection from each of `G` separate groups reconnecting every `r` seconds, a person is closed once about `S` newer arrivals have come, which is `t × G ÷ r ≥ S`: `G ≥ S × r ÷ t` groups (about 125 at `r` = 1 and `t` = 2). A rule with no memory cannot tell a person from a stranger who holds one
-connection in each of many networks. Once strangers hold one connection each in about as many
-separate groups as the share has places (250), every group ties at one with the person, the oldest
-goes, and the person (the newest) is closed after the others, which is about as long as it takes
-250 newer arrivals: groups reconnecting at half a connection a second each do that in about two
-seconds, inside the rate limit and with no burst. So the bound is **the number of separate groups
-that reconnect within one sign-in time**: simulated, a person signs in against up to 50 new IPv4
-/24s a second and not from about 125. Choosing from the /32 makes one IPv6 allocation not count as
-250 groups (simulated: 2,000 new /48s a second from one /32 do not close the person); strangers
-spread over 125 or more separate /32s or /24s a second are a botnet, and the answer there is
-protection in front of the node. Nothing above the /24 is used for IPv4: it would charge cloud and
-carrier ranges with their neighbours.
+**What it protects, and where it stops.** A rule with no memory cannot tell a person from a stranger who
+holds one connection in each of many networks. The protection holds while the number of separate sources
+that reconnect within one sign-in time stays under the number of **places free**, which is the smaller of
+what the share has left and what the node's total has left (`/health` shows it as `freePlaces`). So it
+**weakens as a node fills up**: with signed-in connections taking most of the total, few places are
+free and few sources are enough. A node is to be taken as full well before its total, and capacity is added
+before that; no floor of places is reserved for connections not yet signed in. Past that point the
+answer is protection in front of the node, or more nodes, not a tighter rule here.
 
-The bridge reads the **TCP peer address only** (`remoteAddress` of the accepted socket) and trusts no header, so a proxy or load balancer in front of the node would make every client one source: none may stand in front until that is solved. A person behind the **same address** as a stranger shares that address's rate and count (§7), which
+**The price of the /32 level.** Everybody behind one large IPv6 allocation (a mobile carrier, a hosting
+provider) counts as **one source** while the node is full: they share an equal part between them, and
+a stranger in the same allocation takes from the same part. That is what keeps one allocation, which
+holds as many /48s as it likes, from counting as many sources; the cost is carried by the people
+inside it. Nothing above the /24 is used for IPv4, since it would charge cloud and carrier ranges with
+their neighbours.
+
+The bridge reads the **TCP peer address only** (`remoteAddress` of the accepted socket) and trusts no header, so a proxy or load balancer in front of the node would make every client one source: none may stand in front of the bridge until that is solved. A person behind the **same address** as a stranger shares that address's rate and count (§7), which
 the stranger can spend; that is the per-address limit, not this rule. A person on the same /24 but
-another address is closed after the stranger's address is, since inside the biggest /24 the address
-holding most pays first.
+another address is closed after the stranger's address is, **when the stranger uses one address**: a
+stranger who spreads its connections over several addresses of the /24 makes the /24 the source, and
+the person's address holds less than theirs only while they hold more.
 
-Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused` (no connection in the share to close).
+Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused` (the newcomer's own source holds as much as the
+one that would pay, or there is no connection in the share to close) and `freePlaces`. The bridge
+logs one `pre-auth-room` line at most once a minute while it is making room, with the same figures, so an
+attack is seen. The rate is checked before room is made: a refused attempt costs nothing and closes no one.
 The victim is closed from its own timer, within a second, and counts as gone at once, so the node
 can briefly hold a few more than its total (the firewall's tenth above it is the fence). Not built,
 and the next lever for people who come back: prefer sources that have signed in before (remembered

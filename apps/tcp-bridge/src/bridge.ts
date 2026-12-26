@@ -50,6 +50,7 @@ let seq = 0;
 /** Frames from the app this version does not know, ignored. */
 let unknownFrames = 0;
 const loggedNone = new Set<string>();
+const roomLog = { count: 0, at: -Infinity };
 
 function log(fields: Record<string, unknown>): void {
   console.log(JSON.stringify({ at: new Date().toISOString(), ...fields }));
@@ -132,6 +133,12 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
   }
   const ticket = admission.admit(address, now, listener.name, needsSignal);
+  if (admission.preAuthMadeRoom > roomLog.count && now - roomLog.at >= 60_000) {
+    // At most once a minute: a flood makes room constantly, and one line a minute is what an operator reads.
+    roomLog.count = admission.preAuthMadeRoom;
+    roomLog.at = now;
+    log({ event: 'pre-auth-room', madeRoom: admission.preAuthMadeRoom, refused: admission.preAuthRefused, freePlaces: admission.freePlaces, notSignedIn: admission.notSignedIn, open: admission.open });
+  }
   if (admission.takeWarning())
     log({
       event: 'sign-in-signal',
@@ -415,6 +422,7 @@ export default {
         notSignedIn: admission?.notSignedIn ?? 0,
         preAuthRefused: admission?.preAuthRefused ?? 0,
         preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
+        freePlaces: admission?.freePlaces ?? 0,
         unknownFrames,
         buffered: budget?.used ?? 0,
         bufferEvicted: budget?.evicted ?? 0,

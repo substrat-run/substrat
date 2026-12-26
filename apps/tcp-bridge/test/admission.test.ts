@@ -272,9 +272,7 @@ describe('admission', () => {
       expect(r.signedIn).toBe(r.tried);
     });
 
-    it('stops helping when the strangers come from more sources, faster than the share turns over', () => {
-      // 5,000 sources, 40 a second: the share of 20 turns over in half a second, so the oldest,
-      // the person's, is closed before they can sign in in 3 s. No source is a crowd.
+    it('does not help against strangers from very many sources, none holding more than the person', () => {
       const r = run(5000, 40);
       expect(r.signedIn).toBeLessThan(r.tried);
     });
@@ -288,7 +286,7 @@ describe('admission', () => {
       expect(ok({ n: 20, signedIn: 950 })).toBe(1); // the total is nearly full of signed-in connections
     });
 
-    it('gives a person opening ten connections their equal part: all among 20 sources, a fraction among 100', () => {
+    it('gives a person opening ten connections what the sources trying leave them, more than none', () => {
       expect(ok({ n: 20, k: 10 })).toBe(10);
       const among100 = ok({ n: 100, k: 10 });
       expect(among100).toBeGreaterThan(0);
@@ -313,11 +311,32 @@ describe('admission', () => {
       expect(office({ n: 0 })).toBe(200);
     });
 
-    it('holds against one /32 supplying every /48, and states its bound for a new network each time', () => {
-      const v6 = (i: number) => `2001:db8:${i.toString(16)}::1`;
-      expect(wide(1000, v6)).toBe(true);
-      // One connection each from a new /24 (or a new /32): the share's places, 250, over a sign-in time of 2 s.
-      expect(wide(500, (i) => `10.${(i >> 8) & 255}.${i & 255}.1`)).toBe(false);
+    it('counts every /48 of one /32 as one source', () => {
+      expect(wide(1000, (i) => `2001:db8:${i.toString(16)}::1`)).toBe(true);
+    });
+
+    it('with few places free, still closes the oldest of the source holding most and never a signed-in connection', () => {
+      const a = new Admission({ ...limits, total: 20, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.5 });
+      const signed = Array.from({ length: 14 }, (_, i) => {
+        const t = a.admit(`198.51.${i}.1`, i, 'imaps') as Ticket;
+        a.signIn(t);
+        return t;
+      });
+      const flood = Array.from({ length: 6 }, (_, i) => a.admit('203.0.113.1', 20 + i, 'imaps') as Ticket); // the total is full
+      expect(a.freePlaces).toBe(0);
+      const user = a.admit('192.0.2.7', 30, 'imaps');
+      expect(user).not.toBeTypeOf('string');
+      expect(flood[0]!.evicted).toBe(true);
+      expect(signed.some((t) => t.evicted)).toBe(false);
+    });
+
+    it('lets the rate refuse before any room is made: a refused attempt closes no one', () => {
+      const a = new Admission({ ...limits, total: 4, preAuthShare: 1, perAddress: 2, newPerAddressPerMinute: 1 });
+      const held = [1, 2, 3, 4].map((i) => a.admit(`10.0.${i}.1`, 0, 'imaps') as Ticket);
+      for (let i = 0; i < 2; i++) a.release(a.admit('192.0.2.9', 0, 'imaps') as Ticket); // spends the bucket's two tokens
+      const closed = held.filter((t) => t.evicted).length;
+      expect(a.admit('192.0.2.9', 1, 'imaps')).toBe('rate');
+      expect(held.filter((t) => t.evicted)).toHaveLength(closed);
     });
   });
 });

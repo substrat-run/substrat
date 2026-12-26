@@ -71,6 +71,11 @@ export class Admission {
   private buckets = new Map<string, Bucket>();
   private perPrefixCount = new Map<string, number>();
   private prefixBuckets = new Map<string, Bucket>();
+  /** The places a newcomer not yet signed in can take now without closing anyone: the share's free places, or the total's if fewer. How well the node resists a flood is how many of these there are. */
+  get freePlaces(): number {
+    return Math.max(0, Math.min(this.preAuthCap - this.share.size, this.limits.total - this.active));
+  }
+
   /** Connections in the share (not yet signed in, on a listener that requires the signal), oldest first. */
   private share = new Set<Ticket>();
   private signalled = new Set<string>();
@@ -105,8 +110,13 @@ export class Admission {
     const knownPrefix = !prefix || this.prefixBuckets.has(prefix) || this.perPrefixCount.has(prefix);
     if (!knownPrefix && (this.prefixBuckets.size >= this.limits.sources || this.perPrefixCount.size >= this.limits.sources))
       return 'busy';
-    // The share, decided before any count changes: a refusal here costs nothing, and room is made
-    // only once the newcomer is certain to be admitted.
+    // The rate first: a refusal for it costs nothing and closes no one. Room is made only once the newcomer is certain to be admitted.
+    const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
+    const pb = prefix
+      ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
+      : undefined;
+    if (bucket.tokens < 1 || (pb && pb.tokens < 1)) return 'rate';
+    // The share, decided before any count changes.
     const totalFull = this.active >= this.limits.total;
     const shareFull = needsSignal && this.share.size >= this.preAuthCap;
     let victim: Ticket | undefined;
@@ -121,11 +131,6 @@ export class Admission {
         return totalFull ? 'total' : 'pre-auth';
       }
     }
-    const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
-    const pb = prefix
-      ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
-      : undefined;
-    if (bucket.tokens < 1 || (pb && pb.tokens < 1)) return 'rate';
     if (victim) {
       this.leaveShare(victim);
       victim.evicted = true;
