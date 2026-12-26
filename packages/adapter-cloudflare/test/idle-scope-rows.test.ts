@@ -17,13 +17,58 @@ import { permissionKey, principalId, scopeId, tenantId, type ScopeId, type Tenan
 import { ulid } from '@substrat-run/kernel';
 import { TRASH_MODULE_ID } from '@substrat-run/contract-tests';
 import { purgeDueHost } from './worker.js';
-import { byTable, countRows, overBudget, worst, type RowsByTable, type Statement } from './rows-by-table.js';
+import { countRowsWritten, useStorage, type RowsWritten } from './rows-written.js';
 
 const SMALL = 1_000;
 const LARGE = 8_000;
 const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete', 'due:write', 'due:read'].map((k) => permissionKey.parse(k));
 const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+
+type RowsByTable = Record<string, { read: number; written: number }>;
+/** One pass as the shared counter reports it: rows read per statement, rows written per table. */
+interface PassRows {
+  readonly reads: Record<string, { statements: number; rows: number }>;
+  readonly writes: Record<string, number>;
+}
+const take = (rows: RowsWritten): PassRows => ({ reads: rows.takeReads(), writes: rows.take() });
+
+/** The table a statement reads: the first after FROM or JOIN (a table-valued PRAGMA is `pragma`). */
+function tableOf(statement: string): string {
+  if (/\bFROM\s+pragma_/i.test(statement)) return 'pragma';
+  return /\b(?:FROM|JOIN)\s+(?:main\.)?["`]?([A-Za-z_][A-Za-z0-9_]*)/i.exec(statement)?.[1] ?? /\b(?:INTO|UPDATE)\s+["`]?([A-Za-z_][A-Za-z0-9_]*)/i.exec(statement)?.[1] ?? '(none)';
+}
+
+/** Rows read and written per table, the scope's alone (the counter keys each by object kind first). */
+function byTable({ reads, writes }: PassRows): RowsByTable {
+  const out: RowsByTable = {};
+  const at = (t: string) => (out[t] ??= { read: 0, written: 0 });
+  for (const [key, r] of Object.entries(reads)) {
+    if (!key.startsWith('scope ') || r.rows === 0) continue;
+    at(tableOf(key.slice('scope '.length))).read += r.rows;
+  }
+  for (const [key, n] of Object.entries(writes)) if (key.startsWith('scope ')) at(key.slice('scope '.length)).written += n;
+  return out;
+}
+
+/** The statements that read most, for a failure message. */
+const worst = ({ reads }: PassRows): string =>
+  Object.entries(reads)
+    .filter(([, r]) => r.rows > 0)
+    .slice(0, 8)
+    .map(([key, r]) => `${r.rows}r x${r.statements}  ${key.slice(0, 150)}`)
+    .join('\n');
+
+/** Every table over its budget, one line each naming the table. A table missing from `budget` may read and write nothing. */
+function overBudget(actual: RowsByTable, budget: RowsByTable): string[] {
+  const out: string[] = [];
+  for (const [table, rows] of Object.entries(actual)) {
+    const b = budget[table] ?? { read: 0, written: 0 };
+    if (rows.read > b.read) out.push(`${table}: ${rows.read} rows read, budget ${b.read}`);
+    if (rows.written > b.written) out.push(`${table}: ${rows.written} rows written, budget ${b.written}`);
+  }
+  return out;
+}
 
 /** `n` rows of settled history in each table an idle pass could walk, spread over thirty days. */
 function plantHistory(sql: SqlStorage, n: number, t: TenantId, s: ScopeId): void {
@@ -72,8 +117,8 @@ async function controlPlanePass(s: ScopeId): Promise<void> {
 
 type Pass = 'wake' | 'sweeper visit' | 'control plane pass';
 
-/** Each pass's statements on a scope holding `n` rows of history. */
-async function measure(n: number): Promise<Record<Pass, Statement[]>> {
+/** Each pass's rows on a scope holding `n` rows of history. */
+async function measure(n: number): Promise<Record<Pass, PassRows>> {
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   await host.provisionScopeLocal({
@@ -83,24 +128,27 @@ async function measure(n: number): Promise<Record<Pass, Statement[]>> {
     roles: [{ key: 'boxer', permissions: KEYS, source: 'vertical' }],
     ownerRoleKey: 'boxer',
   });
-  await runInDurableObject(scopeDo(s), (_i, state) => plantHistory(state.storage.sql, n, t, s));
+  await runInDurableObject(scopeDo(s), (_i, state) => {
+    useStorage(state.storage);
+    plantHistory(state.storage.sql, n, t, s);
+  });
   // Whatever the planted history makes due is done once, before anything is counted.
   await sweeperVisit(t, s);
   await controlPlanePass(s);
 
-  const out = {} as Record<Pass, Statement[]>;
-  const counted = await countRows(scopeDo(s));
+  const rows = countRowsWritten();
+  take(rows);
+  const out = {} as Record<Pass, PassRows>;
   // A wake: the class constructed over the object's storage, then the first migration pass it runs.
   await runInDurableObject(scopeDo(s), async (instance, state) => {
     const Scope = (instance as object).constructor as new (state: DurableObjectState, env: unknown) => ControlPlaneCalls;
     await new Scope(state, env).migrate();
   });
-  out.wake = counted.statements.splice(0);
+  out.wake = take(rows);
   await sweeperVisit(t, s);
-  out['sweeper visit'] = counted.statements.splice(0);
+  out['sweeper visit'] = take(rows);
   await controlPlanePass(s);
-  out['control plane pass'] = counted.statements.splice(0);
-  await counted.stop();
+  out['control plane pass'] = take(rows);
   return out;
 }
 
