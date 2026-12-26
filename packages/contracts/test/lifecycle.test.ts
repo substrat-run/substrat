@@ -355,3 +355,109 @@ describe('the emitted form', () => {
     expect(emitModel(entities, { lifecycles: { order } }).lifecycles!.order!.initial).toBe('planned');
   });
 });
+
+// ---------------------------------------------------------------------------
+// #3824 — an edge a registered event consumer performs (`onEvent`).
+// ---------------------------------------------------------------------------
+
+describe('an edge performed by an event consumer', () => {
+  const consumed = ['job.run-ended'] as const;
+  const withEvent = defineLifecycles(
+    entities,
+    operations,
+    consumed,
+  )({
+    order: {
+      field: 'status',
+      initial: 'planned',
+      states: {
+        planned: { on: { 'shop/start': 'in_progress' } },
+        in_progress: { onEvent: { 'job.run-ended': 'completed' } },
+        completed: { on: { 'shop/close': 'closed' } },
+        closed: { terminal: true },
+      },
+    },
+  });
+  const lc = withEvent.order as LifecycleDef;
+
+  it('is refused when the module consumes no such event, at compile time and at load', () => {
+    expect(() =>
+      defineLifecycles(
+        entities,
+        operations,
+        consumed,
+      )({
+        order: {
+          field: 'status',
+          initial: 'planned',
+          states: {
+            planned: {},
+            // @ts-expect-error — 'job.other' is not an event this module consumes
+            in_progress: { onEvent: { 'job.other': 'completed' } },
+            completed: {},
+            closed: { terminal: true },
+          },
+        },
+      }),
+    ).toThrow(/consume/);
+  });
+
+  it('is refused when the module declares no consumers at all', () => {
+    expect(() =>
+      defineLifecycles(
+        entities,
+        operations,
+      )({
+        order: {
+          field: 'status',
+          initial: 'planned',
+          states: {
+            planned: {},
+            // @ts-expect-error — no consumed events were handed over
+            in_progress: { onEvent: { 'job.run-ended': 'completed' } },
+            completed: {},
+            closed: { terminal: true },
+          },
+        },
+      }),
+    ).toThrow(/consume/);
+  });
+
+  it('is refused when it targets an undeclared state, or sits in a terminal state', () => {
+    const bad = (state: object) => () =>
+      defineLifecycles(entities, operations, consumed)({
+        order: { field: 'status', initial: 'planned', states: { planned: {}, in_progress: state, completed: {}, closed: {} } },
+      } as never);
+    expect(bad({ onEvent: { 'job.run-ended': 'nowhere' } })).toThrow(/not a declared state/);
+    expect(bad({ terminal: true, onEvent: { 'job.run-ended': 'completed' } })).toThrow(/terminal/);
+  });
+
+  it('accepts the consumer map itself as the declaration of what is consumed', () => {
+    const r = defineLifecycles(
+      entities,
+      operations,
+      { 'job.run-ended': () => undefined },
+    )({
+      order: {
+        field: 'status',
+        initial: 'planned',
+        states: { planned: { onEvent: { 'job.run-ended': 'in_progress' } }, in_progress: {}, completed: {}, closed: {} },
+      },
+    });
+    expect(r.order.states.planned.onEvent).toEqual({ 'job.run-ended': 'in_progress' });
+  });
+
+  it('answers the evaluator for the event as it does for an operation', () => {
+    expect(transitionFor(lc, 'in_progress', 'job.run-ended')).toEqual({ kind: 'transition', to: 'completed' });
+    expect(transitionFor(lc, 'planned', 'job.run-ended')).toBeNull();
+    expect(() => assertTransition(lc, 'order', 'planned', 'job.run-ended')).toThrow(/invalid transition/);
+    expect(operationsOf(lc)).toEqual(['shop/close', 'shop/start']);
+  });
+
+  it('is emitted sorted, beside `on`, and only where declared', () => {
+    const e = emitLifecycles({ order: lc }).order!;
+    expect(e.states.in_progress).toEqual({ onEvent: { 'job.run-ended': 'completed' } });
+    expect(e.states.planned).toEqual({ on: { 'shop/start': 'in_progress' } });
+    expect(JSON.stringify(emitLifecycles({ order }))).not.toContain('onEvent');
+  });
+});
