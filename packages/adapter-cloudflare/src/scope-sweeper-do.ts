@@ -431,6 +431,11 @@ export function defineScopeSweeperDO<Env>(
   return class ScopeSweeperDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running — the overlap guard. */
     #pass: Promise<ScopeSweepOutcome> | null = null;
+    /**
+     * The pulse window (`PULSE_PERIOD_MS`) each scope last reported its pulse in. Memory is enough: a restart
+     * forgets it and the scope pulses once more in that window, which costs a row and breaks nothing.
+     */
+    #pulsedIn = new Map<string, number>();
 
     async noteScope(tenantId: TenantId, scopeId: ScopeId): Promise<{ scopes: number }> {
       // Parse, don't trust: RPC delivers plain strings; a malformed id must fail
@@ -739,7 +744,12 @@ export function defineScopeSweeperDO<Env>(
             }
           }
           if (touched) report.schedules.scopes += 1;
-          if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
+          // One pulse a window: the window holds two passes, and the reader (a sweeper is silent after thirty
+          // minutes without a row) needs one. Each one is a platform request, a row in the directory and its
+          // retention, and a drain of the scope.
+          const window = Math.floor(Date.parse(passAt) / PULSE_PERIOD_MS);
+          if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && this.#pulsedIn.get(scopeId) !== window && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
+            this.#pulsedIn.set(scopeId, window);
             passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
           }
           // #1232: freshness verdicts join the same batch — ONCE per scope, since

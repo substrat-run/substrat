@@ -60,6 +60,24 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(await markOf(sweeper, s)).toBeUndefined();
   });
 
+  it('a scope with nothing due reports its pulse once in a window, however many passes the window holds', async () => {
+    // Each pulse is a platform request, a directory row with five index entries, its retention, and a drain
+    // of the scope, about thirty rows in all. The dashboard needs one in thirty minutes.
+    sweepNetTest().mode = undefined;
+    const sweeper = sweeperOf();
+    const s = await noted(sweeper);
+    for (let pass = 0; pass < 4; pass += 1) await reportOf(sweeper);
+    expect(visits(s)).toBe(4);
+    const pulses = (sweepNetTest().reported?.[s] ?? []).filter((e) => e.kind === 'schedule' && e.outcome === 'skipped');
+    // Four passes a few milliseconds apart sit in one window, or span the edge of two.
+    expect(pulses.length).toBeLessThanOrEqual(2);
+    expect(pulses.length).toBeGreaterThanOrEqual(1);
+    // A second sweeper's scope is its own: the cap is per scope.
+    const other = await noted(sweeper);
+    await reportOf(sweeper);
+    expect((sweepNetTest().reported?.[other] ?? []).filter((e) => e.outcome === 'skipped').length).toBe(1);
+  });
+
   it('on: a scope whose alarm holds all its work is left until its net is due, then visited (a lost alarm is re-armed)', async () => {
     const sweeper = sweeperOf();
     const s = await noted(sweeper);
