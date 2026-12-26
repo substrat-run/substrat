@@ -40,9 +40,12 @@ tree() {
   done
 }
 
-# One try. Returns the command's own status, or 124 when the limit stopped it.
+# One try. Returns the command's own status, and sets `stopped` to 1 when the limit stopped it, so
+# a command that exits 124 by itself is not read as stopped.
+stopped=0
 try_once() {
   local marker pid watchdog status sleeper
+  stopped=0
   marker="$(mktemp)"
   rm -f "$marker"
   "$@" &
@@ -54,8 +57,12 @@ try_once() {
     # shellcheck disable=SC2086 # one word per process id
     kill -TERM $procs 2>/dev/null
     sleep "$grace"
+    # Listed again before the kill: a process started after the first list (under one that was
+    # listed, or under the try itself) is killed with the rest.
+    again=""
+    for p in $procs; do again="$again $(tree "$p")"; done
     # shellcheck disable=SC2086
-    kill -KILL $procs 2>/dev/null
+    kill -KILL $procs $again 2>/dev/null
   ) &
   watchdog=$!
   wait "$pid"
@@ -65,11 +72,11 @@ try_once() {
     # before the next try starts.
     wait "$watchdog" 2>/dev/null
     rm -f "$marker"
-    return 124
+    stopped=1
+    return "$status"
   fi
   # Ended on its own (or succeeded at the limit): the watchdog and its sleep go, so nothing of
-  # the try outlives it.
-  # The shell first, so it cannot go on to signal anything; then its sleep.
+  # the try outlives it. The shell first, so it cannot go on to signal anything; then its sleep.
   sleeper="$(pgrep -P "$watchdog" 2>/dev/null)"
   kill "$watchdog" 2>/dev/null
   wait "$watchdog" 2>/dev/null
@@ -82,7 +89,7 @@ try_once() {
 for try in 1 2; do
   try_once "$@"
   status=$?
-  [ "$status" -eq 124 ] || exit "$status"
+  [ "$stopped" -eq 1 ] || exit "$status"
   echo "::warning::try $try of '$*' reached its limit of ${limit}s and was stopped"
   # A second push straight after a stalled one has stalled the same way, so it waits a little.
   [ "$try" -eq 2 ] || sleep "$pause"
