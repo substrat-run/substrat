@@ -150,7 +150,9 @@ Neither a Worker's nor a Durable Object's WebSocket exposes `bufferedAmount`; `s
 without limit. So the bridge and the app run a **credit window**:
 
 - Data travels in binary frames of at most 64 KiB. Control travels in text frames
-  (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`).
+  (`{"t":"credit","n":…}`, `{"t":"eof"}`, `{"t":"drain"}`, `{"t":"ping"}`, and, from the app only,
+  `{"t":"auth"}`: §7). A frame a side does not know is ignored and counted (`unknownFrames` in
+  `/health`), never a reason to close, so a later addition has no deploy order.
 - **Client → app:** the bridge reads from the TCP socket only while the bytes it has sent and
   the app has not credited stay under the window (256 KiB). The app credits what it has
   processed. A slow app stops the bridge reading, the TCP receive window fills, and the client
@@ -170,6 +172,10 @@ Per node, held in the worker's memory (one isolate serves every connection):
 | new connections per source | 120 a minute, refilled evenly, with a burst of 200 (as many as it may hold) | stops a reconnect loop or a scan from costing upgrades, without dropping that office's reconnect |
 | sources remembered | 50,000 | bounds the bridge's tables; a new source is refused while they are full, and one whose rate has refilled is forgotten |
 | sources the firewall remembers | 500,000 per address family | a blind ACK holds an entry for about 2 s, so keeping the sets full takes some 250,000 distinct forged ACKs a second (about 100 Mbit/s); about 180 bytes an entry by the kernel's structures, not yet measured, so up to about 90 MB per family, taken only while entries are held |
+| connections per /48 (IPv6) | 800, over all its /64s | a site is given a /48: 65,536 /64s, each allowed 200 connections by the row above, so the /64 key alone binds a holder of one not at all. Four times a /64: an office and its neighbours behind one provider prefix |
+| new connections per /48 (IPv6) | 480 a minute, burst 800 | the same, for the rate: a scan across the /64s of one /48 spends this bucket, not 65,536 |
+| connections not yet signed in | 25 % of the total (`preAuthShare`, above 0 to 1) | so a stranger who opens and holds connections can never fill the node for the people who are signed in: at the total of 1,000 at most 250 are not signed in, and the other 750 places are for signed-in connections. Enforced from the first connection on every listener whose `signInSignal` is `required` (the default); when full, a newcomer makes room (below) |
+| buffered bytes, node-wide | 32 MB (`bufferBudget`), both directions | each connection may hold a window of 256 KiB each way (§6), so a thousand clients that stop reading could hold 256 MB between them and take the unit over its memory cap, and with it every connection. Over the budget the slowest connection is closed first (below) |
 | connections in total | 3,000 | about 160 KB each, under the unit's 768 MB cap with room; one node can take every connection of the other while the two hold at most 3,000 together (§12, load trial) |
 | idle, both directions silent | 31 minutes | IDLE is re-issued at least every 29 minutes (RFC 2177); a connection silent past that is dead |
 | a write to the client making no progress | 60 seconds | a client that stopped reading |
@@ -177,7 +183,10 @@ Per node, held in the worker's memory (one isolate serves every connection):
 
 A **source** is an IPv4 address, or an IPv6 /64 (an IPv4-mapped address counts as its IPv4
 form): whoever holds a /64 holds 2^64 addresses, so a limit keyed on the whole address binds
-nobody. Every count is taken at admission, before the upgrade, so connections still upgrading
+nobody. An IPv6 source also counts in its **/48**, for the connections held and for the rate, each
+a bucket of its own beside the /64's; both must have room, and the refusals are `per-prefix` and
+`rate`. (The node's firewall below still counts by /64 only: the /48 aggregate is the bridge's,
+after TLS. Its set of /64s is bounded as the other, by `sources`.) Every count is taken at admission, before the upgrade, so connections still upgrading
 count against the total.
 
 **Before the TLS handshake** none of this applies: workerd ends TLS before the bridge runs, and
@@ -225,13 +234,86 @@ connection from a third namespace masqueraded through the node to the same port 
 
 **Pre-authentication time** is the app's, because only the app knows where authentication
 happens in the protocol. The inbound contract gives it a deadline the host keeps across a sleep
-(§14.1), and the trial IMAP handler uses it: a connection not signed in after 60 seconds is
+(§14.1), and the trial IMAP handler uses it: a connection not signed in after 15 seconds is
 closed, and so is a literal (or a chain of them) that moves less than 64 KiB in 60 seconds, so
 a client trickling a byte at a time cannot keep a held object awake and billed. Before sign-in, a literal may be
 at most 1 KiB (a user name or a password). Failed sign-ins and per-account connection counts are
 the app's too, since only it sees attempts on both nodes: `MAX_FAILURES` in the trial is per
 connection, which is enough for one high-entropy test password, and the real app limits per
 account.
+
+**Connections not yet signed in.** Only the app knows when a connection has signed in, so it says
+so: one text frame, `{"t":"auth"}`, app to bridge, once, with nothing in it. The bridge **offers**
+it: every upgrade carries `x-bridge-features: auth` (not signed: it only tells the app what it may
+send), and the app sends the frame only when offered, right after a sign-in succeeds and before the
+OK is written. The inbound contract carries it as an optional `signedIn()` the handler calls; the
+Durable Object host sends the frame when offered (a repeat after a wake is ignored), the Worker host
+has no bridge to tell. Because it is offered and an unknown frame is ignored, **there is no deploy
+order**.
+
+Each listener says `signInSignal`: **`required`** (the default) counts every connection of the
+listener in the share from the first one, so a restart under attack cannot fill the node before
+anyone has signed in; **`none`** is for an app with no such signal, behaves as before and logs once.
+With `required` and an app that never sends the frame, every connection stays in the share, and the
+first time the share fills with no signal ever seen the bridge logs, once, a `sign-in-signal` line
+saying so, with the way out. No listener is in production, so the strict default harms nobody.
+
+**When the share, or the node's total, is full, a newcomer makes room**, so strangers cannot hold
+the door shut for someone about to sign in. Only a connection not yet signed in is ever closed for
+a newcomer; a signed-in one never is, so a total full of signed-in connections refuses as before.
+The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48:
+
+- if one group holds **more than a crowd** (`preAuthGroupShare`, 10 % of the share, and at least 10
+  connections), it is that group's oldest that is closed, and a newcomer from the group that holds
+  most is refused (`pre-auth`, or `total`): a flood from one place loses its own connections;
+- otherwise the **oldest of the whole share** is closed. A few people behind one address (an
+  office, a campus, a carrier address) are then no more likely to be closed than one person alone, even when strangers arrive one
+  from each network: first in, first out.
+
+Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own
+timer, within a second, and counts as gone at once, so the node can briefly hold a few more than
+its total (the firewall's tenth above it is the fence). Simulations in `test/admission.test.ts` (a
+share of 20, a person who signs in 3 seconds after arriving, one every 5 seconds): with strangers
+from **one** source at 40 connections a second, every person gets in and signs in; with strangers
+from 5,000 sources at 40 a second, a person is closed before signing in (the share turns over in
+half a second and no source is a crowd). **Where it stops helping, stated as a bound:** a source
+group holds at most one more than a crowd before the rule turns on it, so it takes about the
+share divided by that many sources, each connecting at once, to keep the share full without any
+of them being the one closed; and a source may open as many connections at once as its burst
+(`perAddress`), so each of them turns the share over several times in a moment. Past that number
+of sources the person is closed before they can sign in, whatever the sign-in time. That bound is
+**far lower than the number of places in the share**, and it is the first values' to improve: a
+smaller burst of new connections per source, or a short grace during which a fresh connection is
+not the one closed, would each raise it, and neither is in place. What otherwise bounds it is the
+per-source and per-/48 rates and counts, the firewall and the app's own sign-in deadline (15
+seconds in the trial handler). The rule makes the cheap case, one place or a few, harmless; it does
+not make a botnet harmless.
+
+**Listeners without the signal.** A connection on a `none` listener is in no share. It neither closes a
+connection in the share for itself nor is closed for another: when the total is full, a newcomer on
+a `none` listener is refused, and one on a `required` listener closes the oldest of the share (never a
+`none` connection, never a signed-in one), or is refused if the share is empty.
+
+**An app that never signals, under `required`, keeps every one of its sessions in the share**,
+signed in or not, since the bridge cannot tell: they are then the ones closed first for a newcomer
+once the share is full. So **an app must call `signedIn()` before its listener opens**, and a
+listener whose app cannot is set to `none`.
+
+**The configuration fails closed.** `signInSignal` is exactly `"required"` or `"none"`;
+`preAuthShare` and `preAuthGroupShare` are numbers above 0 and at most 1; `perPrefix`,
+`newPerPrefixPerMinute` and `bufferBudget` are whole numbers of at least 1. Anything else stops
+`writeBridge` with a line naming the value, and a bridge that is nevertheless handed one refuses every connection and
+says why once: a mistyped limit is never no limit (`configProblems`, tested for each).
+
+**Buffered bytes.** Each side of a connection may hold a window of 256 KiB (§6): bytes the app has
+sent that the client has not read, and bytes the client sent that the app has not credited. The
+bridge adds them up across the node, and when they pass `bufferBudget` it closes the connection
+that has waited longest (a write the client has not taken, or credit the app has not returned),
+holding most on a tie, and does so until the node is back under it; the reason is `budget`, and
+`/health` shows `buffered` and `bufferEvicted` (closed for it since the node started). A
+connection is closed from its own timer, within a second, since a socket may not be touched from
+another connection's event; the bytes it queued are dropped at once. A reader that is only slow
+is unharmed while the node is under the budget.
 
 **Half-close.** The client's FIN becomes `{"t":"eof"}`; the WebSocket stays open so the app can
 finish writing. The app ends a connection only by closing it: the bytes it wrote reach the
@@ -364,6 +446,131 @@ across renewals brings it under the included amount. Outgoing messages are free.
 - systemd unescapes quotes in `ExecStop` before the shell sees them; the drained stop waited its
   full ten seconds until its pattern lost its quotes.
 
+### Load trial on one machine (#5274)
+
+**What this is, and is not.** The bridge ran as a plain `workerd serve` process on one shared
+Apple-silicon Mac (12 cores, macOS), not on a node: no container runtime was available, so there
+was **no** memory or CPU limit on it, and its cost is what `ps` and `lsof` report (resident set,
+descriptors, CPU seconds over a window). The far end was the trial backend under workerd on the
+same Mac, and the clients were one node process with real TLS. So memory and descriptors per
+connection are real counts of this binary; **CPU is core-seconds on a fast core, not a vCPU**;
+the app's side (Durable Object requests and duration) was **not** measured, since it is Cloudflare's
+and bills there (the table above gives the estimate). The tool is `apps/tcp-bridge/load/`
+(opt-in, never in the test gate). To keep the Mac usable it opens at most 2,000 connections between
+waits for TIME_WAIT to fall under 1,000, never more than 4,000 at once, and stops below 25 % free memory. A reading it cannot take (TIME_WAIT, memory) or an option it cannot parse stops the run.
+
+| check | result | method |
+|---|---|---|
+| 1,000 idle (signed in, in IDLE), held 60 s | bridge 184 MB, 4,013 descriptors, 0.5 % of a core, 0 failed | `idle` |
+| 2,000 idle | 289 MB, 8,013 descriptors, 1.0 % | `idle` |
+| 4,000 idle (the cap raised to 4,000 for the run) | 513 MB (peak 518; 533 on a rerun), 16,002 sockets, 1.5–2.7 %, 0 failed; the 4,001st refused `total` | `idle` |
+| Memory per connection | 105–130 KB marginal on this Mac, 30 MB with nothing open (the 160 KB of the node trial above is the figure to size by: it is Linux, and counts kernel buffers) | `idle` |
+| Greeting at 1,000–4,000 open | p50 32–39 ms, p95 60–79 ms (loopback, so no distance) | `idle` |
+| After closing all 4,000 | connections gone in 0.4 s, descriptors back to the baseline only after about 15 s (workerd frees them when it collects), resident memory stays at its high-water mark (561 MB) | `idle` |
+| 4 cycles of 1,000 opened and closed | resident memory 30 s after each close: 195, 215, 222, 233 MB; descriptors back to 16 each time. Growth slowing but not stopped in four cycles: **not shown to be a leak, not shown not to be** | `cycles` |
+| 2,000 idle, one APPEND to the mailbox they all watch | all 2,000 told: p50 104 ms, p95 142 ms | `active` |
+| 200 of 2,000 active, NOOP each second for 30 s | 5,996 commands, 0 failed, p50 1 ms; 3.8 % of a core; peak 333 MB against 304 idle | `active` |
+| Two 15 MiB messages at once, appended and fetched | intact, 1.4 s; peak 388 MB (about +55 MB over idle); 0.5 core-seconds | `active` |
+| Ten 200 KB messages at once | 3 s: slow because each APPEND tells the 2,000 idle sessions of the trial backend's single mailbox, not the bridge | `active` |
+| A burst of 1,500 new connections to the greeting, 50 at a time | 611 a second, p50 85 ms, p95 106 ms; bridge 53 % of a core, the app 55 % | `rate` |
+| A burst of 1,500 TLS handshakes, hung up at once | 1,317 a second, 72 % of a core: about 0.55 ms of CPU per handshake | `rate` |
+| Node A (1,000) lost, node B (1,000) takes all, **planned stop** (drain, `* BYE`) | all 1,000 back and signed in on B in 1.4 s at most (p50 1.0 s), 0 failed; B peak 267 MB, 323 MB after, 8,018 descriptors, 58 % of a core | `takeover` |
+| The same, **hard stop** (SIGKILL) | all back in 1.5 s at most (p50 1.4 s), 0 failed; B peak 285 MB, 349 MB after | `takeover` |
+| The same with 1,500 each, planned | 3,000 on B: all back in 2.0 s at most, 0 failed; B 449 MB, 12,018 descriptors, 60 % of a core. (Run with an earlier version of the tool, before it refused more than 1,000 a node; the hard stop at 1,500 was not run, as it would have left 12,000 sockets in TIME_WAIT on the Mac) | `takeover`, earlier version |
+| Per-source limit with the total at 4,000 | the 201st connection from one address refused `per-address`; after the 200 closed, the emptied rate bucket let 3–4 of 10 through and refused the rest `rate` | `limits` |
+
+Each row's method names a scenario of `load/run.ts`. Two earlier runs are not used: a sustained
+20-second `rate` run used up the Mac's outgoing ports (what the burst limit in the tool is for), and
+its 233 failures were not diagnosed, so "no failures" below means none in the runs reported. Where one number is a rerun it says so.
+
+**What limits first: memory, then CPU in a reconnect, never descriptors.**
+
+- **Memory** is about 160 KB a connection plus 30 MB and, for messages in flight, about 30 MB per 15
+  MiB message (bounded by the window, not by the message). At 3,000 connections that is about 600 MB.
+  Resident memory is a high-water mark: it does not fall after a burst.
+- **CPU** is nothing idle (1.5–2.7 % of a core at 4,000) and the whole cost of a reconnect: about
+  0.9 ms of the bridge's CPU per new connection on this Mac, so 3,000 clients coming back at once
+  take about 3 core-seconds here and, if a vCPU is twice as slow (not measured), about 6 s on a
+  1-CPU node. That fits inside the 10-second upgrade limit with little room, and is why the cap
+  should not go higher than 3,000 before it is measured on the node.
+- **Descriptors** are four a connection: 16,000 at 4,000, plus those of connections just closed,
+  which stay for about 15 s (3,000 were waiting right after the burst of 1,500 above). Inside the
+  unit's 65,536 with room for about double.
+- The runs reported showed no **bug** in the bridge: no connection closed by itself, none failed
+  at any step, the total, per-source and rate limits held, and the frames stay bounded by the window.
+
+**Proposed cap: 3,000 connections per node, MemoryHigh 640 MB, MemoryMax 768 MB, `LimitNOFILE`
+unchanged.** Three thousand is 75 % of the most that was held (4,000), holds when one node takes
+every connection of the other as long as the two together hold at most 3,000 (1,500 each), and
+leaves room for the nodes' own clients' bursts. The memory is 3,000 × 160 KB + 30 MB + 60 MB for
+messages = 570 MB, plus 25 % margin = about 710 MB, so 768 MB, on a 2 GB node with 1.2 GB left for
+the system and anything beside it. On a 1 GB node (not run: derived by the same sum) the cap would be
+2,000 with MemoryMax 512 MB. The change itself is a separate pull request.
+
+#### Against a stranger: results on the same Mac (local, not on a node)
+
+Run with `load/run.ts readers` and the unit and real-socket tests (`test/admission.test.ts`,
+`budget.test.ts`, `hardening.test.ts`), on the Mac above: no memory limit, no container, the
+clients and the stub app beside the bridge. **Not measured on a node.**
+
+| check | result | method |
+|---|---|---|
+| 1,000 signed-in clients each ask for a 1 MiB message and never read it, budget **off** | the node holds up to a window each: bridge peak 452 MB (against 184 MB for 1,000 idle), and the clients' kernel buffers beside it. The ramp took about a minute and 560 were closed meanwhile (the 60-second stall limit, probably: not checked) | `readers --budget 0` |
+| The same, budget 32 MB | at most 32 MB buffered at any reading (28.7 MB at 250 readers); 722–760 of the 1,000 closed for the budget, 0 failed to open; peak 312, 349 and 353 MB in three runs, and the same 353 MB after everything was closed (memory the process keeps, not memory in use) | `readers` |
+| 20 clients doing their work beside them (a NOOP each second, 20 s to 30 s) | 0 failed, none closed, p50 2–3 ms, p95 5–11 ms; the same at 250 readers | `readers` |
+| The same with the budget at 8 MB | peak 320 MB, no lower than at 32 MB: **the peak is not the buffered bytes**, so the budget bounds one part of the node's memory, not all of it | `readers --budget 8` |
+| 1,000 clients that each fetch 256 KiB (nothing stuck) | 1,020 open, peak 202 MB | `readers --msg 256` |
+| A source holding connections from many /64s of one /48 | a connection over the /48's count is refused `per-prefix` whichever /64 it comes from, another /48 is unaffected, and the /48's rate bucket empties across /64s (small numbers) | unit test |
+| Connections not yet signed in | the share full from one source: the next from it is refused `pre-auth`, the signed-in connection's NOOP is answered; from another source, the oldest of the biggest is closed to make room (and the simulation above) | real sockets (one source), unit |
+
+So the budget does what it was made for: the live buffered bytes stay under it, the slowest are
+closed and the others are not harmed. It does **not** keep the process under the old 256 MB unit
+cap at 1,000 stuck readers on this Mac (312–353 MB peak), because resident memory also grows with
+the traffic that went through (up to about 1 GiB of frames in the ramp against 256 MiB in the last row) and
+the process keeps it; why was not found (allocator retention on macOS is the first suspect, and a
+Linux node may differ). Read it as: under 768 MB at a third of the planned cap, by a wide margin,
+and not under 256 MB; to be measured on the node with the same `readers` run (below).
+
+**What one 2 GB node then carries** (the proposed 3,000, on hold with its own pull request, and
+these limits; sizes from the rows above and the budget, **local, to be confirmed on a node**):
+
+| | at the total of 3,000 | at today's 1,000 |
+|---|---|---|
+| connections not yet signed in, at most | 750 (25 %), the other 2,250 for signed-in | 250 and 750 |
+| from one IPv4 address or IPv6 /64 | 200 at once, 120 a minute | the same |
+| from one IPv6 /48 | 800 at once, 480 a minute | the same |
+| memory | 3,000 × 160 KB + 30 MB, and the buffers bounded by the budget: 32 MB in place of the 60 MB for messages above: about 540 MB, against MemoryMax 768 MB | 160 KB × 1,000 + 30 + 32 = 222 MB, against 256 MB: **little room** with the budget on; the 1,000 stuck readers above peaked at 312–353 MB on the Mac, so do not lower the unit's 256 MB cap or raise the total beyond what the node runs show |
+
+**How sure.** Descriptors per connection and the limits: high (counted, same binary, same code).
+Memory per connection: medium: it is 105–130 KB here against 160 KB measured on Linux, and the
+high-water mark after churn was seen for only four cycles. Failover time and CPU: low to medium: a
+fast core, loopback to the app (no 0.4 s round trip to Cloudflare, which stretches a reconnect
+by that much but costs no CPU), and the clients and the stub app shared the Mac with the bridge.
+
+**To measure again on a real node** (Linux, the tool boots its own bridge and trial backend on loopback
+there, so it opens no public port and touches nothing else; run it as an ordinary user, one run at a time):
+
+```sh
+pnpm install && pnpm --filter @substrat-run/tcp-bridge build && cd apps/tcp-bridge
+ulimit -n 100000                       # this shell only
+export LOAD_BRIDGE_WRAP="systemd-run --scope --quiet --unit=load-bridge -p MemoryMax=768M -p CPUQuota=100% --"
+npx tsx load/run.ts idle --steps 1000,2000,3000 --hold 120
+npx tsx load/run.ts active --n 2000
+npx tsx load/run.ts rate
+npx tsx load/run.ts takeover --n 1000 --mode planned
+npx tsx load/run.ts takeover --n 1000 --mode hard
+npx tsx load/run.ts cycles --n 1000 --rounds 8
+npx tsx load/run.ts limits
+npx tsx load/run.ts readers --n 1000 --budget 32      # then --budget 0 for what it saves; 3,000 where the cap allows
+cat /sys/fs/cgroup/system.slice/load-bridge.scope/memory.peak   # while a scope is alive: what MemoryMax judges
+```
+
+Also: the same `idle` step with `--hold 3600` (a soak, for the memory floor), the firewall's own
+suite on the node's kernel (`pnpm --filter @substrat-run/tcp-bridge test -- firewall`, which needs
+root namespaces: the per-source and total counts at the new cap), and the app's side, which only the
+TEST worker on Cloudflare can show: Durable Object requests and duration at each step, from its analytics.
+On a 1-CPU node the clients and the trial backend compete with the bridge, so CPU reads high.
+
 ## 13. Open for phase 2
 
 Before port 993 opens, on each node, none of which is done yet:
@@ -445,6 +652,8 @@ Protocol code implements a handler, and the host calls it for each event:
 | `state` / `save(state)` | at most 8 KiB of JSON that survives a sleep |
 | `hold()` / `release()` | keeps the handler object in memory while it holds unsaved bytes |
 | `subscribe` / `unsubscribe` | topics the app publishes to (new mail, for IMAP IDLE) |
+| `signedIn()` (optional) | the client has signed in; the bridge host tells the bridge, so the connection leaves the share it limits for those that have not (§7). Called once, right after a sign-in succeeds and before its OK; sent only if the upgrade offered it |
+| handler `closed(c, reason)` (optional) | the connection has ended, for whatever cause. Both hosts call it **at most once**, after the last event. It is not a guarantee: an object or host that is lost calls nothing, so anything a handler counts from it (a session per account) is a claim with an **expiry of its own**, renewed while the connection lives. The bridge host marks "ended" in storage, so a close and an error that both arrive, or a wake, call it once |
 
 The contract is push-shaped because only that shape survives a sleep: a handler that pulled with
 `read()` would be holding a promise across the hibernation that ends it. Its one rule is

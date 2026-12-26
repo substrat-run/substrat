@@ -381,7 +381,7 @@ export const SCOPE_RPC_METHODS = [
   'stageDumpChanges', 'commitStagedDumpChecked', 'loadStagedStep', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'resolveProjectedIdentity', 'moveCheck', 'exportAttachmentTextPage', 'takeAttachmentTextPage', 'exportAttachmentTextPlatform', 'takeAttachmentTextPlatform', 'exportDumpPagePlatform', 'exportDumpChangesPlatform', 'stageDumpPagePlatform', 'stageDumpChangesPlatform', 'commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform', 'loadMarkerPlatform', 'wipeCarriedPlatform', 'keptCopyPlatform', 'releaseKeptCopyPlatform', 'discardStagedDumpPlatform', 'endDumpCapturePlatform', 'revokeEntityGrantPlatform', 'revokeCapabilityPlatform', 'switchSystemSchedulesPlatform', 'changeScopeRoleBoundedPlatform', 'revokeScopeRolesBoundedPlatform', 'revokeScopeRolePlatform', 'systemGrantsStatusPlatform', 'peerGrantsStatusPlatform', 'markCopyPlatform', 'clearCopyMarkPlatform', 'markEventsDrainedPlatform', 'redrainEventsPlatform', 'retryPlatformRequestPlatform', 'retryExecutorDeliveryPlatform', 'settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform', 'writeConnectionKeyPlatform', 'revokeConnectionKeyPlatform', 'importCursorMovePlatform', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
   'facetMoveState', 'withdrawFacetMove', 'claimScopeTransition', 'releaseScopeTransition', 'noteFacetCopy', 'wipeFacetCopy',
   'noteObjectCopy', 'noteFacetRollback', 'facetRollbackCopy', 'wipeObjectCopy', 'holdCalls', 'releaseCalls',
 ] as const;
@@ -423,6 +423,7 @@ export const SCOPE_CALL_TENANT_ARG = {
   capabilityAttachmentRefuseWrite: 1,
   capabilityAttachmentSearch: 3,
   changeScopeRoleBoundedFor: 0,
+  changeScopeRoleBoundedPlatform: 0,
   downloadLinkResolveReply: 2,
   dueScheduleGate: 1,
   exchangeBecomeLinkById: 1,
@@ -446,10 +447,12 @@ export const SCOPE_CALL_TENANT_ARG = {
   reservedRoleRefusalFor: 0,
   revokeBecomeCapabilityFor: 0,
   revokeScopeRolesBoundedFor: 0,
+  revokeScopeRolesBoundedPlatform: 0,
   roleStateHere: 0,
   runPurgeSweep: 1,
   seatTuplesFor: 0,
   settlePlatformRequestWithEvent: 0,
+  settlePlatformRequestWithEventPlatform: 0,
   systemAttachmentAddReply: 2,
   systemAttachmentAuthorize: 2,
   systemAttachmentAuthorizeReply: 2,
@@ -467,3 +470,9 @@ export const SCOPE_TENANT_QUESTIONS = ['servesTenant', 'seatsTenant', 'setLifecy
 
 /** `SCOPE_RPC_METHODS`, for a lookup. */
 export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);
+
+/**
+ * What a facet answers for a method it does not have: the supervisor reads it to tell a scope's code that
+ * predates a method from any other failure of the call (`scope-supervisor-do.ts`).
+ */
+export const noForwardedMethod = (method: string): string => `scope facet: no forwarded method '${method}'`;

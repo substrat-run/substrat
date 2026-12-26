@@ -144,10 +144,15 @@ describe('localPeerRouter', () => {
   });
 
   it("relays the target door's refusal with its status and words, and a door that is down as unavailable", async () => {
-    const refusing = world(() => Response.json({ error: "vertical 'notes' may not invoke 'todo/add-item'" }, { status: 403 }));
+    const refusing = world(() => Response.json({ detail: "vertical 'notes' may not invoke 'todo/add-item'" }, { status: 403 }));
     const res = await refusing.call('notes', { vertical: 'todo', operation: 'todo/add-item' });
     expect(res.status).toBe(403);
-    expect(await res.json()).toMatchObject({ error: "vertical 'notes' may not invoke 'todo/add-item'" });
+    expect(await res.json()).toMatchObject({ detail: "vertical 'notes' may not invoke 'todo/add-item'" });
+    // A 500 that names no reason reads `internal error`; the deprecated `error` twin alone says nothing.
+    const bare = world(() => Response.json({ code: 'internal' }, { status: 500 }));
+    expect(await (await bare.call('notes', { vertical: 'todo', operation: 'todo/add-item' })).json()).toMatchObject({ detail: 'internal error' });
+    const twin = world(() => Response.json({ error: 'only the twin' }, { status: 422 }));
+    expect(await (await twin.call('notes', { vertical: 'todo', operation: 'todo/add-item' })).json()).toMatchObject({ detail: 'the call was refused (422)' });
 
     const down = world(() => Promise.reject(new Error('ECONNREFUSED')));
     const gone = await down.call('notes', { vertical: 'todo', operation: 'todo/list' });

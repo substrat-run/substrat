@@ -1,4 +1,5 @@
 import { ImapSyntaxError } from './errors.js';
+import type { Meter } from './glob.js';
 
 /** A sequence set's parts, `*` kept as itself until the mailbox says what it stands for. */
 export type SequenceSet = { from: number | '*'; to: number | '*' }[];
@@ -7,8 +8,9 @@ export const MAX_SEQUENCE_PARTS = 1000;
 const MAX_NUMBER = 4294967295;
 const PART = /^(\d{1,10}|\*)(?::(\d{1,10}|\*))?$/;
 
-export function parseSequenceSet(text: string): SequenceSet {
+export function parseSequenceSet(text: string, meter?: Meter): SequenceSet {
   const parts = text.split(',');
+  if (meter) meter.steps += text.length;
   if (parts.length > MAX_SEQUENCE_PARTS) throw new ImapSyntaxError('too many parts in a sequence set');
   return parts.map((p) => {
     const m = PART.exec(p);

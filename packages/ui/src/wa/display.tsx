@@ -106,13 +106,13 @@ export function Breadcrumbs({ items, style }: { items: BreadcrumbItem[]; style?:
 }
 
 export interface ToastProps {
-  status?: 'success' | 'danger' | 'info';
+  status?: 'success' | 'warning' | 'danger' | 'info';
   title: string;
   detail?: string | undefined;
   style?: CSSProperties;
 }
 
-const TOAST = { success: 'success', danger: 'danger', info: 'brand' } as const;
+const TOAST = { success: 'success', warning: 'warning', danger: 'danger', info: 'brand' } as const;
 
 export function Toast({ status = 'info', title, detail, style }: ToastProps) {
   return (

@@ -1,5 +1,55 @@
 # @substrat-run/control-plane-api
 
+## 0.298.0
+
+### Minor Changes
+
+- 9b3aad2: A scope move into a facet no longer tries for ever. A move whose target would not fit one object (1.8 times the scope's database size, against the object limit) is refused when asked, as `too-large` with the figures, and stopped if its wake finds it over the limit. A move that failed three tries that copied stops by itself, and a try that copied nothing does not count. A stopped move keeps the scope whole and served by its own object, with no copy left in the facet. Its registration says why, with the scope's rows and size, and what a person can do. The wave's progress shows it as `stopped`, and asking again starts the count afresh.
+
+### Patch Changes
+
+- 7f3eedc: A refused carry of a copy marked as carried away discards the stage it made at the target, so the next carry is not blocked. A promote's adoption of an install whose script serves such a copy no longer answers 502 after the serve: it finishes, names the install and why, and leaves an ops row.
+- 4cc6657: The cost rollup no longer loses a whole day, or a row, when Cloudflare answers a name as an empty string (an R2 bucket or action, a script, namespace, object, or container application or instance): it is counted in the platform's own share under `(account)` or `(unnamed)`. An empty bucket, script, object or container name is the platform's own; an unnamed R2 action keeps its bucket's attribution, as class A. Every dataset's first page now has no lower bound, so an empty name is not left out.
+- 2d0d332: A scope move's withdrawal is decided against the move's seal, its one point of no return. Before the seal a withdrawal wins, with the move under way too, and the scope stays in its own object. From the seal on it is refused as `sealed`: the move finishes, and a rollback is the way back. A withdrawal answers what happens.
+- ee7675a: Rolling a scope back out of a facet is no longer refused for an app taken out of `SCOPE_FACET_MOVE_APPS`; a rollback of a scope no facet serves answers 409 `not-moved` or `move-registered` without asking it.
+- e918ab6: A rollback out of a facet of a scope no facet serves now answers `409` with `reason` (`not-moved` or `move-registered`, a move that has not finished) instead of relaying the deployment's `412`, and writes no admin-log row.
+- 2efcdae: adapter-cloudflare: with a due switch bound, a pass that takes back a first attempt the scope's alarm held and lost, once `SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound, says so (`overdue`), once per delivery; a pass that finds the alarm stuck in the past sets it again, as it does an unset one; the net's row says the visit re-armed the alarm or made the work itself (K-69).
+  kernel: `ExecutorDrainReport.overdue` documents both.
+  control-plane-api: the platform entry carries the sweeper's new wording.
+- 386f0db: adapter-cloudflare: with `SUBSTRAT_SWEEP_NET` bound, a scope whose alarm had lost due work, or that `compare` counts missed, writes a `substrat:sweep-net` row with the reason to its sweep record; a net starts only from a visit in the pulse window, so the scope still pulses for the dashboard; the row is written when a scope's reason changes, at most 20 a pass and one summary row; overdue counts on a scope that held a mark when the visit began, whatever its version (a reconcile makes the mark due rather than removing it), and repairs elsewhere are counted apart; an alarm its own run set past work it met is waiting, not late, and one set in the past that never fired is late; the drain says a lost executor retry it re-armed itself, where only the retries are the alarm's; the net's line carries the pass's length (K-69).
+  control-plane-api: the platform entry carries that sweeper.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
+## 0.297.0
+
+### Patch Changes
+
+- 522c93d: A scope carried onto another script (a push to a preview, `scope bind`, adopt-serving, rebind) keeps its attachment text: the platform reads it from the source after the copy's last batch and takes it on the destination after the load (`/internal/attachment-text`), instead of the load queueing one extraction per attachment and leaving the text `pending` and out of search until a job driver has re-read every file. A row is trusted only for an attachment holding the same sha256; every other attachment is queued again, a source or destination without the route falls back to the old behaviour, and a store loaded or written meanwhile refuses the carry. Also fixes `carriesAttachmentText` being ignored by a load run in one transaction.
+- 0d97032: A promote or rollback, a release into an earlier major and an environment serve to a version without the supervisor class (`SupervisedScopeDO`) are refused with 409 while installs of the app live in facets, are moving into or out of one, or cannot be read; the CLI and the dashboard's rollback say so.
+- 204e577: Two first connects for one account at once (#5269): the second is answered with a 503 to try again, instead of an unexplained error, and the first one's credential is kept whole. Tried again, it renews that connection and keeps both halves.
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
+- b2e82a1: A copy of a scope marked as carried away is refused as a source: a move onto another script, a backup and a snapshot refuse it (412) instead of storing or routing an empty copy, a restore into it and an export of it are refused (409) with nothing written, and a promote skips the safety copy of such an install and names it in `safetyCopiesSkipped` instead of refusing.
+- 6015091: kernel: a drain report says when the scope's alarm owns all of its executor work (`alarmOwned`), a schedule report counts the skips that alarm holds (`byAlarm`), and a freshness report says when the alarm took the checks (`byAlarm`); each says `overdue` where the alarm had lost work that was due (K-69).
+  adapter-cloudflare: behind `SUBSTRAT_SWEEP_NET` (off by default; `compare` or `on`), the scope sweeper visits a scope whose alarm owns all of its work every twenty minutes instead of every pass. `compare` still visits every scope and counts the visits the net would have skipped that did work or found the alarm lost (K-69). The mark is keyed on the version and the alarm switches.
+  control-plane-api: the platform entry carries the sweeper with the net.
+- 288a688: An upload's part links answer an expiry from the same whole second they are signed at, so the platform's own check no longer refuses them on a clock with milliseconds.
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [6015091]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/contracts@0.287.0
+
 ## 0.296.1
 
 ### Patch Changes

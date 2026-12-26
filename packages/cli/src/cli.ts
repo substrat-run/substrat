@@ -80,7 +80,7 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, safetyCopyLines, type PromoteResult } from './promote.js';
+import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, pushResultBody, safetyCopyLines, type PromoteResult } from './promote.js';
 import { formatPromoteReview, readPromoteReview, refusedReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
 import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
@@ -101,7 +101,7 @@ import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerti
 import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
-import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
+import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
@@ -553,6 +553,15 @@ Usage:
                                               a --review token. --version-id binds the version
                                               already pushed instead of pushing again, so the
                                               acknowledgement answers the review it printed
+                    [--seed]                  with --empty: seat the version's own sample world
+                                              (its people, from the world the app declares) in the
+                                              clean room and sign in through the control plane's
+                                              persona page, as the builder studio's previews do.
+                                              Who can be signed in as, and where, is printed. The
+                                              page needs YOUR OWN sign-in to Substrat, as a member
+                                              of the app's team, before it lists them. Refused
+                                              without --empty, with --source-scope, and with
+                                              --keep-world, which seeds already
                     [--keep-world]            for a seeded preview (its sample world seated, as
                                               the builder studio pushes it) whose world build
                                               never recorded its end: closes that build and
@@ -1165,7 +1174,7 @@ async function reportPushed(
     pushLog(`✓ ${opts.slug} → ${ch.channel} now points at ${version}`);
     for (const line of safetyCopyLines(ch)) pushLog(line);
     reportStoreBackfill(ch, pushLog);
-    if (jsonPush) pushResult('live');
+    if (jsonPush) pushResult('live', [], null, ch.installsNotMoved);
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
     pushLog(
@@ -1185,8 +1194,10 @@ function pushResult(
   outcome: 'live' | 'waiting' | 'failed',
   needs: string[] = [],
   review: ReturnType<typeof reviewJson> | null = null,
+  /** Installs a live promote did not move, for a script reading stdout; present only when there are some. */
+  installsNotMoved: { scopeId: string; reason: string }[] = [],
 ): void {
-  console.log(JSON.stringify({ outcome, version: pushedId, needs, review }));
+  console.log(pushResultBody(outcome, pushedId, needs, review, installsNotMoved));
 }
 
 async function cmdVersions(): Promise<void> {
@@ -2080,6 +2091,7 @@ async function cmdPreview(): Promise<void> {
     'usage: substrat preview create [dir] --tag <tag> [--source-scope <id>] [--empty] [--ttl 72h|none] [--surface <s>] [--refresh]\n' +
     '                               [--sample <n>] [--max-rows <n>] [--sample-over-cap <n>]\n' +
     '                               [--version-id <id>] [--ack-permissions] [--ack-migrations] [--review <token>] [--keep-world]\n' +
+    '                               [--seed]   (with --empty: the version\'s own sample world, signed in through the persona page)\n' +
     '       substrat preview delete --tag <tag> [--slug <slug>]\n' +
     '       substrat preview ls [dir] [--slug <slug>]';
   const isDelete = sub === 'delete' || sub === 'rm' || sub === 'down';
@@ -2128,6 +2140,20 @@ async function cmdPreview(): Promise<void> {
     const keepWorld = argv.includes('--keep-world');
     if (keepWorld && (argv.includes('--refresh') || flag('source-scope'))) {
       console.error('--keep-world keeps a seeded clean room\'s world as it stands: it takes neither --refresh, which replaces the preview, nor --source-scope');
+      process.exit(1);
+    }
+    // `--seed` asks the plane for the version's own sample world in a clean room. Checked before the push, as the flags above are.
+    const seed = argv.includes('--seed');
+    if (seed && !argv.includes('--empty')) {
+      console.error('--seed seats the version\'s own sample world in a clean room: add --empty (a fork of production seats nobody new)');
+      process.exit(1);
+    }
+    if (seed && flag('source-scope')) {
+      console.error('--seed seats a sample world in a clean room, and --source-scope forks a scope: pass one of them');
+      process.exit(1);
+    }
+    if (seed && keepWorld) {
+      console.error('--seed and --keep-world both seed: --keep-world is --empty --seed for a build left open, so pass one of them');
       process.exit(1);
     }
     // #3232: checked before the push, so a mistyped flag costs no build.
@@ -2214,12 +2240,12 @@ async function cmdPreview(): Promise<void> {
       ...(Object.keys(copy).length > 0 ? { copy } : {}),
       ...(acknowledge ? { acknowledge } : {}),
       ...(keepWorld ? { keepWorld: true } : {}),
+      ...(seed ? { seed: true } : {}),
     });
-    console.log(`✓ preview '${tag}' ${created.reused ? 'updated' : 'created'} → ${created.url}`);
-    console.log(
-      `  scope ${created.scopeId} runs version ${created.versionId} against ${empty ? 'an empty clean-room scope' : copy.sample ? 'a sample of prod' : 'a fork of prod'}`,
-    );
-    for (const line of formatPreviewLogin(created)) console.log(line);
+    const rendered = renderPreviewCreated(created, { tag, empty, sample: Boolean(copy.sample), seed, keepWorld });
+    for (const line of rendered.out) console.log(line);
+    for (const line of rendered.err) console.error(line);
+    if (rendered.exitCode !== 0) process.exit(rendered.exitCode);
     return;
   }
 

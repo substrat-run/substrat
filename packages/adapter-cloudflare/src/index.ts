@@ -69,6 +69,8 @@ export {
   type FacetMoveCheck,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveRequestAnswer,
+  type FacetMoveStopped,
   type FacetMoveWakeOptions,
   type FacetMoveSide,
   type ScopeClass,

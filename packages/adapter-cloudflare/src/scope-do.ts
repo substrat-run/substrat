@@ -479,6 +479,7 @@ import {
   type ScopeDirectoryMethod,
   type ScopePlatformCall,
   type ScopePlatformSwitches,
+  noForwardedMethod,
 } from './scope-facets.js';
 import { argsWithSignedTables } from './signed-dump.js';
 import {
@@ -497,8 +498,16 @@ import {
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
+  FacetMoveClaimLost,
   FacetMovePaused,
+  FACET_MOVE_MAX_COPIED_TRIES,
+  FACET_MOVE_OBJECT_LIMIT_BYTES,
+  facetMoveSizeRefusal,
+  facetMoveTriesDetail,
+  type FacetMoveStopped,
+  type FacetMoveRequestAnswer,
   FACET_MOVE_WAKE_BUDGET_MS,
+  facetMoveWakeLeaseMs,
   FACET_MOVE_CALL_HOLD_MS,
   facetMoveDueAt,
   lifecycleKey,
@@ -992,6 +1001,17 @@ export type PurgeSweepMode = 'alarm' | 'deferrable';
  * state is: what the scope's rows say is due is read from them every time (`purgeDueAt`).
  */
 export const PURGE_ALARM_KEY = 'substrat:purge-alarm';
+/**
+ * K-69: the margin a pass's arm judges a lost or late alarm by (`armAlarmBy`): work due by now plus this,
+ * with the alarm unset or set more than this after it. Above an alarm's ordinary firing delay, so an
+ * alarm about to fire is not one.
+ */
+export const OVERDUE_SLACK_MS = 30_000;
+/**
+ * K-69: where a pass's arm found work due that the alarm did not cover (`armAlarmBy`), until a pass's
+ * answer takes it (`takeOverdueSeen`). KV, so it is the object's alone.
+ */
+export const OVERDUE_SEEN_KEY = 'substrat:alarm-overdue-seen';
 
 /** #3540: what `PURGE_ALARM_KEY` holds. */
 export interface PurgeAlarmState {
@@ -1050,6 +1070,12 @@ export interface PurgeAlarmState {
    * record, as `firstAttempts` is: no table, no column.
    */
   readonly firstBackoff?: { readonly misses: number; readonly until: number; readonly newest: string };
+  /**
+   * K-69: when the alarm's own run last began, epoch milliseconds. Work due by then is work that run met:
+   * an alarm it set later for that work (a back-off, a full journal's wait, a held claim) is waiting, not
+   * late, so a pass's arm does not call it lost (`armAlarmBy`). An alarm that is unset is still judged.
+   */
+  readonly metAt?: number;
 }
 
 /** K-69, K-74: the longest the alarm waits to ask for a first attempt its drain could not make. */
@@ -1081,6 +1107,8 @@ export interface DueScheduleGate {
   readonly dueAt: number | null;
   /** The pass runs nothing: the scope's alarm runs it, and was armed for it. */
   readonly byAlarm?: true;
+  /** K-69: with `byAlarm`, the alarm's work was already overdue and the alarm unset or later: the pass re-armed it. */
+  readonly overdue?: true;
   /** To the scope's alarm: this schedule is the alarm's, and its cadence says when (`CADENCE_DUE_BINDING`). */
   readonly byCadence?: true;
 }
@@ -2979,6 +3007,9 @@ function scopeClass(
     #alarmByCadence = false;
     /** K-69, K-74: the deliveries the alarm's own drain asked about this run (`pendingExecutorDeliveries`), else null. */
     #firstAttemptsAsked: Map<string, string> | null = null;
+    /** K-69: the scope's own alarm is running, whose arms for what it leaves due are no lost alarm (`armAlarmBy`). */
+    /** K-69: the alarm runs now in progress; while one runs, an unset alarm is not a lost one (`armAlarmBy`). */
+    #alarmRuns = 0;
     /**
      * Who is running which of this scope's schedules right now (`claimScheduleRun`). In memory only:
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
@@ -6658,7 +6689,20 @@ function scopeClass(
     }
 
     /** The one alarm, moved only earlier: every user of it arms through here (#938, K-69). */
-    private async armAlarmBy(at: number): Promise<void> {
+    /** K-69: whether an arm since the last pass's answer repaired a lost or late alarm (`OVERDUE_SEEN_KEY`); taken once. */
+    private takeOverdueSeen(): boolean {
+      if (runtime === 'facet' || this.ctx.storage.kv.get(OVERDUE_SEEN_KEY) === undefined) return false;
+      this.ctx.storage.kv.delete(OVERDUE_SEEN_KEY);
+      return true;
+    }
+
+    /** K-69: whether the alarm's own last run began at or after `at`, so met the work due then (`metAt`). */
+    private async alarmMet(at: number): Promise<boolean> {
+      const metAt = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))?.metAt;
+      return metAt !== undefined && metAt >= at;
+    }
+
+    private async armAlarmBy(at: number, byPass = false): Promise<void> {
       if (runtime === 'facet') {
         // Track B: a facet has no alarm of its own. The supervisor reads this back with the call's
         // answer and arms its own, earliest wins, as below.
@@ -6666,7 +6710,23 @@ function scopeClass(
         return;
       }
       const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+      // K-69: a pass arming for work due now that the alarm does not cover (unset while no run is in
+      // progress, or set well after it): a lost or late alarm, which this arm repairs. Noted until a
+      // pass's answer takes it, so its sweeper sees what it rescued. Only a pass's arms are judged, and
+      // passed as an argument rather than read off the object: a pass's calls interleave with the
+      // alarm's own run, which arms for what it leaves due.
+      // Set later is not late where the alarm's own run already met this work and chose to wait (`metAt`).
+      let stuck = false;
+      if (byPass && at <= Date.now() + OVERDUE_SLACK_MS) {
+        // An alarm set well in the past with no run of it in progress never fired: late as well.
+        stuck = current !== null && current < Date.now() - OVERDUE_SLACK_MS;
+        const missing = current === null || stuck ? this.#alarmRuns === 0 : current > at + OVERDUE_SLACK_MS && !(await this.alarmMet(at));
+        stuck &&= missing;
+        if (missing) this.ctx.storage.kv.put(OVERDUE_SEEN_KEY, Date.now());
+      }
+      // A stuck one is set again, as an unset one is: either way the alarm is then due now, so the visit
+      // re-arms what it found lost. A pass's arm only, so a scope with every due switch off never gets here.
+      if (current === null || current > at || stuck) await this.ctx.storage.setAlarm(at);
     }
 
     /**
@@ -6680,10 +6740,15 @@ function scopeClass(
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
-      await this.armLiveExpiry();
-      await this.runScopeWake();
-      await this.retryHandoff();
-      await this.runPurgeAlarm();
+      this.#alarmRuns++;
+      try {
+        await this.armLiveExpiry();
+        await this.runScopeWake();
+        await this.retryHandoff();
+        await this.runPurgeAlarm();
+      } finally {
+        this.#alarmRuns--;
+      }
     }
 
     // -- Track B: the facet's doors for its supervisor (`defineScopeFacet`) ---------------
@@ -6723,7 +6788,7 @@ function scopeClass(
         method === 'readsAdmit' ||
         (typeof method === 'string' && (SCOPE_RPC.has(method) || addedBelow(this, method, ScopeDO.prototype)));
       const fn = callable ? (this as unknown as Record<string, unknown>)[method] : undefined;
-      if (typeof fn !== 'function') throw new Error(`scope facet: no forwarded method '${String(method)}'`);
+      if (typeof fn !== 'function') throw new Error(noForwardedMethod(String(method)));
       // #3466: the platform this call carries, live for exactly as long as the call is inside.
       const live = platform && typeof platform === 'object' ? platform : null;
       const value: unknown = await this.#asPlatformCall(live, async () =>
@@ -7161,14 +7226,16 @@ function scopeClass(
     private async leavesFirstAttempts(deliveryId: string, eventType: string): Promise<boolean> {
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.firstAttemptsMayBeAlarms(held)) return false;
-      if (held.firstAttempts?.[deliveryId] !== eventType) {
+      const handedOver = held.firstAttempts?.[deliveryId] === eventType;
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           ...held,
           firstAttempts: { ...(held.firstAttempts ?? {}), [deliveryId]: eventType },
         } satisfies PurgeAlarmState);
       }
       const at = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
-      if (at !== null) await this.armAlarmBy(at);
+      // K-69: judged only where the alarm held it already; a first handover is not a lost alarm.
+      if (at !== null) await this.armAlarmBy(at, handedOver);
       return true;
     }
 
@@ -7235,7 +7302,7 @@ function scopeClass(
      * the answer says so; the pass records nothing. Otherwise the probe, and the pass judges as before.
      */
     async freshnessByAlarm(windows: Record<string, number>): Promise<
-      | { byAlarm: true }
+      | { byAlarm: true; overdue?: true }
       | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
     > {
       const probe = () => ({ probe: this.readFreshnessProbe(Object.keys(windows)) });
@@ -7243,12 +7310,13 @@ function scopeClass(
       const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
       if (!held || !this.alarmTakesPassWork(held)) return probe();
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return probe();
-      if (JSON.stringify(held.freshness) !== JSON.stringify(windows)) {
+      const handedOver = JSON.stringify(held.freshness) === JSON.stringify(windows);
+      if (!handedOver) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, freshness: { ...windows } } satisfies PurgeAlarmState);
       }
       const at = this.freshnessDueAt(Date.now(), windows);
-      if (at !== null) await this.armAlarmBy(at);
-      return { byAlarm: true };
+      if (at !== null) await this.armAlarmBy(at, handedOver);
+      return { byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
     }
 
     /**
@@ -7293,7 +7361,7 @@ function scopeClass(
       if (held.notBefore !== undefined && held.notBefore > Date.now()) return false;
       if (!held.retries) await this.ctx.storage.put(PURGE_ALARM_KEY, { ...held, retries: true } satisfies PurgeAlarmState);
       const at = this.executorRetryDueAt();
-      if (at !== null) await this.armAlarmBy(at);
+      if (at !== null) await this.armAlarmBy(at, held.retries === true);
       return true;
     }
 
@@ -7357,7 +7425,8 @@ function scopeClass(
       const lifted = cadenceAt !== undefined && held?.untilPass === true;
       const notBefore = lifted ? undefined : held?.notBefore;
       if (at === null && !(takesSchedules && !held?.schedules)) return false;
-      if (!held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted) {
+      const handover = !held || !samePair || (schedules && !held.schedules) || (defers && !held.passDefers) || lifted;
+      if (handover) {
         await this.ctx.storage.put(PURGE_ALARM_KEY, {
           tenantId,
           scopeId,
@@ -7370,7 +7439,8 @@ function scopeClass(
         } satisfies PurgeAlarmState);
       }
       if (at === null) return false;
-      await this.armAlarmBy(Math.max(at, notBefore ?? 0));
+      // K-69: a pass's arm is judged only where the alarm held this work already.
+      await this.armAlarmBy(Math.max(at, notBefore ?? 0), fromPass && !handover);
       return true;
     }
 
@@ -7567,6 +7637,8 @@ function scopeClass(
           ...(freshnessKept && state.freshness ? { freshness: state.freshness } : {}),
           ...(retriesKept && firstKept ? { firstAttempts: firstKept } : {}),
           ...(retriesKept && firstKept && backoff ? { firstBackoff: backoff } : {}),
+          // K-69: the run met the work due by its start (`metAt`); written with the record it writes anyway.
+          metAt: now,
         });
         // Nothing due: only a record that says the sweeper takes `runScopeDue` is worth keeping.
         const settle = async () => {
@@ -10938,7 +11010,7 @@ function scopeClass(
       // K-69: not where the scope lacks the platform's word that it is served here: the pass runs it.
       if (mode === 'deferrable' && this.purgeDueByEvent() && !this.servedNoteMissing()) {
         await this.armPurgeAlarm(tenantId, scopeId, false, true);
-        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true };
+        return { purged: 0, skipped: 0, errors: [], more: false, lapFailed: 0, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       const due = purgeDueOf(
         doSpineSql(this.sql),
@@ -11023,7 +11095,7 @@ function scopeClass(
         // The pair is the host's, which has already held it to this scope's record.
         const cadenceAt = byCadence ? cadenceDueAt(doSpineSql(this.sql), timed, Date.now()) : undefined;
         await this.armPurgeAlarm(tenantId, scopeId, true, true, cadenceAt);
-        if (row.established || byCadence) return { ...row, byAlarm: true };
+        if (row.established || byCadence) return { ...row, byAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       return mode === 'alarm' && byCadence ? { ...row, byCadence: true } : row;
     }
@@ -12080,11 +12152,13 @@ function scopeClass(
       undecodable: { eventId: string; error: string }[];
       retriesOnAlarm?: true;
       firstAttemptsOnAlarm?: true;
+      overdue?: true;
     }> {
       const firstOnly = leaveRetries && (await this.leavesExecutorRetries());
       if (firstOnly && (await this.leavesFirstAttempts(deliveryId, eventType))) {
         // The pass reads nothing for this delivery: its retries and its first attempts are the alarm's.
-        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true };
+        // K-69: said overdue where the alarm had lost work that was due, which an arm since repaired.
+        return { events: [], undecodable: [], retriesOnAlarm: true, firstAttemptsOnAlarm: true, ...(this.takeOverdueSeen() ? { overdue: true as const } : {}) };
       }
       let firstBefore: string | null = null;
       if (alarmDrain && !leaveRetries) {
@@ -12094,10 +12168,38 @@ function scopeClass(
           this.#firstAttemptsAsked?.set(deliveryId, eventType);
         }
       }
+      // K-69, K-74: first attempts the alarm held, which this pass takes back (`firstAttemptsTakenBack`).
+      const takenBackLate = firstOnly && (await this.firstAttemptsTakenBack(deliveryId, eventType));
+      // K-69: a retry the alarm had lost, which `leavesExecutorRetries` re-armed, is this answer's to say.
+      const retryLost = firstOnly && this.takeOverdueSeen();
       return {
         ...this.readExecutorDeliveries(deliveryId, eventType, firstOnly, firstBefore),
         ...(firstOnly ? { retriesOnAlarm: true as const } : {}),
+        ...(takenBackLate || retryLost ? { overdue: true as const } : {}),
       };
+    }
+
+    /**
+     * K-69, K-74: a pass that leaves this scope's retries to its alarm but reads this delivery's first
+     * attempts again, though the alarm held them (`firstAttempts`): `SUBSTRAT_EXECUTOR_FIRST_DUE` was
+     * unbound, as a rollback does. The delivery leaves the record, so the pass owns its first attempts
+     * from here and this is judged once. True where one of them was late by more than the grace and
+     * `OVERDUE_SLACK_MS` and the alarm's last run had not met it (`alarmMet`): work the alarm had lost,
+     * which this pass now makes, said `overdue` as a re-armed alarm is. Reached only where the alarm takes
+     * the retries, which a due switch must be bound for; with every switch off, never.
+     */
+    private async firstAttemptsTakenBack(deliveryId: string, eventType: string): Promise<boolean> {
+      const held = (await this.ctx.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? null;
+      if (held?.firstAttempts?.[deliveryId] !== eventType) return false;
+      const due = this.firstAttemptDueAt({ [deliveryId]: eventType }, null);
+      const late = due !== null && due < Date.now() - OVERDUE_SLACK_MS && !(await this.alarmMet(due));
+      const { [deliveryId]: _taken, ...rest } = held.firstAttempts;
+      const { firstAttempts: _first, firstBackoff, ...kept } = held;
+      await this.ctx.storage.put(PURGE_ALARM_KEY, {
+        ...kept,
+        ...(Object.keys(rest).length > 0 ? { firstAttempts: rest, ...(firstBackoff ? { firstBackoff } : {}) } : {}),
+      } satisfies PurgeAlarmState);
+      return late;
     }
 
     /**
@@ -15160,6 +15262,191 @@ function scopeClass(
       });
     }
 
+    /*
+     * The older transfer routes' scope calls, each under a name of its own so a supervisor can hold
+     * them to the control plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding the
+     * facet move's calls, which use the plain names. Each does what its plain twin does.
+     */
+
+    exportDumpPagePlatform(
+      cursor: string | null,
+      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample } = {},
+    ): Promise<DoReply<ScopeDumpPage>> {
+      return this.exportDumpPage(cursor, opts);
+    }
+
+    exportDumpChangesPlatform(
+      copyId: string,
+      seq: number,
+      opts: { maxBytes?: number; sample?: ScopeDumpSample } = {},
+    ): Promise<DoReply<ScopeDumpChanges>> {
+      return this.exportDumpChanges(copyId, seq, opts);
+    }
+
+    stageDumpPagePlatform(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>> {
+      return this.stageDumpPage(stageId, seq, tables);
+    }
+
+    stageDumpChangesPlatform(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>> {
+      return this.stageDumpChanges(stageId, seq, tables);
+    }
+
+    commitStagedDumpCheckedPlatform(stageId: string, destScopeId: ScopeId, opts: ImportDumpOptions): Promise<CheckedLoad & { tables?: number }> {
+      return this.commitStagedDumpChecked(stageId, destScopeId, opts);
+    }
+
+    commitStagedDumpJudgedPlatform(
+      stageId: string,
+      destScopeId: ScopeId,
+      opts: Omit<ImportDumpOptions, 'roleRepair' | 'onRolesProjected'>,
+      roleRepair: LoadRoleRepair,
+    ): Promise<CheckedLoad & { tables?: number }> {
+      return this.commitStagedDumpJudged(stageId, destScopeId, opts, roleRepair);
+    }
+
+    loadMarkerPlatform(): LoadMarker {
+      return this.loadMarker();
+    }
+
+    wipeCarriedPlatform(
+      scopeId: ScopeId,
+      expectLoadStamp: string | null,
+      carriedAway: CarriedAway,
+      opts: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean } = {},
+    ): Promise<boolean> {
+      return this.wipeCarried(scopeId, expectLoadStamp, carriedAway, opts);
+    }
+
+    keptCopyPlatform(): KeptCopy | null {
+      return this.keptCopy();
+    }
+
+    releaseKeptCopyPlatform(
+      revision: string | null,
+      markCopy?: boolean,
+      loadStamp?: string | null,
+    ): { released: true } | { refused: 'changed' | 'not-kept' } {
+      return this.releaseKeptCopy(revision, markCopy, loadStamp);
+    }
+
+    discardStagedDumpPlatform(stageId: string): { discarded: boolean } {
+      return this.discardStagedDump(stageId);
+    }
+
+    endDumpCapturePlatform(copyId: string): { ended: boolean } {
+      return this.endDumpCapture(copyId);
+    }
+
+    /** `revokeTuple` as the platform's revoke of one entity grant asks for it (`/internal/entity-grants/revoke`). */
+    revokeEntityGrantPlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `revokeCapabilityAsPlatform` as the platform's revoke of one capability asks for it (`/internal/capabilities/revoke`). */
+    revokeCapabilityPlatform(id: string, actor: PlatformActorId): Promise<CapabilityRecord | null> {
+      return this.revokeCapabilityAsPlatform(id, actor);
+    }
+
+    /**
+     * The platform's writes to one scope's bookkeeping, each under a name of its own so the supervisor
+     * can hold it to the signed body (`PLATFORM_SIGNED_SCOPE_CALLS`): each does what its plain name does.
+     */
+    markCopyPlatform(): boolean {
+      return this.markCopy();
+    }
+
+    clearCopyMarkPlatform(expect?: LoadMarker): 'cleared' | 'absent' | 'changed' {
+      return this.clearCopyMark(expect);
+    }
+
+    markEventsDrainedPlatform(eventIds: readonly string[], at: string): Promise<number> {
+      return this.markEventsDrained(eventIds, at);
+    }
+
+    redrainEventsPlatform(drainedBefore: string): Promise<number> {
+      return this.redrainEvents(drainedBefore);
+    }
+
+    retryPlatformRequestPlatform(id: string): boolean {
+      return this.retryPlatformRequest(id);
+    }
+
+    retryExecutorDeliveryPlatform(eventId: string, deliveryId: string): boolean {
+      return this.retryExecutorDelivery(eventId, deliveryId);
+    }
+
+    settlePlatformRequestPlatform(
+      id: string,
+      status: 'pending' | 'done' | 'failed',
+      result: string | null,
+      lastError: string | null,
+      lastFailure: string | null = null,
+    ): void {
+      return this.settlePlatformRequest(id, status, result, lastError, lastFailure);
+    }
+
+    settlePlatformRequestWithEventPlatform(
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      id: PlatformRequestId,
+      outcome: PlatformRequestSettle,
+    ): Promise<void> {
+      return this.settlePlatformRequestWithEvent(tenantId, scopeId, id, outcome);
+    }
+
+    writeConnectionKeyPlatform(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>> {
+      return this.writeConnectionKey(subject, relation, object, expiresAt);
+    }
+
+    revokeConnectionKeyPlatform(subject: string, relation: string, at: string): Promise<boolean> {
+      return this.revokeConnectionKey(subject, relation, at);
+    }
+
+    importCursorMovePlatform(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved> {
+      return this.importCursorMove(input);
+    }
+
+    /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
+    revokeScopeRolesBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
+    ): Promise<{ coverage: Coverage; revoked: string[] }> {
+      return this.revokeScopeRolesBoundedFor(tenantId, scopeId, caller, principal, writer);
+    }
+
+    /** `changeScopeRoleBoundedFor` as the platform's member role move asks for it (`/internal/members/role`). */
+    changeScopeRoleBoundedPlatform(
+      tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,
+    ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
+      return this.changeScopeRoleBoundedFor(tenantId, scopeId, caller, principal, from, to, writer);
+    }
+
+    /** `revokeTuple` as the platform's take-back of one role seat asks for it (`/internal/role-seats/take-back`). */
+    revokeScopeRolePlatform(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
+    }
+
+    /** `switchSystemSchedules` as the platform's schedule switch asks for it (`/internal/system-switch`). */
+    switchSystemSchedulesPlatform(
+      moduleId: string,
+      scopeId: string,
+      to: 'on' | 'off',
+      at: string,
+      tenantHeld = false,
+      fence?: string,
+    ): Promise<SwitchOutcome & { instance: string }> {
+      return this.switchSystemSchedules(moduleId, scopeId, to, at, tenantHeld, fence);
+    }
+
+    /** `systemGrantsStatus` as the platform's status read asks for it (`/internal/system-grants`). */
+    systemGrantsStatusPlatform(): Promise<SystemGrantsEntry[]> {
+      return this.systemGrantsStatus();
+    }
+
+    /** `peerGrantsStatus` as the platform's status read asks for it (`/internal/peer-grants`). */
+    peerGrantsStatusPlatform(): Promise<PeerGrantsRow[]> {
+      return this.peerGrantsStatus();
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {
@@ -15510,46 +15797,115 @@ function scopeClass(
     }
 
     /**
+     * Write a move's registration from the wake running it, only while that wake still holds the
+     * scope's transition claim `claim` and the registration it started from (`from`) is still the one
+     * stored: checked and written in one transaction. False when either is gone (a withdrawal took the
+     * registration and the lapsed claim, or another transition holds the scope): the wake then stops
+     * and writes nothing, so a withdrawal it meets after its lease stands.
+     */
+    private putWakeRegistration(claim: string, from: FacetMoveRegistration, next: FacetMoveRegistration): boolean {
+      const { storage } = this.ctx;
+      return storage.transactionSync(() => {
+        if (!this.wakeHolds(claim, from)) return false;
+        storage.kv.put(FACET_MOVE_KEY, next);
+        return true;
+      });
+    }
+
+    /** The storage a move's target may hold, bytes (`FacetMoveWakeOptions.objectLimitBytes`). */
+    private facetMoveObjectLimit(): number {
+      return facetMoveWake.objectLimitBytes ?? FACET_MOVE_OBJECT_LIMIT_BYTES;
+    }
+
+    /** Why a move stops by itself, with the rows a move of this scope copies and its size now. */
+    private async facetMoveStopped(reason: FacetMoveStopped['reason'], detail: string): Promise<FacetMoveStopped> {
+      const rows = unwrapReply(await this.moveCheck()).tables.reduce((n, t) => n + t.rows, 0);
+      return { at: new Date().toISOString(), reason, detail, rows, bytes: this.databaseSize() };
+    }
+
+    /** Whether the wake that claimed `claim` for the registration `from` still holds both. */
+    private wakeHolds(claim: string, from: FacetMoveRegistration): boolean {
+      const { kv } = this.ctx.storage;
+      const current = kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      return kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY)?.id === claim && current?.requestedAt === from.requestedAt && current.scopeId === from.scopeId;
+    }
+
+    /**
      * Register a move of this scope into a facet, run by its own wake (K-69: register once, perform
      * when the scope wakes). Arms the alarm now. Inert unless `SUBSTRAT_SCOPE_FACET_MOVE=on` with the
      * supervisor class bound; idempotent.
      */
-    async requestFacetMove(
-      scopeId: string,
-    ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+    async requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer> {
       this.assertObjectForm('requestFacetMove');
       if (!this.facetMoveTarget()) return { refused: 'switched-off' };
       if (this.carriedAwayCopy || (await this.scopeClassHere()) === 'supervised') return { refused: 'moved' };
       if (!this.provisionedFor()) return { refused: 'not-provisioned' };
+      // Judged before anything is written: a target that would not fit is refused at the object limit
+      // after it has written up to it, and tried again after every backoff.
+      const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
+      if (tooLarge) return { refused: 'too-large', detail: tooLarge };
       const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      const registration = held ?? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 };
-      if (!held) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
+      // A move that stopped by itself is asked afresh: its tries are counted again from none.
+      const fresh = !held || held.stopped !== undefined;
+      const registration = fresh ? { scopeId, requestedAt: new Date().toISOString(), attempts: 0 } : held;
+      if (fresh) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
       await this.armAlarmBy(Date.now());
       return { registered: registration };
     }
 
     /**
-     * Withdraw a move registered on this scope and not yet run, so its wake copies nothing: how a wave
-     * is paused or stopped, scope by scope. Refused while a move or a rollback holds the scope's
-     * transition claim, since that run may still seal and route it; asked again after, it finds the
-     * scope moved or the registration gone. Idempotent: nothing registered is `withdrawn: false`.
+     * Withdraw a move registered on this scope, so the scope stays served by this object: how a wave is
+     * paused or stopped, scope by scope. A move's one point of no return is its seal, the fenced tombstone
+     * written here, and the withdrawal is decided against it in one step, in which the seal's own fenced
+     * write cannot interleave:
+     * - before the seal the withdrawal wins: it takes whatever claim a move holds (a wake's, a lapsed one,
+     *   the platform's own move's) with the next token, so that run's load, tombstone and route are
+     *   refused, and the registration goes with it;
+     * - from the seal on it is refused `sealed`: the move finishes, and a rollback is the way back.
+     * Refused `in-flight` while a rollback runs, or while a move holds the scope with nothing registered
+     * here to withdraw. Idempotent: nothing registered is `withdrawn: false`.
      */
-    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }> {
       this.assertObjectForm('withdrawFacetMove');
-      const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
-      if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
-      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
+      const { storage } = this.ctx;
+      const decided = storage.transactionSync((): { refused: 'in-flight' | 'sealed' } | { held: FacetMoveRegistration | undefined; took: boolean } => {
+        const held = storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+        if (held && this.sealedForFacetHere()) return { refused: 'sealed' };
+        const claim = storage.kv.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+        const live = claim !== undefined && claim.until > Date.now();
+        if (live && (claim.to === 'object' || !held)) return { refused: 'in-flight' };
+        if (claim) {
+          storage.kv.delete(SCOPE_TRANSITION_KEY);
+          storage.kv.put(SCOPE_TRANSITION_ISSUED_KEY, (storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0) + 1);
+        }
+        if (held) storage.kv.delete(FACET_MOVE_KEY);
+        return { held, took: claim !== undefined };
+      });
+      if ('refused' in decided) return decided;
+      const { held, took } = decided;
       // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
       // would refuse another copy's until it aged out: both end with the move.
       if (held?.copy) await this.endPausedCopy(held.scopeId, held.copy);
       // And a copy it loaded into the facet, which serves nothing and holds the scope's rows. Asked
       // again, a withdrawal finds the registration gone and wipes what is still marked.
+      // A run this withdrawal took the claim from wipes its own copy as it fails, and holds the scope
+      // meanwhile: a `held` wipe then is that one, and the withdrawal stands as answered.
       const wipe = await this.wipeFacetCopy();
-      if (!wipe.wiped && (wipe.reason === 'held' || wipe.reason === 'changed')) {
+      if (!wipe.wiped && (wipe.reason === 'changed' || (wipe.reason === 'held' && !took))) {
         throw new Error(`the move was withdrawn, and its copy in the facet was not wiped (${wipe.reason}); withdraw again`);
       }
       return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
+    }
+
+    /**
+     * Whether a move into the facet has passed its seal here: the record names the facet, or this store's
+     * tombstone does (written by the seal, before the record). Read in the caller's turn, so it decides
+     * against the seal's own fenced write, never between its halves.
+     */
+    private sealedForFacetHere(): boolean {
+      if (this.ctx.storage.kv.get<ScopeClassRecord>(SCOPE_CLASS_KEY)?.class === 'supervised') return true;
+      const away = this.metaValue(CARRIED_AWAY_KEY);
+      return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised');
     }
 
     /** End a paused copy: its capture here and its stage on the facet. */
@@ -15756,7 +16112,8 @@ function scopeClass(
         return true;
       }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
-      if (!registration) return false;
+      // A move that stopped by itself waits for a person: nothing is armed for it.
+      if (!registration || registration.stopped) return false;
       const target = this.facetMoveTarget();
       const tenant = this.provisionedFor();
       if (!target || !tenant) return false;
@@ -15768,8 +16125,26 @@ function scopeClass(
         return false;
       }
       const scope = registration.scopeId as ScopeId;
+      // Registered before the check, or grown past the limit since: stopped before it copies a page.
+      const tooLarge = facetMoveSizeRefusal(this.databaseSize(), this.facetMoveObjectLimit());
+      if (tooLarge) {
+        if (registration.copy) await this.endPausedCopy(scope, registration.copy);
+        const { copy: _ended, ...rest } = registration;
+        const stopped = await this.facetMoveStopped('too-large', tooLarge);
+        const { storage } = this.ctx;
+        // Only over the registration this wake read: a withdrawal while the copy was ended stands.
+        storage.transactionSync(() => {
+          if (storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY)?.requestedAt === registration.requestedAt) {
+            storage.kv.put(FACET_MOVE_KEY, { ...rest, stopped } satisfies FacetMoveRegistration);
+          }
+        });
+        await this.wipeFacetCopy().catch(() => undefined);
+        return false;
+      }
       const claim = ulid();
-      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      // Leased for this wake's own bound: a wake reset mid-copy never releases it, and its lease is what frees the scope.
+      const leaseMs = facetMoveWakeLeaseMs(facetMoveWake);
+      const claimed = await this.claimScopeTransition(claim, 'supervised', leaseMs);
       if ('refused' in claimed) {
         // Another move or a rollback holds the scope: this wake tries again after it.
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
@@ -15781,6 +16156,9 @@ function scopeClass(
       // A paused copy this wake continues counts one more run from its recorded point, written before the
       // copy starts: a wake killed or evicted at the same step each time reaches no catch to count it.
       const resume = registration.copy ? stalledOnce(registration.copy) : undefined;
+      // Whether this try copied anything: a continued copy did, in an earlier wake. Only such a try counts
+      // towards the stop (`copiedTries`); one that failed before its first page costs almost nothing.
+      let copied = resume !== undefined;
       try {
         if (resume) {
           if (stalledOut(resume)) {
@@ -15792,7 +16170,7 @@ function scopeClass(
                 `(after ${resume.pages} pages${resume.loading ? `, ${resume.loading} load steps` : ''}); it was ended, and the source still serves the scope, whole`,
             );
           }
-          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: resume } satisfies FacetMoveRegistration);
+          if (!this.putWakeRegistration(claim, registration, { ...registration, copy: resume })) throw new FacetMoveClaimLost();
         }
         await copyAndSeal({
           scopeId: scope,
@@ -15806,13 +16184,19 @@ function scopeClass(
           // Recorded at every boundary, not only at a pause: a wake evicted between two steps leaves the
           // next one this copy to continue (or, a step behind the target, to start again), never a
           // capture and a stage nobody holds.
-          onProgress: (copy) => this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy } satisfies FacetMoveRegistration),
+          // Only while this wake still holds the scope: one that lost it stops here (`FacetMoveClaimLost`).
+          onProgress: async (copy) => {
+            if (copy.pages > 0) copied = true;
+            if (!this.putWakeRegistration(claim, registration, { ...registration, copy })) throw new FacetMoveClaimLost();
+          },
           ...(resume ? { resume } : {}),
           ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           // A busy scope: from this try's first copy again, the calls the route sends here wait at the seal.
           holdCallsMs: facetMoveWake.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
           beforeAttempt: async () => {
-            if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
+            // A withdrawal that took the lapsed claim took the registration with it: never claimed again.
+            if (!this.wakeHolds(claim, registration)) throw new FacetMoveClaimLost();
+            if ('refused' in (await this.claimScopeTransition(claim, 'supervised', leaseMs))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
             }
           },
@@ -15825,21 +16209,30 @@ function scopeClass(
       } catch (err) {
         if (err instanceof FacetMovePaused) {
           // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
-          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: err.progress } satisfies FacetMoveRegistration);
-          await this.armAlarmBy(Date.now());
+          if (this.putWakeRegistration(claim, registration, { ...registration, copy: err.progress })) await this.armAlarmBy(Date.now());
           return false;
         }
         // A failed attempt ended its capture and discarded its stage, a continuation that failed before
         // it copied included (`copyAndSeal` releases the ones it was handed): the next try starts again.
+        // A wake that lost the scope (withdrawn, or another transition holds it) records nothing and arms
+        // no retry: what took the scope decides what follows. Its copy in the facet is still wiped below.
+        // After as many failed tries that copied as it may, the move stops by itself rather than copy
+        // (and write the scope's rows again) after every backoff, for ever.
         const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
-        await this.ctx.storage.put(FACET_MOVE_KEY, {
+        const copiedTries = (registration.copiedTries ?? 0) + (copied ? 1 : 0);
+        const lastError = err instanceof Error ? err.message : String(err);
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES;
+        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError)) : undefined;
+        const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,
-          lastError: err instanceof Error ? err.message : String(err),
+          lastError,
           lastTriedAt: new Date().toISOString(),
-        } satisfies FacetMoveRegistration);
-        await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
+          ...(copiedTries > 0 ? { copiedTries } : {}),
+          ...(stopped ? { stopped } : {}),
+        });
+        if (recorded && !stop) await this.armAlarmBy(Date.now() + facetMoveBackoffMs(attempts));
         failed = true;
         return false;
       } finally {

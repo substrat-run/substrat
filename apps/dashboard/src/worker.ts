@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, FACET_SCOPES_NEED_CLASS_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectionSecret, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -156,6 +156,7 @@ import {
 } from './connect-round.js';
 import { completeFortnoxConsent, fortnoxConsentUrl, FortnoxApiError, FORTNOX_CONSENT_SCOPES } from '@substrat-run/connector-fortnox';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
+import { notMovedIn, notMovedSentence } from './not-moved.js';
 
 /**
  * The selected-team cookie. Identity (who you are) lives on `sb_session`; this
@@ -6879,15 +6880,16 @@ const teamPlane = ({ c, node }: TeamContext): TenantNarrowedControlPlane => cont
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true }> {
+): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   if (channel === 'prod' && target.listed) {
     throw new HTTPException(403, { message: 'production for a published vertical is promoted by the Substrat team' });
   }
+  let answer: Awaited<ReturnType<typeof cp.promote>>;
   try {
-    await cp.promote(slug, channel, versionId, acknowledge);
+    answer = await cp.promote(slug, channel, versionId, acknowledge);
   } catch (e) {
     // #2333: a review that moved under the acknowledgement (or a migration acknowledgement with
     // none) is answered with its reason, which the dialog reads to re-read the review and ask again.
@@ -6895,9 +6897,26 @@ async function promoteDeploymentIn(
     const body = e instanceof ControlPlaneError ? e.body : undefined;
     const reason = promoteReviewReasonIn(body) ?? (isPrePromoteCopyRefusal(body) ? PRE_PROMOTE_COPY_REASON : undefined);
     if (reason) throw substratError('precondition_failed', e instanceof Error ? e.message : String(e), { reason });
+    // Track B: a version without the supervisor class, refused while installs live in facets (a
+    // rollback is where a team meets it). Its reason rides along, so the page says what to do.
+    if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
+      throw substratError('conflict', e.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
+    }
+    // A promote that served but could not move one install beside another refusal (an export break)
+    // names the installs it left behind, in the words the success toast uses.
+    if (e instanceof ControlPlaneError && e.status === 409) {
+      const left = notMovedIn(e.body);
+      if (left.length > 0) {
+        e.message = `${e.message} ${left.map(notMovedSentence).join(' ')}`; // the body stays, for the dialog's own reads
+      }
+    }
     throw e;
   }
-  return { promoted: true };
+  // K-79: an install the promote took no safety copy of is named to the person promoting, who reads
+  // that the migration runs on it without one.
+  const skipped = answer?.safetyCopiesSkipped ?? [];
+  const notMoved = answer?.installsNotMoved ?? [];
+  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
 }
 
 /**

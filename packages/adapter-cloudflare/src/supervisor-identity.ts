@@ -44,6 +44,9 @@ import {
   type SignedPlatformProof,
   type SignedRelayProof,
   type VerticalCaller,
+  entityObjectRef,
+  scopeLifecycle,
+  importCursorMoveAt,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
 import { signedTablesOf } from './signed-dump.js';
@@ -321,9 +324,10 @@ function withoutRowCursors(input: unknown): unknown {
  * which methods each may reach. A held method is one the control plane alone asks for, through these
  * routes: a call to it made any other way (the app's own code in the script's isolate, which holds the
  * scope namespace) is refused once `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on. The first group is the
- * calls that move a scope's whole data out, replace it, rewind it, redact a person in it or destroy it.
- * Every other method is forwarded as before, so the move's own copy, a carry in pages and the reads stay
- * as they are until they join a group of their own.
+ * calls that move a scope's whole data out, replace it, rewind it, redact a person in it or destroy it,
+ * and the transfer routes that carry a scope in pages. Each held route has a method of its own name
+ * (`…Platform`), which does what its plain twin does.
+ * Every other method is forwarded as before, so the reads stay as they are until they join a group.
  */
 export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   '/internal/export': ['exportDump', 'exportDumpStamped'],
@@ -333,6 +337,50 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/delete-scope': ['destroyStorage'],
   // #5260: the attachment text of a scope carried onto another script, read and taken.
   '/internal/attachment-text': ['exportAttachmentTextPlatform', 'takeAttachmentTextPlatform'],
+  // The older transfer routes, held the same way: a page read, a page staged and the restore from the stage.
+  '/internal/export-page': ['exportDumpPagePlatform'],
+  '/internal/export-changes': ['exportDumpChangesPlatform'],
+  '/internal/stage': ['stageDumpPagePlatform'],
+  '/internal/stage-changes': ['stageDumpChangesPlatform'],
+  '/internal/restore-staged': ['commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform'],
+  '/internal/load-marker': ['loadMarkerPlatform'],
+  // What a carry leaves behind, and the copies a rollback or a staff resolution lets go of.
+  '/internal/wipe-carried': ['wipeCarriedPlatform'],
+  '/internal/kept-copy': ['keptCopyPlatform'],
+  '/internal/kept-copy/release': ['releaseKeptCopyPlatform'],
+  '/internal/kept-copy/discard': ['discardKeptCopy'],
+  '/internal/stage/discard': ['discardStagedDumpPlatform'],
+  '/internal/capture/end': ['endDumpCapturePlatform'],
+  // The platform's own policy writes on a scope: a lifecycle delivered, one entity grant and one capability revoked.
+  '/internal/lifecycle': ['setLifecycle'],
+  '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
+  '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/members/role': ['changeScopeRoleBoundedPlatform'],
+  '/internal/members/remove': ['revokeScopeRolesBoundedPlatform'],
+  '/internal/role-seats/take-back': ['revokeScopeRolePlatform'],
+  '/internal/system-switch': ['switchSystemSchedulesPlatform'],
+  '/internal/system-grants': ['systemGrantsStatusPlatform'],
+  '/internal/peer-grants': ['peerGrantsStatusPlatform'],
+  '/internal/mark-copy': ['markCopyPlatform'],
+  '/internal/clear-copy-mark': ['clearCopyMarkPlatform'],
+  '/internal/mark-drained': ['markEventsDrainedPlatform'],
+  '/internal/redrain-events': ['redrainEventsPlatform'],
+  '/internal/platform-requests/retry': ['retryPlatformRequestPlatform'],
+  '/internal/executor-deliveries/retry': ['retryExecutorDeliveryPlatform'],
+  '/internal/platform-requests/settle': ['settlePlatformRequestPlatform', 'settlePlatformRequestWithEventPlatform'],
+  '/internal/connector-grant': ['writeConnectionKeyPlatform'],
+  '/internal/connector-entity-grant': ['writeConnectionKeyPlatform'],
+  '/internal/connector-revoke': ['revokeConnectionKeyPlatform'],
+  '/internal/import-cursor': ['importCursorMovePlatform'],
+});
+
+/**
+ * A method answered to its platform name alone once the relay is on: the plain name is refused to every
+ * caller, so no call reaches the method by it. Nothing but the door's own host method calls the plain
+ * name of these, and it calls the platform's.
+ */
+export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  commitStagedDumpJudged: 'commitStagedDumpJudgedPlatform',
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -372,8 +420,8 @@ export type SupervisorPlatformVerdict =
     }
   | {
       readonly ok: false;
-      /** `route`: the signed target does not reach the method; `call`: the arguments are not the signed body's. */
-      readonly reason: SupervisorRelayRefusal | 'route' | 'call';
+      /** `route`: the signed target does not reach the method; `call`: the arguments are not the signed body's; `clock`: they are, but a time the host stamped is further from the supervisor's clock than the margin. */
+      readonly reason: SupervisorRelayRefusal | 'route' | 'call' | 'clock';
       readonly wire?: WireRefusalReason;
     };
 
@@ -387,6 +435,48 @@ function canonical(value: unknown): string | undefined {
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
+/**
+ * How far a time the host stamped itself may sit from the supervisor's clock. The host reads its
+ * clock moments before the call (after its own checks and a migration pass), and both run in one
+ * deployment, so a legitimate gap is seconds. A stamp far ahead could push a cursor or an expiry
+ * out of reach, and far behind could reopen what was closed, so five minutes is wide for the
+ * first and nowhere near what moves either.
+ */
+export const HOST_STAMP_MARGIN_MS = 5 * 60 * 1000;
+
+/** A time the host stamped, as an ISO instant or epoch milliseconds, within the margin of `nowMs`. */
+function stampedNear(stamp: unknown, nowMs: number, skew?: ClockSkew): boolean {
+  const at = typeof stamp === 'number' ? stamp : typeof stamp === 'string' ? Date.parse(stamp) : Number.NaN;
+  const near = Number.isFinite(at) && Math.abs(at - nowMs) <= HOST_STAMP_MARGIN_MS;
+  // Given a `skew`, the time is only noted and the rest of the call is still judged: a call whose
+  // arguments are wrong in another way is the call's refusal, not the clock's.
+  if (!near && skew) {
+    skew.refused = true;
+    return true;
+  }
+  return near;
+}
+
+/** Set when a host-stamped time was out of the margin, so a refusal for it says clock and not argument. */
+export interface ClockSkew {
+  refused: boolean;
+}
+
+/** The writer the host stamps on a platform write: these keys, and the attribution the host itself may add, and no others. */
+function exactKeys(value: unknown, keys: readonly string[]): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const have = Object.keys(value);
+  return keys.every((k) => have.includes(k)) && have.every((k) => keys.includes(k));
+}
+
+/** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
+const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
+function doorFragment(table: unknown): unknown {
+  if (table === null || typeof table !== 'object') return table;
+  const t = table as Record<string, unknown>;
+  return Object.fromEntries(FRAGMENT_KEYS.filter((k) => t[k] !== undefined).map((k) => [k, t[k]]));
+}
+
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
 const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
 
@@ -395,16 +485,29 @@ const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStam
  * the dump left out (`null`), since the body is its one copy. Answers the arguments with the body's
  * dump in its place, or null to refuse; a call that carries a dump of its own is refused.
  */
-function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): readonly unknown[] | null {
+function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean, nowMs: number, skew?: ClockSkew): readonly unknown[] | null {
   if (args.length !== (judged ? 4 : 3) || args[0] !== null || args[1] !== scopeId) return null;
   const tables = signedTablesOf(body);
   if (!tables) return null;
+  return sameLoadOptions(args, body, judged, nowMs, skew) ? [tables, ...args.slice(1)] : null;
+}
+
+/** A load staged page by page: the stage named in the body in the dump's place, and the same options. */
+function sameStagedLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean, nowMs: number, skew?: ClockSkew): readonly unknown[] | null {
+  if (args.length !== (judged ? 4 : 3) || typeof body.stageId !== 'string' || args[0] !== body.stageId || args[1] !== scopeId) return null;
+  return sameLoadOptions(args, body, judged, nowMs, skew) ? args : null;
+}
+
+/** The load options (and, judged, the role repair's tenant) a restore's body asks for. */
+function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>, judged: boolean, nowMs: number, skew?: ClockSkew): boolean {
   const load = args[2];
-  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return null;
+  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return false;
   const { switchOff, ...rest } = load as Record<string, unknown>;
-  const { at: _at, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
+  const { at: switchedAt, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
+  // The time the host took the carried switch-off at is its own stamp, held to the supervisor's clock.
+  if (switchOff !== undefined && !stampedNear(switchedAt, nowMs, skew)) return false;
   const expected = recordedOffFromWire(body as SwitchCarryWire);
-  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return null;
+  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return false;
   if (
     !same(rest, {
       sourceScopeId: body.sourceScopeId,
@@ -418,11 +521,11 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
       ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
     })
   ) {
-    return null;
+    return false;
   }
   // The role repair is the app's own roles (its code), judged by the scope; only its tenant is the call's.
-  if (judged && (args[3] as { tenantId?: unknown } | null)?.tenantId !== body.tenantId) return null;
-  return [tables, ...args.slice(1)];
+  if (judged && (args[3] as { tenantId?: unknown } | null)?.tenantId !== body.tenantId) return false;
+  return true;
 }
 
 /**
@@ -430,13 +533,19 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
  * control plane's word on its body, and the app's code in the same isolate could otherwise spend it
  * first on arguments of its own (another subject, bookmark or dump).
  */
-function signedArguments(
+export function signedArguments(
   method: string,
   args: readonly unknown[],
   body: Record<string, unknown>,
   scopeId: string,
   /** The signed target's query: a GET's arguments are in it, since its body is empty. */
   query: URLSearchParams,
+  /** The signed target's path: a connection key's two routes tell the grant from the entity grant by it. */
+  path: string,
+  /** The supervisor's clock, in epoch milliseconds, for a time the host stamped itself. */
+  nowMs: number,
+  /** Told when the only refusal was a host-stamped time out of the margin. */
+  skew?: ClockSkew,
 ): readonly unknown[] | null {
   const held = (ok: boolean) => (ok ? args : null);
   switch (method) {
@@ -480,10 +589,254 @@ function signedArguments(
         same(opts.expect, body.expect),
       );
     }
+    // The older transfer routes: a page read, a page staged, a batch of changes staged and the restore from the stage.
+    case 'exportDumpPagePlatform': {
+      const opts = args[1] as { stamp?: unknown; maxBytes?: unknown; capture?: unknown; sample?: unknown } | undefined;
+      if (query.get('scopeId') !== scopeId || args.length !== 2 || opts === undefined || opts === null || typeof opts !== 'object') return null;
+      if (!Object.keys(opts).every((k) => k === 'stamp' || k === 'capture' || k === 'sample')) return null;
+      const sample = query.get('sample');
+      let sampled: unknown;
+      try {
+        sampled = sample ? JSON.parse(sample) : undefined;
+      } catch {
+        return null;
+      }
+      return held(
+        (args[0] ?? null) === (query.get('cursor') || null) &&
+        opts.stamp === (query.get('stamp') === '1') &&
+        (opts.capture ?? null) === (query.get('capture') || null) &&
+        same(opts.sample ?? null, sampled ?? null),
+      );
+    }
+    case 'exportDumpChangesPlatform': {
+      const opts = args[2] as { sample?: unknown } | undefined;
+      return held(
+        args.length === 3 &&
+        typeof body.copyId === 'string' && args[0] === body.copyId &&
+        typeof body.seq === 'number' && args[1] === body.seq &&
+        opts !== undefined && opts !== null && typeof opts === 'object' &&
+        Object.keys(opts).every((k) => k === 'sample') &&
+        same(opts.sample ?? null, body.sample ?? null),
+      );
+    }
+    case 'stageDumpPagePlatform':
+    case 'stageDumpChangesPlatform':
+      return held(
+        args.length === 3 &&
+        typeof body.stageId === 'string' && args[0] === body.stageId &&
+        typeof body.seq === 'number' && args[1] === body.seq &&
+        Array.isArray(body.tables) && same(args[2], body.tables.map(doorFragment)),
+      );
+    case 'commitStagedDumpCheckedPlatform':
+      return sameStagedLoad(args, body, scopeId, false, nowMs, skew);
+    case 'commitStagedDumpJudgedPlatform':
+      return sameStagedLoad(args, body, scopeId, true, nowMs, skew);
+    case 'wipeCarriedPlatform': {
+      const opts = args[3] as Record<string, unknown> | undefined;
+      const asked = Object.fromEntries(
+        Object.entries({ expectRevision: body.expectRevision, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
+      );
+      if (opts === undefined || opts === null || typeof opts !== 'object') return null;
+      const { markCopy, ...rest } = opts;
+      return held(
+        args.length === 4 &&
+        args[0] === scopeId &&
+        same(args[1], body.expectLoadStamp) &&
+        same(args[2], { to: body.carriedTo, at: body.at }) &&
+        same(rest, asked) &&
+        markCopy === (body.markCopy !== undefined),
+      );
+    }
+    case 'keptCopyPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'releaseKeptCopyPlatform':
+      return held(
+        args.length === (body.loadStamp !== undefined ? 3 : 2) &&
+        same(args[0], body.revision) &&
+        args[1] === (body.markCopy !== undefined) &&
+        (body.loadStamp === undefined || same(args[2], body.loadStamp)),
+      );
+    case 'discardKeptCopy':
+      return held(
+        args.length === (body.loadStamp !== undefined ? 5 : 4) &&
+        args[0] === scopeId &&
+        same(args[1], body.revision) &&
+        same(args[2], { to: body.carriedTo, at: body.at }) &&
+        args[3] === (body.markCopy !== undefined) &&
+        (body.loadStamp === undefined || same(args[4], body.loadStamp)),
+      );
+    case 'setLifecycle': {
+      // The host passes the lifecycle as the schema parses it, so the body's is judged parsed the same way.
+      const asked = scopeLifecycle.safeParse(body.lifecycle);
+      return held(args.length === 2 && asked.success && same(args[0], asked.data) && (args[1] ?? null) === (body.tenantId ?? null));
+    }
+    case 'switchSystemSchedulesPlatform':
+      return held(
+        args.length === 6 &&
+        args[0] === body.moduleId &&
+        args[1] === scopeId &&
+        args[2] === body.to &&
+        stampedNear(args[3], nowMs, skew) &&
+        args[4] === (body.tenantHeld ?? false) &&
+        (args[5] ?? null) === (body.fence ?? null),
+      );
+    case 'systemGrantsStatusPlatform':
+    case 'peerGrantsStatusPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'revokeCapabilityPlatform':
+      return held(args.length === 2 && args[0] === body.capabilityId && args[1] === body.actor);
+    case 'revokeEntityGrantPlatform': {
+      const writer = args[4] as { tenantId?: unknown; door?: unknown; actor?: unknown } | undefined;
+      let object: string;
+      try {
+        object = entityObjectRef(body.entity as never, 'revokeEntityGrant');
+      } catch {
+        return null;
+      }
+      return held(
+        args.length === 5 &&
+        args[0] === `principal:${String(body.principalId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        args[2] === object &&
+        stampedNear(args[3], nowMs, skew) &&
+        exactKeys(writer, ['tenantId', 'door', 'actor']) &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.tenantId === body.tenantId &&
+        writer.door === 'revokeEntityGrant' &&
+        writer.actor === body.actor,
+      );
+    }
+    case 'changeScopeRoleBoundedPlatform': {
+      const writer = args[6] as { door?: unknown; actor?: unknown } | undefined;
+      return held(
+        args.length === 7 &&
+        args[0] === body.tenantId &&
+        args[1] === body.scopeId &&
+        args[2] === body.caller &&
+        args[3] === body.principal &&
+        args[4] === body.from &&
+        args[5] === body.to &&
+        exactKeys(writer, ['door', 'actor']) &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'changeScopeRoleBounded' &&
+        writer.actor === body.caller,
+      );
+    }
+    case 'revokeScopeRolesBoundedPlatform': {
+      const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
+      return held(
+        args.length === 5 &&
+        args[0] === body.tenantId &&
+        args[1] === body.scopeId &&
+        args[2] === body.caller &&
+        args[3] === body.principal &&
+        exactKeys(writer, ['door', 'actor']) &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'revokeScopeRolesBounded' &&
+        writer.actor === body.caller,
+      );
+    }
+    case 'revokeScopeRolePlatform': {
+      const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;
+      return held(
+        args.length === 5 &&
+        args[0] === `principal:${String(body.principal)}` &&
+        args[1] === `role:${String(body.roleKey)}` &&
+        args[2] === `scope:${scopeId}` &&
+        body.scopeId === scopeId &&
+        stampedNear(args[3], nowMs, skew) &&
+        exactKeys(writer, ['door', 'actor']) &&
+        writer !== undefined && writer !== null && typeof writer === 'object' &&
+        writer.door === 'revokeScopeRole' &&
+        writer.actor === 'unattributed',
+      );
+    }
+    case 'markCopyPlatform':
+      return held(args.length === 0);
+    case 'clearCopyMarkPlatform':
+      return held(body.expect === undefined || body.expect === null ? args.length === 0 : args.length === 1 && same(args[0], body.expect));
+    case 'markEventsDrainedPlatform':
+      return held(args.length === 2 && Array.isArray(body.eventIds) && same(args[0], body.eventIds) && args[1] === body.drainedAt);
+    case 'redrainEventsPlatform':
+      return held(args.length === 1 && typeof body.drainedBefore === 'string' && args[0] === body.drainedBefore);
+    case 'retryPlatformRequestPlatform':
+      return held(args.length === 1 && typeof body.id === 'string' && args[0] === body.id);
+    case 'retryExecutorDeliveryPlatform':
+      return held(args.length === 2 && typeof body.eventId === 'string' && args[0] === body.eventId && args[1] === `executor:${String(body.executorId)}`);
+    // The body decides which of the two settles runs: one with an event goes by the verb that writes it, any other by the plain one.
+    case 'settlePlatformRequestPlatform':
+      return held(
+        !body.event &&
+        args.length === 5 &&
+        args[0] === body.id &&
+        args[1] === body.status &&
+        args[2] === (body.result === undefined ? null : JSON.stringify(body.result)) &&
+        args[3] === (body.lastError ?? null) &&
+        args[4] === (body.failure == null ? null : JSON.stringify(body.failure)),
+      );
+    case 'settlePlatformRequestWithEventPlatform': {
+      const outcome = args[3] as Record<string, unknown> | null | undefined;
+      return held(
+        !!body.event &&
+        args.length === 4 &&
+        args[0] === body.tenantId &&
+        args[1] === scopeId &&
+        args[2] === body.id &&
+        outcome !== null && outcome !== undefined && typeof outcome === 'object' &&
+        Object.keys(outcome).every((k) => k === 'status' || k === 'result' || k === 'lastError' || k === 'failure' || k === 'event') &&
+        outcome.status === body.status &&
+        same(outcome.result ?? null, body.result ?? null) &&
+        (outcome.lastError ?? null) === (body.lastError ?? null) &&
+        same(outcome.failure ?? null, body.failure ?? null) &&
+        same(outcome.event, body.event),
+      );
+    }
+    case 'writeConnectionKeyPlatform': {
+      // The key is the body's, on the scope (`connector-grant`) or the one entity it names (`connector-entity-grant`).
+      let object: string;
+      if (path === '/internal/connector-entity-grant') {
+        try {
+          object = entityObjectRef(body.entity as never, 'connectorGrantLocal');
+        } catch {
+          return null;
+        }
+      } else if (body.entity !== undefined) {
+        return null;
+      } else {
+        object = `scope:${scopeId}`;
+      }
+      return held(
+        args.length === 4 &&
+        args[0] === `connection:${String(body.connectionId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        args[2] === object &&
+        args[3] === (body.expiresAt ?? null),
+      );
+    }
+    case 'revokeConnectionKeyPlatform':
+      return held(
+        args.length === 3 &&
+        args[0] === `connection:${String(body.connectionId)}` &&
+        args[1] === `granted:${String(body.permission)}` &&
+        stampedNear(args[2], nowMs),
+      );
+    case 'importCursorMovePlatform': {
+      const asked = importCursorMoveAt.safeParse(body.at);
+      const move = args[0] as Record<string, unknown> | null | undefined;
+      if (!asked.success || args.length !== 1 || move === null || move === undefined || typeof move !== 'object') return null;
+      const { now, ...rest } = move;
+      return held(same(rest, asked.data) && stampedNear(now, nowMs));
+    }
+    case 'discardStagedDumpPlatform':
+      return held(args.length === 1 && typeof body.stageId === 'string' && args[0] === body.stageId);
+    case 'endDumpCapturePlatform':
+      return held(args.length === 1 && typeof body.copyId === 'string' && args[0] === body.copyId);
+    case 'loadMarkerPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'importDumpChecked':
-      return sameLoad(args, body, scopeId, false);
+      return sameLoad(args, body, scopeId, false, nowMs, skew);
     case 'importDumpJudged':
-      return sameLoad(args, body, scopeId, true);
+      return sameLoad(args, body, scopeId, true, nowMs, skew);
     default:
       return null;
   }
@@ -513,7 +866,7 @@ export async function admitSignedPlatform(input: {
   if (typeof input.audience !== 'string' || input.audience === '') {
     throw new SupervisorIdentityFault("scope supervisor: no wire audience is configured, so no control plane's call can be verified");
   }
-  const refuse = (reason: SupervisorRelayRefusal | 'route' | 'call', wire?: WireRefusalReason): SupervisorPlatformVerdict =>
+  const refuse = (reason: SupervisorRelayRefusal | 'route' | 'call' | 'clock', wire?: WireRefusalReason): SupervisorPlatformVerdict =>
     wire === undefined ? { ok: false, reason } : { ok: false, reason, wire };
   const proof = input.proof as Partial<SignedPlatformProof> | null | undefined;
   if (
@@ -560,8 +913,12 @@ export async function admitSignedPlatform(input: {
   }
   if (body.tenantId !== undefined && body.tenantId !== lines.tenantId) return refuse('call');
   if (body.scopeId !== undefined && body.scopeId !== serves.scopeId) return refuse('call');
-  const args = signedArguments(input.method, input.args, body, serves.scopeId, query);
+  // A call whose signed target names another scope is not this scope's, whatever the method then compares.
+  if (query.has('scopeId') && query.get('scopeId') !== serves.scopeId) return refuse('call');
+  const skew: ClockSkew = { refused: false };
+  const args = signedArguments(input.method, input.args, body, serves.scopeId, query, path, input.nowSeconds * 1000, skew);
   if (args === null) return refuse('call');
+  if (skew.refused) return refuse('clock');
   let wire: WireRefusalReason | undefined;
   const verdict = await verifyWireEnvelope({
     headers: { get: (name) => (name === WIRE_ENVELOPE_HEADER ? proof.envelope! : name === WIRE_SIGNATURE_HEADER ? proof.signature! : null) },

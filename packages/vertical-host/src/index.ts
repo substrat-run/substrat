@@ -1031,6 +1031,8 @@ export interface VerticalScopeHost {
    */
   scopeRoleRefusal?(scopeId: ScopeId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
   revokeScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
+  /** `revokeScopeRole`, as the platform's own take-back of a seat asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolePlatform?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean>;
   /**
    * #3962: the role the owner of `scopeId` is seated in: its scope type's declared `ownerRole`, or
    * `fallback` (`ownerRoleKey`). The hand-over seats and revokes this one, the role provisioning
@@ -1056,6 +1058,14 @@ export interface VerticalScopeHost {
   changeScopeRoleBounded?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage>;
+  /** `changeScopeRoleBounded`, as the platform's own member role move asks for it. Optional: a host without it answers 501 there. */
+  changeScopeRoleBoundedPlatform?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage>;
+  /** `revokeScopeRolesBounded`, as the platform's own member removal asks for it. Optional: a host without it answers 501 there. */
+  revokeScopeRolesBoundedPlatform?(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }>;
   revokeScopeRolesBounded?(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
@@ -2181,9 +2191,11 @@ export function mountPlatformSurface<Env extends object>(
    * that takes no proof, it is the route's host as before. The body is read once, as text, and the
    * route's own read of it is answered from Hono's cache.
    */
+  const platformSwitchOn = (env: Env): boolean => supervisorSignedRelayOn((env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR]);
+
   async function signedHostFor(c: Context<{ Bindings: Env }>): Promise<VerticalScopeHost> {
     const host = deps.hostFor(c.env);
-    if (!host.withPlatformProof || !supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR])) {
+    if (!host.withPlatformProof || !platformSwitchOn(c.env)) {
       return host;
     }
     const body = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.text();
@@ -2264,7 +2276,7 @@ export function mountPlatformSurface<Env extends object>(
   // scope whole.
   app.get('/internal/export-page', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.exportScopePageLocal) return refuseStatus(c, 501, 'this deployment exports a scope only whole (#2450) — redeploy it');
     const cursor = c.req.query('cursor');
     // `stamp=1` is a carry's export, as on `/internal/export`: its first page mints the load stamp.
@@ -2319,7 +2331,7 @@ export function mountPlatformSurface<Env extends object>(
   // scope takes meanwhile; these batches carry them to the stage until none are left. A host built
   // before them answers 501, and the platform copies at a quiet moment instead.
   app.post('/internal/export-changes', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.exportScopeChangesLocal) return refuseStatus(c, 501, 'this deployment cannot catch a copy up (#2450) — redeploy it');
     const body = z
       .object({ scopeId: scopeIdOf, copyId: z.string().min(1), seq: z.number().int().nonnegative(), sample: scopeDumpSample.optional() })
@@ -2328,28 +2340,28 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/capture/end', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.endScopeCaptureLocal) return refuseStatus(c, 501, 'this deployment captures nothing (#2450) — redeploy it');
     const body = z.object({ scopeId: scopeIdOf, copyId: z.string().min(1) }).parse(await c.req.json());
     return c.json(await host.endScopeCaptureLocal(body.scopeId, body.copyId));
   });
 
   app.post('/internal/stage', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.stageScopePageLocal) return refuseStatus(c, 501, 'this deployment restores a scope only whole (#2450) — redeploy it');
     const body = stagePageBody.parse(await c.req.json());
     return c.json(await host.stageScopePageLocal(body.scopeId, body.stageId, body.seq, body.tables));
   });
 
   app.post('/internal/stage-changes', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.stageScopeChangesLocal) return refuseStatus(c, 501, 'this deployment cannot catch a copy up (#2450) — redeploy it');
     const body = stageChangesBody.parse(await c.req.json());
     return c.json(await host.stageScopeChangesLocal(body.scopeId, body.stageId, body.seq, body.tables));
   });
 
   app.post('/internal/restore-staged', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.restoreStagedScopeLocal) return refuseStatus(c, 501, 'this deployment restores a scope only whole (#2450) — redeploy it');
     const body = restoreStagedBody.parse(await c.req.json());
     // #2447: the role set the repair below defines, judged before the dump is imported. The staged
@@ -2416,7 +2428,7 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/stage/discard', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.discardStagedScopeLocal) return refuseStatus(c, 501, 'this deployment stages nothing (#2450) — redeploy it');
     const body = z.object({ scopeId: scopeIdOf, stageId: z.string().min(1) }).parse(await c.req.json());
     return c.json(await host.discardStagedScopeLocal(body.scopeId, body.stageId));
@@ -2427,7 +2439,7 @@ export function mountPlatformSurface<Env extends object>(
   // then sends it back as `expect`, so a store the winning carry loaded, or that took a write
   // since it went live, is never overwritten. Metadata only: no scope bytes cross.
   app.get('/internal/load-marker', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.loadMarkerLocal) {
       return refuseStatus(c, 501, 'this deployment cannot fence a carry\'s restore (#1722) — redeploy it');
     }
@@ -2439,7 +2451,7 @@ export function mountPlatformSurface<Env extends object>(
   // staff resolution that wipes it, fenced on the revision the operator read. Both behind the
   // same platform gate; the control plane's staff-only route is the only caller.
   app.get('/internal/kept-copy', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.keptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json({ kept: await host.keptCopyLocal(scopeIdOf.parse(c.req.query('scopeId'))) });
   });
@@ -2454,7 +2466,7 @@ export function mountPlatformSurface<Env extends object>(
         loadStamp: z.string().min(1).nullable().optional(),
       })
       .parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.releaseKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json(
       await host.releaseKeptCopyLocal(
@@ -2468,7 +2480,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/kept-copy/discard', async (c) => {
     const body = discardKeptBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.discardKeptCopyLocal) return refuseStatus(c, 501, 'this deployment keeps no copies (#1722) — redeploy it');
     return c.json(
       await host.discardKeptCopyLocal(
@@ -2488,7 +2500,7 @@ export function mountPlatformSurface<Env extends object>(
   // restore like any scope, which `/internal/delete-scope` (a reap) would not.
   app.post('/internal/wipe-carried', async (c) => {
     const body = wipeCarriedBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.wipeCarriedLocal) {
       return refuseStatus(c, 501, 'this deployment cannot fence a carried copy\'s wipe (#1722) — redeploy it');
     }
@@ -2511,7 +2523,7 @@ export function mountPlatformSurface<Env extends object>(
   // audits; this end only stamps, idempotently, and says whether it did.
   app.post('/internal/mark-copy', async (c) => {
     const body = z.object({ scopeId: scopeIdOf, lineage: scopeLineage }).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).markCopyLocal(body.scopeId, body.lineage));
+    return c.json(await (await signedHostFor(c)).markCopyLocal(body.scopeId, body.lineage));
   });
 
   // #3108: a seeded preview's sample world. Both routes are refused for any scope that is not a
@@ -2577,7 +2589,7 @@ export function mountPlatformSurface<Env extends object>(
       })
       .parse(await c.req.json());
     return c.json(
-      await deps.hostFor(c.env).clearCopyMarkLocal(body.scopeId, body.lineage, ...(body.expect ? [body.expect] : [])),
+      await (await signedHostFor(c)).clearCopyMarkLocal(body.scopeId, body.lineage, ...(body.expect ? [body.expect] : [])),
     );
   });
 
@@ -2705,7 +2717,7 @@ export function mountPlatformSurface<Env extends object>(
   });
   app.post('/internal/mark-drained', async (c) => {
     const body = markDrainedBody.parse(await c.req.json());
-    const drained = await deps.hostFor(c.env).markEventsDrainedLocal(body.scopeId, body.eventIds, body.drainedAt);
+    const drained = await (await signedHostFor(c)).markEventsDrainedLocal(body.scopeId, body.eventIds, body.drainedAt);
     return c.json({ drained });
   });
   // The retention prune (#1334). No audit here, as with the stamp: the platform's
@@ -2736,7 +2748,7 @@ export function mountPlatformSurface<Env extends object>(
       return refuse(c, 'validation_failed', 'countOnly is not honoured here — POST to /internal/redrain-count instead');
     }
     const body = redrainEventsBody.parse(raw);
-    const redrained = await deps.hostFor(c.env).redrainEventsLocal(body.scopeId, body.drainedBefore);
+    const redrained = await (await signedHostFor(c)).redrainEventsLocal(body.scopeId, body.drainedBefore);
     return c.json({ redrained });
   });
   // The read-only half (#1545): how many rows the reopen above would touch. Its OWN path,
@@ -2850,7 +2862,7 @@ export function mountPlatformSurface<Env extends object>(
 
   // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, as the
   // platform runs it on a deployed app. A registration is run by the scope's own wake (K-69), where the
-  // uploader set the move switch beside the supervisor class; a withdrawal stops one not yet run; a
+  // uploader set the move switch beside the supervisor class; a withdrawal stops one before its seal; a
   // rollback runs here and now. Each answers the scope's own word, parsed by the shared vocabulary.
   // Behind the one gate above, as every route here is.
   const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal'>(
@@ -3161,8 +3173,7 @@ export function mountPlatformSurface<Env extends object>(
   app.post('/internal/capabilities/revoke', async (c) => {
     const body = capabilityRevokeRequest.parse(await c.req.json());
     const tenant = c.req.query('tenantId');
-    const before = await deps
-      .hostFor(c.env)
+    const before = await (await signedHostFor(c))
       .revokeCapabilityLocal(body.scopeId, body.capabilityId, body.actor, tenant === undefined ? undefined : tenantIdOf.parse(tenant));
     return c.json(capabilityRevokeAnswer.parse({ before }));
   });
@@ -3174,7 +3185,7 @@ export function mountPlatformSurface<Env extends object>(
   // already revoked, is `{ changed: false }`, never a 404, which is how a deployment built before
   // this route (or on a host without the verb) answers.
   app.post('/internal/entity-grants/revoke', async (c) => {
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.revokeEntityGrantLocal) return c.notFound();
     const body = entityGrantRevokeRequest.parse(await c.req.json());
     return c.json(entityGrantRevokeAnswer.parse(await host.revokeEntityGrantLocal(body)));
@@ -3192,8 +3203,11 @@ export function mountPlatformSurface<Env extends object>(
   // as on the member routes. The read and the tombstone are two steps, not one scope task, so two
   // take-backs at once could both pass the last-seat check; staff-only and rare, so it is said here
   // rather than closed. One seat per call; there is no bulk form.
-  const seatHost = (env: Env, verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[]) => {
-    const host = deps.hostFor(env);
+  const seatHost = (
+    env: Env,
+    verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[],
+    host: VerticalScopeHost = deps.hostFor(env),
+  ) => {
     if (verbs.some((v) => typeof host[v] !== 'function')) {
       throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     }
@@ -3221,7 +3235,10 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/role-seats/take-back', async (c) => {
     const body = roleSeatTakeBackBody.parse(await c.req.json());
-    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole']);
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole'], await signedHostFor(c));
+    // Off, a host from before the twin serves the take-back by its plain method, as it did.
+    const takeSeat = typeof host.revokeScopeRolePlatform === 'function' ? host.revokeScopeRolePlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRole;
+    if (!takeSeat) throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     const [held, state, owner] = await Promise.all([
       host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
       host.roleStateLocal(body.tenantId, body.scopeId),
@@ -3263,7 +3280,7 @@ export function mountPlatformSurface<Env extends object>(
           '(substrat scope unseat --system-held). Nothing was taken back',
       });
     }
-    await host.revokeScopeRole(body.scopeId, body.principal, body.roleKey);
+    await takeSeat.call(host, body.scopeId, body.principal, body.roleKey);
     return c.json(roleSeatTakeBack.parse({ principal: body.principal, roleKey: body.roleKey, remaining }));
   });
 
@@ -3498,8 +3515,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/connector-grant', async (c) => {
     const body = connectorGrantBody.parse(await c.req.json());
-    await deps
-      .hostFor(c.env)
+    await (await signedHostFor(c))
       .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId);
     return c.json({ granted: body.permission, scopeId: body.scopeId });
   });
@@ -3507,8 +3523,7 @@ export function mountPlatformSurface<Env extends object>(
   // #4857: the key on one entity of the scope. The host takes it off any other target it held there.
   app.post('/internal/connector-entity-grant', async (c) => {
     const body = connectorEntityGrantBody.parse(await c.req.json());
-    await deps
-      .hostFor(c.env)
+    await (await signedHostFor(c))
       .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId, body.entity);
     return c.json({ granted: body.permission, scopeId: body.scopeId, entity: body.entity });
   });
@@ -3519,7 +3534,7 @@ export function mountPlatformSurface<Env extends object>(
   // revoke here yet" and changes nothing.
   app.post('/internal/connector-revoke', async (c) => {
     const body = connectorRevokeBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.connectorRevokeLocal) return refuseStatus(c, 501, 'this deployment cannot revoke a connector grant — redeploy it');
     const revoked = await host.connectorRevokeLocal(body.connectionId, body.scopeId, body.permission, body.tenantId);
     return c.json({ revoked, scopeId: body.scopeId });
@@ -3533,7 +3548,7 @@ export function mountPlatformSurface<Env extends object>(
   // what a deployment built before it answers, and the platform reads it as exactly that.
   app.post('/internal/system-switch', async (c) => {
     const body = systemSwitchBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemSwitchLocal) {
       return refuseStatus(c, 501, 'this deployment cannot switch schedules (#1666) — redeploy it');
     }
@@ -3564,7 +3579,7 @@ export function mountPlatformSurface<Env extends object>(
   // push (`applied: false`, still a 200). 501 is a deployment built before the route.
   app.post('/internal/lifecycle', async (c) => {
     const body = lifecycleBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.setLifecycleLocal) {
       return refuseStatus(c, 501, 'this deployment cannot hold a scope by its lifecycle (#1713) — redeploy it');
     }
@@ -3578,7 +3593,7 @@ export function mountPlatformSurface<Env extends object>(
   // it: a deployment built before this shipped satisfies `VerticalScopeHost` without it.
   app.get('/internal/system-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read schedule switches (#1674) — redeploy it');
     }
@@ -3590,7 +3605,7 @@ export function mountPlatformSurface<Env extends object>(
   // deployment holds no admin log), and a 501 naming the redeploy when the host predates it.
   app.get('/internal/peer-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.peerGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read peer switches (#1706) — redeploy it');
     }
@@ -4028,7 +4043,7 @@ export function mountPlatformSurface<Env extends object>(
   });
   app.post('/internal/import-cursor', async (c) => {
     const body = importCursorBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.importCursorLocal) {
       return refuseStatus(c, 501, 'this deployment cannot move an import watermark (#1705) — redeploy it. Nothing was moved.');
     }
@@ -4052,7 +4067,7 @@ export function mountPlatformSurface<Env extends object>(
   // answers whether a row moved: one that is not (or no longer) dead moves nothing.
   app.post('/internal/platform-requests/retry', async (c) => {
     const body = retryIntentBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.retryPlatformRequestLocal) {
       return refuseStatus(c, 501, 'this deployment cannot re-drive an intent (#3365) — redeploy it. Nothing was moved.');
     }
@@ -4061,7 +4076,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/executor-deliveries/retry', async (c) => {
     const body = retryDeliveryBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.retryExecutorDeliveryLocal) {
       return refuseStatus(c, 501, 'this deployment cannot re-drive a delivery (#3365) — redeploy it. Nothing was moved.');
     }
@@ -4070,7 +4085,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/platform-requests/settle', async (c) => {
     const body = settleBody.parse(await c.req.json());
-    await deps.hostFor(c.env).settlePlatformRequest(body.tenantId, body.scopeId, body.id, {
+    await (await signedHostFor(c)).settlePlatformRequest(body.tenantId, body.scopeId, body.id, {
       status: body.status,
       result: body.result,
       lastError: body.lastError ?? null,
@@ -4549,10 +4564,9 @@ export function mountPlatformSurface<Env extends object>(
   >>;
 
   /** The hook, the host's member verbs and the vertical's directory every member route needs, or a 501. */
-  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) => {
+  const memberSurface = (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }, host: VerticalScopeHost = deps.hostFor(env)) => {
     const members = deps.members;
     if (!members) throw new HTTPException(501, { message: 'this app declares no member roles' });
-    const host = deps.hostFor(env);
     const verbs: (keyof MemberVerbs)[] = [
       'assignScopeRoleBounded', 'listScopeRoleHolders', 'changeScopeRoleBounded', 'revokeScopeRolesBounded', 'revokeScopeRole',
       'mintBecomeCapabilityBounded', 'revokeBecomeCapability', 'becomeLinkStates',
@@ -4679,7 +4693,13 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/members/role', async (c) => {
     const body = memberRoleBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    // Off, a host from before the twin (an older adapter beside this host) serves the move by its plain method, as it did.
+    const change = typeof host.changeScopeRoleBoundedPlatform === 'function' ? host.changeScopeRoleBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.changeScopeRoleBounded;
+    if (!change) {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member role move — update @substrat-run/adapter-cloudflare' });
+    }
     if (!surface.members.roles.includes(body.to)) {
       throw new HTTPException(400, { message: `'${body.to}' is not a role this app lets the dashboard assign` });
     }
@@ -4698,7 +4718,7 @@ export function mountPlatformSurface<Env extends object>(
       });
     }
     // One scope task: both bounds, then the tombstone and the grant together, or nothing.
-    const bound = await surface.host.changeScopeRoleBounded(body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
+    const bound = await change.call(host, body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
     assertCovered(bound, `${body.from}' to '${body.to}`, 'move a member from');
     return c.json({ principal: body.principal, from: body.from, to: body.to });
   });
@@ -4714,7 +4734,12 @@ export function mountPlatformSurface<Env extends object>(
   // A failure after 1 leaves a narrowing behind, and the same call completes it.
   app.post('/internal/members/remove', async (c) => {
     const body = memberRemoveBody.parse(await c.req.json());
-    const surface = memberSurface(c.env, body);
+    const host = await signedHostFor(c);
+    const surface = memberSurface(c.env, body, host);
+    const removeRoles = typeof host.revokeScopeRolesBoundedPlatform === 'function' ? host.revokeScopeRolesBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRolesBounded;
+    if (!removeRoles) {
+      throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member removal — update @substrat-run/adapter-cloudflare' });
+    }
     const [held, invite] = await Promise.all([
       manageableRoles(surface, body),
       surface.directory.getInvite(body.scopeId, body.principal),
@@ -4725,7 +4750,7 @@ export function mountPlatformSurface<Env extends object>(
     if (held.length === 0 && !invite) {
       throw new HTTPException(404, { message: `${body.principal} holds no role in this scope and has no open invite` });
     }
-    const taken = await surface.host.revokeScopeRolesBounded(body.tenantId, body.scopeId, body.caller, body.principal);
+    const taken = await removeRoles.call(host, body.tenantId, body.scopeId, body.caller, body.principal);
     assertCovered(taken.coverage, body.principal, 'remove the member');
     if (invite) {
       // The link first, named by the row, then the row (#1686) — vertical-auth's

@@ -1,5 +1,55 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.298.0
+
+### Minor Changes
+
+- 9b3aad2: A scope move into a facet no longer tries for ever. A move whose target would not fit one object (1.8 times the scope's database size, against the object limit) is refused when asked, as `too-large` with the figures, and stopped if its wake finds it over the limit. A move that failed three tries that copied stops by itself, and a try that copied nothing does not count. A stopped move keeps the scope whole and served by its own object, with no copy left in the facet. Its registration says why, with the scope's rows and size, and what a person can do. The wave's progress shows it as `stopped`, and asking again starts the count afresh.
+- 386f0db: adapter-cloudflare: with `SUBSTRAT_SWEEP_NET` bound, a scope whose alarm had lost due work, or that `compare` counts missed, writes a `substrat:sweep-net` row with the reason to its sweep record; a net starts only from a visit in the pulse window, so the scope still pulses for the dashboard; the row is written when a scope's reason changes, at most 20 a pass and one summary row; overdue counts on a scope that held a mark when the visit began, whatever its version (a reconcile makes the mark due rather than removing it), and repairs elsewhere are counted apart; an alarm its own run set past work it met is waiting, not late, and one set in the past that never fired is late; the drain says a lost executor retry it re-armed itself, where only the retries are the alarm's; the net's line carries the pass's length (K-69).
+  control-plane-api: the platform entry carries that sweeper.
+
+### Patch Changes
+
+- 2d0d332: A scope's own wake leases its move's transition claim for the wake's bound (90 s by default) rather than fifteen minutes, so a move whose wake was reset mid-copy is continued by the next wake. A withdrawal that meets a wake past its lease stands: that wake no longer writes the move's registration back, arms a retry or seals the scope.
+- 2d0d332: A scope move's withdrawal is decided against the move's seal, its one point of no return. Before the seal a withdrawal wins, with the move under way too, and the scope stays in its own object. From the seal on it is refused as `sealed`: the move finishes, and a rollback is the way back. A withdrawal answers what happens.
+- 6b7847f: The routes that wipe what a carry left behind, read and let go of a kept copy, discard a stage and end a capture (`wipe-carried`, `kept-copy`, `kept-copy/release`, `kept-copy/discard`, `stage/discard`, `capture/end`): the platform's calls to these routes are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for.
+- fd9b57b: A supervisor whose scope code does not have a method it holds to the control plane's signed call refuses that call as unavailable, to be made again once the app is redeployed, instead of answering a plain failure. The routes the control plane calls into a vertical are counted against the ones the supervisor holds, so a new route cannot be added unheld unnoticed.
+
+  With the signed relay on, a call whose signed target names another scope than the one it is made at is refused, and the time the host took a carried switch-off at is held to the supervisor's clock like the other times the host stamps.
+
+- 0021fa5: The platform's calls to the transfer routes that carry a scope in pages (`export-page`, `export-changes`, `stage`, `stage-changes`, `restore-staged`, `load-marker`) are held by the supervisor like those of the other transfer routes: with the signed relay on, each is admitted only for the arguments it was signed for. The move between a scope and its facet is unchanged by this release.
+- 8be2e52: When the supervisor refuses a signed platform call only because a time the host stamped is further from its clock than the margin, it logs the reason as `clock` and not `call`; a missing method on older scope code is recognised by the facet's whole message; the two attachment text calls are counted under their own work and not as unattributed.
+- 2efcdae: adapter-cloudflare: with a due switch bound, a pass that takes back a first attempt the scope's alarm held and lost, once `SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound, says so (`overdue`), once per delivery; a pass that finds the alarm stuck in the past sets it again, as it does an unset one; the net's row says the visit re-armed the alarm or made the work itself (K-69).
+  kernel: `ExecutorDrainReport.overdue` documents both.
+  control-plane-api: the platform entry carries the sweeper's new wording.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [8437631]
+- Updated dependencies [2efcdae]
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+
+## 0.297.0
+
+### Minor Changes
+
+- 6015091: kernel: a drain report says when the scope's alarm owns all of its executor work (`alarmOwned`), a schedule report counts the skips that alarm holds (`byAlarm`), and a freshness report says when the alarm took the checks (`byAlarm`); each says `overdue` where the alarm had lost work that was due (K-69).
+  adapter-cloudflare: behind `SUBSTRAT_SWEEP_NET` (off by default; `compare` or `on`), the scope sweeper visits a scope whose alarm owns all of its work every twenty minutes instead of every pass. `compare` still visits every scope and counts the visits the net would have skipped that did work or found the alarm lost (K-69). The mark is keyed on the version and the alarm switches.
+  control-plane-api: the platform entry carries the sweeper with the net.
+
+### Patch Changes
+
+- 522c93d: A scope carried onto another script (a push to a preview, `scope bind`, adopt-serving, rebind) keeps its attachment text: the platform reads it from the source after the copy's last batch and takes it on the destination after the load (`/internal/attachment-text`), instead of the load queueing one extraction per attachment and leaving the text `pending` and out of search until a job driver has re-read every file. A row is trusted only for an attachment holding the same sha256; every other attachment is queued again, a source or destination without the route falls back to the old behaviour, and a store loaded or written meanwhile refuses the carry. Also fixes `carriesAttachmentText` being ignored by a load run in one transaction.
+- d18281a: A move or rollback of a scope's class whose object resets now releases its transition claim and cleans up its copy through a stub of its own, so the next move or rollback is not refused for the claim's whole lease; a release that cannot be made never hides the run's own error.
+- f6acc90: A stage a scope class rollback left behind with no progress record naming it (its run stopped between staging the first page and recording it) is replaced by the next rollback under a later claim, instead of refusing every rollback until the stage ages out. A stage the live claim, a copy job or a load in progress holds is never replaced.
+- b469aac: The directory comparison writes an owner's progress once, when its comparison finishes or when a pass ends with it unfinished, instead of after every table page: about 50 fewer directory rows written per owner per run.
+- Updated dependencies [522c93d]
+- Updated dependencies [0d97032]
+- Updated dependencies [6015091]
+  - @substrat-run/kernel@0.297.0
+  - @substrat-run/contracts@0.287.0
+
 ## 0.296.1
 
 ### Patch Changes

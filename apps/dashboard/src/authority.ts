@@ -1805,7 +1805,8 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     channel: string,
     versionId: string,
     acknowledge?: PromotionAcknowledgement,
-  ): Promise<void> {
+  ): Promise<{ safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] } | undefined> {
+    // K-79: the installs the promote took no safety copy of ride its answer, for the dialog to show.
     return this.post(
       `/verticals/${encodeURIComponent(verticalSlug)}/channels/${encodeURIComponent(channel)}/promote`,
       { versionId, ...(acknowledge ? { acknowledge } : {}) },

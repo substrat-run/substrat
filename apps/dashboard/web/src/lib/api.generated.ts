@@ -48,7 +48,7 @@ export interface ClientOptions {
    *
    * The one thing here the model does NOT declare: an app picks its error
    * envelope in its own `app.onError`, so this is a best effort over the shapes in
-   * use — `{ error }`, and problem+json's `detail`/`title` — and an app that
+   * use — problem+json's `detail` first, then an app's own `{ error }`, then `title` — and an app that
    * answers something else says so here rather than being guessed at.
    */
   errorMessage?: (body: unknown, response: Response) => string | undefined;
@@ -57,7 +57,7 @@ export interface ClientOptions {
 function defaultErrorMessage(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const b = body as Record<string, unknown>;
-  for (const key of ['error', 'detail', 'title', 'message']) {
+  for (const key of ['detail', 'error', 'title', 'message']) {
     if (typeof b[key] === 'string') return b[key] as string;
   }
   return undefined;
@@ -1507,7 +1507,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/promote` — `dashboard/promote-deployment`
    */
-  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true }>;
+  promoteDeployment(input: { slug: string; channel: "prod"; versionId: string; acknowledge?: { permissionChange?: boolean; migrationChange?: boolean; exportBreak?: boolean; roleStateUnjudged?: boolean; entitlementChange?: boolean; withoutCopy?: boolean; review?: { base: string | null; digest: string } } }): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }>;
 
   /**
    * This team's public reads per app and host (D-86)

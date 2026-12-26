@@ -48,6 +48,16 @@ const hosts = [
 ] as const;
 
 describe.each(hosts)('the inbound contract over $host', ({ via, port }) => {
+  it('tells the handler once that the connection ended, whoever ended it', async () => {
+    const c = await open(port());
+    await login(c);
+    const id = (w.logs().filter((l) => l.event === 'login' && l.outcome === 'ok').at(-1) as { connection: string }).connection;
+    c.sock.destroy();
+    await until(() => w.logs().some((l) => l.event === 'handler-closed' && l.connection === id));
+    await new Promise((r) => setTimeout(r, 400)); // a second call, if one were coming, would be here
+    expect(w.logs().filter((l) => l.event === 'handler-closed' && l.connection === id)).toHaveLength(1);
+  });
+
   it('calls open first, so the server speaks before the client', async () => {
     const c = await open(port());
     expect(await c.wait(/\r\n/)).toMatch(/^\* OK substrat trial IMAP ready\r\n$/);

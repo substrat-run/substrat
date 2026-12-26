@@ -79,6 +79,8 @@ import {
 export interface PlatformHostEnv {
   /** Injected at deploy (#1242); absent locally. */
   SUBSTRAT_VERSION_ID?: string;
+  /** The platform's address, a script secret of an uploaded app. The door handle's platform calls make theirs through it; a routes facet has none. */
+  CONTROL_PLANE_URL?: string;
   SCOPE: DurableObjectNamespace;
   /** The Worker Loader the supervisor loads the scope's facet through (#3466). */
   SCOPE_LOADER: WorkerLoader;

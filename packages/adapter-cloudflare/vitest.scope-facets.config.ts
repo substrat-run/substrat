@@ -72,6 +72,15 @@ writeFileSync(
         { name: 'SIGNALS_SCOPE', class_name: 'SignalsScopeDO' },
         // `supervisor.test.ts`'s scopes: their alarm fires only when a test runs it.
         { name: 'HELD_SCOPE', class_name: 'HeldScopeDO' },
+        // A move and a rollback with the signed relay on.
+        // A supervisor over scope code that predates the held transfer routes.
+        { name: 'OLDER_FACET_SCOPE', class_name: 'OlderFacetScopeDO' },
+        { name: 'SIGNED_MOVE_SCOPE', class_name: 'SignedMoveScopeDO' },
+        { name: 'SIGNED_MOVE_OBJECT_SCOPE', class_name: 'SignedMoveObjectScopeDO' },
+        // `move-wake-reset.test.ts`: the object form whose wake's transition claim is leased for a moment.
+        { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
+        // `move-try-bound.test.ts`: the object form whose wake judges a move against a 4 KB object limit.
+        { name: 'OBJECT_SCOPE_SMALL_LIMIT', class_name: 'ObjectScopeSmallLimitDO' },
       ],
     },
     migrations: [
@@ -89,6 +98,10 @@ writeFileSync(
       { tag: 'v12', new_sqlite_classes: ['SignalsScopeDO'] },
       { tag: 'v13', new_sqlite_classes: ['ObjectScopePagedDO'] },
       { tag: 'v14', new_sqlite_classes: ['HeldScopeDO'] },
+      { tag: 'v15', new_sqlite_classes: ['SignedMoveScopeDO', 'SignedMoveObjectScopeDO'] },
+      { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
+      { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
+      { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
@@ -104,6 +117,7 @@ writeFileSync(
     vars: {
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
+      OLDER_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'older-facet.ts'), { nodeCompat: true })),
       TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
       // 25d A: an app's routes facet, loaded as text by the fixture's main module.
       ROUTES_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'routes-facet.ts'), { nodeCompat: true })),

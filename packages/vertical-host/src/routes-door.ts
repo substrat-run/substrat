@@ -23,6 +23,7 @@ import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 import type { PeerTarget } from './peer-client.js';
 import { requestIdOf } from './invocation-log.js';
+import { platformCall, type RoutesPlatformEnv } from './routes-platform.js';
 
 export * from './routes-wire.js';
 import {
@@ -190,6 +191,8 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
           }
           throw substratError('validation_failed', `routes door: no desk verb '${deskVerb}'`);
         }
+        case 'platform':
+          return platformCall(this.#env as RoutesPlatformEnv, this.#tenant, node.scopeId, args[0], args[1]);
         case 'grantDeclaredShape': {
           const grant = this.#options.grantDeclaredShape;
           if (grant === undefined) throw substratError('unavailable', 'routes door: this app declares no bootstrap shape a route may give');

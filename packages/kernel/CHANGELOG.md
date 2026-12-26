@@ -1,5 +1,33 @@
 # @substrat-run/kernel
 
+## 0.298.0
+
+### Patch Changes
+
+- 4cc6657: The cost rollup no longer loses a whole day, or a row, when Cloudflare answers a name as an empty string (an R2 bucket or action, a script, namespace, object, or container application or instance): it is counted in the platform's own share under `(account)` or `(unnamed)`. An empty bucket, script, object or container name is the platform's own; an unnamed R2 action keeps its bucket's attribution, as class A. Every dataset's first page now has no lower bound, so an empty name is not left out.
+- 8437631: A prune keeps the retry material of a delivery that has not succeeded: the outbox row of an event whose journaled delivery is still pending or dead-lettered stays, whichever executors the caller names, until about 104 days after that delivery's last attempt: the delivery broker's 14-day dead-letter retention, counted back from the prune's `drainedBefore`, which is itself 90 days behind now. After that it is pruned like any other, so an executor an app removed does not hold rows for ever.
+- 2efcdae: adapter-cloudflare: with a due switch bound, a pass that takes back a first attempt the scope's alarm held and lost, once `SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound, says so (`overdue`), once per delivery; a pass that finds the alarm stuck in the past sets it again, as it does an unset one; the net's row says the visit re-armed the alarm or made the work itself (K-69).
+  kernel: `ExecutorDrainReport.overdue` documents both.
+  control-plane-api: the platform entry carries the sweeper's new wording.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
+## 0.297.0
+
+### Minor Changes
+
+- 6015091: kernel: a drain report says when the scope's alarm owns all of its executor work (`alarmOwned`), a schedule report counts the skips that alarm holds (`byAlarm`), and a freshness report says when the alarm took the checks (`byAlarm`); each says `overdue` where the alarm had lost work that was due (K-69).
+  adapter-cloudflare: behind `SUBSTRAT_SWEEP_NET` (off by default; `compare` or `on`), the scope sweeper visits a scope whose alarm owns all of its work every twenty minutes instead of every pass. `compare` still visits every scope and counts the visits the net would have skipped that did work or found the alarm lost (K-69). The mark is keyed on the version and the alarm switches.
+  control-plane-api: the platform entry carries the sweeper with the net.
+
+### Patch Changes
+
+- 522c93d: A scope carried onto another script (a push to a preview, `scope bind`, adopt-serving, rebind) keeps its attachment text: the platform reads it from the source after the copy's last batch and takes it on the destination after the load (`/internal/attachment-text`), instead of the load queueing one extraction per attachment and leaving the text `pending` and out of search until a job driver has re-read every file. A row is trusted only for an attachment holding the same sha256; every other attachment is queued again, a source or destination without the route falls back to the old behaviour, and a store loaded or written meanwhile refuses the carry. Also fixes `carriesAttachmentText` being ignored by a load run in one transaction.
+- Updated dependencies [0d97032]
+  - @substrat-run/contracts@0.287.0
+
 ## 0.296.1
 
 ### Patch Changes

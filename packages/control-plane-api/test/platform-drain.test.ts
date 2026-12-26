@@ -146,6 +146,27 @@ describe('drainScopePlatformRequests — a backlog larger than the room (#3365)'
     expect(single.refills()).toBe(0);
   });
 
+  it('a refusal of the refill is logged with its scope and does not fail the pass; a deployment without the route is skipped quietly', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const run = async (refill: () => Promise<unknown>) => {
+        const v = verticalWithBacklog(3, 4);
+        const client = { ...v.client, routeDueDeliveries: refill };
+        const handler: PlatformRequestHandler = async () => ({ status: 'done' });
+        return drainScopePlatformRequests(client as never, ctx, { [v.KIND]: handler }, { rounds: 2 });
+      };
+      expect(await run(async () => { throw new ControlPlaneError(403, 'refused'); })).toMatchObject({ done: 3 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(warn.mock.calls[0]![0] as string)).toMatchObject({ event: 'route-due.failed', tenantId: ctx.tenantId, scopeId: ctx.scopeId, status: 403 });
+      // The client turns 404 and 501 into null before it reaches the drain: nothing to log.
+      warn.mockClear();
+      expect(await run(async () => null)).toMatchObject({ done: 3 });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('a failing endpoint is tried once per drain, gives up visibly at the ceiling, and a re-drive delivers it', async () => {
     const v = verticalWithBacklog(3, 3);
     let up = false;

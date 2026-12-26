@@ -189,7 +189,67 @@ export interface FacetMoveRegistration {
   lastTriedAt?: string;
   /** A copy a wake paused at a page boundary (its budget ran out), for the next wake to continue. */
   copy?: FacetMoveCopyProgress;
+  /**
+   * Failed tries that copied at least one page (`FACET_MOVE_MAX_COPIED_TRIES`). Absent: none. A try that
+   * failed before it copied anything (the facet did not answer, another transition held the scope) costs
+   * almost nothing, and is counted in `attempts` alone.
+   */
+  copiedTries?: number;
+  /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
+  stopped?: FacetMoveStopped;
 }
+
+/** What a request for a move answers (`requestFacetMove`): registered, or refused with nothing written. */
+export type FacetMoveRequestAnswer =
+  | { registered: FacetMoveRegistration }
+  | { refused: 'switched-off' | 'moved' | 'not-provisioned' }
+  | { refused: 'too-large'; detail: string };
+
+/**
+ * Why a move stopped by itself, for the staff who read where it stands. The scope stays whole and served
+ * by its own object, and no copy is left in the facet. A person's new request starts it afresh.
+ */
+export interface FacetMoveStopped {
+  at: string;
+  /** `too-large`: the target would not fit the object limit. `tries`: it failed as many tries that copied as it may. */
+  reason: 'too-large' | 'tries';
+  /** What happened and what a person can do, readable as it stands. */
+  detail: string;
+  /** The rows a move of the scope copies, and the scope's database size, when it stopped. */
+  rows: number;
+  bytes: number;
+}
+
+/**
+ * How many times a source's database size a move's target may need: one object holds the stage beside
+ * the loaded copy, and its indexes (1.75 measured for a large scope, rounded up).
+ */
+export const FACET_MOVE_TARGET_SIZE_FACTOR = 1.8;
+
+/** The storage one object may hold, bytes: a Durable Object's SQLite limit (10 GB). */
+export const FACET_MOVE_OBJECT_LIMIT_BYTES = 10_000_000_000;
+
+/** Failed tries that copied (`FacetMoveRegistration.copiedTries`) after which a move stops by itself. */
+export const FACET_MOVE_MAX_COPIED_TRIES = 3;
+
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** Why a source of `bytes` cannot move into an object of `limitBytes`, or null when its target fits. */
+export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string | null {
+  const needs = bytes * FACET_MOVE_TARGET_SIZE_FACTOR;
+  if (needs <= limitBytes) return null;
+  return (
+    `the scope holds ${gb(bytes)}, and its move needs about ${gb(needs)} in the facet, over the ${gb(limitBytes)} object limit. ` +
+    'Nothing was copied, and the scope is served by its own object, whole. It cannot move until it is smaller; withdraw the move'
+  );
+}
+
+/** The stop after the last failed try that copied: what happened and what a person can do. */
+export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
+  `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
+  'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
+  'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
+  'adapter, which tries a stopped move again without this bound';
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the
@@ -267,6 +327,31 @@ export interface FacetMoveWakeOptions {
   holdCallsMs?: number;
   /** The page size the wake's copy asks for, bytes. Default the exporter's. */
   maxBytes?: number;
+  /** How long the wake's transition claim is leased between renewals, ms. Default `facetMoveWakeLeaseMs`. */
+  claimLeaseMs?: number;
+  /** The storage the move's target may hold, bytes (`facetMoveSizeRefusal`). Default `FACET_MOVE_OBJECT_LIMIT_BYTES`. */
+  objectLimitBytes?: number;
+}
+
+/**
+ * What a wake adds to its budget and the longest call hold for its claim's lease: the one step a wake
+ * may still be in when its budget runs out (a load piece, the check, a page of attachment text).
+ */
+export const FACET_MOVE_WAKE_LEASE_SLACK_MS = 60_000;
+
+/**
+ * How long a wake leases its transition claim, ms: the wake's own bound, its budget plus the longest hold
+ * it may run past that budget plus one step, never the fifteen minutes a rollback's single request may
+ * copy for (`SCOPE_TRANSITION_LEASE_MS`). A wake reset in the middle of its copy (a deploy resets every
+ * object) never reaches the release in its `finally`, and every later wake is refused the claim until the
+ * lease lapses: with the rollback's lease that was fifteen minutes of wakes copying nothing, and a
+ * withdrawal refused as in flight. A shorter lease makes a wake that outlasts it easier to meet, so such a
+ * wake is held to more than its token: a withdrawal takes its lapsed claim with the next token (its load,
+ * tombstone and route are refused), and it writes its registration only while it still holds the claim
+ * and the registration it started from, so it writes neither back nor arms a retry (`FacetMoveClaimLost`).
+ */
+export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
+  return opts.claimLeaseMs ?? (opts.budgetMs ?? FACET_MOVE_WAKE_BUDGET_MS) + FACET_MOVE_CALL_HOLD_MAX_MS + FACET_MOVE_WAKE_LEASE_SLACK_MS;
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope
@@ -616,6 +701,17 @@ export class FacetMovePaused extends Error {
   override readonly name = 'FacetMovePaused';
   constructor(readonly progress: FacetMoveCopyProgress) {
     super(`the copy paused after ${progress.pages} pages; the next wake continues it`);
+  }
+}
+
+/**
+ * A scope's wake that no longer holds the scope (a withdrawal took its lapsed claim and its
+ * registration, or another transition holds it): it stops at the boundary it reached and writes nothing.
+ */
+export class FacetMoveClaimLost extends Error {
+  override readonly name = 'FacetMoveClaimLost';
+  constructor() {
+    super('the wake no longer holds the scope (the move was withdrawn, or another transition holds it); it stopped and wrote nothing');
   }
 }
 

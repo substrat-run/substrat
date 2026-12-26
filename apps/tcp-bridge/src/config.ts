@@ -4,6 +4,14 @@ export interface Listener {
   name: string;
   /** The app URL this listener's connections are carried to. Never taken from the client. */
   target: string;
+  /**
+   * `required` (the default): the app sends `{"t":"auth"}` when a connection signs in, and the share
+   * for connections not yet signed in is enforced from the first connection, so a restart under
+   * attack cannot fill the node before anyone has signed in. An app that never sends it is held
+   * within the share, and the bridge says so once. `none`: the app has no such signal; behaves as
+   * before, logged once.
+   */
+  signInSignal?: 'required' | 'none';
 }
 
 export interface Limits {
@@ -12,6 +20,33 @@ export interface Limits {
   /** New connections a source may open a minute, refilled evenly; the burst is `perAddress`. */
   newPerAddressPerMinute: number;
   total: number;
+  /**
+   * IPv6 only: connections a /48 may hold at once, over all its /64s. A site is given a /48, so
+   * the /64 key alone lets one holder open `perAddress` from each of 65,536 of them.
+   */
+  perPrefix: number;
+  /** New connections a /48 may open a minute, over all its /64s; the burst is `perPrefix`. */
+  newPerPrefixPerMinute: number;
+  /**
+   * The share of `total` connections not yet signed in may hold (0.05 to 1), so they can never fill
+   * the node for signed-in users, on listeners whose `signInSignal` is `required`. When it is full a
+   * newcomer makes room: the oldest not-signed-in connection of the source holding most is closed,
+   * unless the newcomer's own source holds most, which is refused.
+   */
+  preAuthShare: number;
+  /**
+   * A source group (an IPv4 /24 or an IPv6 /48) is the one a full share turns against only when it
+   * holds more than this part of the share (0 to 1), and at least `MIN_GROUP` connections: an office,
+   * a campus or a carrier address is one group, and a crowd behind it must not be what is closed
+   * first. Otherwise the oldest connection of the whole share is closed.
+   */
+  preAuthGroupShare: number;
+  /**
+   * Bytes the node may hold buffered for all connections together, both directions: output the
+   * client has not read, and input the app has not credited. Over it, the slowest connection is
+   * closed first (RFC §7). It bounds the live buffers, not the process's resident memory: 32 MB is 128 stuck windows.
+   */
+  bufferBudget: number;
   /** Sources the bridge remembers at once; a new one is refused while full. */
   sources: number;
   /**
@@ -44,11 +79,16 @@ export interface BridgeConfig {
 /**
  * The first values (docs/rfc/region-tcp-bridge.md §7). Per source they are generous on purpose:
  * an office behind one address reconnects all at once when a node drains for a release, and a
- * connection costs at most a minute before sign-in. The per-person bound is the app's.
+ * connection costs at most 15 seconds before sign-in (the app's deadline). The per-person bound is the app's.
  */
 export const DEFAULT_LIMITS: Limits = {
   perAddress: 200,
   newPerAddressPerMinute: 120,
+  perPrefix: 800,
+  newPerPrefixPerMinute: 480,
+  preAuthShare: 0.25,
+  preAuthGroupShare: 0.1,
+  bufferBudget: 32 * 1024 * 1024,
   total: 3000, // about 160 KB each, under the unit's 768 MB cap with room (RFC §12, load trial)
   sources: 50_000,
   firewallSources: 500_000,
@@ -58,3 +98,37 @@ export const DEFAULT_LIMITS: Limits = {
   pingMs: 5 * 60_000,
   drainMs: 10_000,
 };
+
+/** The fewest connections a source group must hold before a full share turns against it. */
+export const MIN_GROUP = 10;
+
+/**
+ * What is wrong with a configuration, one line each, or nothing. A value outside its range stops the
+ * start (`writeBridge`) and, if one reaches the running bridge anyway, makes it refuse every
+ * connection: a limit that is mistyped must never turn into no limit.
+ */
+export function configProblems(cfg: BridgeConfig): string[] {
+  const out: string[] = [];
+  for (const [port, l] of Object.entries(cfg.listeners ?? {})) {
+    const v = (l as { signInSignal?: unknown }).signInSignal;
+    if (v !== undefined && v !== 'required' && v !== 'none')
+      out.push(`listeners.${port}.signInSignal must be exactly "required" or "none", not ${JSON.stringify(v)}`);
+  }
+  const lim = (cfg.limits ?? {}) as Record<string, unknown>;
+  const fraction = (k: string) => {
+    const v = lim[k];
+    if (v !== undefined && !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1))
+      out.push(`limits.${k} must be a number above 0 and at most 1, not ${JSON.stringify(v)}`);
+  };
+  const positive = (k: string) => {
+    const v = lim[k];
+    if (v !== undefined && !(typeof v === 'number' && Number.isSafeInteger(v) && v >= 1))
+      out.push(`limits.${k} must be a whole number of at least 1, not ${JSON.stringify(v)}`);
+  };
+  fraction('preAuthShare');
+  fraction('preAuthGroupShare');
+  positive('perPrefix');
+  positive('newPerPrefixPerMinute');
+  positive('bufferBudget');
+  return out;
+}

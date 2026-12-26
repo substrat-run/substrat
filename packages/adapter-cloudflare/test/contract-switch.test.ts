@@ -4060,7 +4060,7 @@ function countingScopes(ns: DurableObjectNamespace) {
                 if (statusRead && counts.aroundStatusRead) await counts.aroundStatusRead(statusRead, 'before');
                 const answer = await real[prop]!(...args);
                 if (statusRead && counts.aroundStatusRead) await counts.aroundStatusRead(statusRead, 'after');
-                if (prop === 'switchSystemSchedules' && counts.afterMove) await counts.afterMove();
+                if ((prop === 'switchSystemSchedules' || prop === 'switchSystemSchedulesPlatform') && counts.afterMove) await counts.afterMove();
                 if (prop === 'jobRunsDueKeys' && counts.afterDueKeys) await counts.afterDueKeys();
                 if (prop === 'jobRunClaim' && counts.afterJobClaim) await counts.afterJobClaim();
                 return answer;

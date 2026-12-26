@@ -1,6 +1,6 @@
 import { bytesStream, isConnectorRefusal, PermissionDenied, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { attributeFailure, ControlPlaneError, isTerminalDispatchFailure } from '@substrat-run/control-plane-api';
-import { CONNECTOR_CALL_PATH, connectionId, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, connectionId, credentialBindingAdmits, permissionKey, scopeId, tenantId } from '@substrat-run/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SCRIVE_CALLBACK_ROUTE, SCRIVE_CONNECTION_GRANTS, ScriveMock } from '@substrat-run/connector-scrive';
 import { FORTNOX_CONNECTION_GRANTS, FortnoxMock } from '@substrat-run/connector-fortnox';
@@ -145,6 +145,34 @@ describe('connector registry', () => {
     // A deployment that configures no Scrive base sends its secrets nowhere, and an override moves the host.
     expect(CONNECTORS.find((c) => c.provider === 'scrive')!.credentialHosts({}, {})).toEqual({ clientSecret: { hosts: [] }, tokenSecret: { hosts: [] } });
     expect(CONNECTORS.find((c) => c.provider === 'fortnox')!.credentialHosts({ FORTNOX_OAUTH_BASE: 'https://apps.stub.example/oauth-v1' }, {}).clientSecret!.hosts).toEqual(['apps.stub.example']);
+  });
+
+  it('admits the ordinary paths of every declared binding, and refuses a path whose normal form leaves a bound path (D-81)', () => {
+    const env = { SCRIVE_BASE_URL: 'https://scrive.com' };
+    const secret = { storeUrl: 'https://shop.example.com', shop: 'acme.myshopify.com', url: 'webcal://p01-caldav.icloud.com/published/2/MTIzNDU2Nzg5MDEyMzQ1Ng' };
+    // Where a binding names no path, the shapes a connector's own calls take: the root, a resource
+    // with an id and a file name, and the address a calendar connection reads.
+    const anyPath = ['/', '/v1/customers/01JZ0000000000000000000001/items.json', new URL(secret.url.replace(/^webcal:/, 'https:')).pathname];
+    let judged = 0;
+    for (const c of CONNECTORS) {
+      for (const [field, binding] of Object.entries(c.credentialHosts(env, secret))) {
+        for (const hostname of binding.hosts) {
+          const method = binding.methods?.[0] ?? 'GET';
+          for (const pathname of binding.paths ?? anyPath) {
+            const at = `${c.provider}.${field}: ${method} ${hostname}${pathname}`;
+            expect(credentialBindingAdmits(binding, { hostname, method, pathname }), at).toBe(true);
+            if (binding.paths) {
+              const base = pathname.replace(/\/$/, '');
+              for (const leaves of [`${base}/..%2F..%2Fx`, `${base}/..;/..;/x`, `${base}/%252e%252e/%252e%252e/x`]) {
+                expect(credentialBindingAdmits(binding, { hostname, method, pathname: leaves }), `${at} → ${leaves}`).toBe(false);
+              }
+            }
+            judged++;
+          }
+        }
+      }
+    }
+    expect(judged).toBeGreaterThan(10);
   });
 
   it("shows where a connection's credential may be sent, read for the row's own store, and that it is enforced (#3640)", async () => {

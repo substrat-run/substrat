@@ -3540,7 +3540,7 @@ export class VerticalClient {
     );
   }
 
-  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  /** Withdraw a move registered on one scope, under way included, before its seal. Idempotent. */
   async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
     return this.facetMoveAnswer(
       'facet-move withdraw',
@@ -3677,10 +3677,10 @@ export class VerticalClient {
     // #4137: and its headers, so a caller can read which version refused (`RUNNING_VERSION_HEADER`).
     const raw = { body: text, statusText: res.statusText, headers: res.headers };
     try {
-      const parsed = JSON.parse(text ?? '') as { error?: unknown };
-      if (typeof parsed?.error === 'string' && parsed.error !== '') {
-        return new ControlPlaneError(res.status, parsed.error, undefined, raw);
-      }
+      // The problem's `detail`; an app answering its own `{ error }` envelope is read too.
+      const parsed = JSON.parse(text ?? '') as { detail?: unknown; error?: unknown };
+      const said = [parsed?.detail, parsed?.error].find((v): v is string => typeof v === 'string' && v !== '');
+      if (said !== undefined) return new ControlPlaneError(res.status, said, undefined, raw);
     } catch {
       // not JSON — fall through to the raw text
     }

@@ -104,6 +104,10 @@ export default {
         await env.SESSION.get(env.SESSION.idFromName(connection)).evict();
         return new Response('evicted');
       }
+      if (url.pathname === '/__frame' && connection) {
+        await env.SESSION.get(env.SESSION.idFromName(connection)).sendFrame(url.searchParams.get('text') ?? '');
+        return new Response('sent');
+      }
     }
     if (url.pathname !== new URL(env.TARGET_URL).pathname) return new Response('not found', { status: 404 });
     if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('upgrade required', { status: 426 });
@@ -119,6 +123,7 @@ export default {
         'x-connection': v.claim.connection,
         'x-client': v.claim.client,
         'x-listener': v.claim.listener,
+        'x-features': req.headers.get('x-bridge-features') ?? '',
       },
     });
     return stub.fetch(inner);
@@ -259,7 +264,8 @@ export class Session extends DurableObject<Env> {
       client: { address, port: Number(port), vouchedBy: 'bridge-signature' },
       tlsEnded: true,
     };
-    return this.host.accept(info);
+    const features = (req.headers.get('x-features') ?? '').split(',').map((f) => f.trim()).filter(Boolean);
+    return this.host.accept(info, features);
   }
 
   /** Called by a mailbox when something is published to a topic this connection subscribed to. */
@@ -276,7 +282,12 @@ export class Session extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    await this.host.closed(ws);
+    await this.host.closed(ws, 'error');
+  }
+
+  /** Tests only: a raw text frame to the bridge, as a newer app might send one this bridge does not know. */
+  sendFrame(text: string): void {
+    this.ctx.getWebSockets()[0]?.send(text);
   }
 
   /** Tests only, through the TEST_HOOKS route. */

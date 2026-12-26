@@ -1,4 +1,5 @@
 import { ImapSyntaxError } from './errors.js';
+import type { Meter } from './glob.js';
 
 /** A piece of a command as the reader frames it: text between literals, and a literal's bytes. */
 export type Part = string | Uint8Array;
@@ -28,8 +29,8 @@ export const validTag = (tag: string): boolean => tag !== '' && tag.length <= MA
 const isControl = (code: number) => code < 0x20 || code === 0x7f;
 
 /** Reads one command from the parts the reader framed. Throws `ImapSyntaxError`, carrying the tag when it was read. */
-export function parseCommand(parts: readonly Part[]): ParsedCommand {
-  return new Scanner(parts).command();
+export function parseCommand(parts: readonly Part[], meter?: Meter): ParsedCommand {
+  return new Scanner(parts, meter).command();
 }
 
 class Scanner {
@@ -37,7 +38,14 @@ class Scanner {
   private pos = 0;
   private tag: string | null = null;
 
-  constructor(private readonly parts: readonly Part[]) {}
+  constructor(
+    private readonly parts: readonly Part[],
+    private readonly meter?: Meter,
+  ) {}
+
+  private tick(): void {
+    if (this.meter) this.meter.steps++;
+  }
 
   private fail(message: string): never {
     throw new ImapSyntaxError(message, this.tag);
@@ -64,7 +72,7 @@ class Scanner {
   }
 
   private skipSpaces(): void {
-    while (this.peek() === ' ') this.pos++;
+    while (this.peek() === ' ') (this.pos++, this.tick());
   }
 
   /** Moves from the end of a text part over the literal to the text after it. */
@@ -105,7 +113,7 @@ class Scanner {
   private word(): string {
     const t = this.text() ?? '';
     const start = this.pos;
-    while (this.pos < t.length && t[this.pos] !== ' ') this.pos++;
+    while (this.pos < t.length && t[this.pos] !== ' ') (this.pos++, this.tick());
     return t.slice(start, this.pos);
   }
 
@@ -125,6 +133,7 @@ class Scanner {
     this.pos++;
     const items: Token[] = [];
     for (;;) {
+      this.tick();
       this.skipSpaces();
       if (this.peek() === ')') {
         this.pos++;
@@ -141,6 +150,7 @@ class Scanner {
     let v = '';
     for (;;) {
       if (this.pos >= t.length) this.fail('unterminated quoted string');
+      this.tick();
       const c = t[this.pos++]!;
       if (c === '"') return { t: 'string', v };
       if (isControl(c.charCodeAt(0))) this.fail('control character in a quoted string');
@@ -157,6 +167,7 @@ class Scanner {
     const t = this.text()!;
     const start = this.pos;
     while (this.pos < t.length) {
+      this.tick();
       const c = t[this.pos]!;
       if (c === ' ' || c === '(' || c === ')' || c === '"') break;
       if (isControl(c.charCodeAt(0))) this.fail('control character');
@@ -164,15 +175,21 @@ class Scanner {
         this.pos++;
         for (;;) {
           if (this.pos >= t.length) this.fail('unclosed section');
+          this.tick();
           const d = t[this.pos++]!;
           if (isControl(d.charCodeAt(0))) this.fail('control character');
           if (d === ']') break;
           if (d === '"') {
             for (;;) {
               if (this.pos >= t.length) this.fail('unclosed section');
+              this.tick();
               const q = t[this.pos++]!;
-              if (q === '\\') this.pos++;
-              else if (q === '"') break;
+              // Nothing a client sends inside a section may be a control character, escaped or not: it is echoed.
+              if (isControl(q.charCodeAt(0))) this.fail('control character');
+              if (q === '\\') {
+                const e = t[this.pos++];
+                if (e === undefined || isControl(e.charCodeAt(0))) this.fail('control character');
+              } else if (q === '"') break;
             }
           }
         }

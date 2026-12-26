@@ -1,4 +1,5 @@
 import { SOURCE_READ_REASON, SOURCE_UPLOAD_REASON, problemCodeOf, problemDetail, SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, sourceItemPresignResult, sourceItemProcessResult, sourceUploadRelayPath, sourceUploadRelayResult, type SourceUploadRelayRequest, type SourceUploadRelayResult, type SourceUploadStep, connectionBindResult, connectionBindingsResult, connectionCheckoutResult, connectionSyncResult, ownConnectionSummary, z as zod } from '@substrat-run/contracts';
+import { platformAddressOf } from './platform-address.js';
 import type {
   ConnectionBindResult,
   ConnectionBindingsRequest,
@@ -90,7 +91,8 @@ async function relay<S extends z.ZodTypeAny>(
   // An access object built for an older release still carries the credential these calls used to take,
   // and a spread passes it without a compile error: it never goes in the body.
   const { platformSecret: _retired, ...body } = request as { platformSecret?: unknown };
-  const res = await (fetchImpl ?? globalThis.fetch.bind(globalThis))(`${controlPlaneUrl.replace(/\/+$/, '')}${path}`, {
+  const base = platformAddressOf(controlPlaneUrl);
+  const res = await (fetchImpl ?? globalThis.fetch.bind(globalThis))(`${base}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),

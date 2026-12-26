@@ -12,6 +12,7 @@ import { defineScopeFacet, PURGE_ALARM_KEY } from '../../src/scope-do.js';
 import type { ScopePlatformCall, SupervisedReply } from '../../src/scope-facets.js';
 import { DELIVERY_HANDOFF_KEY, type HandoffState } from '../../src/delivery-handoff.js';
 import { SCOPE_WAKE_KEY, type ScopeWakeState } from '../../src/scope-wake.js';
+import { walkFrom, type Walked } from './walk.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
 
 const Base = defineScopeFacet(PLATFORM_MODULES, {}, { permissions: platformPermissions });
@@ -52,6 +53,19 @@ export class ScopeFacet extends Base {
       switches: this.#platform?.switches ?? null,
       handle: this.#platform?.handle !== undefined,
     };
+  }
+
+  /** What a bundle in this facet can reach from everything it holds, and what the handle it was given answers to a scope's call methods. */
+  async walk(): Promise<{ walked: Walked; handleNames: string[]; handleCalls: Record<string, string> }> {
+    const handle = this.#platform?.handle as unknown as Record<string, unknown> | undefined;
+    const handleCalls: Record<string, string> = {};
+    for (const name of ['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']) {
+      handleCalls[name] = await Promise.resolve()
+        .then(() => (handle as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!('x', []))
+        .then(() => 'answered', (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    }
+    const walked = await walkFrom({ self: this, env: (this as unknown as { env?: object }).env, ctx: this.ctx, ambient, handle, globalThis });
+    return { walked, handleNames: Object.getOwnPropertyNames(Object.getPrototypeOf(handle) ?? {}).sort(), handleCalls: handleCalls };
   }
 
   /** Every request a hostile bundle could make for work that is not this scope's, and what it was told. */
