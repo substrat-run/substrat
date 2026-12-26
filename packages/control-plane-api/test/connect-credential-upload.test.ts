@@ -267,6 +267,20 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
     expect(await host.admin.getConnectorState(conn.id, sourceBindingModeKey(space), { tenantId: t1 })).toMatchObject({ mode: 'read-write', generation: (await generation()).data!.generation });
   });
 
+  it('asks when the connection is in error after a failed use, the connection a rotation most often mends (#5450)', async () => {
+    await host.admin.recordConnectionUse(conn.id, { ok: false, error: 'the storage did not answer in time' }, { tenantId: t1 });
+    try {
+      expect((await host.admin.listConnections(staff, { tenantId: t1 })).find((c) => c.id === conn.id)).toMatchObject({ status: 'error' });
+      const id = await askKey(holder);
+      expect(await openConnectCredentialForm(deps(), ids(id))).toMatchObject({ kind: 'form', upload: { current: 'read', mayAllowUploads: true } });
+      expect(await submitConnectCredentialForm(deps(), ids(id), answer('real', 'read-write'))).toMatchObject({ kind: 'stored', upload: 'read-write' });
+      expect((await mode()).mode).toBe('read-write');
+    } finally {
+      // The connection is shared by this describe's tests: its next good use sets it active again.
+      await host.admin.recordConnectionUse(conn.id, { ok: true }, { tenantId: t1 });
+    }
+  });
+
   it("lets a colleague who types the key choose, and leaves the connection's holder as it was (B4)", async () => {
     expect(await submitConnectCredentialForm(deps(), ids(await askKey(colleague)), answer('colleague', 'read-write'))).toMatchObject({ upload: 'read-write' });
     const [row] = await host.admin.listConnections(staff, { tenantId: t1, vertical: SLUG, provider: PROVIDER });
