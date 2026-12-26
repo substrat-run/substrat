@@ -1039,7 +1039,8 @@ the origin (`platform`, or `wake` for the constructor), `blob7` the method, `dou
 object is tied to a tenant by its id when that is needed. The tenant's own read of the dataset
 (`GET /meters/scope-work`) leaves `platform` out.
 
-Which methods read and write the most, per hour (Analytics Engine SQL, over the scope-work dataset):
+Which methods read and write the most, per hour, and per call (Analytics Engine SQL, over the scope-work
+dataset; a call is a point, so `calls` counts the calls that touched a row):
 
 ```sql
 SELECT
@@ -1048,13 +1049,35 @@ SELECT
   blob7 AS method,
   sum(_sample_interval * double1) AS rows_written,
   sum(_sample_interval * double2) AS rows_read,
-  sum(_sample_interval) AS calls
+  sum(_sample_interval) AS calls,
+  sum(_sample_interval * double1) / sum(_sample_interval) AS written_per_call,
+  sum(_sample_interval * double2) / sum(_sample_interval) AS read_per_call
 FROM substrat_scope_work
-WHERE blob5 = 'platform' AND timestamp > now() - INTERVAL '24' HOUR
+WHERE blob5 = 'platform' AND blob7 != 'cold-start' AND timestamp > now() - INTERVAL '24' HOUR
 GROUP BY hour, class, method
 ORDER BY rows_written DESC
 LIMIT 50
 ```
+
+Cold starts are booked apart. Each construction writes one point of entry `cold-start` (no rows), and the rows its
+constructor ran are the `wake` entry's. The cold starts per hour and what each cost, per class:
+
+```sql
+SELECT
+  toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS hour,
+  blob1 AS class,
+  sumIf(_sample_interval, blob7 = 'cold-start') AS cold_starts,
+  sumIf(_sample_interval * double2, blob7 = 'wake') AS wake_rows_read,
+  sumIf(_sample_interval * double1, blob7 = 'wake') AS wake_rows_written,
+  wake_rows_read / cold_starts AS read_per_cold_start,
+  wake_rows_written / cold_starts AS written_per_cold_start
+FROM substrat_scope_work
+WHERE blob5 = 'platform' AND timestamp > now() - INTERVAL '24' HOUR
+GROUP BY hour, class
+ORDER BY wake_rows_read DESC
+```
+
+Rows an object's constructor reads after it has returned (its asynchronous start) are `unattributed`, not `wake`.
 
 Order by `rows_read` for the reads. Group by `blob3` (and keep `class`) to see which object, and drop
 `method` to compare with Cloudflare's per-class totals. A difference is what runs before this code is

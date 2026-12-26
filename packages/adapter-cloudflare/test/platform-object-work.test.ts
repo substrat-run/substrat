@@ -90,6 +90,8 @@ describe('platform object work: rows per method', () => {
     await registry.claim({ namespace: 'hostname', key: `${name}.example`, claimId: ulid(), holder: 'T1', scopeId: 'S1', leaseMs: 60_000 });
     const points = pointsOf(env.METERED_REGISTRY, name);
     expect(entryOf(points, 'wake')).toMatchObject([{ vertical: 'DirectoryRegistryDO', origin: 'wake', kind: 'platform' }]);
+    // One cold start, counted once, apart from the rows it ran.
+    expect(entryOf(points, 'cold-start')).toMatchObject([{ vertical: 'DirectoryRegistryDO', written: 0, read: 0 }]);
     expect(entryOf(points, 'claim')[0]!.written).toBeGreaterThan(0);
 
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.METERED_CONTROL_PLANE });

@@ -12,6 +12,8 @@
  * - **Calls are kept apart.** Each entry runs in an `AsyncLocalStorage` context of its own, so two calls
  *   interleaved across an await are not booked on each other; a method called by another method is part
  *   of the outer one. Where the runtime gives no `AsyncLocalStorage`, everything is `unattributed`.
+ * - **Cold starts are booked apart.** A construction writes one point of entry `cold-start` (no rows), so
+ *   their count is the points of that entry; the rows its constructor ran are the `wake` entry's.
  * - **Key-value rows** (`get`, `put`, `delete`, `list` on the object's storage) are billed as rows and
  *   return no cursor: counted here by their keys (one row per key; a `list` by the entries it returned).
  *   Alarms are not counted.
@@ -25,7 +27,7 @@
  * `substrat.scope_work.origin` is `platform` and `substrat.scope_work.entry` the method. No tenant:
  * `substrat.tenant.id` is empty, so an object is joined to a tenant by its id when that is needed.
  */
-import { asyncLocalStorageClass, ScopeWorkMeter } from './scope-work.js';
+import { asyncLocalStorageClass, scopeWorkDataPoint, scopeWorkRecordOf, ScopeWorkMeter } from './scope-work.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 
 /** The binding an object's dataset is read from. Absent: the object is not metered. */
@@ -68,6 +70,15 @@ export function platformObjectWork(ctx: DurableObjectState, env: unknown, classN
       kind: PLATFORM_OBJECT_KIND,
     }, asyncLocalStorageClass());
     countKeyValueRows(ctx.storage, meter);
+    // One point per cold start, of no rows: its count is the cold starts, and the `wake` rows beside it are what they read and wrote.
+    try {
+      dataset.writeDataPoint(scopeWorkDataPoint(scopeWorkRecordOf(
+        { origin: 'wake', entry: 'cold-start', trigger: null, rowsWritten: 0, rowsRead: 0, statements: 0 },
+        { tenant: null, vertical: className, scopeId: null, objectId, versionId: null, kind: PLATFORM_OBJECT_KIND },
+      )));
+    } catch {
+      // A dataset that refuses is not a reason for an object not to start.
+    }
     return { meter, sql: meter.counting(ctx.storage.sql) };
   } catch {
     // A meter that cannot start leaves the object as it was.
