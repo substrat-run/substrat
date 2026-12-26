@@ -6906,6 +6906,13 @@ export interface SweepRunInput {
    * unique index, exactly as intended.
    */
   requestId?: string | null;
+  /**
+   * The sender says this entry changes nothing a reader needs when it repeats the unit's newest row
+   * (a connector sweep's OK that landed nothing, with its times kept in the connection's attempt
+   * marker), so an adapter may leave it unwritten for a while. Never stored; absent, it is written as
+   * every entry is.
+   */
+  mayRepeat?: boolean;
 }
 
 /** Filter for `listSweepRuns` — cursor/order/limit exactly as `OpsFailureFilter`. */

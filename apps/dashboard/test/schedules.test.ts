@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SWEEP_IDLE_HOLD_MS, type SweepRunEntry } from '@substrat-run/contracts';
+import { SWEEP_REPEAT } from '@substrat-run/kernel';
 import { SWEEP_PASS_MINUTES, SWEEP_WINDOW_MINUTES, deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from '../src/schedules.js';
 
 /**
@@ -103,6 +104,14 @@ describe('deriveScheduleHealth — the verdicts', () => {
     // `as never`: the fixture writes plain strings where the contract carries brands —
     // the derivation is structural, and minting real brands here would test the parser.
     deriveScheduleHealth([spec('op', everyMinutes)] as never, new Map([['op', runs]]), lastSweepAt, NOW)[0]!;
+
+  it("a run whose row is held back (SWEEP_REPEAT) never reads as overdue, even on a one-minute cadence", () => {
+    // A held failure's newest written row is at most its window, plus the gap to the next pass, plus that
+    // pass's own length (taken here as long as the gap), so the window keeps a margin, not just the edge.
+    const failure = SWEEP_REPEAT.rules.find((r) => r.name === 'schedule-failure')!;
+    const oldest = failure.windowMs + 2 * min(SWEEP_PASS_MINUTES);
+    expect(one(1, [run(oldest, 'failed', 'boom')], iso(0)).health).toBe('healthy');
+  });
 
   it('healthy: inside cadence + one sweep window, with next-due derived like the scheduler does', () => {
     const row = one(60, [run(min(30))], iso(min(5)));
