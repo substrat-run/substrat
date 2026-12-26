@@ -17,6 +17,7 @@ const Base = defineScopeFacet(MODULES, {}, { permissions });
 /** The scope class's own facet door, which its declared type does not name. */
 const inherited = Base.prototype as unknown as {
   supervisedCall(this: ScopeFacet, method: string, args: unknown[], platform?: ScopePlatformCall, routedUnder?: number, unarmed?: boolean): Promise<SupervisedReply>;
+  destroyStorage(this: ScopeFacet): Promise<void>;
 };
 
 export class ScopeFacet extends Base {
@@ -97,6 +98,16 @@ export class ScopeFacet extends Base {
 
   async release(): Promise<void> {
     this.#released = true;
+  }
+
+  /** While on, a deletion (`destroyStorage`) throws before it deletes anything: a deletion that failed. */
+  async failDestroy(on: boolean): Promise<void> {
+    await this.ctx.storage.put('fixture:fail-destroy', on);
+  }
+
+  async destroyStorage(): Promise<void> {
+    if ((await this.ctx.storage.get<boolean>('fixture:fail-destroy')) === true) throw new Error('fixture: this deletion fails');
+    return inherited.destroyStorage.call(this);
   }
 
   /** From now on, every reply claims `tenant`: what a hostile bundle could do to its supervisor. */

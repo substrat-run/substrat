@@ -29,6 +29,11 @@ interface SupervisedStub {
   lifecycle(): Promise<unknown>;
   admission(t: string): Promise<unknown>;
   scopeTypeHere(): Promise<unknown>;
+  hold(ms: number): Promise<number>;
+  holdUntilReleased(): Promise<void>;
+  release(): Promise<void>;
+  failDestroy(on: boolean): Promise<void>;
+  destroyStorage(): Promise<void>;
 }
 
 const hostOver = (ns: DurableObjectNamespace) => {
@@ -114,14 +119,74 @@ describe('the supervisor\'s alarm writes', () => {
     expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
   });
 
-  it('takes the pre-arm back for a call that finds no scope, so a scope never provisioned is never woken', async () => {
-    const s = scopeId.parse(ulid());
-    const stub = stubIn(e.HELD_SCOPE, s);
-    await tally(stub, s);
-    // The first call after the facet loads is armed, even a read; it finds no scope, so it commits
-    // nothing a wake is owed for, and the pre-arm it set is taken back.
-    await stub.lifecycle();
-    expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
+  describe('a scope that is not there is never woken', () => {
+    /** A scope never provisioned, its facet loaded by one call that found nothing and left no alarm. */
+    const empty = async () => {
+      const s = scopeId.parse(ulid());
+      const stub = stubIn(e.HELD_SCOPE, s);
+      await stub.hold(0);
+      expect(await alarmOf(stub)).toBeNull();
+      return { s, stub };
+    };
+
+    it('a call that finds no scope takes back the pre-arm it wrote', async () => {
+      const s = scopeId.parse(ulid());
+      const stub = stubIn(e.HELD_SCOPE, s);
+      await tally(stub, s);
+      // The first call after the facet loads is armed, even a read; it finds no scope, so it commits
+      // nothing a wake is owed for, and the pre-arm it set is taken back.
+      await stub.lifecycle();
+      expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
+    });
+
+    it('and never an alarm it found standing, which then costs one wake that finds nothing and arms nothing', async () => {
+      const { stub } = await empty();
+      const standing = Date.now() + 30_000;
+      await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(standing));
+      await stub.hold(0);
+      expect(await alarmOf(stub)).toBe(standing);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await alarmOf(stub)).toBeNull();
+    });
+
+    it('takes nothing back while another call is inside the facet, which keeps its wake', async () => {
+      const { stub } = await empty();
+      const inside = stub.holdUntilReleased();
+      await until(() => alarmOf(stub), (a) => a !== null, 5_000);
+      // The pre-arm covering the call inside runs while it waits, and a call that finds no scope then
+      // writes its own pre-arm beside it: that one is all that stands for the call inside.
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await stub.hold(0);
+      expect(await alarmOf(stub)).not.toBeNull();
+      await stub.release();
+      await inside;
+      expect(await alarmOf(stub)).not.toBeNull();
+    });
+
+    it('takes nothing back while a wake is wanted', async () => {
+      const { stub } = await empty();
+      await runInDurableObject(stub, (_i, state) => {
+        state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('want_at', ?)`, String(Date.now() + 30 * 60_000));
+      });
+      await stub.hold(0);
+      expect(await alarmOf(stub)).not.toBeNull();
+    });
+
+    it('a completed deletion drops the alarm standing from an earlier call; one that fails keeps it', async () => {
+      const failed = await freshScope(held);
+      const failing = stubIn(e.HELD_SCOPE, failed.s);
+      await failing.failDestroy(true);
+      expect(await alarmOf(failing)).not.toBeNull();
+      await expect(() => failing.destroyStorage()).rejects.toThrow(/this deletion fails/);
+      expect(await alarmOf(failing)).not.toBeNull();
+
+      const { s } = await freshScope(held);
+      const stub = stubIn(e.HELD_SCOPE, s);
+      // The provision's and the touch's pre-arm stands: nothing has run it.
+      expect(await alarmOf(stub)).not.toBeNull();
+      await stub.destroyStorage();
+      expect(await alarmOf(stub)).toBeNull();
+    });
   });
 
   it('holds every listed read to leaving the facet\'s storage as it found it', async () => {

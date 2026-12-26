@@ -772,8 +772,6 @@ export function defineScopeSupervisorDO(
   class ScopeSupervisor extends DurableObject<ScopeSupervisorEnv> {
     /** Calls into the facet that have armed and not yet settled: the pre-arm is theirs while > 0. */
     #inflight = 0;
-    /** The alarm the last pre-arm set (epoch ms), or null: the one a call that finds no scope may take back. Memory only. */
-    #preArmedAt: number | null = null;
     /**
      * #3466: signed peer calls the facet answered as moved (`systemDoorMoved`: the scope restarted
      * after the door's gate read it, and nothing ran), by a digest of their proof, until the proof
@@ -1024,23 +1022,25 @@ export function defineScopeSupervisorDO(
     /**
      * Arm no later than `prearmMs` from now, and wait until the alarm is durable. An alarm already due
      * by then covers the call as well, and is left as it is: no write, but the wait all the same.
-     * Answers the alarm as it stood before any pre-arm (K-69: what a pass's arm in the facet is judged
-     * against, `ScopePlatformCall.alarmAt`).
+     * Answers the alarm as it stood before any pre-arm (`before`, K-69: what a pass's arm in the facet
+     * is judged against, `ScopePlatformCall.alarmAt`), and the alarm it wrote (`wrote`, null when it
+     * found one standing): the one the call may take back.
      */
-    async #preArm(): Promise<number | null> {
+    async #preArm(): Promise<{ readonly before: number | null; readonly wrote: number | null }> {
       const at = Date.now() + prearmMs;
       const current = await this.ctx.storage.getAlarm();
       const before = this.#alarmBefore(current);
+      let wrote: number | null = null;
       if (current === null || current > at) {
         await this.ctx.storage.setAlarm(at);
         this.#prearmed = { at, found: before };
-        this.#preArmedAt = at;
+        wrote = at;
       }
       // Always: the alarm found may be one this object set and has not made durable yet (a settle's, or
       // another call's pre-arm still in flight), and a reset before it lands would leave the facet's
       // commit without a wake. Waiting writes nothing.
       await this.ctx.storage.sync();
-      return before;
+      return { before, wrote };
     }
 
     /**
@@ -1067,21 +1067,22 @@ export function defineScopeSupervisorDO(
      * and the calls behind it in that window write no alarm. While a call is in flight even the
      * alarm's own settle only brings it earlier.
      */
-    async #settleAlarm(full = false, noScope = false): Promise<void> {
+    async #settleAlarm(full = false, gone: { readonly noScope?: boolean; readonly armedAt?: number | null; readonly deleted?: boolean } = {}): Promise<void> {
       let target = this.#wantAt();
       for (const held of this.#held()) {
         const ends = held.subscription.expiresAt === undefined ? null : Date.parse(held.subscription.expiresAt);
         if (ends !== null && (target === null || ends < target)) target = ends;
       }
       const current = await this.ctx.storage.getAlarm();
-      // A call that found no scope here (reaped, or never provisioned: the facet answers no tenant)
-      // committed nothing a wake is owed for, so the pre-arm it set is taken back: a scope that is not
-      // there is never woken. Only that pre-arm, only with nothing else in the facet and nothing else
-      // wanted. A call that failed is not one (`#note` wants a wake for it), and an object that resets
-      // before this runs keeps the pre-arm, as before.
-      if (noScope && !full && this.#inflight === 0 && this.#inFacet === 0 && target === null && current !== null && current === this.#preArmedAt) {
+      // A scope that is not there is never woken, by two rules, each only with nothing else in the
+      // facet and nothing else wanted. A call that finds no scope (the facet answers no tenant: never
+      // provisioned, or reaped) committed nothing a wake is owed for, and takes back the alarm it wrote
+      // itself, never one it found standing. A completed deletion (`destroyStorage` returned) leaves
+      // nothing to wake, and drops whatever alarm stands. A failed call is neither (`#note` wants a
+      // wake for it), and an object that resets before this runs keeps the alarm, as before.
+      const takesBack = gone.noScope === true && gone.armedAt != null && current === gone.armedAt;
+      if (!full && current !== null && (takesBack || gone.deleted === true) && this.#inflight === 0 && this.#inFacet === 0 && target === null) {
         await this.ctx.storage.deleteAlarm();
-        this.#preArmedAt = null;
         this.#prearmed = null;
         return;
       }
@@ -1237,8 +1238,12 @@ export function defineScopeSupervisorDO(
       let armed = !(SUPERVISED_READS.has(method) && this.#warm);
       if (armed) this.#inflight += 1;
       let reply: SupervisedReply | undefined;
+      // The alarm this call's own pre-arm wrote, if any: the one it may take back.
+      let armedAt: number | null = null;
       try {
-        const alarmBefore = armed ? await this.#preArm() : this.#alarmBefore(await this.ctx.storage.getAlarm());
+        let alarmBefore: number | null;
+        if (armed) ({ before: alarmBefore, wrote: armedAt } = await this.#preArm());
+        else alarmBefore = this.#alarmBefore(await this.ctx.storage.getAlarm());
         const platform = this.#platformCall(callTenantOf(method, args), alarmBefore);
         try {
           reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder, armed ? undefined : true));
@@ -1246,7 +1251,7 @@ export function defineScopeSupervisorDO(
             this.#warm = false;
             armed = true;
             this.#inflight += 1;
-            await this.#preArm();
+            armedAt = (await this.#preArm()).wrote ?? armedAt;
             reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
           }
         } catch (err) {
@@ -1271,7 +1276,11 @@ export function defineScopeSupervisorDO(
           const at = Object.hasOwn(PLATFORM_TENANT_ARG, method) ? PLATFORM_TENANT_ARG[method] : undefined;
           const named = at === undefined ? undefined : args[at];
           this.#note(reply, typeof named === 'string' ? named : undefined);
-          await this.#settleAlarm(false, reply !== undefined && reply.tenant === null);
+          await this.#settleAlarm(false, {
+            noScope: reply !== undefined && reply.tenant === null,
+            armedAt,
+            deleted: method === 'destroyStorage' && reply !== undefined,
+          });
         } catch (err) {
           // The pre-arm stands, so a failure here costs an early alarm, never a lost one.
           console.error('substrat: scope supervisor could not settle its alarm', err);

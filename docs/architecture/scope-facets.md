@@ -111,10 +111,12 @@ supervisor's, so they cannot commit together. The supervisor arms first:
 3. Call the facet.
 4. Move the alarm earlier if the facet's reply asked for an earlier wake. Only the alarm's own run
    moves it later or deletes it, once it has run the work due, and only when no call is in flight.
-   The one exception: a call that finds no scope (the facet answers no tenant: never provisioned, or
-   reaped, whose deletion clears the tenant it held) committed nothing a wake is owed for, so the
-   pre-arm it set is taken back, when nothing else is in the facet and nothing else is wanted. A scope
-   that is not there is never woken.
+   Two exceptions, each only when no other call is in the facet and no wake is wanted. A call that
+   finds no scope (the facet answers no tenant: never provisioned, or reaped, whose deletion clears
+   the tenant it held) committed nothing a wake is owed for, so it takes back the alarm it wrote
+   itself, and never one it found standing: that one costs a single wake that finds nothing and arms
+   nothing. A completed deletion (`destroyStorage` returned) leaves nothing to wake, so it drops
+   whatever alarm stands; a deletion that fails drops nothing.
 
 A reset at any point after step 2 leaves an armed alarm. A call that fails, or that never replied,
 leaves the pre-arm standing (`want = now + prearmMs`). The cost of the order is an early alarm that
