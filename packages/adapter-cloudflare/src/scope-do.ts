@@ -15300,6 +15300,35 @@ function scopeClass(
       return this.loadMarker();
     }
 
+    wipeCarriedPlatform(
+      scopeId: ScopeId,
+      expectLoadStamp: string | null,
+      carriedAway: CarriedAway,
+      opts: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean } = {},
+    ): Promise<boolean> {
+      return this.wipeCarried(scopeId, expectLoadStamp, carriedAway, opts);
+    }
+
+    keptCopyPlatform(): KeptCopy | null {
+      return this.keptCopy();
+    }
+
+    releaseKeptCopyPlatform(
+      revision: string | null,
+      markCopy?: boolean,
+      loadStamp?: string | null,
+    ): { released: true } | { refused: 'changed' | 'not-kept' } {
+      return this.releaseKeptCopy(revision, markCopy, loadStamp);
+    }
+
+    discardStagedDumpPlatform(stageId: string): { discarded: boolean } {
+      return this.discardStagedDump(stageId);
+    }
+
+    endDumpCapturePlatform(copyId: string): { ended: boolean } {
+      return this.endDumpCapture(copyId);
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {

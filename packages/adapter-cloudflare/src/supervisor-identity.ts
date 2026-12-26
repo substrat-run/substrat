@@ -341,6 +341,13 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/stage-changes': ['stageDumpChangesPlatform'],
   '/internal/restore-staged': ['commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform'],
   '/internal/load-marker': ['loadMarkerPlatform'],
+  // What a carry leaves behind, and the copies a rollback or a staff resolution lets go of.
+  '/internal/wipe-carried': ['wipeCarriedPlatform'],
+  '/internal/kept-copy': ['keptCopyPlatform'],
+  '/internal/kept-copy/release': ['releaseKeptCopyPlatform'],
+  '/internal/kept-copy/discard': ['discardKeptCopy'],
+  '/internal/stage/discard': ['discardStagedDumpPlatform'],
+  '/internal/capture/end': ['endDumpCapturePlatform'],
 });
 
 /**
@@ -577,6 +584,44 @@ function signedArguments(
       return sameStagedLoad(args, body, scopeId, false, nowMs);
     case 'commitStagedDumpJudgedPlatform':
       return sameStagedLoad(args, body, scopeId, true, nowMs);
+    case 'wipeCarriedPlatform': {
+      const opts = args[3] as Record<string, unknown> | undefined;
+      const asked = Object.fromEntries(
+        Object.entries({ expectRevision: body.expectRevision, protectIfChanged: body.protectIfChanged }).filter(([, v]) => v !== undefined),
+      );
+      if (opts === undefined || opts === null || typeof opts !== 'object') return null;
+      const { markCopy, ...rest } = opts;
+      return held(
+        args.length === 4 &&
+        args[0] === scopeId &&
+        same(args[1], body.expectLoadStamp) &&
+        same(args[2], { to: body.carriedTo, at: body.at }) &&
+        same(rest, asked) &&
+        markCopy === (body.markCopy !== undefined),
+      );
+    }
+    case 'keptCopyPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
+    case 'releaseKeptCopyPlatform':
+      return held(
+        args.length === (body.loadStamp !== undefined ? 3 : 2) &&
+        same(args[0], body.revision) &&
+        args[1] === (body.markCopy !== undefined) &&
+        (body.loadStamp === undefined || same(args[2], body.loadStamp)),
+      );
+    case 'discardKeptCopy':
+      return held(
+        args.length === (body.loadStamp !== undefined ? 5 : 4) &&
+        args[0] === scopeId &&
+        same(args[1], body.revision) &&
+        same(args[2], { to: body.carriedTo, at: body.at }) &&
+        args[3] === (body.markCopy !== undefined) &&
+        (body.loadStamp === undefined || same(args[4], body.loadStamp)),
+      );
+    case 'discardStagedDumpPlatform':
+      return held(args.length === 1 && typeof body.stageId === 'string' && args[0] === body.stageId);
+    case 'endDumpCapturePlatform':
+      return held(args.length === 1 && typeof body.copyId === 'string' && args[0] === body.copyId);
     case 'loadMarkerPlatform':
       return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'importDumpChecked':

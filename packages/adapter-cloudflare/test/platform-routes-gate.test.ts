@@ -20,7 +20,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 103;
+const UNHELD = 97;
 
 function internalRoutes(): string[] {
   const app = new Hono<{ Bindings: { PLATFORM_SECRET: string } }>();
@@ -52,7 +52,8 @@ describe('the control plane routes the supervisor holds', () => {
 
   it('serves every held route with the proof of the call, or the supervisor refuses all of it', () => {
     for (const r of held) {
-      const at = [...(source as string).matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) => \\{\\n([^\\n]*\\n){0,8}`, 'g'))];
+      // From the route's registration to the next one: the route's own block.
+      const at = [...(source as string).matchAll(new RegExp(`app\\.(?:get|post)\\('${r.replace(/[/-]/g, '\\$&')}', async \\(c\\) => \\{\\n([\\s\\S]*?)(?=\\n  app\\.|\\n  //)`, 'g'))];
       expect(at.length, r).toBeGreaterThan(0);
       for (const m of at) expect(m[0], r).toContain('signedHostFor(c)');
     }
