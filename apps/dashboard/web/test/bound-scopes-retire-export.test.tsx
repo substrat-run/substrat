@@ -74,4 +74,16 @@ describe('Bound scopes — retiring plugins without an export', () => {
     expect(text).toContain('files-plugin could not be exported: it has no app page in this dashboard.');
     expect(text).toContain('This export attempt did not retire or remove anything.');
   });
+
+  it('ignores a failure that arrives after the dialog was closed', async () => {
+    let fail: (e: Error) => void = () => {};
+    download.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    await act(async () => buttons(row('files-plugin')!).find((b) => b.textContent === 'Export')!.click());
+    await act(async () => buttons(dlg()).find((b) => b.textContent?.trim() === 'Cancel')!.click());
+    await act(async () => fail(new Error('late')));
+    await act(async () => buttons(container).find((b) => /^Retire… \(1\)$/.test(b.textContent ?? ''))!.click());
+    await act(async () => typeInto(dlg().querySelector('wa-input')!, '1'));
+    await act(async () => buttons(dlg()).find((b) => b.textContent?.trim() === 'Retire')!.click());
+    expect(dlg().textContent ?? '').not.toContain('could not be exported');
+  });
 });

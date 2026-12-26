@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Button, Checkbox, Dialog, Input, Select, Table, type TableColumn } from '@substrat-run/ui/wa';
 import { downloadAppExport } from '../lib/export-download';
 import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
@@ -88,6 +88,8 @@ export function BoundScopes({
   // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
   const [pluginAmong, setPluginAmong] = useState<{ scopeId: string; name: string; canExport?: boolean }[]>([]);
   const [exportErr, setExportErr] = useState<string | null>(null);
+  // Which export attempt may still write its failure: bumped by each export, a closed dialog and a changed selection.
+  const exportRun = useRef(0);
   const [withoutExport, setWithoutExport] = useState(false);
   const [showForks, setShowForks] = useState(false);
 
@@ -129,6 +131,7 @@ export function BoundScopes({
     setTyped('');
     setPluginAmong([]);
     setWithoutExport(false);
+    exportRun.current += 1;
     setExportErr(null);
   };
 
@@ -200,10 +203,12 @@ export function BoundScopes({
   };
 
   const exportOne = async (scopeId: string, name: string) => {
+    const run = ++exportRun.current;
     setExportErr(null);
     try {
       if (!DEV_MOCK) await downloadAppExport(teamId, scopeId);
     } catch (e) {
+      if (run !== exportRun.current) return; // the dialog closed or the selection changed meanwhile
       // Only found out here when the page was read before it was known (an older answer): said as the row says it.
       const noPage = e instanceof Error && /app not found/i.test(e.message);
       setExportErr(
@@ -217,6 +222,8 @@ export function BoundScopes({
   useEffect(() => {
     setPluginAmong([]);
     setWithoutExport(false);
+    exportRun.current += 1;
+    setExportErr(null);
   }, [selected]);
 
   const retire = async () => {
