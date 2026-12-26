@@ -311,7 +311,8 @@ describe('directory cut-over (K-68 step 3e)', () => {
     await directory.settleDirectoryMirror();
     const admin = rows.take();
     // The log row and its indexes, in the directory; nothing in the dual-write's tables and nothing in any object.
-    expect(access).toEqual({ 'directory _substrat_access_log': 4 });
+    // One fewer for the access row since #5399 dropped its index by actor.
+    expect(access).toEqual({ 'directory _substrat_access_log': 3 });
     expect(admin).toEqual({ 'directory _substrat_admin_log': 7 });
   });
 
