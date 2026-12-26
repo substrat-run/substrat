@@ -501,6 +501,7 @@ export {
   lakePassWouldSkip,
   lakePruneDifference,
   type LakePassNet,
+  type LakeBehindVisit,
   type LakePassNetVisit,
   type LakePruneDifference,
 } from './lake-pass-net.js';

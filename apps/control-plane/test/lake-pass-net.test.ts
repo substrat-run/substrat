@@ -1,8 +1,10 @@
-import { env } from 'cloudflare:test';
-import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { env, runInDurableObject } from 'cloudflare:test';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
+import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
+import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
 import worker from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -57,8 +59,20 @@ beforeAll(async () => {
 });
 afterEach(() => void vi.restoreAllMocks());
 
+/** The behind set the pass keeps in the scheduled pass's instance: each test starts it from what it says. */
+const passObject = () => env.PLATFORM_DRAIN_KICK.get(env.PLATFORM_DRAIN_KICK.idFromName(SCHEDULED_PASS_OBJECT));
+const keepBehind = (state: Partial<LakeBehindState> | undefined) =>
+  runInDurableObject(passObject(), async (_o, st) => {
+    if (state === undefined) await st.storage.delete(LAKE_BEHIND_KEY);
+    else await st.storage.put(LAKE_BEHIND_KEY, { day: new Date().toISOString().slice(0, 10), scopes: [], full: false, hours: [], ...state });
+  });
+const keptBehind = () => runInDurableObject(passObject(), (_o, st) => st.storage.get<LakeBehindState>(LAKE_BEHIND_KEY));
+/** Every hour of today had a pass, so no scope is visited for a missed one. */
+const EVERY_HOUR = Array.from({ length: 24 }, (_, h) => h);
+beforeEach(() => keepBehind(undefined));
+
 /** The pass, with every vertical's deployment answering its prune; the bodies it was sent, by scope. */
-const pass = async (settings: Record<string, string>) => {
+const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> = { pruned: 0, handedOver: true }) => {
   const prunes = new Map<string, Record<string, unknown>[]>();
   const b = {
     ...env,
@@ -77,7 +91,7 @@ const pass = async (settings: Record<string, string>) => {
           if (pathname === '/internal/prune-drained') {
             const body = (await request.json()) as Record<string, unknown>;
             prunes.set(body.scopeId as string, [...(prunes.get(body.scopeId as string) ?? []), body]);
-            if (body.handOff) return Response.json({ pruned: 0, handedOver: true });
+            if (body.handOff) return Response.json(handOffAnswer);
             return Response.json(body.alarmCompare ? { pruned: 3, alarm: { state: 'ran' } } : { pruned: 3 });
           }
           return new Response('not here', { status: 404 });
@@ -128,7 +142,13 @@ it('compares nothing and writes no line unset, and reads `on` without the owner\
   }
 });
 
+const onSettings = () => ({
+  LAKE_PASS_NET: `on:${apps.owned},${apps.handIn},${apps.handOut}`,
+  LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 8 * DAY).toISOString().slice(0, 10),
+});
+
 it('under `on`, hands a marked scope its prune in its own hour, calls none outside it, and compares an unmarked one', async () => {
+  await keepBehind({ hours: EVERY_HOUR });
   const { prunes, line, refused } = await pass({
     LAKE_PASS_NET: `on:${apps.owned},${apps.handIn},${apps.handOut}`,
     LAKE_PASS_NET_COMPARED_SINCE: new Date(Date.now() - 8 * DAY).toISOString().slice(0, 10),
@@ -137,5 +157,25 @@ it('under `on`, hands a marked scope its prune in its own hour, calls none outsi
   expect(prunes.get(scopes.handIn)).toEqual([expect.objectContaining({ due: true, handOff: { versionId: expect.any(String), leaseMs: 26 * 3_600_000 } })]);
   expect(prunes.get(scopes.handOut)).toBeUndefined();
   expect(prunes.get(scopes.owned)).toEqual([expect.objectContaining({ alarmCompare: true })]);
-  expect(line).toEqual([expect.objectContaining({ mode: 'on', owned: 3, on: { skipped: 1, unmarked: 1, taken: 1, refused: 0, failed: 0, refusals: {} } })]);
+  expect(line).toEqual([
+    expect.objectContaining({
+      mode: 'on',
+      owned: 3,
+      on: expect.objectContaining({ skipped: 1, unmarked: 1, taken: 1, refused: 0, failed: 0, refusals: {} }),
+      behindSet: { size: 0, full: false, hours: 24, added: 0, removed: 1 },
+    }),
+  ]);
+});
+
+it('under `on`, visits a scope outside its hour while it is behind today, and keeps one that refused in its hour behind', async () => {
+  await keepBehind({ scopes: [scopes.handOut], hours: EVERY_HOUR });
+  const { prunes, line } = await pass(onSettings(), { pruned: 4, handedOver: false, reason: 'another version runs than the one handed over' });
+  expect(prunes.get(scopes.handOut)).toEqual([expect.objectContaining({ alarmCompare: true })]);
+  expect(line).toEqual([
+    expect.objectContaining({
+      on: expect.objectContaining({ refused: 1, visitedBehind: { behind: 1, 'missed-hour': 0, full: 0, unreadable: 0 } }),
+      behindSet: expect.objectContaining({ size: 2, added: 1 }),
+    }),
+  ]);
+  expect((await keptBehind())?.scopes.sort()).toEqual([scopes.handIn, scopes.handOut].sort());
 });

@@ -92,8 +92,14 @@ export interface LakePassNetVisit {
    * (c), under `on`: `skipped`, outside its hour with the push mark, so no call; `unmarked`, its version
    * carries no push mark, so it was compared instead; or its answer to the hand-over, null where the call failed.
    */
-  on?: 'skipped' | 'unmarked' | OutboxPruneHandOffAnswer | null;
+  on?: 'skipped' | 'unmarked' | { behind: LakeBehindVisit } | OutboxPruneHandOffAnswer | null;
 }
+
+/**
+ * (c), under `on`: why a marked scope was visited outside its own hour: it took no hand-over in its hour
+ * today (`behind`), its hour had no pass (`missed-hour`), or the behind set is `full` or `unreadable`.
+ */
+export type LakeBehindVisit = 'behind' | 'missed-hour' | 'full' | 'unreadable';
 
 /**
  * Whether an `on` pass could have skipped this scope: its lake is the broker's, its alarm has judged its
@@ -136,7 +142,16 @@ export class LakePassNetTally {
      */
     late: { overdue: 0, overdueMaxDays: 0, behind: 0, behindMaxDays: 0, named: [] as { scopeId: string; overdueDays?: number; lapDays?: number }[] },
     /** (c): under `on`, what the hand-over did. */
-    on: { skipped: 0, unmarked: 0, taken: 0, refused: 0, failed: 0, refusals: {} as Record<string, number> },
+    on: {
+      skipped: 0,
+      unmarked: 0,
+      taken: 0,
+      refused: 0,
+      failed: 0,
+      refusals: {} as Record<string, number>,
+      /** Marked scopes visited outside their hour, by why. */
+      visitedBehind: { behind: 0, 'missed-hour': 0, full: 0, unreadable: 0 } as Record<LakeBehindVisit, number>,
+    },
     versionsRead: 0,
   };
 
@@ -158,8 +173,9 @@ export class LakePassNetTally {
     const on = v.on;
     if (on === 'skipped') line.on.skipped += 1;
     else if (on === 'unmarked') line.on.unmarked += 1;
+    else if (on !== null && on !== undefined && 'behind' in on) line.on.visitedBehind[on.behind] += 1;
     else if (on === null) line.on.failed += 1;
-    else if (on !== undefined) {
+    else if (on !== undefined && 'handedOver' in on) {
       if (on.handedOver) line.on.taken += 1;
       else {
         line.on.refused += 1;
@@ -170,7 +186,8 @@ export class LakePassNetTally {
       }
       this.#late(v.scopeId, on.lateDays, on.lapDays);
     }
-    if (on === 'skipped' || (on !== undefined && on !== 'unmarked')) return;
+    // A hand-over's answer says nothing of the alarm; an unmarked or behind scope was compared.
+    if (on === 'skipped' || on === null || (on !== undefined && on !== 'unmarked' && !('behind' in on))) return;
     const a = v.alarm;
     if (a === undefined) line.alarm.noAnswer += 1;
     else if (a === 'unreadable') line.alarm.unreadable += 1;
@@ -222,7 +239,7 @@ export class LakePassNetTally {
       compare: { ...l.compare },
       differences: [...l.differences],
       late: { ...late, named: [...late.named] },
-      ...(this.#mode === 'on' ? { on: { ...on, refusals: { ...on.refusals } } } : {}),
+      ...(this.#mode === 'on' ? { on: { ...on, refusals: { ...on.refusals }, visitedBehind: { ...on.visitedBehind } } } : {}),
     };
   }
 }

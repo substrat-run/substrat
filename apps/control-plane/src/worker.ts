@@ -175,6 +175,7 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  outboxPruneHour,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -607,6 +608,15 @@ import {
 } from './delivery-broker-switch.js';
 import { ReadinessNotFound, readDeliveryReadiness, readinessQueryOf } from './delivery-readiness-read.js';
 import {
+  LAKE_BEHIND_KEY,
+  lakeBehindApply,
+  lakeBehindToday,
+  lakeBehindVisits,
+  type LakeBehindChange,
+  type LakeBehindState,
+  type LakeBehindStore,
+} from './lake-behind.js';
+import {
   GAUGE_HANDOFF_FRESH_MS,
   RECONCILE_WARMUP_CHECK_MS,
   GATEWAY_PROVIDERS,
@@ -841,6 +851,18 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
 
   async listPassSummaries(): Promise<KeptAccessSummary[]> {
     return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
+  }
+
+  /** #3540 (c): today's `LAKE_PASS_NET=on` behind set, in the scheduled pass's instance (`lake-behind.ts`). */
+  async readLakeBehind(): Promise<LakeBehindState> {
+    return lakeBehindToday(await this.ctx.storage.get<LakeBehindState>(LAKE_BEHIND_KEY), Date.now());
+  }
+
+  /** #3540 (c): one pass's changes to it, read and written with no other call between. */
+  async applyLakeBehind(change: LakeBehindChange): Promise<LakeBehindState> {
+    const next = lakeBehindApply(await this.ctx.storage.get<LakeBehindState>(LAKE_BEHIND_KEY), change, Date.now());
+    await this.ctx.storage.put(LAKE_BEHIND_KEY, next);
+    return next;
   }
 }
 
@@ -4543,12 +4565,17 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         // #3540 (c): under `on`, a scope whose version carries the push mark is called in its own hour only,
         // and handed its prune there; outside the hour no call, so its alarm's prune is the only one.
         const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
-        if (handOff && !a.due) {
+        net.pruneHour ??= new Date().getUTCHours();
+        // Outside the hour, a scope that took no hand-over in its own hour today, or whose hour had no pass,
+        // gets a plain visit, as does every one where the behind set is full or cannot be read.
+        const behind = handOff && !a.due ? lakeBehindVisits(await passLakeBehind(env, net), { scopeId: a.scopeId, hour: outboxPruneHour(a.scopeId) }, Date.now()) : null;
+        if (handOff && !a.due && behind === null) {
           net.tally.add({ scopeId: a.scopeId, owned, on: 'skipped' });
           return 0;
         }
-        if (handOff) {
+        if (handOff && a.due) {
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
+          (taken?.handedOver ? net.behindRemove : net.behindAdd).add(a.scopeId);
           net.tally.add({ scopeId: a.scopeId, owned, on: taken });
           return taken ? taken.pruned : null;
         }
@@ -4557,7 +4584,7 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           scopeId: a.scopeId,
           owned,
           ...(answer?.alarm === undefined ? {} : { alarm: answer.alarm }),
-          ...(owned && net.net.mode === 'on' ? { on: 'unmarked' as const } : {}),
+          ...(behind !== null ? { on: { behind } } : owned && net.net.mode === 'on' ? { on: 'unmarked' as const } : {}),
         });
         if (owned) return answer ? answer.pruned : null;
       }
@@ -4786,6 +4813,12 @@ interface PassLakeNet {
   tally: LakePassNetTally;
   verdicts: Map<string, Promise<BrokerRetirementVerdict>>;
   handOffs: Map<string, Promise<{ versionId: string } | false>>;
+  /** #3540 (c), under `on`: today's behind set, read once when first needed, and this pass's changes to it. */
+  behind?: Promise<LakeBehindState | 'unreadable'>;
+  behindAdd: Set<string>;
+  behindRemove: Set<string>;
+  /** The UTC hour this pass's prune phase ran in, recorded in the set when it ends. */
+  pruneHour?: number;
 }
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
@@ -4795,7 +4828,43 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
   const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
   if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
-  return net.state === 'selected' ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map() } : undefined;
+  return net.state === 'selected'
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
+    : undefined;
+}
+
+/** #3540 (c): the scheduled pass's instance, which keeps the behind set; undefined where it is not bound. */
+function lakeBehindStoreOf(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): LakeBehindStore | undefined {
+  const ns = env.PLATFORM_DRAIN_KICK;
+  return ns ? (ns.get(ns.idFromName(SCHEDULED_PASS_OBJECT)) as unknown as LakeBehindStore) : undefined;
+}
+
+/** #3540 (c): today's behind set, read once a pass; one that cannot be read is `unreadable`, so every owned scope is visited. */
+function passLakeBehind(env: Env, net: PassLakeNet): Promise<LakeBehindState | 'unreadable'> {
+  net.behind ??= (async () => {
+    const store = lakeBehindStoreOf(env);
+    return store ? await store.readLakeBehind() : ('unreadable' as const);
+  })().catch(() => 'unreadable' as const);
+  return net.behind;
+}
+
+/**
+ * #3540 (c): at the end of a pass under `on`, its changes written to the behind set in one call, with the
+ * hour its prune phase ran in, and what the line says of the set. A write that fails changes nothing kept:
+ * the scopes it would have added then take their next hour, and the hour reads as missed, so its scopes
+ * are visited.
+ */
+async function finishLakeBehind(env: Env, net: PassLakeNet): Promise<{ behindSet?: Record<string, unknown> }> {
+  if (net.net.mode !== 'on' || net.pruneHour === undefined) return {};
+  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour };
+  try {
+    const store = lakeBehindStoreOf(env);
+    if (!store) return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
+    const kept = await store.applyLakeBehind(change);
+    return { behindSet: { size: kept.scopes.length, full: kept.full, hours: kept.hours.length, added: change.add.length, removed: change.remove.length } };
+  } catch {
+    return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };
+  }
 }
 
 /**
@@ -8131,7 +8200,7 @@ export default {
         console.error('access-summary failed', err instanceof Error ? err.message : String(err));
       }
       const lakeNet = env[PASS_LAKE_NET];
-      if (lakeNet) console.log(JSON.stringify(lakeNet.tally.line()));
+      if (lakeNet) console.log(JSON.stringify({ ...lakeNet.tally.line(), ...(await finishLakeBehind(env, lakeNet)) }));
       await pass.release();
     }
   },
