@@ -14377,6 +14377,22 @@ function scopeClass(
     }
 
     /** A load's rows, every table's, from the dump or the stage. Inside the load's transaction. */
+    /**
+     * What a load inserts of a dumped table, once the table is built: the columns it stores, and how to cut
+     * a row to them. A column the table's own DDL generates is computed again, so a dump naming one (taken
+     * before dumps left them out) loads without it.
+     */
+    private insertShape(t: { name: string; columns: readonly string[] }): {
+      table: { name: string; columns: string[] };
+      pick: ((row: readonly unknown[]) => unknown[]) | null;
+    } {
+      const { columns, pick } = withoutGeneratedColumns(
+        t.columns,
+        (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name),
+      );
+      return { table: { name: t.name, columns }, pick };
+    }
+
     private loadRows(replayable: LoadTable[]): void {
       const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
       for (const t of replayable) {
@@ -14389,11 +14405,8 @@ function scopeClass(
         }
         // A column the table's own DDL generates is computed again, so a dump naming one (one taken before
         // dumps left them out) loads without it: the table is built by now, and says which they are.
-        const { columns, pick } = withoutGeneratedColumns(
-          t.columns,
-          (this.sql.exec(GENERATED_COLUMNS_SQL, t.name).toArray() as { name: string }[]).map((r) => r.name),
-        );
-        const insert = dumpRowsInsert({ name: t.name, columns }, columnsOf);
+        const { table, pick } = this.insertShape(t);
+        const insert = dumpRowsInsert(table, columnsOf);
         for (const row of t.rows()) this.sql.exec(insert, ...(pick ? pick(row) : row));
       }
     }
@@ -14988,8 +15001,9 @@ function scopeClass(
               const rows = d.noRows ? [] : this.stagedRowsAfter(d.ord, after, left);
               // Each piece's attachment rows, against the condemned list as loaded so far (`loadRows`).
               refuseCondemnedInDump(doSpineSql(this.sql), [{ name: d.table.name, columns: d.table.columns, rows: rows.map((row) => row.slice(1)) }]);
-              const insert = dumpRowsInsert(d.table, columnsOf);
-              for (const row of rows) this.sql.exec(insert, ...row.slice(1));
+              const { table: shape, pick } = this.insertShape(d.table);
+              const insert = dumpRowsInsert(shape, columnsOf);
+              for (const row of rows) this.sql.exec(insert, ...(pick ? pick(row.slice(1)) : row.slice(1)));
               left -= rows.length;
               if (rows.length > 0) after = Number(rows[rows.length - 1]![0]);
               // Fewer than asked for: the table is in.

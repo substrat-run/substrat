@@ -157,4 +157,27 @@ describe('a pre-promote snapshot is paged, never one whole dump (#2450)', () => 
     expect(copied).toContainEqual({ id: 'g0', n: 100, dbl: 200, tag: 'tg0' });
     expect(copied).toContainEqual({ id: 'g-late', n: 7, dbl: 14, tag: 'tg-late' });
   });
+
+  it('loads in pieces a dump that still names the generated columns, taking their values from the table', async () => {
+    const sid = scopeId.parse(ulid());
+    await seeding.restoreScopeLocal(sid, [notes, gen], { sourceScopeId: sid });
+    const stub = env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(sid)) as unknown as {
+      exportDump(): Promise<ScopeDumpTable[]>;
+      stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
+      loadStagedStep(stageId: string, dest: string, opts: { sourceScopeId: string }): Promise<{ refused?: unknown; done?: true }>;
+    };
+    // Written before dumps left generated columns out: they are named, with values that are wrong.
+    const old = (await stub.exportDump()).map((t) =>
+      t.name === 'sp_gen' ? { ...t, columns: [...t.columns, 'dbl', 'tag'], rows: t.rows.map((r) => [...r, -1, 'stale']) } : t,
+    );
+    const stageId = ulid();
+    expect((await stub.stageDumpPage(stageId, 0, old)).failure).toBeUndefined();
+    let step: { refused?: unknown; done?: true } = {};
+    for (let i = 0; i < 100 && !step.done; i++) {
+      step = await stub.loadStagedStep(stageId, sid, { sourceScopeId: sid });
+      expect(step.refused).toBe(false);
+    }
+    expect(step.done).toBe(true);
+    expect(await sql(sid, `SELECT id, n, dbl, tag FROM sp_gen WHERE id = 'g3'`)).toEqual([{ id: 'g3', n: 3, dbl: 6, tag: 'tg3' }]);
+  });
 });
