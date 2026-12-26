@@ -380,9 +380,12 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
   const handedOver = async () => {
     Object.assign(executor(), { failures: 0, delivered: [] });
     const s = scopeId.parse(ulid());
-    // Provisioned with no host registered, as `freshScope` does: with one, the projection arms the
-    // scope's alarm at once (`armDueAtProjection`), and that alarm could run the tick before the hold
-    // below lands, beside the pass's own run of it.
+    // Provisioned and noted served with no host registered, as `freshScope` does: with one, each
+    // projection arms the scope's alarm at once (`armDueAtProjection`). That alarm may already be
+    // dispatched when the hold below deletes it, and its run can then read the state after `opened()`
+    // lifts the hold, run the tick beside this helper's own run of it, and write its floor
+    // (`notBefore`) after the wait below has passed: the pass in `lost()` then finds a wait open and
+    // makes the attempt itself (main, run 51866590470).
     const hostFor = slot[KEY];
     delete slot[KEY];
     try {
@@ -393,11 +396,11 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
         roles: [{ key: 'boss', permissions: ['due:write', 'due:read'].map((k) => permissionKey.parse(k)), source: 'vertical' }],
         ownerRoleKey: 'boss',
       });
+      // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
+      await fdHost.noteServedLocal(tenant, s);
     } finally {
       slot[KEY] = hostFor;
     }
-    // K-69: the platform's word that the scope is served here, which the switch's roster gate reads (roster-gate.test.ts).
-    await fdHost.noteServedLocal(tenant, s);
     await runInDurableObject(fdDo(s), async (_i, state) => {
       await state.storage.deleteAlarm();
       const held = await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY);
@@ -524,19 +527,26 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
         if (held.firstBackoff) await state.storage.put(PURGE_ALARM_KEY, { ...held, firstBackoff: { ...held.firstBackoff, until: 0 } } satisfies PurgeAlarmState);
       });
     const armedIn = async (s: ScopeId) => ((await runInDurableObject(fdDo(s), (_i, state) => state.storage.getAlarm())) ?? Infinity) - Date.now();
+    /**
+     * A first attempt the alarm has missed once: the pass leaves it to the alarm, armed for its grace,
+     * which has passed, so workerd runs it at once. That run is the first miss, and it is waited for
+     * here: a test's own `fireFd` racing it would count one miss or two by timing.
+     */
     const lost = async () => {
       failing.on = false;
       const s = await handedOver();
       const id = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
       failing.on = true;
       await fdHost.drainDue(tenant, s, { alarmRunsRetries: true }); // the pass leaves it to the alarm
+      await vi.waitFor(async () => expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 }), { timeout: 5_000, interval: 20 });
       return { s, id };
     };
 
     it('backs off, bounded: a day of it is a few dozen wakes, not one a minute', async () => {
       const { s } = await lost();
-      const delays: number[] = [];
-      let simulated = 0;
+      // lost()'s own miss is the first back-off: measure it before the loop adds more.
+      const delays: number[] = [await armedIn(s)];
+      let simulated = delays[0]!;
       while (simulated < 24 * 60 * 60_000 && delays.length < 200) {
         await lapse(s);
         await fireFd(s);
@@ -554,9 +564,6 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
     it('a success resets it, and a delivery then is the attempt it was', async () => {
       const { s, id } = await lost();
-      await lapse(s);
-      await fireFd(s);
-      expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 1 });
       expect(deliveredTimes(id)).toBe(0);
       failing.on = false;
       await lapse(s);
@@ -579,8 +586,6 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       const { s } = await lost();
       await lapse(s);
       await fireFd(s);
-      await lapse(s);
-      await fireFd(s);
       const held = (await fdState(s))!.firstBackoff!;
       expect(held.misses).toBe(2);
       // A newer first attempt falls due while the back-off holds: the run it wakes makes it, and it fails too.
@@ -594,8 +599,6 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
     it('a scope the roster gate holds counts no miss, starts no back-off, and a commit does not clear one', async () => {
       const { s } = await lost();
-      await lapse(s);
-      await fireFd(s);
       const before = (await fdState(s))!.firstBackoff!;
       expect(before.misses).toBe(1);
       // The platform's word that the scope is served here goes missing: the alarm acts on nothing.
@@ -610,8 +613,6 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
     it('a new intent is never made to wait: it clears the back-off and arms the grace after itself', async () => {
       const { s } = await lost();
-      await lapse(s);
-      await fireFd(s);
       await lapse(s);
       await fireFd(s);
       expect((await fdState(s))?.firstBackoff).toMatchObject({ misses: 2 });

@@ -355,9 +355,9 @@ session and spend its ceilings, and the second completion is refused. Where that
 | No answer, a 5xx or 408, or `source_unreachable` | Asks again with back-off, then ends `failed` with the session still open (resumable) |
 | A part's link refused by the storage (403), or 408, 429, 5xx | Sends the part again on a fresh link |
 | `source_upload_incomplete` (or a bare `conflict`) at completion | Reads `status`, sends the missing parts, completes again |
-| `rate_limited` | Ends `refused` with `retryAfterSeconds`; a started session can be resumed once the person has waited. The queue waits for one of its own to end instead |
-| `source_upload_expired`, `source_upload_refused` | Ends `refused`; the person starts the upload again |
-| `source_write_refused`, `source_name_refused`, `source_upload_too_large`, `source_type_refused`, `source_item_exists`, `source_item_gone`, `source_disconnected`, `source_presign_unsupported`, `source_credential_refused` | Ends `refused`: show it to the person, nothing is retried |
+| `rate_limited` | Ends `refused` with `retryAfterSeconds`; a started session can be resumed once the person has waited. A start refused with no session is waited out by the queue for the time the answer gives (`retryAfterSeconds`, else 5 s doubling to 60 s), at most five times |
+| `source_upload_expired`, `source_upload_refused`, `source_upload_too_large`, `source_write_refused`, `source_disconnected`, `source_credential_refused` | Ends `refused` and not resumable: the session can never continue, so the person starts again |
+| `source_name_refused`, `source_type_refused`, `source_item_exists`, `source_item_gone`, `source_presign_unsupported`, and any reason it does not know | Ends `refused`: show it to the person, nothing is retried. A session already started stays open and the error is `resumable`, with its `sessionId`, since the parts already sent are kept |
 
 A `start` is never asked again after an answer it could not read, since it may have counted, and a
 `complete` whose answer was lost is not asked again, since the file may have landed: both end `failed`.
@@ -365,8 +365,10 @@ A `start` is never asked again after an answer it could not read, since it may h
 **The queue** keeps at most five uploads open (`SOURCE_UPLOADS_OPEN_PER_PERSON`) and 100 GiB declared, in
 the order added, and starts the next when one ends. A failed upload keeps its session open on the platform
 so that it can resume. That session still counts toward the five until it is resumed, aborted or expires,
-so call `abortSourceUpload` for one the person will not resume. It asks up to three times while only the connection fails; with `timeoutMs` it returns normally, not with an error, when the bound passes. An upload that ends `refused` and cannot
-resume (a name that is taken, say) is aborted by the queue itself, and keeps its place until that abort settles (10 s at most, `abortTimeoutMs`), since the platform counts the session until then. A file larger than the queue's byte cap is refused at once as `too-large`, and the rest go on. A subscriber that throws does not stop the queue. A clean-up after a cancel is bounded in the same way (`abortTimeoutMs` on an upload). A file's own `signal` cancels it while it
+so call `abortSourceUpload` for one the person will not resume. It asks up to three times while only the connection fails; with `timeoutMs` it returns normally, not with an error, when the bound passes. The queue aborts a session itself
+only when the refusal says it can never continue (the reasons in the table above that end `refused` and not resumable); every
+other refusal, and a completion that stays short after it has read the status and sent what was missing, ends
+the file `failed` and resumable, so no progress is lost to a session that would have expired on its own. A session it aborts keeps its place until that abort settles (10 s at most, `abortTimeoutMs`), since the platform counts the session until then. A file larger than the queue's byte cap is refused at once as `too-large`, and the rest go on. A subscriber that throws does not stop the queue. A clean-up after a cancel is bounded in the same way (`abortTimeoutMs` on an upload). A file's own `signal` cancels it while it
 waits in the queue.
 
 ## Before the switch goes on
