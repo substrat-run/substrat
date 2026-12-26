@@ -248,6 +248,35 @@ describe('a source with a BYOB reader that can read at least n bytes', () => {
     expect(seen.taken).toBeLessThanOrEqual(RELAY_READ_BUFFER_BYTES);
   });
 
+  it('waits for a slow digest and a slow reader: the source is never more than one read ahead', async () => {
+    const { seen, stream } = byobSource(PIECES, PIECE);
+    let consumed = 0;
+    let maxAhead = 0;
+    const digest = nodeSha256();
+    const slow: IncrementalSha256 = {
+      update: async (c) => {
+        // a digest whose write takes a while: a relay that did not await it would read on meanwhile
+        await new Promise((r) => setTimeout(r, 2));
+        maxAhead = Math.max(maxAhead, seen.taken - consumed);
+        await digest.update(c);
+      },
+      hex: () => digest.hex(),
+    };
+    const witnessed = witnessedStream({ stream, length: PIECES * PIECE }, slow);
+    const reader = witnessed.body.stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await new Promise((r) => setTimeout(r, 2));
+      consumed += value.byteLength;
+    }
+    expect(consumed).toBe(PIECES * PIECE);
+    // what has been read from the source but not yet taken by the reader: at most the chunk in the
+    // digest, and one more being handed over, each no larger than one read buffer
+    expect(maxAhead).toBeLessThanOrEqual(2 * RELAY_READ_BUFFER_BYTES);
+    expect(witnessed.witness()).toEqual(byobWhole(PIECES, PIECE));
+  });
+
   it('is not used where the runtime has no readAtLeast: a Node byte stream is read as it always was', async () => {
     const bytes = new Uint8Array(300_000).fill(7);
     const ByteSourceStream = ReadableStream as unknown as new (source: {
