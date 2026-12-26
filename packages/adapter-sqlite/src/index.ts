@@ -3975,7 +3975,6 @@ export class SqliteScopeHost implements ScopeHost {
         drained_at   TEXT,
         at           TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
       CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
       -- Per-subject encryption keys (#37). In the DIRECTORY on purpose: these keys seal
       -- PII inside platform-retained copies of SCOPE databases, so keeping them in the
@@ -19004,6 +19003,8 @@ export class SqliteScopeHost implements ScopeHost {
     // adds the external-account leg so one tenant can hold the same provider
     // under several accounts. Existing data always satisfies the wider key.
     this.directory.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: as the Durable Object host drops it (`ensureDirectoryColumns`): no read but a test's filtered on actor.
+    this.directory.exec('DROP INDEX IF EXISTS _substrat_access_log_actor');
     this.ensureColumn(this.directory, '_substrat_admin_log', 'caused_by', 'caused_by TEXT');
     // #977: after the rebuild above, like `caused_by`.
     this.ensureColumn(this.directory, '_substrat_admin_log', 'on_behalf_of', 'on_behalf_of TEXT');
