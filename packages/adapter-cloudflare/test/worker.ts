@@ -1420,6 +1420,8 @@ export interface SweepNetTestState {
   /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
   /** Whether the script reports its idle scopes as one (the platform reads that); on unless a test says not. */
   scriptPulse?: boolean;
+  /** Whether the host's report carries the list of idle scopes; it does unless a test says an older adapter's does not. */
+  carries?: boolean;
   /** The next this many report attempts find the carrier's room full (`null`). */
   refuse?: number;
   /** The most scopes one pulse report names; the payload's cap unless a test lowers it. */
@@ -1442,6 +1444,8 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
     const state = sweepNetTest();
     const answer = (s: string): SweepNetAnswer => state.answers[s] ?? {};
     return {
+      // Whether this host's report keeps the list of idle scopes (an adapter from before it does not say so).
+      carriesSweepPulses: state.carries !== false,
       // Every visit starts here, a held scope's too.
       lifecycleHeld: async (s) => {
         state.visits[s] = (state.visits[s] ?? 0) + 1;
