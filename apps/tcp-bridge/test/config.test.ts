@@ -53,7 +53,7 @@ describe('a node directory', () => {
     expect(rules).toContain('set conn4 { type ipv4_addr; size 500000; flags dynamic; }'); // ten times the bridge's 50,000
     expect(rules).toContain('tcp dport { 993, 995 } ct state new jump handshake_completed');
     expect(rules).toContain('ct count over 7 } reject');
-    expect(rules).toContain('meta l4proto tcp ct count over 1100 reject'); // the bridge's 1,000 and a tenth
+    expect(rules).toContain('meta l4proto tcp ct count over 3300 reject'); // the bridge's 3,000 and a tenth
   });
 
   it('makes a node key the app can verify and nobody but its owner can read', () => {

@@ -34,8 +34,8 @@ ExecStop=/bin/sh -c 'curl -fsS -m 2 -X POST http://127.0.0.1:@ADMIN_PORT@/drain 
 TimeoutStopSec=20
 Restart=always
 RestartSec=2
-MemoryHigh=200M
-MemoryMax=256M
+MemoryHigh=640M
+MemoryMax=768M
 TasksMax=64
 # Measured at four descriptors per idle connection; the default soft limit of 1024 caps a node
 # near 250 connections.
