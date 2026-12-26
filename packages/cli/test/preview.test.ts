@@ -4,7 +4,7 @@ import {
   parsePreviewCopy,
   formatPreviews,
   createPreview,
-  formatSeededLogin,
+  renderPreviewCreated,
   deletePreview,
   listPreviews,
   formatPreviewLogin,
@@ -317,10 +317,30 @@ describe('preview create retries a transient platform fault (#1918)', () => {
     const plain = script([() => Response.json(ok, { status: 201 })]);
     await run(createPreview({ ...args, empty: true }));
     expect(plain[0]).not.toHaveProperty('seed');
-    const seeded = { ...ok, auth: { status: 'personas' } } as unknown as Parameters<typeof formatSeededLogin>[0];
-    expect(formatSeededLogin(seeded).join('\n')).toContain('own Substrat sign-in');
-    const unseeded = { ...ok, auth: { status: 'none' } } as unknown as Parameters<typeof formatSeededLogin>[0];
-    expect(formatSeededLogin(unseeded).join('\n')).toContain('did not seed');
+    const at = (auth?: { status: string; note: string }) => ({ ...ok, auth }) as unknown as Parameters<typeof renderPreviewCreated>[0];
+    const o = { tag: 'pr-7', empty: true, sample: false, seed: true, keepWorld: false };
+    const good = renderPreviewCreated(at({ status: 'personas', note: 'n' }), o);
+    expect(good.exitCode).toBe(0);
+    expect(good.out.join('\n')).toContain('own Substrat sign-in');
+    // --seed and the plane did not answer personas: stderr, no tick, exit 1, the left-over room named.
+    for (const auth of [undefined, { status: 'not-applicable', note: 'n' }]) {
+      const bad = renderPreviewCreated(at(auth), o);
+      expect(bad.exitCode).toBe(1);
+      expect(bad.out).toEqual([]);
+      expect(bad.err.join('\n')).toContain('did not seed');
+      expect(bad.err.join('\n')).toContain('empty clean room was left');
+      expect(bad.err.join('\n')).not.toContain('✓');
+    }
+    // unseeded: the version declares no world; the plane's note is the remedy and the plane is not blamed.
+    const un = renderPreviewCreated(at({ status: 'unseeded', note: 'declare a sample world' }), o);
+    expect(un.exitCode).toBe(1);
+    expect(un.err.join('\n')).toContain('declare a sample world');
+    expect(un.err.join('\n')).toContain('empty clean room was left');
+    expect(un.err.join('\n')).not.toContain('did not seed');
+    // --keep-world prints the same lines and keeps its exit code.
+    const kw = renderPreviewCreated(at({ status: 'not-applicable', note: 'n' }), { ...o, seed: false, keepWorld: true });
+    expect(kw.exitCode).toBe(0);
+    expect(kw.out.join('\n')).toContain('did not seed');
   });
 
   it('a 502 then success succeeds, saying so with the reference, and re-sends the same tag', async () => {

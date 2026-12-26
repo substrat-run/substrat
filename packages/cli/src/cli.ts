@@ -101,7 +101,7 @@ import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerti
 import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
-import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatSeededLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
+import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
@@ -2242,12 +2242,10 @@ async function cmdPreview(): Promise<void> {
       ...(keepWorld ? { keepWorld: true } : {}),
       ...(seed ? { seed: true } : {}),
     });
-    console.log(`✓ preview '${tag}' ${created.reused ? 'updated' : 'created'} → ${created.url}`);
-    console.log(
-      `  scope ${created.scopeId} runs version ${created.versionId} against ${empty ? 'an empty clean-room scope' : copy.sample ? 'a sample of prod' : 'a fork of prod'}`,
-    );
-    for (const line of formatPreviewLogin(created)) console.log(line);
-    if (seed || keepWorld) for (const line of formatSeededLogin(created)) console.log(line);
+    const rendered = renderPreviewCreated(created, { tag, empty, sample: Boolean(copy.sample), seed, keepWorld });
+    for (const line of rendered.out) console.log(line);
+    for (const line of rendered.err) console.error(line);
+    if (rendered.exitCode !== 0) process.exit(rendered.exitCode);
     return;
   }
 
