@@ -1,4 +1,5 @@
 import { ENTITY_STATE_MOVE_TYPES, MEMBERSHIP_ROLES_CHANGED, PAGE_CURSOR_RESTART, SubstratError, instant, substratError, z } from '@substrat-run/contracts';
+import { BROKER_TIMING } from './delivery-policy.js';
 import { emittedHere } from './scope-copy.js';
 import type { SwitchSql } from './system-switch.js';
 import { EXPORT_HOPS_SQL } from './vertical-events.js';
@@ -11,6 +12,16 @@ import { EXPORT_HOPS_SQL } from './vertical-events.js';
  * the outbox (facets, lifecycle flow, operation series, freshness) cover.
  */
 export const OUTBOX_RETENTION_DAYS = 90;
+
+/**
+ * How long a prune keeps the retry material of a delivery that has not succeeded: the row a pending
+ * or dead-lettered delivery would be re-driven from. It is the delivery broker's own dead-letter
+ * retention (`BROKER_TIMING.deadLetterRetentionMs`, 14 days), counted back from the prune's
+ * `drainedBefore` from the delivery's last attempt. Past it the row goes like any other, so an
+ * executor an app removed does not hold rows for ever. At most the not-succeeded deliveries of
+ * those days are held, each with its one outbox row.
+ */
+export const OUTBOX_RETRY_RETENTION_MS = BROKER_TIMING.deadLetterRetentionMs;
 
 /** Rows deleted per pass at most. */
 export const OUTBOX_PRUNE_BATCH = 500;
@@ -126,6 +137,8 @@ export interface OutboxPruneInput {
  * A row goes only when ALL of these hold:
  * - it was emitted here and stamped drained before `drainedBefore`, so the lake holds it and
  *   a rebuild could still have reached it;
+ * - no delivery journaled for it is still pending or dead-lettered inside `OUTBOX_RETRY_RETENTION_MS`,
+ *   whichever subscribers the caller names: the retry material of a delivery that has not succeeded stays;
  * - every local subscriber to its type has a terminal SUCCESS delivery for it. A pending retry,
  *   a dead letter or an executor's refusal keeps the row, since a replay reads it;
  * - its type is not exported to another vertical;
@@ -170,6 +183,9 @@ export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): num
         WHERE ${emittedHere('o.')}
           AND o.type NOT IN (SELECT value FROM json_each(?))
           AND NOT EXISTS (
+            SELECT 1 FROM _substrat_deliveries r
+             WHERE r.event_id = o.id AND (r.next_attempt_at IS NOT NULL OR r.error IS NOT NULL) AND r.delivered_at >= ?)
+          AND NOT EXISTS (
             SELECT 1 FROM json_each(?) sub
              WHERE json_extract(sub.value, '$.eventType') = o.type
                AND NOT EXISTS (
@@ -188,6 +204,7 @@ export function pruneDrainedOutbox(sql: SwitchSql, input: OutboxPruneInput): num
         ORDER BY s.key LIMIT ?`,
       JSON.stringify(scanned.map((r) => r.id)),
       JSON.stringify(input.exportTypes),
+      new Date(Date.parse(input.drainedBefore) - OUTBOX_RETRY_RETENTION_MS).toISOString(),
       JSON.stringify(input.subscribers),
       JSON.stringify(ENTITY_STATE_MOVE_TYPES),
       MEMBERSHIP_ROLES_CHANGED,
