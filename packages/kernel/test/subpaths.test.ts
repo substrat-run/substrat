@@ -95,6 +95,8 @@ describe('zero-import subpaths (#1998)', () => {
       './outbound-match',
       // A path in every form a router could read it, which routes-dispatch and wire-signing both judge by.
       './path-forms',
+      // A path in one normal form, which the invocation log in the platform entry bundles alone.
+      './path-normal-form',
       // RFC §6.4: the platform host builds the platform trusts, which the egress fence bundles alone.
       './platform-host-builds',
       './public-read',

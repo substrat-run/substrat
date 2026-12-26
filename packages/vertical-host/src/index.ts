@@ -2523,7 +2523,7 @@ export function mountPlatformSurface<Env extends object>(
   // audits; this end only stamps, idempotently, and says whether it did.
   app.post('/internal/mark-copy', async (c) => {
     const body = z.object({ scopeId: scopeIdOf, lineage: scopeLineage }).parse(await c.req.json());
-    return c.json(await deps.hostFor(c.env).markCopyLocal(body.scopeId, body.lineage));
+    return c.json(await (await signedHostFor(c)).markCopyLocal(body.scopeId, body.lineage));
   });
 
   // #3108: a seeded preview's sample world. Both routes are refused for any scope that is not a
@@ -2589,7 +2589,7 @@ export function mountPlatformSurface<Env extends object>(
       })
       .parse(await c.req.json());
     return c.json(
-      await deps.hostFor(c.env).clearCopyMarkLocal(body.scopeId, body.lineage, ...(body.expect ? [body.expect] : [])),
+      await (await signedHostFor(c)).clearCopyMarkLocal(body.scopeId, body.lineage, ...(body.expect ? [body.expect] : [])),
     );
   });
 
@@ -2717,7 +2717,7 @@ export function mountPlatformSurface<Env extends object>(
   });
   app.post('/internal/mark-drained', async (c) => {
     const body = markDrainedBody.parse(await c.req.json());
-    const drained = await deps.hostFor(c.env).markEventsDrainedLocal(body.scopeId, body.eventIds, body.drainedAt);
+    const drained = await (await signedHostFor(c)).markEventsDrainedLocal(body.scopeId, body.eventIds, body.drainedAt);
     return c.json({ drained });
   });
   // The retention prune (#1334). No audit here, as with the stamp: the platform's
@@ -2748,7 +2748,7 @@ export function mountPlatformSurface<Env extends object>(
       return refuse(c, 'validation_failed', 'countOnly is not honoured here — POST to /internal/redrain-count instead');
     }
     const body = redrainEventsBody.parse(raw);
-    const redrained = await deps.hostFor(c.env).redrainEventsLocal(body.scopeId, body.drainedBefore);
+    const redrained = await (await signedHostFor(c)).redrainEventsLocal(body.scopeId, body.drainedBefore);
     return c.json({ redrained });
   });
   // The read-only half (#1545): how many rows the reopen above would touch. Its OWN path,
@@ -3515,8 +3515,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/connector-grant', async (c) => {
     const body = connectorGrantBody.parse(await c.req.json());
-    await deps
-      .hostFor(c.env)
+    await (await signedHostFor(c))
       .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId);
     return c.json({ granted: body.permission, scopeId: body.scopeId });
   });
@@ -3524,8 +3523,7 @@ export function mountPlatformSurface<Env extends object>(
   // #4857: the key on one entity of the scope. The host takes it off any other target it held there.
   app.post('/internal/connector-entity-grant', async (c) => {
     const body = connectorEntityGrantBody.parse(await c.req.json());
-    await deps
-      .hostFor(c.env)
+    await (await signedHostFor(c))
       .connectorGrantLocal(body.connectionId, body.scopeId, body.permission, body.expiresAt, body.tenantId, body.entity);
     return c.json({ granted: body.permission, scopeId: body.scopeId, entity: body.entity });
   });
@@ -3536,7 +3534,7 @@ export function mountPlatformSurface<Env extends object>(
   // revoke here yet" and changes nothing.
   app.post('/internal/connector-revoke', async (c) => {
     const body = connectorRevokeBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.connectorRevokeLocal) return refuseStatus(c, 501, 'this deployment cannot revoke a connector grant — redeploy it');
     const revoked = await host.connectorRevokeLocal(body.connectionId, body.scopeId, body.permission, body.tenantId);
     return c.json({ revoked, scopeId: body.scopeId });
@@ -4045,7 +4043,7 @@ export function mountPlatformSurface<Env extends object>(
   });
   app.post('/internal/import-cursor', async (c) => {
     const body = importCursorBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.importCursorLocal) {
       return refuseStatus(c, 501, 'this deployment cannot move an import watermark (#1705) — redeploy it. Nothing was moved.');
     }
@@ -4069,7 +4067,7 @@ export function mountPlatformSurface<Env extends object>(
   // answers whether a row moved: one that is not (or no longer) dead moves nothing.
   app.post('/internal/platform-requests/retry', async (c) => {
     const body = retryIntentBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.retryPlatformRequestLocal) {
       return refuseStatus(c, 501, 'this deployment cannot re-drive an intent (#3365) — redeploy it. Nothing was moved.');
     }
@@ -4078,7 +4076,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/executor-deliveries/retry', async (c) => {
     const body = retryDeliveryBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.retryExecutorDeliveryLocal) {
       return refuseStatus(c, 501, 'this deployment cannot re-drive a delivery (#3365) — redeploy it. Nothing was moved.');
     }
@@ -4087,7 +4085,7 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/platform-requests/settle', async (c) => {
     const body = settleBody.parse(await c.req.json());
-    await deps.hostFor(c.env).settlePlatformRequest(body.tenantId, body.scopeId, body.id, {
+    await (await signedHostFor(c)).settlePlatformRequest(body.tenantId, body.scopeId, body.id, {
       status: body.status,
       result: body.result,
       lastError: body.lastError ?? null,

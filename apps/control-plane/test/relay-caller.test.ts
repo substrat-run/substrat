@@ -8,7 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
+import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
 import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -831,5 +831,23 @@ describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): the control plane’s reading', ()
     expect(legacyWithholdOf('canary:a,b', warn)).toBeNull();
     expect(warned.map((l) => (JSON.parse(l) as { reason: string }).reason)).toEqual([expect.stringContaining('`fleet`'), 'a canary names one app']);
     expect(warned.join('')).not.toContain('everyone');
+  });
+});
+
+describe('RELAY_REQUIRE_CALLER as the readiness report shows it: route names, never the value', () => {
+  it("'true' covers every route that checks its caller but the drain prompt's; a list covers what it names, an unknown entry counted", () => {
+    const all = relayCallerCoverageOf({ RELAY_REQUIRE_CALLER: 'true' });
+    expect(all.setting).toEqual({ all: true, routes: [], unknown: 0 });
+    expect([all.covers('/internal/connections/upsert'), all.covers('/internal/drain-scope')]).toEqual([true, false]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const listed = relayCallerCoverageOf({ RELAY_REQUIRE_CALLER: '/internal/drain-scope,s3cr3t-looking-entry,/internal/connections/upsert' });
+      expect(listed.setting).toEqual({ all: false, routes: ['/internal/connections/upsert', '/internal/drain-scope'], unknown: 1 });
+      expect(JSON.stringify(listed.setting)).not.toContain('s3cr3t');
+      expect([listed.covers('/internal/drain-scope'), listed.covers('/internal/connections/upsert'), listed.covers('/internal/email/send')]).toEqual([true, true, false]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(relayCallerCoverageOf({}).setting).toEqual({ all: false, routes: [], unknown: 0 });
   });
 });

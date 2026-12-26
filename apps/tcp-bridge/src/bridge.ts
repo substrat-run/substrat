@@ -9,9 +9,10 @@
  * key as a JWK). The admin `fetch()` is served on a loopback socket only: GET /health,
  * POST /drain.
  */
-import { Admission } from './admission.js';
-import { DEFAULT_LIMITS, type BridgeConfig, type Limits } from './config.js';
-import { MAX_FRAME, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
+import { Admission, type Ticket } from './admission.js';
+import { BufferBudget } from './budget.js';
+import { DEFAULT_LIMITS, configProblems, type BridgeConfig, type Limits } from './config.js';
+import { HEADER, MAX_FRAME, OFFERED_FEATURES, PING, WINDOW, importSigningKey, parseControl, signClaim } from './wire.js';
 
 export type { BridgeConfig, Limits, Listener } from './config.js';
 
@@ -20,12 +21,13 @@ interface Env {
   SIGNING_KEY: string;
 }
 
-type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol';
+type CloseReason = 'client' | 'app' | 'idle' | 'stall' | 'drain' | 'error' | 'protocol' | 'budget' | 'evicted';
 
 // One isolate serves every connection on the node, so module state is the node's state.
 /** Open connections by id → listener name, for /health. Counted from admission, as `admission` counts them. */
 const open = new Map<string, string>();
 let admission: Admission | undefined;
+let budget: BufferBudget | undefined;
 let lastSweep = 0;
 let draining = false;
 let signingKey: Promise<CryptoKey> | undefined;
@@ -45,6 +47,9 @@ function nodeKey(env: Env): Promise<CryptoKey> {
   return signingKey;
 }
 let seq = 0;
+/** Frames from the app this version does not know, ignored. */
+let unknownFrames = 0;
+const loggedNone = new Set<string>();
 
 function log(fields: Record<string, unknown>): void {
   console.log(JSON.stringify({ at: new Date().toISOString(), ...fields }));
@@ -74,6 +79,17 @@ function targetAllowed(cfg: BridgeConfig, target: string): boolean {
 }
 
 
+let configChecked: boolean | undefined;
+/** A configuration out of range refuses every connection, said once: a mistyped limit is never no limit. */
+function configBad(cfg: BridgeConfig): boolean {
+  if (configChecked === undefined) {
+    const problems = configProblems(cfg);
+    configChecked = problems.length === 0;
+    if (problems.length) log({ event: 'refused', reason: 'configuration', problems });
+  }
+  return !configChecked;
+}
+
 function connectionId(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -89,6 +105,7 @@ async function closeSocket(socket: Socket): Promise<void> {
 
 async function handle(socket: Socket, env: Env): Promise<void> {
   const cfg = env.CONFIG;
+  if (configBad(cfg)) return closeSocket(socket);
   const limits = { ...DEFAULT_LIMITS, ...cfg.limits };
   const info = await socket.opened;
   const client = info.remoteAddress ?? 'unknown';
@@ -101,6 +118,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     return closeSocket(socket);
   }
   admission ??= new Admission(limits);
+  budget ??= new BufferBudget(limits.bufferBudget);
   admission.draining = draining;
   const now = Date.now();
   // Sources that stopped coming are forgotten here: the tables only grow on admission.
@@ -108,7 +126,18 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     lastSweep = now;
     admission.sweep(now);
   }
-  const ticket = admission.admit(address, now);
+  const needsSignal = (listener.signInSignal ?? 'required') === 'required';
+  if (!needsSignal && !loggedNone.has(listener.name)) {
+    loggedNone.add(listener.name);
+    log({ event: 'sign-in-signal', listener: listener.name, note: 'signInSignal none: connections not yet signed in are not limited as a share here' });
+  }
+  const ticket = admission.admit(address, now, listener.name, needsSignal);
+  if (admission.takeWarning())
+    log({
+      event: 'sign-in-signal',
+      listener: listener.name,
+      warning: 'the share for connections not yet signed in is full and no app has ever sent a sign-in signal: connections beyond it are refused or close the oldest of the biggest source. If this app does not send {"t":"auth"}, set signInSignal to none for this listener, or fix the app',
+    });
   if (typeof ticket === 'string') {
     const refusal = ticket;
     log({ ...base, listener: listener.name, event: 'refused', reason: refusal });
@@ -134,7 +163,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     const upgrade = new AbortController();
     const timeout = setTimeout(() => upgrade.abort(), limits.upgradeMs);
     const res = await fetch(listener.target, {
-      headers: { ...headers, Upgrade: 'websocket' },
+      headers: { ...headers, [HEADER.features]: OFFERED_FEATURES, Upgrade: 'websocket' },
       signal: upgrade.signal,
     }).finally(() => clearTimeout(timeout));
     const ws = res.webSocket;
@@ -148,7 +177,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     ws.accept();
     log({ ...ctx, event: 'open' });
 
-    reason = await pump(socket, ws, limits, {
+    reason = await pump(socket, ws, limits, id, ticket, {
       in: (n) => (bytesIn += n),
       out: (n) => (bytesOut += n),
     });
@@ -156,7 +185,7 @@ async function handle(socket: Socket, env: Env): Promise<void> {
     log({ ...ctx, event: 'error', error: String(e).slice(0, 200) });
   } finally {
     open.delete(id);
-    admission.release(ticket.key);
+    admission.release(ticket);
     log({ ...ctx, event: 'close', reason, bytesIn, bytesOut, ms: Date.now() - started });
     await closeSocket(socket);
   }
@@ -170,6 +199,8 @@ function pump(
   socket: Socket,
   ws: WebSocket,
   limits: Limits,
+  id: string,
+  ticket: Ticket,
   count: { in: (n: number) => void; out: (n: number) => void },
 ): Promise<CloseReason> {
   return new Promise<CloseReason>((resolve) => {
@@ -182,8 +213,55 @@ function pump(
     let pendingOut = 0; // app bytes received, not yet written to the client
     let creditDue = 0;
     let writes: Promise<void> = Promise.resolve();
+    // App bytes waiting for the client, in order. A list rather than a chain of promises, so the node's
+    // buffer budget can empty it at once: a chain holds each chunk until the write before it ends.
+    const queue: Uint8Array[] = [];
+    let sending: Promise<void> | undefined;
+    const send = async () => {
+      // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one aborts the writer, which fails this write and ends the loop.
+      while (queue.length && !evicted) {
+        const chunk = queue.shift()!;
+        writeStarted = Date.now();
+        await writer.write(chunk);
+        writeStarted = 0;
+        lastActivity = Date.now();
+        pendingOut -= chunk.byteLength;
+        hold(-chunk.byteLength);
+        count.out(chunk.byteLength);
+        creditDue += chunk.byteLength;
+        // Return credit in batches, or at once when nothing else is queued.
+        if (!done && !evicted && (creditDue >= MAX_FRAME || pendingOut === 0)) {
+          ws.send(JSON.stringify({ t: 'credit', n: creditDue }));
+          creditDue = 0;
+        }
+      }
+    };
     let writeStarted = 0; // when the oldest unfinished write began, 0 if none
     let drainSent = 0;
+    let lastCredit = 0; // when the app last credited bytes, while some are in flight
+    let evicted = false; // set by the node's buffer budget, from another connection's event; acted on by `timer`
+    let counted = true; // false once the budget no longer counts this connection's bytes
+    const held = () => pendingOut + inFlight;
+    const hold = (n: number) => {
+      if (counted && n !== 0) budget?.add(n, Date.now());
+    };
+    budget?.join(id, {
+      buffered: held,
+      slowSince: () => {
+        const since = [writeStarted, inFlight > 0 ? lastCredit : 0].filter((t) => t > 0);
+        return since.length ? Math.min(...since) : 0;
+      },
+      evict: () => {
+        counted = false;
+        evicted = true;
+        queue.length = 0; // what it held is freed now; its own timer closes it within a second
+      },
+    });
+    const settle = (why: CloseReason) => {
+      budget?.leave(id);
+      counted = false;
+      resolve(why);
+    };
 
     const finish = (why: CloseReason, code = 1000) => {
       if (done) return;
@@ -197,22 +275,24 @@ function pump(
         // already closed
       }
       reader.cancel().catch(() => {});
-      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol') {
+      if (why === 'stall' || why === 'error' || why === 'client' || why === 'protocol' || why === 'budget' || why === 'evicted') {
         writer.abort(why).catch(() => {});
-        return resolve(why);
+        return settle(why);
       }
       // A clean end: let queued writes reach the client, then send FIN, within the stall limit.
       const flushed = writes.then(() => writer.close());
       const limit = new Promise<void>((r) => setTimeout(r, limits.stallMs));
       Promise.race([flushed, limit])
         .catch(() => {})
-        .finally(() => resolve(why));
+        .finally(() => settle(why));
     };
 
     // Every check runs here, in this connection's own context: a WebSocket may not be used from
     // another request's, so /drain only sets a flag that this timer acts on.
     const timer = setInterval(() => {
       const now = Date.now();
+      if (evicted) return finish('budget', 1013);
+      if (ticket.evicted) return finish('evicted', 1013);
       if (draining && !drainSent) {
         drainSent = now;
         try {
@@ -241,17 +321,28 @@ function pump(
     }, limits.pingMs);
 
     ws.addEventListener('message', (e: MessageEvent) => {
-      if (done) return;
+      if (done || evicted) return;
       if (typeof e.data === 'string') {
         const c = parseControl(e.data);
         if (!c) return finish('protocol', 1002);
+        if (c.t === 'unknown') {
+          unknownFrames++;
+          return;
+        }
         if (c.t === 'credit') {
+          const before = inFlight;
           inFlight = Math.max(0, inFlight - c.n);
+          lastCredit = Date.now();
+          hold(inFlight - before);
           const w = wake;
           wake = null;
           w?.();
         }
-        // pong: nothing to do; drain and eof are frames the app receives, never sends: the app
+        if (c.t === 'auth') {
+          admission?.signIn(ticket);
+          return;
+        }
+        // pong: nothing to do; drain and eof are frames the app receives, never sends (`auth` is the reverse: only the app sends it): the app
         // ends a connection by closing the WebSocket, and queued bytes reach the client first.
         return;
       }
@@ -259,21 +350,15 @@ function pump(
       if (chunk.byteLength > MAX_FRAME || pendingOut + chunk.byteLength > WINDOW) return finish('protocol', 1009);
       lastActivity = Date.now();
       pendingOut += chunk.byteLength;
-      writes = writes.then(async () => {
-        writeStarted = Date.now();
-        await writer.write(chunk);
-        writeStarted = 0;
-        lastActivity = Date.now();
-        pendingOut -= chunk.byteLength;
-        count.out(chunk.byteLength);
-        creditDue += chunk.byteLength;
-        // Return credit in batches, or at once when nothing else is queued.
-        if (!done && (creditDue >= MAX_FRAME || pendingOut === 0)) {
-          ws.send(JSON.stringify({ t: 'credit', n: creditDue }));
-          creditDue = 0;
-        }
-      });
-      writes.catch(() => finish('client'));
+      hold(chunk.byteLength);
+      if (evicted) return;
+      queue.push(chunk);
+      if (!sending) {
+        sending = send()
+          .catch(() => finish('client'))
+          .finally(() => (sending = undefined));
+        writes = sending;
+      }
     });
     ws.addEventListener('close', () => {
       clearInterval(pinger);
@@ -302,7 +387,9 @@ function pump(
           while (inFlight + part.byteLength > WINDOW && !done) await new Promise<void>((r) => (wake = r));
           if (done) return;
           ws.send(part);
+          if (inFlight === 0) lastCredit = Date.now();
           inFlight += part.byteLength;
+          hold(part.byteLength);
           count.in(part.byteLength);
         }
       }
@@ -321,7 +408,19 @@ export default {
     if (req.method === 'GET' && url.pathname === '/health') {
       const listeners: Record<string, number> = {};
       for (const name of open.values()) listeners[name] = (listeners[name] ?? 0) + 1;
-      return Response.json({ open: open.size, listeners, sources: admission?.sources ?? 0, draining, accepted: seq });
+      return Response.json({
+        open: open.size,
+        listeners,
+        sources: admission?.sources ?? 0,
+        notSignedIn: admission?.notSignedIn ?? 0,
+        preAuthRefused: admission?.preAuthRefused ?? 0,
+        preAuthMadeRoom: admission?.preAuthMadeRoom ?? 0,
+        unknownFrames,
+        buffered: budget?.used ?? 0,
+        bufferEvicted: budget?.evicted ?? 0,
+        draining,
+        accepted: seq,
+      });
     }
     if (req.method === 'POST' && url.pathname === '/drain') {
       // Each connection's own timer sends the drain frame (see `pump`).

@@ -717,7 +717,7 @@ import {
 } from './wire-walk.js';
 import { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
-import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { readRelayUnprovenCounts, readWireDeploymentCounts, readWireUpCallCounts, relayCallerReport, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX, type RelayCallerCoverage } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldCostAnomalies } from './cost-anomalies.js';
@@ -1090,6 +1090,11 @@ export interface ControlPlaneApiOptions {
    * hands it in. Absent ⇒ every pass reads the counts. A read that failed is never kept.
    */
   wireCountsCache?: WireCountsCache;
+  /**
+   * The control plane's reading of `RELAY_REQUIRE_CALLER`, which the readiness report's first page
+   * shows beside the unproven relay calls (route names, never the value). Absent ⇒ shown as unread.
+   */
+  relayCaller?: RelayCallerCoverage;
   /**
    * RFC wire-signing follow-on 4: the namespace's script-settings endpoint, through which the fleet
    * walk (`POST /wire-auth/walk`) brings a deployed script's four `SUBSTRAT_WIRE_*` settings to what
@@ -24912,7 +24917,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
     // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
     const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
-    return c.json({ ...report, ...(faults ? { faults } : {}) });
+    // What the relay's caller requirement covers, and the unproven relay calls per route and app: on the first page only.
+    const relayCaller =
+      cursor !== null
+        ? undefined
+        : relayCallerReport(
+            options.relayCaller,
+            await cachedWireCounts(options, ['relayUnproven', hours], () =>
+              readRelayUnprovenCounts(options.observability?.relayUnprovenCounts?.bind(options.observability), new Date(), hours),
+            ),
+          );
+    return c.json({ ...report, ...(faults ? { faults } : {}), ...(relayCaller ? { relayCaller } : {}) });
   });
 
   return app;

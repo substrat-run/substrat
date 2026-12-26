@@ -343,6 +343,8 @@ export const BROKER_GUARD_CLEARED_BY: ReadonlySet<string> = new Set([
   'wipeCarried',
   'markCopy',
   'clearCopyMark',
+  'markCopyPlatform',
+  'clearCopyMarkPlatform',
   'releaseKeptCopy',
   'discardKeptCopy',
   'rewindToBookmark',
