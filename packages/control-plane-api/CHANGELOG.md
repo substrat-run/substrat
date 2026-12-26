@@ -1,5 +1,54 @@
 # @substrat-run/control-plane-api
 
+## 0.301.0
+
+### Minor Changes
+
+- 01a5799: The kernel names `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET` and their values, and the WfP uploader binds each on the apps a control-plane setting names (`VERTICAL_EXECUTOR_FIRST_DUE`, `VERTICAL_SWEEP_NET`); unset, an upload is unchanged.
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 58d3319: A platform request still pending long past the longest wait its kind is allowed is named in the drain's report (`staleAfter`, `stale`) and filed for staff once per scope and kind (`fileStaleIntents`), saying the kind, the oldest request's age and how many wait. Nothing is settled or dropped, and a drain with no such request reads and writes nothing more.
+
+### Patch Changes
+
+- 0dc54e1: A connector call resolves its target only for an active scope, as the other doors do.
+- 0b24e25: A prune of a directory data set is refused unless the lake's retention is declared (`DIRECTORY_LAKE_RETENTION_DAYS`: `none`, or days at least the window plus 30), because a pruned row then lives only in the lake.
+- 22eb489: A skipped schedule run says why it was skipped, each run by its own reason (`ScheduleRunReport.runs[].reason`), and names the full platform-request queue only for a purge deferred because it was full; a skip no reason covers writes no row. The sweeper's schedule reports have a room of their own: a scope whose module intents fill `MAX_PENDING_PLATFORM_REQUESTS` still reports how its schedules ran, and the reports no longer take places a module intent needs (`MODULE_INTENT_ROOM_SQL`, one count for both hosts). A scheduled pass's `purgeRequests` counts only the module intents its purges enqueued, not the deliveries their events route, which have a room of their own. Routed rows are told apart by more than the requester: the module count leaves out a row only when it carries the routing's requester and a `connector:` kind, and a module may not take the routing's name as its id (`assertModuleIdNotReserved`, on both hosts).
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
+## 0.300.0
+
+### Minor Changes
+
+- c8e76dd: The control plane says which of the platform's switches are on (`SCOPE_FACETS`, `ROUTES_FACETS`, `PLATFORM_HOST`) with every request to the build service, and a build service whose own part company refuses the build of an app that declares what the differing switch decides (supervised scopes, the routes facet or the platform's host), and no other build, with the operator's instruction in the log and a sentence that tells the author it is the platform's setting. Before, it refused such an app in words that told its author to remove a declaration. The entry's refusal now says that a build service not set for it is the platform's setting. A control plane or build service from before changes nothing.
+- c520326: A promote that would take no safety copy of an install, because the install's script serves a copy carried away, is refused with nothing changed until a person names those installs (K-79, amended). The refusal (`pre_promote_copy_skipped`) lists every such install and why; `acknowledge.copySkipped` (`substrat promote --copy-skipped <id,…>`) names them, needs a current review, is taken only from a person's sign-in, and is recorded with the promote's acknowledgements. An install it does not name refuses again, and `withoutCopy` does not stand in for it.
+
+### Patch Changes
+
+- efec327: The routes the control plane calls that make several scope calls, run the app's own function or reach no scope method (the delivery broker's dead letter and queue and their moves, the owner seat's claim link and hand-over, a preview's recorded service accounts, a platform contract, a connector's invoke, a snapshot, a staff read, provision, environment seat, reconcile, the attachment sweep, a person's erasure, a scope's move into a facet with its withdrawal and rollback, a member's invitation, another app's events delivered, a scope's connector grants, the outbox prune, the delivery refill and a copy's carried service accounts) ask for the platform's verified caller when the signed platform switch is on. Off, which is the default, they answer as before. With the switch on and no platform keys, the app's log says so once. With the switch on, a nonce store that fails on one of these routes is answered as the store's fault (503, which the control plane resends) rather than as a refused caller; every other route is served as before.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/control-plane-client@0.29.0
+
 ## 0.299.0
 
 ### Minor Changes

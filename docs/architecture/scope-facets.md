@@ -189,7 +189,7 @@ The first run of the order written here (steps 4 to 6, in workerd only,
 [spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)) found the copy and the check
 sound, the read-only old object nonexistent, and the rollback landing in the scope's own object. The
 move below is built in that corrected order, off by default, and shown in local workerd
-(`scope-facets/move.test.ts`).
+(`scope-facets/move.test.ts` and `move-load-rollback.test.ts`).
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
@@ -236,7 +236,11 @@ holds only where the environment can push one, and only where it is chosen: in T
 may build a supervised release for a pilot app with the default left off (owner decision 2026-12-21). A project from `npm create substrat` declares
 nothing, since it may be pushed to a plane without the switch.
 
-**Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
+**Moving an existing scope (RFC §6.6, K-69), switched off.** A scope of an app whose script registers
+executors (connector events) is not moved into a facet yet. A facet hands its executor retries and first
+attempts to no alarm: the supervisor forwards neither `SUBSTRAT_EXECUTOR_FIRST_DUE` nor a drain from its
+alarm, so the pass keeps making them, and the sweeper's net can never leave such a scope (scheduler.md §3.3).
+That holds until a facet's alarm takes them as the object form's does. In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
 (`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
@@ -312,7 +316,15 @@ so a facet that is sealed, or loaded and not yet routed to, refuses the call bef
 caller goes back to the record. The delivery broker (as an object and behind its supervisor),
 its relay and the lake writer address a scope the same way (`servingScopeStub`), wherever the script
 binds the supervisor class as `SCOPE_SUPERVISED`. The host runs a move (`moveScopeIntoFacetLocal`) or a rollback
-(`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load.
+(`rollbackScopeFromFacetLocal`) itself, with its orphan-attachment fence (#2314) before each load. A
+rollback's seal is written in the facet, not where its claim is issued, so a rollback shows its claim's token to
+the facet before anything else (`fenceRollback`), as an erasure and a deletion do before they wipe a copy left
+in the object form: the facet answers that it is sealed toward the object form already, or admits the token, and
+from then on refuses a tombstone under a lower one. The facet's tombstone names the load it hands the scope to
+(`CarriedAway.loaded`), and the route moves back only to a whole store holding that load: never to a tombstone or
+an empty object (`no-rows`), a copy still loading (`loading`) or another load (`other-load`), each refusal saying
+in words what state the scope is left in (`ROUTE_BACK_STATE`). A stage left beside the load is dropped. A tombstone
+written before it names no load, so there the whole store is the only check, as it was.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
 platform registers a move on one scope (`requestFacetMoveLocal`), which arms its alarm. The object
@@ -527,7 +539,7 @@ addressed it on to the object form, which serves the scope whole. A whole load r
 and a first step for another stage begins again over it. A stage lost from under a paused load refuses the
 next step, and the copy starts again from the first page. The facet's copy is marked before the first
 step, so the wipe a withdrawal, a failed or abandoned try, an erasure or a deletion runs reaches a load
-left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`): pauses between pieces
+left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`, `move-load-rollback.test.ts`): pauses between pieces
 with the facet refusing, evictions after the first step, after a piece and after the last, a part-done load
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
@@ -557,7 +569,7 @@ unsealed, and a facet already sealed toward the object form hands the scope to t
 wiped. The platform's rollback wipes it when it fails; an erasure and a deletion of a moved scope wipe it
 first, in the object form, before the facet runs them (neither is sent under a moved hint), and are
 refused with nothing changed while another transition holds the scope. Shown in local workerd
-(`move.test.ts`): pauses between pieces with the object form refusing, the platform's driver evicted at
+(`move-load-rollback.test.ts`): pauses between pieces with the object form refusing, the platform's driver evicted at
 every boundary of the copy and the load (recorded or not), after the work is taken and after the facet's
 seal, with writes in the facet during the copy and between the runs, each continued by the next rollback
 with nothing lost or doubled; a part-done load wiped, erased and deleted; a facet sealed toward the object
@@ -589,7 +601,7 @@ fresh progress, which carries none. Past `FACET_MOVE_MAX_STALLS` (3) runs from t
 not continued: the platform's rollback gives up readably, which wipes its copy in the object form while the
 facet serves (a facet sealed toward that copy is not given up: the rollback moves its route), and a wake
 ends its paused copy and counts a failed attempt, which wipes its copy in the facet while the object form
-serves and tries again from the start after its backoff. Shown in local workerd (`move.test.ts`).
+serves and tries again from the start after its backoff. Shown in local workerd (`move-load-rollback.test.ts`).
 
 ## 7. What is not built, and what is not measured
 

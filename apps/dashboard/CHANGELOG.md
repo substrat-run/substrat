@@ -1,5 +1,60 @@
 # @substrat-run/dashboard
 
+## 0.59.3
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [01a5799]
+- Updated dependencies [0dc54e1]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [0b24e25]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [b1125b5]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [58d3319]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/control-plane-api@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/vertical-host@0.301.0
+  - @substrat-run/control-plane-client@0.30.0
+  - @substrat-run/engine-protocol@0.19.0
+
+## 0.59.2
+
+### Patch Changes
+
+- 79e027d: An app's own code that revokes a capability or re-drives an executor delivery on its own host now has a host method of its own (`revokeOwnCapabilityLocal`, `retryOwnExecutorDeliveryLocal`), separate from the platform's routes. The owner-claim link and the dashboard's membership re-drive use them.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [b85e9a8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [79e027d]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+- Updated dependencies [6fee3b0]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/control-plane-api@0.300.0
+  - @substrat-run/adapter-cloudflare@0.300.0
+  - @substrat-run/vertical-host@0.300.0
+  - @substrat-run/kernel@0.300.0
+  - @substrat-run/control-plane-client@0.29.0
+
 ## 0.59.1
 
 ### Patch Changes
