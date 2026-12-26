@@ -12,7 +12,8 @@
  * - tenant is the handle's, pinned by the platform when it made the handle; scope is the routed one
  *   the request's facts name. The handle cannot compare it with a scope the platform pinned, because it holds
  *   only the tenant (the facts are the facet's own, as for every call on this handle); the relay does, holding
- *   the scope to the one the dispatch proves for this request, and refusing any other. Neither is read from the call's own arguments: a call that names a
+ *   the scope to the one the dispatch proves for this request: it admits that scope, and, by the relay's existing policy,
+ *   an active sibling scope of the same tenant and app for a proven caller; any other scope is refused. Neither is read from the call's own arguments: a call that names a
  *   `tenantId` or a `scopeId` is refused, not overridden.
  * - the list of calls is fixed (`ROUTES_PLATFORM_CALLS`), each with a strict schema; there is no path
  *   and no URL to name.

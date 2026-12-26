@@ -653,8 +653,8 @@ few minutes (#4315). Both halves are behind switches that are off.
   single-use proof an operation mints carries the `sbsr_` prefix, and the relay paths and their bodies
   (`SOURCE_ITEM_PRESIGN_PATH`, `SOURCE_ITEM_PROCESS_PATH`, the redeem and settle bodies) are here too, as are the
   per-install caps (`SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR` and the others).
-- **Uploads** (`source-upload.ts`): `planSourceUpload` sends one `PUT` up to `SOURCE_UPLOAD_PART_BYTES` (16 MiB),
-  else parts; `sourceUploadKey` builds the key from grammar segments, never from the app; `judgeSourceUploadLink`
+- **Uploads** (`source-upload.ts`): `planSourceUpload` returns the plan: one `PUT` up to `SOURCE_UPLOAD_PART_BYTES` (16 MiB),
+  else parts, and parts also below 16 MiB when the server has no conditional writes or its single-`PUT` limit is lower; `sourceUploadKey` builds the key from grammar segments, never from the app; `judgeSourceUploadLink`
   judges each signed upload link, a whole `PUT` or a part, by the same core as reads (`judgeSigV4Link`). A folder is bound `read` by default
   (`sourceBindingMode`, `SOURCE_BINDING_MODE_DEFAULT`), and a write needs `read-write`. Proofs carry the `sbsu_`
   prefix; the per-person and per-install limits (`SOURCE_UPLOADS_OPEN_PER_PERSON`,
