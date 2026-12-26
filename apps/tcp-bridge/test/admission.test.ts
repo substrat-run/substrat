@@ -135,7 +135,7 @@ describe('admission', () => {
       new Admission({ ...limits, total: 80, perAddress: 1000, perPrefix: 1000, preAuthShare: 0.25, sources: 100_000, ...over });
     const ev = (t: unknown) => (t as Ticket).evicted;
 
-    it('closes the oldest of the source holding most, and a newcomer from that source closes one of its own', () => {
+    it('closes the oldest of the source holding most, and a newcomer from another address in that /24 closes one of its own', () => {
       const a = mk();
       const flood = Array.from({ length: 20 }, (_, i) => a.admit(`203.0.113.${i + 1}`, i, 'imaps')); // one /24: the whole share
       const user = a.admit('192.0.2.7', 20, 'imaps');

@@ -155,6 +155,7 @@ export class Admission {
    * that counts, so a person who retries is a newcomer holding what they hold, and a source that closes
    * and reopens gains nothing.
    */
+  // Scans and copies the share: it runs only for a newcomer past the rate check, once per admitted connection, and a refused attempt for the rate never gets here.
   private whoMakesRoom(path: readonly string[]): Ticket | undefined {
     let cand = [...this.share];
     if (cand.length === 0) return undefined;
