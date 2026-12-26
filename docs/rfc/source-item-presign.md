@@ -1317,7 +1317,7 @@ first.**
 
 ## 13. What the first build PR made (reads, behind a switch that is off)
 
-Part of #4315. **Built**, with the switch `SOURCE_ITEM_PRESIGN` unset in every environment, so the
+Part of #4315. **Built**, off unless `SOURCE_ITEM_PRESIGN=on`: off, the
 control plane's `/internal/connections/presign` answers 404:
 
 - **Contracts:** the item grammar, `fileSourceRoot`, `resolvedItem` and the inside-the-root check; the
@@ -1442,7 +1442,7 @@ cross-site open, and landed text through `process`.
 ## 16. What the fourth build PR made (upload contracts and the scope's session, §12 steps 8 and 9)
 
 Part of #4315. **Built**, with nothing in the platform calling it yet: no connector role, relay path or
-route reaches an upload, so uploads stay off in every environment, as §11 Q2 requires until the
+route reaches an upload, so this part alone uploads nothing, as §11 Q2 requires until the
 platform signs.
 
 - **Contracts** (`source-upload.ts`): `providerUploadLimits`, refused at push when it contradicts itself
