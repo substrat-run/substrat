@@ -100,12 +100,15 @@ export const WIRE_NONCE_CAP = 180_000;
  */
 export const WIRE_NONCE_PURGE_BATCH = 64;
 
-/** The statements a claim writes with, whitespace aside: the only writes `isWireNonceWrite` admits. */
-const HELD_SQL = `SELECT 1 FROM ${WIRE_NONCE_LEDGER} WHERE until_s = ? AND nonce = ?`;
-const OLDEST_SQL = `SELECT until_s, nonce FROM ${WIRE_NONCE_LEDGER} ORDER BY until_s, nonce LIMIT 1`;
-const REUSE_SQL = `UPDATE OR IGNORE ${WIRE_NONCE_LEDGER} SET until_s = ?, nonce = ? WHERE until_s = ? AND nonce = ? RETURNING nonce`;
-const INSERT_SQL = `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING nonce`;
-const COUNT_SQL = `SELECT COUNT(*) AS n FROM ${WIRE_NONCE_LEDGER}`;
+/**
+ * The statements a claim writes with, whitespace aside: the only writes `isWireNonceWrite` admits. The
+ * table is named in each, never interpolated, so `lint:attachment-writers` can read what each writes.
+ */
+const HELD_SQL = `SELECT 1 FROM _substrat_wire_nonce_ledger WHERE until_s = ? AND nonce = ?`;
+const OLDEST_SQL = `SELECT until_s, nonce FROM _substrat_wire_nonce_ledger ORDER BY until_s, nonce LIMIT 1`;
+const REUSE_SQL = `UPDATE OR IGNORE _substrat_wire_nonce_ledger SET until_s = ?, nonce = ? WHERE until_s = ? AND nonce = ? RETURNING nonce`;
+const INSERT_SQL = `INSERT INTO _substrat_wire_nonce_ledger (until_s, nonce) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING nonce`;
+const COUNT_SQL = `SELECT COUNT(*) AS n FROM _substrat_wire_nonce_ledger`;
 const WRITES: ReadonlySet<string> = new Set([REUSE_SQL, INSERT_SQL]);
 
 /**
@@ -215,7 +218,7 @@ export function carryWireNoncesIn(sql: SwitchSql, nowSeconds: number, memo?: Wir
   const present = sql.all(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, legacy).length > 0;
   const carried = present
     ? sql.all(
-        `INSERT INTO ${WIRE_NONCE_LEDGER} (until_s, nonce) SELECT until_s, nonce FROM ${legacy} WHERE until_s >= ? ON CONFLICT DO NOTHING RETURNING nonce`,
+        `INSERT INTO _substrat_wire_nonce_ledger (until_s, nonce) SELECT until_s, nonce FROM _substrat_wire_nonces WHERE until_s >= ? ON CONFLICT DO NOTHING RETURNING nonce`,
         nowSeconds,
       ).length
     : 0;
