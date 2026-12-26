@@ -60,4 +60,27 @@ describe('mail in a region that offers none', () => {
     expect(asked.unknown).toEqual(asked.known);
     await vi.waitFor(() => expect(calls.some((u) => u.endsWith('/sendMail'))).toBe(true));
   });
+
+  it('a failed send never changes the answer: an unverified account and an unknown address get the same one, from every route that sends', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('unreachable'); });
+    const i = await issuer(false);
+    const signUp = await i.post('/sign-up/email', { email: 'new@reset.test', password: 'a-long-password-1', name: 'New' });
+    expect(signUp.status, await signUp.clone().text()).toBe(200);
+    const out = await runInDurableObject(i.stub, async (object, state) => {
+      (object as unknown as { env: Record<string, unknown> }).env = { ...(object as unknown as { env: object }).env, SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' };
+      state.storage.sql.exec('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', 'email-provider', JSON.stringify({
+        provider: 'microsoft365', enabled: true, updatedAt: 1,
+        credential: { tenantId: 'tenant-1', clientId: 'client-1', senders: 'no-reply@reset.test', signInWith: 'client-secret', clientSecret: 'S3CRET' },
+      }));
+      const both = async (path: string) => ({
+        account: await answer(await object.fetch(post(path, { email: 'new@reset.test', redirectTo: '/' }))),
+        unknown: await answer(await object.fetch(post(path, { email: 'nobody@reset.test', redirectTo: '/' }))),
+      });
+      return { verification: await both('/send-verification-email'), reset: await both('/request-password-reset') };
+    });
+    for (const [route, { account, unknown }] of Object.entries(out)) {
+      expect(account.status, route).toBe(200);
+      expect(unknown, route).toEqual(account);
+    }
+  });
 });
