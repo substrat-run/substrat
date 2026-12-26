@@ -211,6 +211,47 @@ it('holds back a release that uses what regions do not support yet, scope by sco
   await reset();
 });
 
+it('records by the pass that started last: two passes answered 204 that land in reverse order leave the newer one, and an old pass does not delete a newer row', async () => {
+  const { db, actor, west, scope, secrets } = fixture;
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_adopt').run();
+  let route = 'r4';
+  let listed = true;
+  const admin = {
+    manifestOf: async () => '{"declaredEvents":[]}',
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west && listed ? [{ hostname: 'west', scopeId: scope }] : [],
+    readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: 'serving' } }),
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
+  const row = async () => db.prepare('SELECT serving_release s FROM fleet_region_releases WHERE tenant_id = ?').bind(west).first<{ s: string }>();
+  // A pass that reads `route`, is held at the region until `gate` opens, and then is answered 204.
+  const pass = (gate: Promise<void> | null) => publishRegionDirectories(db, admin, actor, secrets, async (url) => {
+    if (gate && String(url).includes('west')) await gate;
+    return new Response(null, { status: 204 });
+  });
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const older = pass(gate); // reads r4 first
+  await new Promise((r) => setTimeout(r, 20));
+  route = 'r5';
+  await pass(null); // starts later, lands first
+  expect(await row()).toEqual({ s: 'r5' });
+  open();
+  await older; // lands last, with the older release
+  expect(await row()).toEqual({ s: 'r5' });
+  // The same for the delete of a scope that routes nowhere: the older pass saw the scope gone, the newer one wrote it.
+  listed = false;
+  let open2!: () => void;
+  const gate2 = new Promise<void>((r) => { open2 = r; });
+  const olderGone = pass(gate2); // reads no scope
+  await new Promise((r) => setTimeout(r, 20));
+  listed = true;
+  await pass(null);
+  open2();
+  await olderGone;
+  expect(await row()).toEqual({ s: 'r5' });
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+});
+
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {
   const { db, west, scope, secrets } = fixture;
   const app = { id: scope, tenantId: west, vertical: 'todo', status: 'active', jurisdiction: 'global' } as Scope;

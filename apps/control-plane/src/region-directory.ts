@@ -99,19 +99,21 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
     if (unavailable.has(tenantId)) continue;
     const now = new Date().toISOString();
     for (const [scopeId, { published, held }] of seen) {
-      writes.push(db.prepare(`INSERT INTO fleet_region_releases (tenant_id, vertical_slug, scope_id, serving_release, held_release, held_reasons, held_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, vertical_slug, scope_id) DO UPDATE SET
+      writes.push(db.prepare(`INSERT INTO fleet_region_releases (tenant_id, vertical_slug, scope_id, serving_release, held_release, held_reasons, held_at, pass_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, vertical_slug, scope_id) DO UPDATE SET
         serving_release = COALESCE(excluded.serving_release, serving_release), held_release = excluded.held_release, held_reasons = excluded.held_reasons,
-        held_at = CASE WHEN excluded.held_release IS NULL THEN NULL WHEN held_release = excluded.held_release THEN held_at ELSE excluded.held_at END`)
-        .bind(tenantId, verticalSlug, scopeId, published, held?.release ?? null, held ? JSON.stringify(held.reasons) : null, held ? now : null));
+        held_at = CASE WHEN excluded.held_release IS NULL THEN NULL WHEN held_release = excluded.held_release THEN held_at ELSE excluded.held_at END,
+        pass_at = excluded.pass_at WHERE excluded.pass_at > pass_at`)
+        .bind(tenantId, verticalSlug, scopeId, published, held?.release ?? null, held ? JSON.stringify(held.reasons) : null, held ? now : null, startedAt));
     }
-    // A scope that routes nowhere any more keeps no row.
+    // A scope that routes nowhere any more keeps no row, unless a newer pass wrote it since (it then sits out this older one).
     for (const key of known.keys()) {
       const [t, v, scopeId] = key.split('\0');
       if (t === tenantId && v === verticalSlug && !seen.has(scopeId!)) {
-        writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ?').bind(tenantId, verticalSlug, scopeId));
+        writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ? AND pass_at < ?').bind(tenantId, verticalSlug, scopeId, startedAt));
       }
     }
+    // The marker only ever goes: whichever pass deletes it, it is gone, so the order the passes land in cannot matter to it.
     if (adopting.has(placement)) writes.push(db.prepare('DELETE FROM fleet_region_adopt WHERE tenant_id = ? AND vertical_slug = ?').bind(tenantId, verticalSlug));
   }
   // The directory read includes sibling names. A sibling may have changed hands
