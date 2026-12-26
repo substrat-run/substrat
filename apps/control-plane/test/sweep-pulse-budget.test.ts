@@ -113,7 +113,6 @@ SELECT 1 FROM u WHERE u.unit IS NOT NULL AND EXISTS (SELECT 1 FROM _substrat_swe
 
 // The statement `recordSweepRunIn` runs, written out here: a change to the one means the other. The scope is resting, so its
 // pulse's id is old; its tenant's other scopes (and its own earlier runs) write rows after it. Neither may be read.
-const seen: number[] = [];
 it.each([300, 900])('the look for a later row of the scope reads about one row per operation, whatever the scope\'s history or its tenant\'s other scopes wrote since: %i rows', async (history) => {
   const out = await inCp(async (cp, state) => {
     const scope = `01SCOPEBUSY${history}00000000000`.slice(0, 26);
@@ -137,8 +136,6 @@ it.each([300, 900])('the look for a later row of the scope reads about one row p
     return { found, rowsRead: cursor.rowsRead, tenantIndexRows: tenantIndex.rowsRead };
   });
   expect(out.found).toBe(0);
-  expect(out.rowsRead, `the tenant's own index would have read ${out.tenantIndexRows}`).toBeLessThanOrEqual(20);
-  // The same constant at both sizes: it is not a number that grows with the history.
-  seen.push(out.rowsRead);
-  if (seen.length === 2) expect(seen[0]).toBe(seen[1]);
+  // 15 at both sizes, for the scope's four units (three operations and the pulse's): a number that does not grow with the history.
+  expect(out.rowsRead, `the tenant's own index would have read ${out.tenantIndexRows}`).toBe(15);
 });
