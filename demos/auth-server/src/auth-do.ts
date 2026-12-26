@@ -62,7 +62,7 @@ import {
 import { hopBankIdTransport } from './bankid-transport-hop.js';
 import type { EmailTransport } from '@substrat-run/adapter-email';
 import { IntentEmailTransport } from './email-intent.js';
-import { emailTransportFor } from './email-provider.js';
+import { activeEmailProvider, emailTransportFor } from './email-provider.js';
 import { pendingPlatformRequests, platformRequestHistory, settlePlatformRequest, type IssuerSettle } from './platform-requests.js';
 import {
   DELIVERY_HANDOFF_KEY,
@@ -364,7 +364,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // The Username-Password connection's own setting (#3344), read per request like the rest;
       // the deprecated `REQUIRE_EMAIL_VERIFICATION` key only until the connection has a value.
       requireEmailVerification: databaseConnectionSettings(this.ctx.storage.sql, cfg).requireEmailVerification,
-      ...(regionMailRefused(this.env) ? { refuseMail: () => { throw regionRefusal('mail'); } } : {}),
+      // Refused only where there is no transport at all: an issuer with its own provider enabled still sends.
+      ...(regionMailRefused(this.env) && !activeEmailProvider(this.ctx.storage.sql) ? { refuseMail: () => { throw regionRefusal('mail'); } } : {}),
       // The machine-client ceiling, on the same per-request read: narrowing it takes the dropped
       // scopes out of the next token minted. A refused value reads as none (`machineScopesOf`).
       machineScopes: machineScopesOf(cfg[MACHINE_SCOPES]).scopes,
