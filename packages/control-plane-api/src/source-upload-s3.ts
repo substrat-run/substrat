@@ -144,6 +144,13 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
     const parsed = parseS3Xml(text);
     return parsed?.name === 'Error' ? (xmlChild(parsed, 'Code')?.text ?? null) : null;
   };
+  const refusalOf = (code: string | null): SourceUploadCallRefusal | null => {
+    // A concurrent conditional write to the same key (409 ConditionalRequestConflict): another writer took it.
+    if (code === 'PreconditionFailed' || code === 'ConditionalRequestConflict') return 'exists';
+    if (code === 'InvalidPart' || code === 'InvalidPartOrder' || code === 'EntityTooSmall' || code === 'NoSuchUpload') return 'incomplete';
+    if (code === 'AccessDenied' || code === 'SignatureDoesNotMatch' || code === 'InvalidAccessKeyId') return 'credential';
+    return null;
+  };
   const int = (el: XmlElement | undefined, min: number, max: number): number => {
     const n = el && /^[0-9]{1,16}$/.test(el.text) ? Number(el.text) : NaN;
     return Number.isSafeInteger(n) && n >= min && n <= max ? n : notS3();
@@ -195,7 +202,14 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         if (request.plan.kind === 'single') return { ok: true, uploadId: null };
         const r = await exchange('POST', request.key, [['uploads', '']], { 'content-type': request.contentType });
         if (r.status !== 200) return failedAt(r.status);
-        const uploadId = xmlChild(xml(r.text, 'InitiateMultipartUploadResult'), 'UploadId')?.text ?? '';
+        // Judged by content, not by the root's name: a server may name it `InitiateMultipartUpload`, and a
+        // client reading the upload id does not judge the name either. What it must be is XML this reader
+        // takes, not an error (S3 may answer 200 and then an error), with exactly one UploadId child.
+        const parsed = parseS3Xml(r.text);
+        if (parsed === null) return notS3();
+        if (parsed.name === 'Error') return { ok: false, refused: refusalOf(xmlChild(parsed, 'Code')?.text ?? null) ?? notS3() };
+        const ids = xmlChildren(parsed, 'UploadId');
+        const uploadId = ids.length === 1 ? ids[0]!.text : '';
         if (uploadId === '' || uploadId.length > 1024) notS3();
         return { ok: true, uploadId };
       }
@@ -230,13 +244,6 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
           .map((p) => `<Part><PartNumber>${p.number}</PartNumber><ETag>${p.etag.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</ETag></Part>`)
           .join('')}</CompleteMultipartUpload>`;
         const r = await exchange('POST', request.key, [['uploadId', request.uploadId]], { 'content-type': 'application/xml', ...(request.ifNoneMatch ? { 'if-none-match': '*' } : {}) }, body);
-        const refusalOf = (code: string | null): SourceUploadCallRefusal | null => {
-          // A concurrent conditional write to the same key (409 ConditionalRequestConflict): another writer took it.
-          if (code === 'PreconditionFailed' || code === 'ConditionalRequestConflict') return 'exists';
-          if (code === 'InvalidPart' || code === 'InvalidPartOrder' || code === 'EntityTooSmall' || code === 'NoSuchUpload') return 'incomplete';
-          if (code === 'AccessDenied' || code === 'SignatureDoesNotMatch' || code === 'InvalidAccessKeyId') return 'credential';
-          return null;
-        };
         if (r.status === 412) return { ok: false, refused: 'exists' };
         if (r.status === 404) return { ok: false, refused: 'incomplete' };
         if (r.status !== 200) return { ok: false, refused: refusalOf(errorCodeOf(r.text)) ?? failedAt(r.status) };
