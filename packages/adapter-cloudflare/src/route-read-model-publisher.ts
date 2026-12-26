@@ -1008,7 +1008,7 @@ export class RouteReadModelPublisher {
        UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
     ));
     this.sql.exec(
-      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after WHERE route_read_model_cursor.after IS NOT excluded.after`,
       PEOPLE_MASTER_SOURCE, want,
     );
     return true;
@@ -1246,7 +1246,7 @@ export class RouteReadModelPublisher {
     this.sql.exec('UPDATE route_read_model_published SET digest = ?', UNCERTAIN_DIGEST);
     this.markAll();
     this.sql.exec(
-      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after WHERE route_read_model_cursor.after IS NOT excluded.after`,
       LEDGER_SOURCE, id,
     );
     return true;
@@ -1349,7 +1349,7 @@ export class RouteReadModelPublisher {
       // A short page is the end of the source: the next pass starts it again from the top.
       const next = rows.length < limit ? '' : rows[rows.length - 1]!.k;
       this.sql.exec(
-        `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+        `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after WHERE route_read_model_cursor.after IS NOT excluded.after`,
         source, next,
       );
     }

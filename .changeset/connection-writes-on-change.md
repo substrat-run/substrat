@@ -1,0 +1,7 @@
+---
+'@substrat-run/kernel': patch
+'@substrat-run/adapter-cloudflare': patch
+'@substrat-run/adapter-sqlite': patch
+---
+
+A connection's health line is written on change: an OK the line already says is stamped at most once a minute (`CONNECTION_USE_STAMP_MS`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
