@@ -24,7 +24,7 @@ import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 // @ts-expect-error plain JS
 import { clusterEnv } from '../../../tools/local-env/cluster.mjs';
 // @ts-expect-error plain JS
-import { workerdBin } from './workerd-bin.mjs';
+import { workerdBin } from '../../../tools/workerd-bin.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const REGION = 'west';

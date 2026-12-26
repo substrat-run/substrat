@@ -1,27 +1,17 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
+import { workerdBin } from '../../../tools/workerd-bin.mjs';
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
 // CONTRACT_RUNTIME=workerd runs the same suite against `workerd serve` (one instance, no bucket) over the
 // config tools/local-env/capnp.mjs writes; the default is celld dev.
 const RUNTIME = process.env.CONTRACT_RUNTIME === 'workerd' ? 'workerd' : 'celld';
-
-// The binary of the workerd this package's own test stack declares (the one miniflare, behind the vitest plugin,
-// depends on), so the version that runs is the one the lockfile pins — not the newest directory in the store.
-function workerdBin() {
-  if (process.env.WORKERD_BIN) return process.env.WORKERD_BIN;
-  const from = (dir) => createRequire(realpathSync(dir) + '/x.js');
-  const plugin = from('node_modules/@cloudflare/vitest-plugin');
-  const miniflare = dirname(plugin.resolve('miniflare/package.json'));
-  return from(miniflare)('workerd').default;
-}
 
 // celld dev requires a nonzero port. Pick a free one for this test process.
 async function freePort() {

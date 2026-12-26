@@ -8,7 +8,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,8 @@ import { build } from 'esbuild';
 import { EncryptJWT, jwtDecrypt } from 'jose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { fleetDirectoryKey, fleetHealthKey } from '@substrat-run/contracts';
+// @ts-expect-error plain JS
+import { workerdBin } from '../../../tools/workerd-bin.mjs';
 // @ts-expect-error the generator is plain JS
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
@@ -40,16 +42,6 @@ export class AppFacet extends DurableObject {
 }
 export default { fetch: () => new Response('not an entry') };
 `;
-
-/** The platform's own binary, not the npm launcher in front of it: killing the launcher leaves the native process running. */
-const workerdBin = () => {
-  const pnpm = join(ROOT, 'node_modules/.pnpm');
-  const platform = `${process.platform}-${process.arch}`;
-  const found = readdirSync(pnpm).filter((d) => d.startsWith(`@cloudflare+workerd-${platform}@`)).sort().reverse()
-    .map((d) => join(pnpm, d, `node_modules/@cloudflare/workerd-${platform}/bin/workerd`)).find((f) => existsSync(f));
-  if (!found) throw new Error(`no workerd binary for ${platform} under node_modules/.pnpm`);
-  return found;
-};
 
 const freePort = () => new Promise<number>((ok) => {
   const server = createServer().listen(0, '127.0.0.1', () => {

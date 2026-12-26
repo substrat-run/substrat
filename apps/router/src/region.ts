@@ -218,7 +218,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       }
     }
     // Bundle first, previous release kept: a release this bundle does not hold is refused BEFORE the working
-    // facet is aborted, so the app keeps serving the release it has until a bundle that holds the new one is in.
+    // facet is aborted. The facet and its calls in flight are kept, but NEW requests get the 503 until the bundle
+    // holds the release: publish a release to a region only after every node has the bundle.
     const releaseKey = JSON.stringify([app, release]);
     const source = current?.id === id ? undefined : typeof __REGION_RELEASES__ === 'undefined'
       ? await this.env.RELEASES?.get(releaseKey)

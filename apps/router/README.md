@@ -100,8 +100,9 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
   (a KV value in a cluster is stored in the bucket), never a log line. Turn core dumps off for the unit
   (`LimitCORE=0`), since a dump holds the environment.
 - Bundle first, previous release kept: a directory naming a release the bundle does not hold gets `503` with
-  `Retry-After` before the working facet is touched, so the app keeps its release until a bundle holding the new one
-  is in. The directory's owner not answering gives the same `503` for a request and for the health probe.
+  `Retry-After` before the working facet is touched. The facet and its calls in flight are kept, but new requests get
+  the 503 until the bundle holds the release, so in a rollout publish a release to a region only after every node has
+  the bundle. The directory's owner not answering gives the same `503` for a request and for the health probe.
 - Two nodes: `pnpm --filter @substrat-run/router test:region-cluster` (opt-in, in no CI gate, needs the pinned local MinIO
   of `tools/local-env`) runs the bundle on two nodes in cluster mode. On one Mac: a publish through one node is seen by
   the other's next request, both count into one app database, a planned stop of either node under a steady stream loses no
