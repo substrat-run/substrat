@@ -13037,10 +13037,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
       'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
     }[verdict];
+    // The newest copy's own count of each table (its manifest, one small read), and how each was read.
+    const newest = copies[0];
+    const sizes = newest && options.directoryBackups.tableSizes ? await options.directoryBackups.tableSizes({ capturedAt: newest.capturedAt }) : null;
+    const byReference = new Set((newest?.reference?.tables ?? []).map((t) => t.table));
+    const newestSizes = newest && sizes
+      ? {
+          capturedAt: newest.capturedAt,
+          tables: sizes
+            .map((t) => ({ ...t, read: byReference.has(t.table) ? ('reference' as const) : ('snapshot' as const) }))
+            .sort((a, b) => b.bytes - a.bytes || a.table.localeCompare(b.table)),
+        }
+      : null;
     const body: DirectoryCopyReferenceReadout = {
       mode,
       verdict,
       newestCapturedAt: copies[0]?.capturedAt ?? null,
+      newestSizes,
       lastByReference: last
         ? { capturedAt: last.capturedAt, whole: last.reference!.whole, problems: last.reference!.problems, tables: last.reference!.tables, bookmark: Boolean(last.bookmark) }
         : null,
