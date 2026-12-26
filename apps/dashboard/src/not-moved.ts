@@ -1,0 +1,37 @@
+/**
+ * What a promote says of an install it did not move onto the new version because the copy its
+ * script serves was carried away. One sentence for the toast after a promote that landed
+ * (`promotedToast`) and for the failed one that names the same installs (the 409 the worker
+ * forwards), so a person reads the same words either way. No imports: the worker and the page
+ * both take it.
+ */
+export interface NotMovedInstall {
+  scopeId: string;
+  reason: string;
+}
+
+export function notMovedSentence(s: NotMovedInstall): string {
+  return (
+    `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. ` +
+    'It keeps running on the version it had, and shows that emptied copy until it is fixed. ' +
+    'Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.'
+  );
+}
+
+/** The installs a promote's answer names as not moved, read off its body (a 409's included), or none. */
+export function notMovedIn(body: unknown): NotMovedInstall[] {
+  const parsed = typeof body === 'string' ? safeParse(body) : body;
+  const list = (parsed as { installsNotMoved?: unknown } | null)?.installsNotMoved;
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (x): x is NotMovedInstall => typeof (x as NotMovedInstall)?.scopeId === 'string' && typeof (x as NotMovedInstall)?.reason === 'string',
+  );
+}
+
+function safeParse(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
