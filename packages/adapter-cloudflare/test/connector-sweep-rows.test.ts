@@ -17,7 +17,11 @@ describe("a connector sweep's rows in the directory", () => {
   const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
   const MIN = 60_000;
 
-  /** Rows written in the directory while `body` runs, by table. */
+  /**
+   * Rows written in the directory while `body` runs, by table, less the access log: a sweep's reads are
+   * summarized into one row per run by both owners (the pass and the connection's own object), which a
+   * sweep run by hand here does not do, so the reads it logs one by one are not what a sweep costs.
+   */
   const measured = async (body: () => Promise<unknown>) => {
     const byTable: Record<string, number> = {};
     await runInDurableObject(directory(), (_i, state) => {
@@ -25,10 +29,8 @@ describe("a connector sweep's rows in the directory", () => {
       const exec = sql.exec.bind(sql);
       (sql as { exec: SqlStorage['exec'] }).exec = ((query: string, ...b: unknown[]) => {
         const c = exec(query, ...b);
-        if (c.rowsWritten > 0) {
-          const table = /(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM)\s+(\w+)/i.exec(query)?.[1] ?? 'other';
-          byTable[table] = (byTable[table] ?? 0) + c.rowsWritten;
-        }
+        const table = /(?:INSERT(?: OR \w+)? INTO|UPDATE|DELETE FROM)\s+(\w+)/i.exec(query)?.[1] ?? 'other';
+        if (c.rowsWritten > 0 && table !== '_substrat_access_log') byTable[table] = (byTable[table] ?? 0) + c.rowsWritten;
         return c;
       }) as SqlStorage['exec'];
     });
@@ -69,17 +71,17 @@ describe("a connector sweep's rows in the directory", () => {
     return { host, id, clock, sweep };
   };
 
-  it('writes 2 rows for a sweep that landed nothing, where the attempt row, the outcome row and the crash check wrote 20', async () => {
+  it('writes 2 rows for a sweep that landed nothing and 8 for one that writes its row, where the attempt and outcome rows wrote 12', async () => {
     const { host, id, clock, sweep } = await world();
-    // What a sweep wrote before: the crash check's two reads of attempt rows (each a logged read, outside
-    // a pass's summary), the attempt row, then the outcome row, each with its index entries.
+    // What a sweep wrote before: the attempt row, then the outcome row, each with its index entries
+    // (the crash check's reads, which write no row of their own in a pass, beside them).
     const before = await measured(async () => {
       await host.admin.listSweepRuns(staff, { kind: 'connector-attempt', unit: id, limit: 8 });
       await host.admin.listSweepRuns(staff, { kind: 'connector', unit: id, limit: 1 });
       await host.admin.recordSweepRun({ kind: 'connector-attempt', unit: id, outcome: 'started', tenantId: null, connectionId: id, at: new Date(clock.now).toISOString() });
       await host.admin.recordSweepRun({ kind: 'connector', unit: id, outcome: 'ok', connectionId: id, at: new Date(clock.now).toISOString() });
     });
-    expect(before).toEqual({ _substrat_access_log: 8, _substrat_sweep_runs: 12 });
+    expect(before).toEqual({ _substrat_sweep_runs: 12 });
 
     clock.now += 15 * MIN;
     const first = await measured(() => sweep()); // the marker's first write is an insert; the OK repeats the row above
@@ -89,13 +91,11 @@ describe("a connector sweep's rows in the directory", () => {
     const landing = await measured(() => sweep(3)); // landed something: always its row
     clock.now += 15 * MIN;
     const afterLanding = await measured(() => sweep());
-    // Every sweep here also makes one logged read the marker does not touch (4 access rows); the first,
-    // with no marker yet, reads the attempt rows as before (8 more).
     expect({ first, steady, landing, afterLanding }).toEqual({
-      first: { _substrat_access_log: 12, _substrat_connector_state: 3 },
-      steady: { _substrat_access_log: 4, _substrat_connector_state: 2 },
-      landing: { _substrat_access_log: 4, _substrat_connector_state: 2, _substrat_sweep_runs: 6 },
-      afterLanding: { _substrat_access_log: 4, _substrat_connector_state: 2 },
+      first: { _substrat_connector_state: 3 },
+      steady: { _substrat_connector_state: 2 },
+      landing: { _substrat_connector_state: 2, _substrat_sweep_runs: 6 },
+      afterLanding: { _substrat_connector_state: 2 },
     });
   });
 

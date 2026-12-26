@@ -152,29 +152,44 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * One rule for a sweep-run entry that repeats its unit's newest row: while that row says the same
  * (kind, outcome, error, version) and is younger than the entry's window, the entry writes nothing. Any
  * change is written at once, and so is an entry older than the newest row (a time in the future never
- * holds a later entry back). The windows, one per kind of repeat:
- *
- * - A connector sweep's OK its sender marked `may_repeat` (nothing landed, granted or bound, and not the
- *   first sweep after one that died), an hour. Every connection is swept every fifteen minutes, so a
- *   shorter window would save nothing; what needs a fresher time reads the connection's attempt marker
- *   instead (the poll interval, a binding's last OK), and the failing-syncs gate is a day.
- *
- * What a held-back entry no longer adds is a row a sweep: the strips show one OK an hour for a connection
- * whose sweeps keep landing nothing, and its elapsed time only on the rows written.
+ * holds a later entry back). A held entry refreshes nothing, so the next one written is timed from the
+ * stored row, and a reader of rows sees at least one per window. Each kind of repeat is one entry in
+ * `SWEEP_REPEAT_RULES`, recognised by the row's shape or by a mark its sender set, and only one applies.
+ */
+export interface SweepRepeatRule {
+  readonly name: string;
+  readonly windowMs: number;
+  readonly applies: (row: SweepRunRow) => boolean;
+}
+
+/**
+ * A connector sweep's OK its sender marked `may_repeat` (nothing landed, granted or bound, and not the
+ * first sweep after one that died), an hour. Every connection is swept every fifteen minutes, so a
+ * shorter window would save nothing; what needs a fresher time reads the connection's attempt marker
+ * instead (the poll interval, a binding's last OK), and the failing-syncs gate is a day. The strips show
+ * one OK an hour for a connection whose sweeps keep landing nothing, and its elapsed time only on the
+ * rows written.
  */
 export const CONNECTOR_OK_REPEAT_MS = 60 * 60_000;
 
-const repeatWindowOf = (row: SweepRunRow): number | null =>
-  row.kind === 'connector' && row.outcome === 'ok' && row.may_repeat === true ? CONNECTOR_OK_REPEAT_MS : null;
+export const SWEEP_REPEAT_RULES: readonly SweepRepeatRule[] = [
+  {
+    name: 'connector-ok',
+    windowMs: CONNECTOR_OK_REPEAT_MS,
+    applies: (row) => row.kind === 'connector' && row.outcome === 'ok' && row.may_repeat === true,
+  },
+];
 
-/** Whether the unit's newest row already says what `row` says, and is younger than `windowMs` by `row`'s time. */
-function repeatsNewest(store: TouchStore, row: SweepRunRow, windowMs: number): boolean {
+/** Whether a rule holds `row` back: it applies, and the unit's newest row already says the same inside its window. */
+export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow, rules: readonly SweepRepeatRule[] = SWEEP_REPEAT_RULES): boolean {
+  const rule = rules.find((r) => r.applies(row));
+  if (!rule) return false;
   const newest = store.sql
     .exec(`SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1`, row.kind, row.unit)
     .toArray()[0] as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
   if (!newest || newest.outcome !== row.outcome || newest.error !== row.error || (newest.version ?? null) !== (row.version ?? null)) return false;
   const age = Date.parse(row.at) - Date.parse(newest.at);
-  return age >= 0 && age < windowMs;
+  return age >= 0 && age < rule.windowMs;
 }
 
 /**
@@ -182,8 +197,7 @@ function repeatsNewest(store: TouchStore, row: SweepRunRow, windowMs: number): b
  * Only when the row was written: a replayed drain the unique index ignored is not a second occurrence.
  */
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
-  const window = repeatWindowOf(row);
-  if (window !== null && repeatsNewest(store, row, window)) return;
+  if (sweepRepeatHeld(store, row)) return;
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs
        (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,
