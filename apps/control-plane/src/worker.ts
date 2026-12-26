@@ -668,9 +668,12 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
     const more: string[] = [];
     const keep: string[] = [];
     let intentsLeft = true;
+    // Taken whatever the run does, so a record is never held past the run it was carried to.
+    const carried = takeCarriedRecord(t, s, returns, Date.now());
     if (asked('intents')) {
       const byBroker = brokerAskedFor(wants, 'intents');
       const report = await drainOneScope(env, t, s, {
+        ...(carried ? { rec: carried } : {}),
         rounds: PLATFORM_DRAIN_KICK_ROUNDS,
         deadline: Date.now() + PLATFORM_DRAIN_KICK_BUDGET_MS,
         // A5: a broker's kick among those this pass covers drains the scope unheld.
@@ -714,6 +717,43 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
 });
 
 /**
+ * K-73: how old a record the door read may be when the drain object's run takes it instead of reading
+ * the scope's record again. Each read is an access-log row, and at rest a scope's pulse asks for a drain
+ * several times an hour, so the second read of the same record was a third of what the log took in.
+ *
+ * Why a carried record is not stale for what the run decides: the run already decides everything (the
+ * scope on record and active, its tenant, its version, its kind, its delivery) on ONE record, read at its
+ * start, for its whole budget (`PLATFORM_DRAIN_KICK_BUDGET_MS`, minutes, across its rounds). A record
+ * carried from the door is older than that one by at most this bound, a few seconds against those
+ * minutes, which is the race the run already has with a scope archived, re-pinned or moved while it runs,
+ * and the one an inline drain (`drainScopeAnswer` without a drain object) has always had. Its tenant is
+ * still read by the run itself. A record past the bound, a run the coalescer starts again for what was
+ * left (the first run took the record; only a kick since can have carried another, under the same bound),
+ * and a return the object makes later on its own (`returns` > 0) read the record afresh. Memory only: the run in another instance, after an eviction, finds
+ * nothing and reads, as before.
+ */
+export const CARRIED_RECORD_MS = 3 * PLATFORM_DRAIN_KICK_WINDOW_MS;
+
+/** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
+const carriedRecords = new Map<string, { rec: Scope; at: number }>();
+
+/** Kept only for the scope the kick names, and only while young; older entries go as a new one comes. */
+function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number): void {
+  for (const [key, held] of carriedRecords) if (now - held.at > CARRIED_RECORD_MS) carriedRecords.delete(key);
+  if (!known || known.tenantId !== t || known.id !== s) return;
+  carriedRecords.set(kickCoalescerName(t, s), { rec: known, at: now });
+}
+
+/** The carried record, taken (never left for a second run), when the run is a kick's and the record young. */
+export function takeCarriedRecord(t: TenantId, s: ScopeId, returns: number, now: number): Scope | undefined {
+  const key = kickCoalescerName(t, s);
+  const held = carriedRecords.get(key);
+  carriedRecords.delete(key);
+  if (!held || returns > 0 || now - held.at > CARRIED_RECORD_MS) return undefined;
+  return held.rec;
+}
+
+/**
  * #3461: the scope's drain object also remembers when the scope's own wake last asked it for the
  * scope's intents (`SCOPE_WAKE_KICK` among a kick's wants), across its windows. The pass's check
  * mode holds an intent only if that ask came after it (`scopeWokeAtFor`): that ask's drain runs
@@ -725,7 +765,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /** #4364: a run is under way in this instance, however long it takes. */
   #inRun = false;
 
-  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
+  override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[], known?: Scope): Promise<KickOutcome> {
+    carryRecord(tenantId, scopeId, known, Date.now());
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
       await this.ctx.storage.put(SCOPE_WOKE_AT_KEY, new Date().toISOString());
@@ -1114,12 +1155,14 @@ export async function kickPlatformDrain(
   scope: { tenantId: TenantId; scopeId: ScopeId },
   // K-74: each marker lifts only the broker hold of the phase it names.
   wants: readonly PlatformDrainWant[] = ['intents'],
+  /** The scope's record when the caller has just read it, which the run takes instead of reading it again (`carriedRecordFor`). */
+  known?: Scope,
 ): Promise<KickOutcome | 'unwired' | 'lost'> {
   const ns = env.PLATFORM_DRAIN_KICK;
   if (!ns) return 'unwired';
   try {
-    const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as KickCoalescerDo;
-    return await stub.kick(scope.tenantId, scope.scopeId, wants);
+    const stub = ns.get(ns.idFromName(kickCoalescerName(scope.tenantId, scope.scopeId))) as unknown as Pick<PlatformDrainKickDO, 'kick'>;
+    return await stub.kick(scope.tenantId, scope.scopeId, wants, known);
   } catch (err) {
     console.warn('platform drain kick lost; the sweep is the backstop', { scopeId: scope.scopeId, err });
     return 'lost';
@@ -6109,7 +6152,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       // a backlog remains. Only for a scope on record with a vertical: a secret-holder naming
       // fresh ids mints no objects (the #1737 rule), and such a scope holds no intents anyway.
       const queue = async (s: { scopeId: ScopeId; rec: Scope | undefined }, wants: PlatformDrainWant[]) =>
-        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants) : ('not-on-record' as const);
+        s.rec?.vertical ? kickPlatformDrain(env, { tenantId: ids.data, scopeId: s.scopeId }, wants, s.rec) : ('not-on-record' as const);
       // A scope's own wake that also asked for its lake gets both from the one pass.
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
         ...report,
