@@ -40,6 +40,16 @@ const source = `
           signedIn: await sweep.sessionRefresh('sid-new'),
         });
       }
+      if (path === '/sign-up-rate') {
+        // #2773: over real RPC, in the object's own memory: two of two admitted, the third refused, another
+        // scope of the same tenant admitted, and a limit of 0 refused.
+        const directory = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-rate'));
+        return Response.json({
+          scopeA: [await directory.takeSignUp('scope-a', 2), await directory.takeSignUp('scope-a', 2), await directory.takeSignUp('scope-a', 2)],
+          scopeB: await directory.takeSignUp('scope-b', 2),
+          zero: await directory.takeSignUp('scope-c', 0),
+        });
+      }
       if (path === '/logout') {
         const directory = env.IDENTITY.get(env.IDENTITY.idFromName('tenant-logout'));
         const ann = { sub: 'ann', issuedAt: '2026-12-01T00:00:10.000Z', issuerSid: 's-1' };
@@ -199,4 +209,10 @@ it('keeps what an issuer ended for a whole deployment in EndedSessionsDO, over r
   const response = await runtime.dispatchFetch('https://acme.example/deployment-logout');
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toEqual({ before: [], after: ['https://issuer.test'], otherSession: [] });
+});
+
+it("takes an open sign-up's per-minute admissions in the object's memory, per scope, and none for a limit of 0 (#2773)", async () => {
+  const response = await runtime.dispatchFetch('https://acme.example/sign-up-rate');
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(await response.json()).toEqual({ scopeA: [true, true, false], scopeB: true, zero: false });
 });
