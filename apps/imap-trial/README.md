@@ -33,6 +33,17 @@ here. Changing or clearing the hash is the revoke: each session asks, before eac
 few seconds while it waits, whether its account (the user name and the start of the hash) is still
 the current one, and a session that is not is closed with a goodbye.
 
+## Limits worth knowing
+
+- **Five places in all**, for every device together. A mail program that opens several connections at once may find the
+  sixth refused with a reason.
+- **What the check costs.** Each open session is woken every 4 seconds to ask whether its account is still the current
+  one, and asks the one small object each time: about 900 wakes and 900 calls an hour per session. A revoke ends a session
+  within that and one check, also in the middle of a long read or a burst of commands.
+- **A client that stops reading** holds the write it is in until the bridge's 60 second stall limit closes the connection;
+  if it resumes after a revoke it receives at most the message already being written, then the goodbye.
+- **IDLE announces nothing.** The mailbox is fixed, so nothing is lost; a client sees a change only when it asks.
+
 ## Tests
 
 `pnpm --filter @substrat-run/imap-trial test` runs the settings, the mailbox, the attempt store

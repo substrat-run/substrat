@@ -29,10 +29,6 @@ export class SqlSessions {
     this.sql.exec('DELETE FROM sessions WHERE connection = ?', connection);
   }
 
-  open(now: number): number {
-    return this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?', now).toArray()[0]!.n;
-  }
-
   /** Forgets the places that have run out; answers whether any are left. */
   sweep(now: number): boolean {
     this.sql.exec('DELETE FROM sessions WHERE expires_at <= ?', now);
