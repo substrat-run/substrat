@@ -429,9 +429,13 @@ export function promotedToast(
   const served = `${slug} now serves ${channel} from this version.`;
   if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
   const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
+  const unmoved = new Set(notMoved.map((s) => s.scopeId));
   const lines = [
-    ...skipped.map((s) => `Install ${s.scopeId} was not copied before the release: ${s.reason}. The migration runs on it without a copy.`),
-    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The other installs moved. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.`),
+    ...skipped.map((s) =>
+      `Install ${s.scopeId} was not copied before the release: ${s.reason}. ` +
+      (unmoved.has(s.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it.' : 'The migration runs on it without a copy.'),
+    ),
+    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.`),
   ];
   const said = [
     ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),

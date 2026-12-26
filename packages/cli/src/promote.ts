@@ -234,11 +234,13 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies' | 'sa
       ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
-  const skipped = (result.safetyCopiesSkipped ?? []).map(
-    (skip) => `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. The migration runs on it without a copy`,
+  const unmoved = new Set((result.installsNotMoved ?? []).map((skip) => skip.scopeId));
+  const skipped = (result.safetyCopiesSkipped ?? []).map((skip) =>
+    `  did NOT copy install ${skip.scopeId} before the release: ${skip.reason}. ` +
+    (unmoved.has(skip.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it' : 'The migration runs on it without a copy'),
   );
   const notMoved = (result.installsNotMoved ?? []).map(
-    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live and the other installs moved. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`,
+    (skip) => `  did NOT move install ${skip.scopeId} onto the new version: ${skip.reason}. The release is live, and the installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row (promote.serve, adopt-skipped); a later promote moves it once its script serves where its data is`,
   );
   return [...taken, ...skipped, ...notMoved];
 }

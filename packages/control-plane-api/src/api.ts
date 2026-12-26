@@ -18142,6 +18142,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           `${sentence}. Promote again with the export-break acknowledgement to move it`,
         {
           ...(adopted.refused.length > 0 ? { exportBreaks: { affected: adopted.refused } } : {}),
+          // The installs left behind for the marked copy beside it, so that refusal does not hide them.
+          ...(adopted.notMoved ? { installsNotMoved: adopted.notMoved } : {}),
           // Narrowed as the success answer's is: a builder never reads another tenant's id here.
           ...storeBackfillAnswer(backfill, confinedTenant(c.get('principal'))),
           ...peopleBindingsAnswer(people, confinedTenant(c.get('principal'))),
