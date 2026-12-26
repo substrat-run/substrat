@@ -202,7 +202,7 @@ export function exportDestinationOf(config: DirectoryObjectExportConfig, jurisdi
 const STATE_TABLE = '_substrat_directory_export';
 
 /** The dual-write's own tables in an object (`directory-mirror-apply.ts`), which no export carries or counts. */
-const MIRROR_BOOKKEEPING: ReadonlySet<string> = new Set(['directory_mirror_rows', 'directory_mirror_parked']);
+const MIRROR_BOOKKEEPING: ReadonlySet<string> = new Set(['directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_removed']);
 
 const STATE_DDL = [
   `CREATE TABLE IF NOT EXISTS ${STATE_TABLE} (

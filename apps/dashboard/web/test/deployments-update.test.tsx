@@ -178,7 +178,7 @@ describe('Deployments tab — the Update action', () => {
     });
     await render({ ...MOCK_APP_DEPLOYMENTS, versions: MOCK_APP_DEPLOYMENTS.versions.map((v) => (v.id === V300 ? { ...v, retiresAt: at } : v)) });
     const told = [...container.querySelectorAll('div')].find((d) => d.firstElementChild?.textContent === 'Retiring')!;
-    expect(told.textContent).toContain(`stops serving this version on ${shortDate(at)}`);
+    expect(told.textContent).toContain(`is scheduled to be retired on ${shortDate(at)}`);
     expect(container.querySelector(`#version-${V300}`)?.textContent).toContain(`retires ${shortDate(at)}`);
   });
 
