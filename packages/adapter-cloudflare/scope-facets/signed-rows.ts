@@ -23,6 +23,14 @@ export interface Row {
   readonly free?: Readonly<Record<string, string>>;
 }
 
+/**
+ * The arguments the door derives from what is signed rather than copies (`stamp=1` becomes `stamp: true`, the
+ * tenant becomes `provisionedFor`, the wire's switch-off arrays become the carried switch-off), by path. A free
+ * entry's value is checked against the signed text, which finds a copied value and cannot find a derived one, so
+ * a free entry over one of these is refused by name.
+ */
+export const DERIVED_ARGUMENTS: readonly RegExp[] = [/^1\.stamp$/, /^2\.(markCopy|provisionedFor)$/, /^2\.switchOff\.(?!at$)/];
+
 export const get = (target: (s: string) => string) => (_t: string, s: string): Call => ({ method: 'GET', target: target(s) });
 export const posted = (target: string, body: (t: string, s: string) => Record<string, unknown>) => (t: string, s: string): Call => post(target, body(t, s));
 export const at = (args: Args, index: number, value: unknown): Args => args.map((a, i) => (i === index ? value : a));
@@ -60,7 +68,7 @@ const loadOptions = (t: string, body: ReturnType<typeof load>) => ({
   expect: body.expect,
   fence: body.fence,
   carriesAttachmentText: true,
-  switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: '2026-01-01T00:00:00.000Z' },
+  switchOff: { ...recordedOffFromWire(body as SwitchCarryWire), at: new Date().toISOString() },
 });
 /** The changes that hold for a load's options at `index` (and for the tenant of the role repair, when judged). */
 const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
@@ -78,7 +86,6 @@ const varyLoad = (index: number, judged: boolean): Row['vary'] => ({
 
 /** What a load's arguments leave to the scope: the time the host took the carried switch-off at, and the app's own role repair. */
 const loadFree = (judged: boolean): Record<string, string> => ({
-  '2.switchOff.at': "the time the host took the carried switch-off at: the scope records it, and no signed fact says it",
   ...(judged ? { '3+': "the role repair is the app's own roles, which the scope judges" } : {}),
 });
 

@@ -404,6 +404,21 @@ function canonical(value: unknown): string | undefined {
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
+/**
+ * How far a time the host stamped itself may sit from the supervisor's clock. The host reads its
+ * clock moments before the call (after its own checks and a migration pass), and both run in one
+ * deployment, so a legitimate gap is seconds. A stamp far ahead could push a cursor or an expiry
+ * out of reach, and far behind could reopen what was closed, so five minutes is wide for the
+ * first and nowhere near what moves either.
+ */
+export const HOST_STAMP_MARGIN_MS = 5 * 60 * 1000;
+
+/** A time the host stamped, as an ISO instant or epoch milliseconds, within the margin of `nowMs`. */
+function stampedNear(stamp: unknown, nowMs: number): boolean {
+  const at = typeof stamp === 'number' ? stamp : typeof stamp === 'string' ? Date.parse(stamp) : Number.NaN;
+  return Number.isFinite(at) && Math.abs(at - nowMs) <= HOST_STAMP_MARGIN_MS;
+}
+
 /** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
 const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
 function doorFragment(table: unknown): unknown {
@@ -420,25 +435,27 @@ const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStam
  * the dump left out (`null`), since the body is its one copy. Answers the arguments with the body's
  * dump in its place, or null to refuse; a call that carries a dump of its own is refused.
  */
-function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): readonly unknown[] | null {
+function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean, nowMs: number): readonly unknown[] | null {
   if (args.length !== (judged ? 4 : 3) || args[0] !== null || args[1] !== scopeId) return null;
   const tables = signedTablesOf(body);
   if (!tables) return null;
-  return sameLoadOptions(args, body, judged) ? [tables, ...args.slice(1)] : null;
+  return sameLoadOptions(args, body, judged, nowMs) ? [tables, ...args.slice(1)] : null;
 }
 
 /** A load staged page by page: the stage named in the body in the dump's place, and the same options. */
-function sameStagedLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): readonly unknown[] | null {
+function sameStagedLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean, nowMs: number): readonly unknown[] | null {
   if (args.length !== (judged ? 4 : 3) || typeof body.stageId !== 'string' || args[0] !== body.stageId || args[1] !== scopeId) return null;
-  return sameLoadOptions(args, body, judged) ? args : null;
+  return sameLoadOptions(args, body, judged, nowMs) ? args : null;
 }
 
 /** The load options (and, judged, the role repair's tenant) a restore's body asks for. */
-function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>, judged: boolean): boolean {
+function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>, judged: boolean, nowMs: number): boolean {
   const load = args[2];
   if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return false;
   const { switchOff, ...rest } = load as Record<string, unknown>;
-  const { at: _at, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
+  const { at: switchedAt, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
+  // The time the host took the carried switch-off at is its own stamp, held to the supervisor's clock.
+  if (switchOff !== undefined && !stampedNear(switchedAt, nowMs)) return false;
   const expected = recordedOffFromWire(body as SwitchCarryWire);
   if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return false;
   if (
@@ -473,6 +490,8 @@ function signedArguments(
   scopeId: string,
   /** The signed target's query: a GET's arguments are in it, since its body is empty. */
   query: URLSearchParams,
+  /** The supervisor's clock, in epoch milliseconds, for a time the host stamped itself. */
+  nowMs: number,
 ): readonly unknown[] | null {
   const held = (ok: boolean) => (ok ? args : null);
   switch (method) {
@@ -555,15 +574,15 @@ function signedArguments(
         Array.isArray(body.tables) && same(args[2], body.tables.map(doorFragment)),
       );
     case 'commitStagedDumpCheckedPlatform':
-      return sameStagedLoad(args, body, scopeId, false);
+      return sameStagedLoad(args, body, scopeId, false, nowMs);
     case 'commitStagedDumpJudgedPlatform':
-      return sameStagedLoad(args, body, scopeId, true);
+      return sameStagedLoad(args, body, scopeId, true, nowMs);
     case 'loadMarkerPlatform':
       return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'importDumpChecked':
-      return sameLoad(args, body, scopeId, false);
+      return sameLoad(args, body, scopeId, false, nowMs);
     case 'importDumpJudged':
-      return sameLoad(args, body, scopeId, true);
+      return sameLoad(args, body, scopeId, true, nowMs);
     default:
       return null;
   }
@@ -640,7 +659,9 @@ export async function admitSignedPlatform(input: {
   }
   if (body.tenantId !== undefined && body.tenantId !== lines.tenantId) return refuse('call');
   if (body.scopeId !== undefined && body.scopeId !== serves.scopeId) return refuse('call');
-  const args = signedArguments(input.method, input.args, body, serves.scopeId, query);
+  // A call whose signed target names another scope is not this scope's, whatever the method then compares.
+  if (query.has('scopeId') && query.get('scopeId') !== serves.scopeId) return refuse('call');
+  const args = signedArguments(input.method, input.args, body, serves.scopeId, query, input.nowSeconds * 1000);
   if (args === null) return refuse('call');
   let wire: WireRefusalReason | undefined;
   const verdict = await verifyWireEnvelope({

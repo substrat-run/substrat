@@ -467,3 +467,9 @@ export const SCOPE_TENANT_QUESTIONS = ['servesTenant', 'seatsTenant', 'setLifecy
 
 /** `SCOPE_RPC_METHODS`, for a lookup. */
 export const SCOPE_RPC: ReadonlySet<string> = new Set(SCOPE_RPC_METHODS);
+
+/**
+ * What a facet answers for a method it does not have: the supervisor reads it to tell a scope's code that
+ * predates a method from any other failure of the call (`scope-supervisor-do.ts`).
+ */
+export const noForwardedMethod = (method: string): string => `scope facet: no forwarded method '${method}'`;

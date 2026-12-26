@@ -93,6 +93,7 @@ import {
   type SupervisedLiveSocket,
   type SupervisedReadsSocket,
   type SupervisedReply,
+  noForwardedMethod,
 } from './scope-facets.js';
 import type { ServedCall } from './scope-facet-move.js';
 import { SCOPE_SWEEPER_NAME, type ScopePurgeAnswer } from './scope-sweeper-do.js';
@@ -1113,7 +1114,16 @@ export function defineScopeSupervisorDO(
       try {
         await this.#preArm();
         const platform = this.#platformCall(callTenantOf(method, args));
-        reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+        try {
+          reply = await this.#inside((facet) => facet.supervisedCall(method, args, platform, routedUnder));
+        } catch (err) {
+          // A held method this scope's code does not have yet: its code predates the held transfer
+          // routes. Refused for now and retryable, and never sent again under the plain method's name.
+          if (PLATFORM_HELD_SCOPE_METHODS.has(method) && err instanceof Error && err.message.includes(noForwardedMethod(method))) {
+            throw substratError('unavailable', `scope supervisor: '${method}' is not served by this scope's code yet, which predates it; redeploy the app, then make the call again`);
+          }
+          throw err;
+        }
         if (admitted !== undefined && isSystemDoorMoved(reply.value)) this.#movedPeer(admitted.digest, admitted.expiresAt);
         // The facet is a tombstone now (a rollback, or a carry): nothing is pushed from here again.
         if (method === 'wipeCarried' && reply.value === true) this.#closeMoved();

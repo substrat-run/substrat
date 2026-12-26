@@ -15,10 +15,11 @@
  * the plain name would pass every other test.
  */
 import { describe, expect, it } from 'vitest';
+import { ulid } from '@substrat-run/kernel';
 import { PLATFORM_HELD_SCOPE_METHODS, PLATFORM_ONLY_NAMES, PLATFORM_SIGNED_SCOPE_CALLS } from '../src/supervisor-identity.js';
 import { e, FINALLY, FOR_NOW, freshScope, host, post, signed, type Call } from './signed-support.js';
 import hostSource from '../src/host.ts?raw';
-import { at, ROWS, type Args, type Row } from './signed-rows.js';
+import { at, DERIVED_ARGUMENTS, ROWS, type Args, type Row } from './signed-rows.js';
 
 /** The paths (`2.expect.revision`) of every leaf in the arguments: values that are neither objects nor arrays, and empty ones. */
 function leafPaths(value: unknown, prefix: string[] = []): string[] {
@@ -74,8 +75,8 @@ describe("every argument of the control plane's signed calls, changed once", () 
     expect([...PLATFORM_HELD_SCOPE_METHODS].filter((m) => !ROWS.some((r) => r.method === m)).sort()).toEqual([]);
     const probe = { t: 'tenant', s: 'scope' };
     for (const row of ROWS) {
-      const unchanged = fieldsOf(row.call(probe.t, probe.s)).filter((f) => f !== 'tenantId' || !('tenantId' in row.vary)).filter((f) => !(f in row.vary));
-      expect(unchanged.filter((f) => f !== 'tenantId'), `${row.method} has no change for`).toEqual([]);
+      const unchanged = fieldsOf(row.call(probe.t, probe.s)).filter((f) => f !== 'tenantId').filter((f) => !(f in row.vary));
+      expect(unchanged, `${row.method} has no change for`).toEqual([]);
     }
   });
 
@@ -104,16 +105,49 @@ describe("every argument of the control plane's signed calls, changed once", () 
           (error: unknown) => String((error as Error).message),
         );
         expect(changed, `${row.method}: free '${path}' is refused when changed`).not.toMatch(FINALLY);
-        // A free leaf is a non-empty scalar whose value occurs nowhere in what the call signs, encoded or not.
+        // A free leaf is a non-empty scalar whose value occurs nowhere in what the call signs, encoded or not. That
+        // finds a copied value and not a derived one: the derived arguments are named, and none may be free.
+        expect(DERIVED_ARGUMENTS.some((d) => d.test(path)), `${row.method}: free '${path}' is an argument the door derives from a signed fact`).toBe(false);
         const value = valueAt(asked, path);
         expect(['string', 'number', 'boolean'], `${row.method}: free '${path}' is not a scalar`).toContain(typeof value);
         expect(String(value).length, `${row.method}: free '${path}' is empty`).toBeGreaterThan(0);
         expect(signedText(row.call(t, s)), `${row.method}: free '${path}' occurs in what the call signs`).not.toContain(String(value));
       }
+      // A path ending in `+` leaves the unlisted keys of an argument free: that argument is an object, a key added
+      // to it is admitted, and nothing the call signs carries the key's name or value.
+      for (const path of Object.keys(row.free ?? {}).filter((p) => p.endsWith('+'))) {
+        const index = Number(path.slice(0, -1));
+        const target = asked[index];
+        expect(target !== null && typeof target === 'object' && !Array.isArray(target), `${row.method}: free '${path}' is not an object argument`).toBe(true);
+        const extra = await supervisor.serveSigned(row.method, at(asked, index, { ...(target as object), unlistedKey: 'unlisted-4f9c' }), null, await signed(t, s, row.call(t, s))).then(
+          () => '',
+          (error: unknown) => String((error as Error).message),
+        );
+        expect(extra, `${row.method}: free '${path}' is refused with a key added`).not.toMatch(FINALLY);
+        expect(signedText(row.call(t, s)), `${row.method}: free '${path}' occurs in what the call signs`).not.toMatch(/unlistedKey|unlisted-4f9c/);
+      }
       // Every leaf of every argument, nested ones too, changed once: the comparator holds it, or the row names why not.
       for (const path of leafPaths(asked)) {
         if (Object.keys(row.free ?? {}).some((free) => path === free || path.startsWith(`${free}.`))) continue;
         await refused(`${path} changed`, changeLeaf(asked, path.split('.')));
+      }
+      // The call's own scope and tenant are judged against the envelope's: wherever the signed call names one (the
+      // query, the body), a call naming another is refused, with every argument as asked.
+      const stranger = ulid();
+      const call = row.call(t, s);
+      const url = new URL(call.target, 'https://door.invalid');
+      const bodyJson = call.body ? (JSON.parse(call.body) as Record<string, unknown>) : {};
+      const named: [string, Call][] = [];
+      if (url.searchParams.get('scopeId') === s) {
+        url.searchParams.set('scopeId', stranger);
+        named.push(['the query\'s scope', { ...call, target: `${url.pathname}${url.search}` }]);
+      }
+      for (const key of ['scopeId', 'tenantId'] as const) {
+        if (key in bodyJson) named.push([`the body's ${key}`, { ...call, body: JSON.stringify({ ...bodyJson, [key]: stranger }) }]);
+      }
+      for (const [label, variant] of named) {
+        const proofOf = await signed(t, s, variant);
+        await expect(() => supervisor.serveSigned(row.method, asked, null, proofOf), `${row.method}: ${label}`).rejects.toThrow(FINALLY);
       }
       // The same proof, on a route that does not reach the method, is refused.
       const other = await signed(t, s, post(elsewhere(row), {}));

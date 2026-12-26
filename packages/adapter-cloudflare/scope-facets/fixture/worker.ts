@@ -57,6 +57,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
+  OLDER_FACET_BUNDLE: string;
+  OLDER_FACET_SCOPE: DurableObjectNamespace;
   /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
   ROUTES_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
@@ -93,6 +95,18 @@ export const HeldScopeDO = defineScopeSupervisorDO({
   ...fixtureScope,
   prearmMs: HELD_PREARM_MS,
   forward: [...fixtureScope.forward, 'holdUntilReleased', 'release'],
+});
+
+/** The fixture app over scope code that predates the held transfer routes (`older-facet.ts`). */
+export const OlderFacetScopeDO = defineScopeSupervisorDO({
+  ...fixtureScope,
+  code: (env) => ({
+    mainModule: 'facet.js',
+    modules: { 'facet.js': (env as FixtureEnv).OLDER_FACET_BUNDLE },
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+  }),
+  prearmMs: FIXTURE_PREARM_MS,
 });
 
 export class ScratchDO extends DurableObject {}
