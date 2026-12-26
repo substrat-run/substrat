@@ -38,8 +38,8 @@ export interface CatalogEntry {
   ownerGrants: PermissionKey[];
   /**
    * Is this vertical provisionable on the SHARED control plane (hosted / production)?
-   * The plane provisions via a static `VERTICAL_<slug>` binding or a promoted
-   * dispatch-namespace version; a vertical with neither returns 501 "no deployment is
+   * The plane provisions through a promoted
+   * dispatch-namespace version; a vertical with none returns 501 "no deployment is
    * bound". Defaults to provisionable; set `false` for one that is bundled here (so
    * embedded/standalone can run it) but not yet deployed to the plane — the catalog then
    * hides it in connected mode instead of offering an install that always fails. Flip to

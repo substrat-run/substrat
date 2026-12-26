@@ -303,6 +303,27 @@ describe('notHeldIsBenign (#2541)', () => {
   });
 });
 
+describe('GET /meters/storage on a plane that delegates to deployments and has none bound', () => {
+  it('fails the scope that names an app, and the sum is not complete', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cp-storage-none-'));
+    const host = new SqliteScopeHost({ dir });
+    try {
+      const staff = platformActorId.parse(ulid());
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      const app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), delegatesToVerticals: true });
+      await host.admin.createTenant(staff, { id: t, slug: 'none', name: 'None' });
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'todo' });
+      const body = await (await app.request(`/meters/storage?tenantId=${t}`, { headers: { [DEV_ACTOR_HEADER]: staff } })).json();
+      expect(body).toMatchObject({ total: 1, read: 0, failed: 1, complete: false });
+      expect(body.scopes[0]).toMatchObject({ bytes: null, error: expect.stringMatching(/todo/) });
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('GET /meters/storage on a plane with no verticals (#1524)', () => {
   it('reads a vertical-named scope from the co-located host, the only place it can live', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'cp-storage-solo-'));

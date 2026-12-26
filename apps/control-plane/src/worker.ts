@@ -9560,6 +9560,9 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
+        // Every scope that names an app lives in that app's deployment, reached through the dispatch rungs below;
+        // one that no rung resolves is a failed read, never the co-located host's empty database.
+        delegatesToVerticals: true,
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so
         // every reconcile heals a connection toward it. Wired from the connector's own
         // exported constant rather than a list here — a second copy is how the dashboard
