@@ -65,9 +65,10 @@ async function contentOf(side: FacetMoveSide): Promise<Record<string, unknown[][
  * capture's changes and applies it; `close` runs the load to its end. `steps: 1` stops the load once it is open,
  * before its rows are in. `noRevision` stages the pages without the revision they were read at. `cascade` adds a
  * parent table and a child table whose rows are deleted with their parent; `fuzz` adds `fx_fuzz`, a table with a
- * unique key of every kind.
+ * unique key of every kind. `objectTarget` loads into an object form of its own instead of the facet, so a test
+ * can read its store.
  */
-async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true } = {}) {
+async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascade?: true; noRevision?: true; fuzz?: true; objectTarget?: true } = {}) {
   const t: TenantId = tenantId.parse(ulid());
   const s: ScopeId = scopeId.parse(ulid());
   await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
@@ -105,7 +106,8 @@ async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascad
       `INSERT INTO fx_fuzz (id, a, b, c, d, active, j) VALUES ${Array.from({ length: 8 }, (_, n) => `('i${n}', 'a${n}', 'b${n}', ${n % 3}, 'd${n}', ${(n + 1) % 2}, 'j${n}')`).join(', ')}`,
     );
   const from = source(s);
-  const to = target(s);
+  const objectTarget = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(`${s}:target`));
+  const to = opts.objectTarget ? (objectTarget as unknown as Target) : target(s);
   const sourceNow = unwrapReply(await from.moveCheck());
   unwrapReply(await to.fixScopeTypeReply(sourceNow.scopeType, s));
   unwrapReply(await to.fixScopeParentReply(sourceNow.parentScope ?? undefined, s));
@@ -127,7 +129,7 @@ async function loadedForRounds(opts: { maxBytes?: number; steps?: number; cascad
   let batch = 1;
   const pageOpts = opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {};
   return {
-    t, s, from, to, stageId,
+    t, s, from, to, stageId, objectTarget,
     /** The capture's next batch, applied as the next round; whether the capture is drained. */
     async next(): Promise<boolean> {
       const changes = unwrapReply(await from.exportDumpChanges(copyId, batch++, pageOpts));
@@ -352,4 +354,16 @@ it.each([1, 2, 3, 5, 12, 18, 22, 28])('follows random writes on every kind of un
   for (let final = false; !final; ) final = await load.next();
   await load.close();
   expect(await contentOf(load.to)).toEqual(await contentOf(load.from));
+});
+
+it('leaves foreign keys on for the calls after a round', async () => {
+  const load = await loadedForRounds({ objectTarget: true, cascade: true });
+  const foreignKeys = () =>
+    runInDurableObject(load.objectTarget, (_i, state) => Number((state.storage.sql.exec('PRAGMA foreign_keys').one() as { foreign_keys: number }).foreign_keys));
+  // On again in a call of its own, which nothing has written in yet: a load's piece leaves them off today.
+  await runInDurableObject(load.objectTarget, (_i, state) => void state.storage.sql.exec('PRAGMA foreign_keys = ON'));
+  expect(await foreignKeys()).toBe(1);
+  await write(load.s, "UPDATE fx_parent SET v = 10 WHERE id = 'm'");
+  expect(await load.next()).toBe(true);
+  expect(await foreignKeys()).toBe(1);
 });

@@ -14944,7 +14944,7 @@ function scopeClass(
       return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence));
     }
 
-    private applyRound(stageId: string, round: LoadedRound, tables: ScopeDumpChange[], transitionFence?: number): { applied: boolean } {
+    private async applyRound(stageId: string, round: LoadedRound, tables: ScopeDumpChange[], transitionFence?: number): Promise<{ applied: boolean }> {
       if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       const kv = this.ctx.storage.kv;
@@ -14981,7 +14981,10 @@ function scopeClass(
       try {
         const off = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
         if (Number(off?.foreign_keys) !== 0) throw substratError('internal', 'foreign keys could not be turned off for a round of changes; nothing was applied');
-        return this.revision.transactionSync(() => {
+        // The async transaction commits before the finally turns foreign keys back on: SQLite ignores the pragma
+        // inside a transaction, and a call that has written holds one until its turn ends, so after a
+        // `transactionSync` the ON would be lost, and every later write here would run with foreign keys off.
+        return await this.revision.transaction(async () => {
           if (transitionFence !== undefined) this.admitTransitionFence(transitionFence);
           const columnsOf = (name: string) => doBuiltColumnsOf(this.sql, name);
           for (const t of tables) {
@@ -15032,6 +15035,8 @@ function scopeClass(
       } finally {
         this.sql.exec('PRAGMA foreign_keys = ON');
         this.revisionSuspended = false;
+        const on = this.sql.exec('PRAGMA foreign_keys').toArray()[0] as { foreign_keys: number } | undefined;
+        if (Number(on?.foreign_keys) !== 1) throw substratError('internal', 'foreign keys could not be turned back on after a round of changes');
       }
     }
 

@@ -586,7 +586,7 @@ the row held under its rowid and every row equal to it on one of the table's uni
 index's key only where the changed row is in that index too, and a key that cannot be matched so refuses the
 round), then the row is inserted under its rowid; a deleted rowid is deleted. Every removal is a delete, so the kernel's derived
 index triggers see it. A table without a rowid (WITHOUT ROWID, or a column that takes the name) is replaced whole.
-Foreign keys are off while a round goes in, as for a piece; the guards and state triggers come with the last step,
+Foreign keys are off while a round goes in, as for a piece, and back on once its transaction has committed (read back, so a store left without them says so); the guards and state triggers come with the last step,
 after every round, and each round sends the foreign key check back to the first table. The rounds form a chain kept
 with the load, in its transaction: each round follows the stage's last batch or the round before it, and starts from
 the revision that one ended at, which a stage keeps as its stager names it. A round asked again changes nothing; a
