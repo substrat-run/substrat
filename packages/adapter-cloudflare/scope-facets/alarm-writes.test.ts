@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
-import { SUPERVISED_READS } from '../src/scope-supervisor-do.js';
+import { OVERDUE_SLACK_MS } from '../src/scope-do.js';
+import { DEFAULT_PREARM_MS, SUPERVISED_READS } from '../src/scope-supervisor-do.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { HELD_PREARM_MS, type FixtureEnv } from './fixture/worker.js';
 
@@ -72,6 +73,12 @@ async function until<T>(read: () => Promise<T>, done: (v: T) => boolean, ms: num
 }
 
 describe('the supervisor\'s alarm writes', () => {
+  it('pre-arms no further ahead than a lost alarm is judged by, so a pre-arm is never counted late', () => {
+    // A pass judges work due now as uncovered when the alarm is set more than `OVERDUE_SLACK_MS` after it
+    // (`armAlarmBy`): a pre-arm further out than that would read as a lost alarm on every visit.
+    expect(DEFAULT_PREARM_MS).toBeLessThanOrEqual(OVERDUE_SLACK_MS);
+  });
+
   it('writes no alarm for a read, and one for a run of committing calls until the wake it set has run', async () => {
     const { t, s } = await freshScope(held);
     const stub = stubIn(e.HELD_SCOPE, s);
