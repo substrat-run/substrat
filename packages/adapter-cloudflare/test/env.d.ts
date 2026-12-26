@@ -115,6 +115,10 @@ declare namespace Cloudflare {
     WAKE_VERSION_SCOPE: DurableObjectNamespace;
     METERED_SCOPE: DurableObjectNamespace;
     UNMETERED_SCOPE: DurableObjectNamespace;
+    METER_PROBE: DurableObjectNamespace;
+    UNBOUND_PROBE: DurableObjectNamespace;
+    METERED_REGISTRY: DurableObjectNamespace;
+    METERED_CONTROL_PLANE: DurableObjectNamespace;
     /** K-69: scopes that wake themselves for their pending work — scope-wake.test.ts. */
     WAKE_SCOPE: DurableObjectNamespace;
     /** #3540: scopes whose purges are due by event, and the sweeper their alarm asks — purge-due.test.ts. */

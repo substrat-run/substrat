@@ -236,6 +236,8 @@ export {
   type KickPassOutcome,
   type KickProducer,
 } from './kick-coalescer-do.js';
+// The rows each of the control plane's objects' RPC methods read and write, as scope-work points.
+export { meterPlatformEntries, platformObjectWork, PLATFORM_OBJECT_KIND, PLATFORM_OBJECT_WORK_BINDING, type PlatformObjectWork } from './platform-object-work.js';
 // K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep.
 export {
   defineConnectionSweepDO,

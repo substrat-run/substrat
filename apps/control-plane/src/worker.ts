@@ -184,6 +184,9 @@ import {
   createR2BlobStores,
   defineScopeDO,
   defineKickCoalescerDO,
+  meterPlatformEntries,
+  platformObjectWork,
+  type PlatformObjectWork,
   defineConnectionSweepDO,
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
@@ -725,6 +728,14 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   /** #4364: a run is under way in this instance, however long it takes. */
   #inRun = false;
 
+  /** The rows each method reads and writes, as scope-work points; none where no dataset is bound (`platform-object-work.ts`). */
+  readonly objectWork: PlatformObjectWork | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.objectWork = platformObjectWork(ctx, env, 'PlatformDrainKickDO');
+  }
+
   override async kick(tenantId: TenantId, scopeId: ScopeId, wants?: readonly string[]): Promise<KickOutcome> {
     if (wants?.includes(LAKE_BACKLOG_KICK)) await this.ctx.storage.put(LAKE_BACKLOG_AT_KEY, new Date().toISOString());
     if (wants?.includes(SCOPE_WAKE_KICK)) {
@@ -838,6 +849,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
     return [...(await this.ctx.storage.list<KeptAccessSummary>({ prefix: PASS_SUMMARY_PREFIX, limit: 100 })).values()];
   }
 }
+
+meterPlatformEntries(PlatformDrainKickDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork?.meter);
 
 /** Where the scheduled pass is claimed, or undefined where the object is not bound. */
 export function scheduledPassClaimsFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): ScheduledPassClaims | undefined {
@@ -2124,6 +2137,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * recorder, and connector calls are unchanged.
    */
   CONNECTOR_ANALYTICS?: AnalyticsEngineDatasetLike;
+  /** The scope-work dataset, for the rows each RPC method of the control plane's own objects reads and writes (`platform-object-work.ts`). Unbound: not counted. */
+  PLATFORM_OBJECT_WORK?: AnalyticsEngineDatasetLike;
   /**
    * The name of the dataset CONNECTOR_ANALYTICS writes, for the staff read of it —
    * per environment and never defaulted, for ROUTER_ANALYTICS_DATASET's reason. Unset ⇒
