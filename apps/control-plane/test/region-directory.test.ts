@@ -357,9 +357,9 @@ it('credits a region with a name only when every node expected for it says it ru
   await db.prepare('DELETE FROM fleet_region_status').run();
   await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
   await db.prepare("INSERT INTO fleet_region_nodes (region_id, node_id) VALUES ('west', 'a'), ('west', 'b')").run();
-  const say = (runsBy: Record<string, string[]>) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
+  const say = (runsBy: Record<string, string[]>, registered = [...new Set(Object.values(runsBy).flat())]) => db.prepare(`INSERT INTO fleet_region_status (region_id, build, answered_at) VALUES ('west', ?, ?)
     ON CONFLICT (region_id) DO UPDATE SET build = excluded.build, answered_at = excluded.answered_at`)
-    .bind(JSON.stringify({ version: '2.0', runs: [], runsBy, nodes: 1, registered: [...new Set(Object.values(runsBy).flat())], held: [] }), new Date().toISOString()).run();
+    .bind(JSON.stringify({ version: '2.0', runs: [], runsBy, nodes: registered.length, registered, held: [] }), new Date().toISOString()).run();
   // Two expected and one says it runs the name: the other could be an old build or have had no request yet.
   await say({ schedules: ['a'] });
   expect(await regionRunsOf(db, 'west')).toEqual([]);
@@ -372,6 +372,10 @@ it('credits a region with a name only when every node expected for it says it ru
   // A node recorded but not expected (a removed one's stale record) neither helps nor holds back.
   await say({ schedules: ['a', 'b', 'gone'], events: ['a', 'gone'] });
   expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  // A stale record of a node that is not expected, running nothing: the region is still credited, and the difference is what the console shows.
+  await say({ schedules: ['a', 'b'] }, ['a', 'b', 'c']);
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  expect(regionNodeDifference(['a', 'b'], ['a', 'b', 'c'])).toEqual({ missing: [], unexpected: ['c'] });
   // A region that expects no nodes cannot be checked.
   await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
   await say({ schedules: ['a', 'b'] });
