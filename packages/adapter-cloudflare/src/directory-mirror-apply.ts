@@ -218,7 +218,8 @@ function applyOne(target: MirrorTarget, sent: MirrorChange, version: number, rem
         `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT (tbl, row_key) DO UPDATE SET version = excluded.version, change = excluded.change, error = excluded.error, parked_at = excluded.parked_at
            WHERE excluded.version >= directory_mirror_parked.version`,
-        change.table, change.key, version, JSON.stringify(change), error, new Date(target.now()).toISOString(),
+        // A removal (3c's ranges) is marked as one, so its retry obeys the switch of the batch that retries it.
+        change.table, change.key, version, JSON.stringify(removal ? { ...change, removal: true } : change), error, new Date(target.now()).toISOString(),
       ).rowsWritten,
     );
     return { kind: 'parked', rowsWritten, error };
@@ -329,7 +330,8 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
     out[r.kind] += 1;
     if (r.kind === 'parked') parkedNow.add(`${change.table}\u0000${change.key}`);
   }
-  if (batch.ranges && target.removesOutsideRanges) removeOutsideRanges(target, batch, out);
+  // Only a batch that says the switch is on removes: ranges without it remove nothing.
+  if (batch.ranges && batch.removes && target.removesOutsideRanges) removeOutsideRanges(target, batch, out);
   if (out.applied > 0 || out.removed) {
     out.rowsWritten += pruneMirrorTombstones(target);
     const parked = target.sql
@@ -337,7 +339,17 @@ export function applyMirrorBatch(target: MirrorTarget, batch: MirrorBatch): Mirr
       .toArray() as { tbl: string; row_key: string; version: number; change: string }[];
     for (const p of parked) {
       if (parkedNow.has(`${p.tbl}\u0000${p.row_key}`)) continue;
-      const r = applyOne(target, JSON.parse(p.change) as MirrorChange, Number(p.version));
+      const { removal, ...change } = JSON.parse(p.change) as MirrorChange & { removal?: true };
+      if (removal && !batch.removes) {
+        // The switch is off as this batch knows it: the removal is dropped, never applied, and the copy stays,
+        // where 3d's comparison reports it as extra (a parked key would read as in flight instead).
+        out.rowsWritten += target.transaction(() =>
+          target.sql.exec('DELETE FROM directory_mirror_parked WHERE tbl = ? AND row_key = ? AND version = ?', p.tbl, p.row_key, p.version).rowsWritten,
+        );
+        out.droppedRemovals = (out.droppedRemovals ?? 0) + 1;
+        continue;
+      }
+      const r = applyOne(target, change, Number(p.version), removal === true);
       out.rowsWritten += r.rowsWritten;
       if (r.kind === 'applied') out.healed += 1;
     }

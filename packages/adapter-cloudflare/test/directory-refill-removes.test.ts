@@ -30,6 +30,13 @@ const rolesOf = async (t: string, stub: DurableObjectStub = tenantObject(t)) =>
   (await runInDurableObject(stub, (_i, state) =>
     state.storage.sql.exec(`SELECT role_key FROM ${ROLES} WHERE tenant_id = ? ORDER BY role_key`, t).toArray() as { role_key: string }[])).map((r) => r.role_key);
 
+/** A trigger in the object refusing to delete one role (a removal that cannot be written parks), or its removal. */
+const refuseDelete = (t: string, role: string, on: boolean) =>
+  runInDurableObject(tenantObject(t), (_i, state) =>
+    void state.storage.sql.exec(on
+      ? `CREATE TRIGGER refuse_delete BEFORE DELETE ON ${ROLES} WHEN old.role_key = '${role}' BEGIN SELECT RAISE(ABORT, 'refused'); END`
+      : `DROP TRIGGER refuse_delete`));
+
 /** An object holding `roles`, each taken at version 1. */
 async function holding(roles: string[]): Promise<string> {
   const t = ulid();
@@ -41,13 +48,13 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
   it('removes the keys a range lacks, up to where the page read and no further, as deletes that stay deleted', async () => {
     const t = await holding(['a', 'b', 'c', 'd']);
     // The page read the roles from the start up to `c` and found only `a`; `d` is past where it stopped.
-    const r = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [{ table: ROLES, after: null, upTo: keyOf(t, 'c') }] });
+    const r = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [{ table: ROLES, after: null, upTo: keyOf(t, 'c') }] , removes: true });
     expect(r).toMatchObject({ removed: 2 });
     expect(r.rangesCut).toBeUndefined();
     expect(await rolesOf(t)).toEqual(['a', 'd']);
     expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
     // The same page again (its answer lost on the way back, and the directory resending it) removes and counts nothing more.
-    const again = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [{ table: ROLES, after: null, upTo: keyOf(t, 'c') }] });
+    const again = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [{ table: ROLES, after: null, upTo: keyOf(t, 'c') }] , removes: true });
     expect(again.removed).toBeUndefined();
     expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
     // A tombstone at the page's version: an older copy of a removed key arriving late does not bring it back.
@@ -58,13 +65,13 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
   it('a delete flushed during the refill, before or after the page, leaves the key deleted and removes nothing twice', async () => {
     const t = await holding(['a', 'b']);
     // After: the page removed `b`, then the flush of the directory's delete arrives.
-    expect(await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()] })).toMatchObject({ removed: 1 });
+    expect(await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()] , removes: true })).toMatchObject({ removed: 1 });
     expect(await apply(t, { version: 11, changes: [deleted(t, 'b')] })).not.toMatchObject({ removed: expect.anything() });
     expect(await rolesOf(t)).toEqual(['a']);
     // Before: the flush deleted `c` first, so the page finds nothing of it to remove.
     const u = await holding(['a', 'c']);
     await apply(u, { version: 11, changes: [deleted(u, 'c')] });
-    expect((await apply(u, { version: 10, changes: [roleChange(u, 'a')], ranges: [whole()] })).removed).toBeUndefined();
+    expect((await apply(u, { version: 10, changes: [roleChange(u, 'a')], ranges: [whole()] , removes: true })).removed).toBeUndefined();
     expect(await rolesOf(u)).toEqual(['a']);
   });
 
@@ -72,18 +79,55 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     // The flush first: the directory wrote `b` again after the page was read, so the object holds it at a newer version.
     const t = await holding(['a', 'b']);
     await apply(t, { version: 11, changes: [roleChange(t, 'b', '["b:read"]')] });
-    expect((await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()] })).removed).toBeUndefined();
+    expect((await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()] , removes: true })).removed).toBeUndefined();
     expect(await rolesOf(t)).toEqual(['a', 'b']);
     // The page first: it removes the old copy, and the newer write lands over the tombstone.
     const u = await holding(['a', 'b']);
-    expect(await apply(u, { version: 10, changes: [roleChange(u, 'a')], ranges: [whole()] })).toMatchObject({ removed: 1 });
+    expect(await apply(u, { version: 10, changes: [roleChange(u, 'a')], ranges: [whole()] , removes: true })).toMatchObject({ removed: 1 });
     expect(await apply(u, { version: 11, changes: [roleChange(u, 'b', '["b:read"]')] })).toMatchObject({ applied: 1 });
     expect(await rolesOf(u)).toEqual(['a', 'b']);
   });
 
+  it('a removal that parks obeys the switch at its retry: off drops it and the copy stays; on again, it is removed and counted once', async () => {
+    const t = await holding(['a', 'b', 'c']);
+    // The object refuses to delete `b` for now: its removal parks, marked as one.
+    await refuseDelete(t, 'b', true);
+    const r = await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()], removes: true });
+    expect(r).toMatchObject({ removed: 1, parked: 1 });
+    await refuseDelete(t, 'b', false);
+    expect(await removedIn(t)).toEqual({ [ROLES]: 1 });
+    // A batch from a directory with the switch off: the retry drops the parked removal and applies nothing.
+    expect(await apply(t, { version: 11, changes: [roleChange(t, 'a', '["x:read"]')] })).toMatchObject({ applied: 1, droppedRemovals: 1 });
+    expect(await rolesOf(t)).toEqual(['a', 'b']);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0, removed: { [ROLES]: 1 } });
+    // The switch on again: the next page removes it once, and a page sent again removes and counts nothing more.
+    const page = { version: 12, changes: [roleChange(t, 'a', '["x:read"]')], ranges: [whole()], removes: true as const };
+    expect(await apply(t, page)).toMatchObject({ removed: 1 });
+    expect((await apply(t, page)).removed).toBeUndefined();
+    expect(await rolesOf(t)).toEqual(['a']);
+    expect(await removedIn(t)).toEqual({ [ROLES]: 2 });
+  });
+
+  it('a removal parked and retried while the switch is on is applied and counted once', async () => {
+    const t = await holding(['a', 'b']);
+    await refuseDelete(t, 'b', true);
+    expect(await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()], removes: true })).toMatchObject({ parked: 1 });
+    await refuseDelete(t, 'b', false);
+    expect(await apply(t, { version: 11, changes: [roleChange(t, 'a', '["x:read"]')], removes: true })).toMatchObject({ applied: 1, healed: 1 });
+    expect(await apply(t, { version: 12, changes: [roleChange(t, 'a', '["y:read"]')], removes: true })).toMatchObject({ applied: 1, healed: 0 });
+    expect(await rolesOf(t)).toEqual(['a']);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0, removed: { [ROLES]: 1 } });
+  });
+
+  it('ranges from a batch that does not say the switch is on remove nothing', async () => {
+    const t = await holding(['a', 'b']);
+    expect((await apply(t, { version: 10, changes: [roleChange(t, 'a')], ranges: [whole()] })).removed).toBeUndefined();
+    expect(await rolesOf(t)).toEqual(['a', 'b']);
+  });
+
   it('leaves a family the tenant writes first untouched', async () => {
     const t = await holding(['a', 'b']);
-    const r = await apply(t, { version: 10, changes: [], first: true, firstTables: [ROLES], ranges: [whole()] });
+    const r = await apply(t, { version: 10, changes: [], first: true, firstTables: [ROLES], ranges: [whole()] , removes: true });
     expect(r.removed).toBeUndefined();
     expect(await rolesOf(t)).toEqual(['a', 'b']);
     expect(await removedIn(t)).toEqual({});
@@ -98,7 +142,7 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     expect(await held()).toHaveLength(1);
     // A range over this one id only, so nothing else in the file's one registry could be touched were it honoured.
     const r = await registry.applyMirror('registry', 'global', {
-      version: 10, changes: [], ranges: [{ table: 'tenants', after: JSON.stringify([id.slice(0, -1)]), upTo: JSON.stringify([id]) }],
+      version: 10, changes: [], ranges: [{ table: 'tenants', after: JSON.stringify([id.slice(0, -1)]), upTo: JSON.stringify([id]) }], removes: true,
     });
     expect(r.removed).toBeUndefined();
     expect(await held()).toHaveLength(1);
@@ -114,7 +158,7 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     });
     const removed: (number | undefined)[] = [];
     for (let version = 10; version < 15; version++) {
-      const r = await apply(t, { version, changes: [], ranges: [whole()] });
+      const r = await apply(t, { version, changes: [], ranges: [whole()], removes: true });
       removed.push(r.removed);
       if (!r.rangesCut) break;
     }
@@ -124,7 +168,7 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     // More of the page's own keys in the range than one chunk reads, and one extra after them all.
     const own = Array.from({ length: MIRROR_REMOVE_READ_CHUNK + 20 }, (_, i) => `k${String(i).padStart(4, '0')}`);
     const u = await holding([...own, 'zzz']);
-    const r = await apply(u, { version: 10, changes: own.map((k) => roleChange(u, k)), ranges: [whole()] });
+    const r = await apply(u, { version: 10, changes: own.map((k) => roleChange(u, k)), ranges: [whole()] , removes: true });
     expect(r).toMatchObject({ removed: 1 });
     expect(r.rangesCut).toBeUndefined();
     expect((await rolesOf(u)).includes('zzz')).toBe(false);
@@ -134,9 +178,9 @@ describe('a refill page removes what the directory no longer holds (K-68 step 3c
     const t = await holding(['a', 'b']);
     await runInDurableObject(tenantObject(t), (_i, state) => useStorage(state.storage));
     const rows = countRowsWritten();
-    await apply(t, { version: 10, changes: [], ranges: [{ table: ROLES, after: keyOf(t, 'a'), upTo: keyOf(t, 'a') }] });
+    await apply(t, { version: 10, changes: [], ranges: [{ table: ROLES, after: keyOf(t, 'a'), upTo: keyOf(t, 'a') }] , removes: true });
     expect(rows.take()).toEqual({});
-    expect(await apply(t, { version: 11, changes: [], ranges: [{ table: ROLES, after: keyOf(t, 'a'), upTo: null }] })).toMatchObject({ removed: 1 });
+    expect(await apply(t, { version: 11, changes: [], ranges: [{ table: ROLES, after: keyOf(t, 'a'), upTo: null }] , removes: true })).toMatchObject({ removed: 1 });
     const report = rows.take();
     // The row, and its version mark turned into a tombstone (the row and the tombstone index's entry).
     expect(Object.fromEntries(Object.entries(report).filter(([k]) => k.startsWith('tenant-object')))).toEqual({
@@ -253,6 +297,42 @@ describe('the refill after a resume removes a row deleted while the dual-write w
     expect(await rolesOf(t)).toEqual(['editor', 'viewer']);
     expect(await removedIn(t)).toEqual({});
     expect(await compared(directory, t)).toMatchObject({ extra: 2, extraByTable: { [ROLES]: 2 }, removedByTable: {} });
+  });
+
+  it('a live flush says whether the switch is on: a parked removal is applied after it when on, dropped when off', async () => {
+    const directory = directoryOf();
+    const t = await runInDurableObject(directory, (_i, state) => {
+      const w = seed(state.storage.sql);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_outbox`);
+      return w.t;
+    });
+    await refilled(directory);
+    await directory.settleDirectoryMirror();
+    // Copies the directory does not hold, each with a removal parked in the object, as a refill page left them.
+    const plant = (role: string) => runInDurableObject(tenantObject(t), (_i, state) => {
+      insertOf(state.storage.sql, ROLES, { tenant_id: t, role_key: role, permissions: '[]', source: 'vertical', holder: 'person' });
+      state.storage.sql.exec(
+        `INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at) VALUES (?, ?, 1, ?, 'refused', ?)`,
+        ROLES, keyOf(t, role), JSON.stringify({ ...deleted(t, role), removal: true }), new Date().toISOString(),
+      );
+    });
+    const write = (role: string) => runInDurableObject(directory, (_i, state) =>
+      insertOf(state.storage.sql, ROLES, { tenant_id: t, role_key: role, permissions: '[]', source: 'vertical', holder: 'person' }));
+    // On (this test directory's switch): the flush that carries a write retries the removal, which is applied and counted.
+    await plant('ghost-on');
+    await write('fresh-on');
+    await directory.settleDirectoryMirror();
+    expect(await rolesOf(t)).toEqual(['fresh-on']);
+    expect(await removedIn(t)).toEqual({ [ROLES]: 1 });
+    // Off: the flush says nothing, so the removal is dropped and the copy stays.
+    await runInDurableObject(directory, (instance) => {
+      (instance as unknown as { directoryMirror: { refillRemoves: boolean } }).directoryMirror.refillRemoves = false;
+    });
+    await plant('ghost-off');
+    await write('fresh-off');
+    await directory.settleDirectoryMirror();
+    expect(await rolesOf(t)).toEqual(['fresh-off', 'fresh-on', 'ghost-off']);
+    expect(await tenantObject(t).mirrorStatus()).toMatchObject({ parked: 0, removed: { [ROLES]: 1 } });
   });
 
   it('a page the directory fails to read removes nothing, and the next one does', async () => {

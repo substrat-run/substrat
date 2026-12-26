@@ -41,6 +41,10 @@
  * transaction of each removal (`directory_mirror_removed`, its mirror status's `removed`), and 3d's comparison
  * carries that count into the owner's result (`removedByTable`); its comparison shows the extra keys by table before and after (`extraByTable`). A page
  * with ranges and no rows still takes a version and makes the call: one row in the directory per page.
+ * Every batch the directory sends while the switch is on says so (`removes`), and an object removes only for
+ * a batch that does. A removal the object could not write parks, marked as one, and is retried only after a
+ * batch that says the switch is on; after any other it is dropped and the copy stays, so off removes nothing,
+ * parked or not, and the comparison still reports the copy as extra.
  *
  * **Which rows are an owner's.** `? IN (<the table's targets>)`, the same SQL the triggers and the flush
  * place a row with (`mirrorTargetsSql`), so the backfill cannot disagree with them about placement. An
@@ -735,6 +739,7 @@ export class DirectoryBackfill implements MirrorBackfillRunner {
         try {
           const applied = await sender.send(owner, {
             version: page.version, changes: page.changes, ...firstFieldsOf('first' in read ? read.first ?? null : null), ...(page.ranges.length > 0 ? { ranges: page.ranges } : {}),
+            ...(this.options.removes === true ? { removes: true as const } : {}),
           });
           parked = applied.parked;
           cut = applied.rangesCut === true;
@@ -847,9 +852,11 @@ export function directoryBackfillFor(env: unknown, mirror: DirectoryMirror | nul
     return null;
   }
   const { sql, transaction, sender, quiet, now } = mirror.options;
+  const removes = parseDirectoryRefillRemove(Reflect.get(env as object, 'DIRECTORY_REFILL_REMOVE'));
+  mirror.refillRemoves = removes;
   const backfill = new DirectoryBackfill({
     sql, transaction, sender, quiet, tables, firstOf: (owner) => mirror.firstOf?.(owner) ?? null, ...(limits ? { limits } : {}), ...(now ? { now } : {}),
-    removes: parseDirectoryRefillRemove(Reflect.get(env as object, 'DIRECTORY_REFILL_REMOVE')),
+    removes,
   });
   transaction(() => installBackfillStore(sql));
   mirror.attachBackfill(backfill);
