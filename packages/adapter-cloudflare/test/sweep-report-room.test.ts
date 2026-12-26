@@ -89,7 +89,7 @@ describe('the sweeper reports in a room of its own', () => {
     const forged = { ...listMod, manifest: { ...listMod.manifest, id: 'connector-dispatch' } } as typeof listMod;
     const other = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, checker: UNSAFE_allowAllChecker });
     expect(() => other.registerModule(forged)).toThrow(/module id 'connector-dispatch' is reserved/);
-    other.close();
+    await other.close();
     // 30 module intents, one row under the routing's requester with another kind, and two routed deliveries.
     const s = await freshScope();
     const now = new Date().toISOString();
