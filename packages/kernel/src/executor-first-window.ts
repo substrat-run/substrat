@@ -1,0 +1,176 @@
+/**
+ * Which events an executor drain reads for first attempts: the last day's, with the whole outbox walked
+ * once a day per delivery (`EXECUTOR_WALK_PERIOD_MS`). Both scope hosts read through this.
+ *
+ * A drain used to walk every kept event of the executor's type to find the few with no journal row, about
+ * two rows read per kept event on every visit, so an idle scope's read grew with its history. Almost
+ * every first attempt is made by the emitting operation's own tail, at once; the drain is the net under it.
+ *
+ * Why the window misses nothing. A full walk that finds NO unattempted event writes a stamp, keyed
+ * `executor-walk:<delivery>|<type>`, the walk's time `s` (`ExecutorWalkStamps`: a Durable Object keeps it
+ * in `_substrat_meta`, `metaWalkStamps`; the SQLite host in memory, so a restart walks everything). That records that at `s`
+ * every event of the type emitted here had a journal row. Until `s + EXECUTOR_WALK_PERIOD_MS` a drain reads
+ * only events with ids at or after `now - EXECUTOR_FIRST_WINDOW_MS`, and that bound is always before `s`
+ * (the window is the period plus an hour of slack for clocks), so it covers every event emitted after
+ * the stamp. Every event before it already had its row. After the period, or with no stamp, the drain
+ * walks everything again. A walk that finds something writes no stamp, so a backlog the drain cannot
+ * clear in one visit (no room, a hold mid-pass, a lost isolate) is walked on every visit, as before,
+ * until it is gone. A scope asleep, suspended or unvisited for longer than the window is past the period
+ * too, so its first visit walks everything.
+ *
+ * Two things could make the stamp untrue, and both clear it: a load (`clearExecutorWalks` in each host's
+ * load, which covers import, restore from a dump, copy and move, since a dump's events arrive with old
+ * ids beside whatever journal it carries) and a re-drive. A whole-database rewind (a point-in-time
+ * restore) takes the stamp back with the rows it describes, so it stays true. A pruned event leaves with
+ * its journal rows. A new executor, or one moved to another type, has a key of its own, so its first
+ * read walks everything.
+ *
+ * A walk that finds an event older than the stamp before it means that stamp was untrue, which should not
+ * happen, and that the window could have missed the event: it logs a line and drops the stamp. The walk
+ * delivers the event either way. (An event after the stamp, older than the window, is a scope that was
+ * not visited for longer than the window: the walk is what the period is for, and nothing is logged.)
+ * Retries are not read here: a retry has its journal row, and a host finds the due ones through
+ * `_substrat_deliveries_retry_due`.
+ */
+import type { ScopedSql } from './scope-host.js';
+import { ulidFloor } from './ulid.js';
+
+declare const console: { warn(message: string): void };
+
+/** How often a drain walks every kept event of an executor's type: once a day. */
+export const EXECUTOR_WALK_PERIOD_MS = 24 * 60 * 60_000;
+
+/**
+ * How far back an ordinary drain reads: the period plus an hour, so the bound is always before the stamp
+ * that allows it, even with an event id minted on a clock a little ahead of the reader's.
+ */
+export const EXECUTOR_FIRST_WINDOW_MS = EXECUTOR_WALK_PERIOD_MS + 60 * 60_000;
+
+/** The key prefix of a walk stamp. */
+export const EXECUTOR_WALK_KEY_PREFIX = 'executor-walk:';
+
+/** The stamp's key: one per delivery and event type. */
+export const executorWalkKey = (deliveryId: string, eventType: string): string =>
+  `${EXECUTOR_WALK_KEY_PREFIX}${deliveryId}|${eventType}`;
+
+const STAMP_SQL = `INSERT INTO _substrat_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+const DROP_STAMP_SQL = `DELETE FROM _substrat_meta WHERE key = ?`;
+/** Every stamp: a range on the key, `;` being the character after `:`. */
+const CLEAR_SQL = `DELETE FROM _substrat_meta WHERE key > 'executor-walk:' AND key < 'executor-walk;'`;
+
+/**
+ * Whether one SQL string is a walk stamp's own write. The scope object takes these as bookkeeping: the
+ * stamp records what its drains read, not its data, so it advances no write revision.
+ */
+export const isExecutorWalkWrite = (sql: string): boolean => {
+  const s = sql.trim().replace(/\s+/g, ' ');
+  return s === STAMP_SQL || s === DROP_STAMP_SQL;
+};
+
+/** Drop every walk stamp in `_substrat_meta`, so the next drain of each delivery walks everything. */
+export function clearExecutorWalks(sql: ScopedSql): void {
+  sql.exec(CLEAR_SQL);
+}
+
+/** Where a host keeps its walk stamps: a key to the walk's time, ISO 8601. */
+export interface ExecutorWalkStamps {
+  get(key: string): string | null;
+  set(key: string, at: string): void;
+  drop(key: string): void;
+}
+
+/** The stamps in a Durable Object scope's `_substrat_meta` (one row each, about one write a day). */
+export const metaWalkStamps = (sql: ScopedSql): ExecutorWalkStamps => ({
+  get: (key) => sql.query<{ value: string }>(`SELECT value FROM _substrat_meta WHERE key = ?`, [key])[0]?.value ?? null,
+  set: (key, at) => void sql.exec(STAMP_SQL, [key, at]),
+  drop: (key) => void sql.exec(DROP_STAMP_SQL, [key]),
+});
+
+/** What one drain reads for one delivery's first attempts. */
+export interface FirstAttemptBound {
+  readonly deliveryId: string;
+  readonly eventType: string;
+  /** Whether this read walks every kept event. */
+  readonly full: boolean;
+  /** When the stamp that stood was written (an old one, when `full`), or null for none. */
+  readonly stampedAt: number | null;
+  /** The id the read starts after: '' for a full walk, else the window's start (a ULID time prefix). */
+  readonly after: string;
+  /** The window's start, whether or not this read is bounded by it. */
+  readonly windowStart: string;
+  readonly now: number;
+}
+
+/** The bound a drain at `now` reads by (one stamp read). */
+export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string, eventType: string, now: number): FirstAttemptBound {
+  const stamp = stamps.get(executorWalkKey(deliveryId, eventType));
+  const at = stamp === null ? Number.NaN : Date.parse(stamp);
+  // NaN (no stamp, or one that does not parse) compares false, so it walks.
+  const full = !(now - at < EXECUTOR_WALK_PERIOD_MS);
+  // A time prefix alone sorts before every id minted in that millisecond, so `id > prefix` keeps them.
+  const windowStart = ulidFloor(Math.max(0, now - EXECUTOR_FIRST_WINDOW_MS)).slice(0, 10);
+  return { deliveryId, eventType, full, stampedAt: Number.isNaN(at) ? null : at, after: full ? '' : windowStart, windowStart, now };
+}
+
+/**
+ * The outbox predicate a first-attempt read takes in place of `emittedHere`: emitted here, and after the
+ * bound's start. One parameter, `bound.after`. Seeks `_substrat_outbox_type_id` from the later of the two.
+ */
+export const firstAttemptAfter = (alias = ''): string =>
+  `${alias}id > MAX(?, COALESCE((SELECT events_through FROM _substrat_copy_origin WHERE id = 1), ''))`;
+
+/**
+ * After a full walk: stamp it where it found no event without a journal row (`oldest` null), else keep
+ * walking. An event older than the window found under a stamp is logged, and the stamp dropped.
+ */
+export function settleFirstAttemptWalk(stamps: ExecutorWalkStamps, bound: FirstAttemptBound, oldest: string | null): void {
+  if (!bound.full) return;
+  const key = executorWalkKey(bound.deliveryId, bound.eventType);
+  if (oldest === null) {
+    stamps.set(key, new Date(bound.now).toISOString());
+    return;
+  }
+  if (bound.stampedAt !== null && oldest < ulidFloor(Math.max(0, bound.stampedAt)).slice(0, 10)) {
+    console.warn(
+      `substrat: the daily executor walk found a first attempt the window missed (${bound.deliveryId}, ${bound.eventType}, event ${oldest}); this drain delivers it`,
+    );
+    stamps.drop(key);
+  }
+}
+
+/**
+ * The events `deliveryId` owes a first attempt or a due retry, oldest first: `SELECT o.*` rows of the
+ * outbox. `firstOnly` leaves the retries out; `firstBefore` keeps only first attempts of events no later
+ * than it. `now` is the clock event ids are minted by; `retryNow` (default `now`) the one retry times
+ * are written by. The first attempts are read by the bound (`firstAttemptBound`), whatever `firstBefore` says,
+ * so a full walk is stamped only when nothing at all is owed. The retries are read from the journal's
+ * due ones (`_substrat_deliveries_retry_due`), never by walking the outbox.
+ */
+export function readDueExecutorRows<Row extends { id: string; occurred_at: string }>(
+  sql: ScopedSql,
+  stamps: ExecutorWalkStamps,
+  deliveryId: string,
+  eventType: string,
+  { now, retryNow = now, firstOnly, firstBefore }: { now: number; retryNow?: number; firstOnly: boolean; firstBefore: string | null },
+): Row[] {
+  const bound = firstAttemptBound(stamps, deliveryId, eventType, now);
+  const first = sql.query<Row>(
+    `SELECT o.* FROM _substrat_outbox o
+      LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+      WHERE o.type = ? AND ${firstAttemptAfter('o.')} AND d.event_id IS NULL
+      ORDER BY o.id`,
+    [deliveryId, eventType, bound.after],
+  );
+  settleFirstAttemptWalk(stamps, bound, first[0]?.id ?? null);
+  const firstDue = firstBefore === null ? first : first.filter((r) => r.occurred_at <= firstBefore);
+  if (firstOnly) return firstDue;
+  // CROSS JOIN keeps the journal's due rows as the outer loop, so this never walks the outbox.
+  const retries = sql.query<Row>(
+    `SELECT o.* FROM _substrat_deliveries d CROSS JOIN _substrat_outbox o ON o.id = d.event_id
+      WHERE d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ? AND d.consumer_module = ?
+        AND o.type = ? AND o.id > COALESCE((SELECT events_through FROM _substrat_copy_origin WHERE id = 1), '')`,
+    [new Date(retryNow).toISOString(), deliveryId, eventType],
+  );
+  if (retries.length === 0) return firstDue;
+  return [...firstDue, ...retries].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
