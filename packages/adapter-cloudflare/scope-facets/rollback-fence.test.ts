@@ -112,7 +112,7 @@ async function raceA(
   t: TenantId,
   s: ScopeId,
   recordUntil: (p: FacetMoveCopyProgress) => boolean,
-  between: (aSeals: () => Promise<void>) => Promise<unknown>,
+  between: (aSeals: () => Promise<void>, fence: number) => Promise<unknown>,
   /** A writes its tombstone as a release before the fence did: naming no load. */
   released = false,
 ) {
@@ -129,7 +129,7 @@ async function raceA(
         const [id, stamp, { loaded: _named, ...carried }, opts] = args;
         tombstone = await facet.wipeCarried(id, stamp, released ? carried : args[2], opts).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
       };
-      await between(aSeals);
+      await between(aSeals, fence);
       await aSeals();
       return tombstone === true;
     },
@@ -168,6 +168,45 @@ it('fences the facet at the claim of a second rollback call, so a lapsed one can
       expect(loading || settled).toBe(true);
     }, { timeout: 10_000, interval: 1 });
     await aSeals();
+    b = await call;
+  });
+  expect(race).toEqual({ a: expect.any(String), tombstone: SUPERSEDED, route: { refused: 'superseded' } });
+  expect(b).toBe('object');
+  expect([await count(routed, t, s), await objectNotes(s)]).toEqual([20, 20]);
+});
+
+// The platform's call shows its token to the facet before anything else: a lapsed call's seal is refused
+// whatever its record says. The call is held in the object form from its claim on, so nothing of it but
+// its fence can reach the facet before the lapsed seal does.
+it.each([
+  ['behind what it had staged', (p: FacetMoveCopyProgress) => !p.loaded],
+  ['complete, its load done', () => true],
+] as const)("refuses a lapsed call's seal once the next call has claimed the scope, its record %s", async (_shape, recordUntil) => {
+  const { t, s } = await moved();
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let b: unknown;
+  const race = await raceA(t, s, recordUntil, async (aSeals, lapsed) => {
+    const call = routed.rollbackScopeFromFacetLocal(s, { maxBytes: 512, loadPieceRows: 1 }).then(
+      (r) => r.class,
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    let holding: Promise<unknown> = Promise.resolve();
+    try {
+      await vi.waitFor(async () => {
+        const claimed = await runInDurableObject(stub(s), async (_i, state) => ((await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))?.until ?? 0) > Date.now() + 1_000);
+        expect(claimed).toBe(true);
+      }, { timeout: 10_000, interval: 1 });
+      let held = false;
+      holding = runInDurableObject(stub(s), (_i, state) => state.blockConcurrencyWhile(async () => ((held = true), await gate)));
+      await vi.waitFor(() => expect(held).toBe(true));
+      // The facet refuses the lapsed token only once the next call's own has reached it.
+      await vi.waitFor(async () => expect(await facet(s).fenceRollback(lapsed)).toEqual({ refused: 'superseded' }), { timeout: 5_000 });
+      await aSeals();
+    } finally {
+      open();
+      await holding;
+    }
     b = await call;
   });
   expect(race).toEqual({ a: expect.any(String), tombstone: SUPERSEDED, route: { refused: 'superseded' } });

@@ -109,6 +109,30 @@ async function pausedWake(t: TenantId, s: ScopeId, ttlMs = 60_000) {
   return { fence, progress };
 }
 
+/**
+ * A holder that copies, loads and checks the object form in `ns` under a claim it takes now (`opts`), and
+ * runs `between` in the gap before its seal reaches the facet: what that seal then answered.
+ */
+async function sealAfter(t: TenantId, s: ScopeId, ns: DurableObjectNamespace, opts: { ttlMs: number; wake?: boolean }, between: () => Promise<unknown>) {
+  const form = stubOf(ns, s) as unknown as ObjectForm;
+  const claimed = await form.claimScopeTransition(ulid(), 'object', opts.ttlMs, opts.wake ? { wake: true } : {});
+  if (!('claimed' in claimed)) throw new Error(`not claimed (${claimed.refused})`);
+  expect(await facet(s).fenceRollback(claimed.fence)).toEqual({ fenced: true });
+  const from = side(e.SCOPE, s);
+  let seal: unknown = 'never reached';
+  const gap: FacetMoveSide = {
+    ...bound(from),
+    async wipeCarried(...args: Parameters<FacetMoveSide['wipeCarried']>) {
+      await between();
+      seal = await from.wipeCarried(...args).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
+      return seal === true;
+    },
+  };
+  await copyAndSeal({ scopeId: s, tenantId: t, from: gap, to: side(ns, s), toClass: 'object', fence: claimed.fence, maxBytes: 512 }).catch(() => undefined);
+  return seal;
+}
+const SUPERSEDED_SEAL = expect.stringContaining(SUPERSEDED_TRANSITION_REFUSAL);
+
 it('rolls a moved scope back over many wakes, each pausing at its budget, and drops the request with the route', { timeout: 20_000 }, async () => {
   const paged = hostOver(e.OBJECT_SCOPE_PAGED, e.SCOPE);
   const { t, s } = await movedScope(paged, e.OBJECT_SCOPE_PAGED);
@@ -239,4 +263,32 @@ it('pauses a wake whose budget ended after its hold began only once the hold has
   }).then(() => null, (err: unknown) => (err instanceof FacetMovePaused ? err : Promise.reject(err)));
   expect(paused).toBeInstanceOf(FacetMovePaused);
   expect(calls).toEqual(['hold', 'release']);
+});
+
+it("takes the scope from a wake past its check and before its seal by a withdrawal, and the wake's seal is refused", async () => {
+  const { t, s } = await movedScope(routed, e.OBJECT_SCOPE);
+  await plantRequest(e.OBJECT_SCOPE, s);
+  let withdrawn: unknown;
+  const seal = await sealAfter(t, s, e.OBJECT_SCOPE, { ttlMs: 60_000, wake: true }, async () => (withdrawn = await routed.withdrawFacetRollbackLocal(s)));
+  expect([withdrawn, seal]).toEqual([{ withdrawn: true }, SUPERSEDED_SEAL]);
+  expect([await routed.scopeClassLocal(s), await count(routed, t, s), await notesIn(e.OBJECT_SCOPE, s)]).toEqual(['supervised', 42, 0]);
+});
+
+it("takes the scope from a holder whose lease lapsed by a wake run through the alarm, and that holder's seal is refused", { timeout: 20_000 }, async () => {
+  // The wake copies one page and pauses, so it holds the scope without having sealed the facet itself.
+  const paged = hostOver(e.OBJECT_SCOPE_PAGED, e.SCOPE);
+  const { t, s } = await movedScope(paged, e.OBJECT_SCOPE_PAGED);
+  await plantRequest(e.OBJECT_SCOPE_PAGED, s);
+  const wakeRan = async () => {
+    await runInDurableObject(stubOf(e.OBJECT_SCOPE_PAGED, s), (_i, state) => state.storage.setAlarm(Date.now() + 3_600_000));
+    await runDurableObjectAlarm(stubOf(e.OBJECT_SCOPE_PAGED, s));
+    expect(await kvOf(e.OBJECT_SCOPE_PAGED, s, FACET_ROLLBACK_KEY)).toMatchObject({ copy: { pages: expect.any(Number) } });
+  };
+  const seal = await sealAfter(t, s, e.OBJECT_SCOPE_PAGED, { ttlMs: 1 }, wakeRan);
+  expect(seal).toEqual(SUPERSEDED_SEAL);
+  expect(await paged.scopeClassLocal(s)).toBe('supervised');
+  // The wakes go on from the wake's record and land the scope whole (the harness's run of the alarm dropped the one it armed).
+  await runInDurableObject(stubOf(e.OBJECT_SCOPE_PAGED, s), (_i, state) => state.storage.setAlarm(Date.now()));
+  await eventually(async () => expect(await paged.scopeClassLocal(s)).toBe('object'));
+  expect(await count(paged, t, s)).toBe(42);
 });
