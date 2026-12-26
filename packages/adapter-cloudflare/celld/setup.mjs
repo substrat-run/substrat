@@ -10,18 +10,6 @@ import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 
 // CONTRACT_RUNTIME=workerd runs the same suite against `workerd serve` (one instance, no bucket) over the
 // config tools/local-env/capnp.mjs writes; the default is celld dev.
-const LOAD_TIME_RANDOM = `(() => {
-  const real = crypto.getRandomValues.bind(crypto);
-  let loading = true;
-  let x = 0x9e3779b9;
-  crypto.getRandomValues = (array) => {
-    if (!loading) return real(array);
-    const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-    for (let i = 0; i < bytes.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; bytes[i] = x & 255; }
-    return array;
-  };
-  globalThis.__endLoad = () => { loading = false; };
-})();`;
 const RUNTIME = process.env.CONTRACT_RUNTIME === 'workerd' ? 'workerd' : 'celld';
 
 function workerdBin() {
@@ -68,10 +56,6 @@ export default async function setup(project) {
       mainFields: ['module', 'main'],
       conditions: ['worker', 'workerd'],
       external: ['cloudflare:*', 'node:*'],
-      // workerd refuses random values in a module's global scope; celld does not, and the shared fixtures
-      // mint a few ids there (`ulid()` constants). Until the first request those come from a fixed-seed
-      // generator, which is enough for an id that only has to differ from the others in this process.
-      banner: RUNTIME === 'workerd' ? { js: LOAD_TIME_RANDOM } : {},
       // The contract package exports fixtures and Vitest suites together.
       // Only the fixtures run inside the worker. Vitest stays in Node.
       plugins: [{
