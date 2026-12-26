@@ -349,7 +349,7 @@ describe('vertical-defined connectors — the platform side', () => {
       // A poll that was asked for says why; a presign finds no connection to sign through; a webhook carries nothing for it.
       expect(await verticalConnectorScopeSync(deps())(host, row, a)).toEqual({ outcome: 'failed', pending: false, errors: [`scope not active (status: suspended): ${a}`] });
       expect(await verticalConnectorPresigner(deps())(row, a)).toEqual({ ok: false, why: 'disconnected' });
-      expect(await runVerticalConnectorWebhook(deps(), row, delivery)).toEqual({ landed: 0, failed: [] });
+      expect(await runVerticalConnectorWebhook(deps(), row, delivery)).toEqual({ landed: 0, failed: [], held: [a] });
       expect(named(a)).toBe(false);
       expect(await stateAt(a, 'cursor')).toBe('a1');
 
@@ -358,6 +358,19 @@ describe('vertical-defined connectors — the platform side', () => {
       await sweep();
       expect(named(a)).toBe(true);
       if (!whole) expect(await stateAt(a, 'cursor')).toBe(`${a}-moved`);
+    });
+
+    it('names the scope that was suspended while the connector answered, and lands nothing in it', async () => {
+      realTargets = true;
+      onServing = new Set([a]);
+      declaration = { ...declare({ sweepsConnection: true }), webhook: WEBHOOK } as VerticalConnectorDeclaration;
+      await bind(a);
+      answer = async () => {
+        await host.admin.suspendScope(staff, t, a);
+        return ok({ result: { scopes: [{ scopeId: a, land: [{ n: 1 }], state: [] }], more: false } });
+      };
+      expect(await runVerticalConnectorWebhook(deps(), row, delivery)).toEqual({ landed: 0, failed: [], held: [a] });
+      expect(landedInputs).toEqual([]);
     });
 
     it('finds no credential for a suspended tenant, so its connector is not called whatever its scope says', async () => {

@@ -796,6 +796,8 @@ async function sweepWholeConnection(
 export interface WebhookRunReport {
   landed: number;
   failed: { scopeId: string; error: string }[];
+  /** Scopes the delivery was not carried for because they are not active: left to their sweep once they are. */
+  held?: string[];
 }
 
 /** #4806: the live credential of a vertical-defined connection, opened as a call carries it. The ingress reads the signing secret from it. */
@@ -821,6 +823,8 @@ export async function runVerticalConnectorWebhook(
   delivery: ConnectorWebhookDelivery,
 ): Promise<WebhookRunReport> {
   const failed: WebhookRunReport['failed'] = [];
+  const held: string[] = [];
+  const reported = (more: WebhookRunReport['failed'] = []): WebhookRunReport => ({ landed, failed: [...failed, ...more], ...(held.length > 0 ? { held } : {}) });
   let landed = 0;
   const level = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: null, provider: connection.provider });
   if ('refused' in level) return { landed, failed: [{ scopeId: '*', error: level.refused }] };
@@ -841,7 +845,8 @@ export async function runVerticalConnectorWebhook(
       const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.data.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
       if ('refused' in resolved) {
         // Not carried while the scope is not active: the provider's cursor stays, and its sweep reads it.
-        if (!resolved.held) failed.push({ scopeId, error: resolved.refused });
+        if (resolved.held) held.push(scopeId);
+        else failed.push({ scopeId, error: resolved.refused });
         continue;
       }
       // Another script runs other code, whose landing input this answer is not: the scope's sweep reads it.
@@ -852,7 +857,7 @@ export async function runVerticalConnectorWebhook(
     }
     carried.push(binding.data);
   }
-  if (carried.length === 0) return { landed, failed };
+  if (carried.length === 0) return reported();
   try {
     const open = await openFor(deps, connection);
     const through = await callThrough(deps, level, open);
@@ -864,7 +869,7 @@ export async function runVerticalConnectorWebhook(
       state: await stateOf(deps.host, connection, null),
       delivery,
     });
-    if (!answered.ok) return { landed, failed: [...failed, { scopeId: '*', error: answered.error }] };
+    if (!answered.ok) return reported([{ scopeId: '*', error: answered.error }]);
     const result = connectorConnectionSweepResult.safeParse(answered.response.result);
     const { state, swaps, land, holds } = answered.response;
     const writes = state.length > 0 || (swaps?.length ?? 0) > 0 || (land?.length ?? 0) > 0 || (holds?.length ?? 0) > 0 || (result.success && result.data.scopes.some((s) => s.state.length > 0));
@@ -873,7 +878,7 @@ export async function runVerticalConnectorWebhook(
       const error = !result.success
         ? 'the connector answered a webhook result that does not read as one'
         : 'a webhook answer writes no state and lands only per scope: deliveries run side by side under no lease, so the cursor stays the sweep\'s; nothing was landed';
-      return { landed, failed: [...failed, { scopeId: '*', error }] };
+      return reported([{ scopeId: '*', error }]);
     }
     const byScope = new Map(carried.map((b) => [b.scopeId, b]));
     for (const scoped of result.data.scopes) {
@@ -887,7 +892,10 @@ export async function runVerticalConnectorWebhook(
           // The scope may have moved to another version while the connector answered: that version's
           // operation is not the one this answer was made for, so its sweep reads it instead.
           const now = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId: binding.scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
-          if ('refused' in now && now.held) continue;
+          if ('refused' in now && now.held) {
+            held.push(scoped.scopeId);
+            continue;
+          }
           if ('refused' in now || now.target.deploymentRef !== level.target.deploymentRef) {
             failed.push({ scopeId: scoped.scopeId, error: 'the scope moved to another version while the connector answered; nothing was landed, and its sweep reads it' });
             continue;
@@ -903,9 +911,9 @@ export async function runVerticalConnectorWebhook(
       }
     }
     await answered.recordUses();
-    return { landed, failed };
+    return reported();
   } catch (e) {
-    return { landed, failed: [...failed, { scopeId: '*', error: message(e) }] };
+    return reported([{ scopeId: '*', error: message(e) }]);
   }
 }
 
