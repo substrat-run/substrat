@@ -544,8 +544,9 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
 
     it('backs off, bounded: a day of it is a few dozen wakes, not one a minute', async () => {
       const { s } = await lost();
-      const delays: number[] = [];
-      let simulated = 0;
+      // lost()'s own miss is the first back-off: measure it before the loop adds more.
+      const delays: number[] = [await armedIn(s)];
+      let simulated = delays[0]!;
       while (simulated < 24 * 60 * 60_000 && delays.length < 200) {
         await lapse(s);
         await fireFd(s);
