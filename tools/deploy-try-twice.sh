@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Runs a deploy command with a time limit per try, and tries once more only when that limit was
-# reached. A command that ends on its own, failing or not, ends the script with its own status,
-# so a deploy that fails for a real reason still fails at once.
+# Runs a deploy command with a time limit per try, and tries once more, after a pause of a minute,
+# only when that limit was reached. A command that ends on its own, failing or not, ends the
+# script with its own status, so a deploy that fails for a real reason still fails at once. At
+# most two limits, the grace after each and the pause: 2 x 480 + 2 x 20 + 60 s, under 18 minutes.
 #
 #   bash tools/deploy-try-twice.sh <seconds> <command> [args…]
 #
@@ -28,6 +29,7 @@ fi
 limit="$1"
 shift
 grace=20
+pause=60
 
 # The process ids under $1, deepest first.
 tree() {
@@ -82,5 +84,7 @@ for try in 1 2; do
   status=$?
   [ "$status" -eq 124 ] || exit "$status"
   echo "::warning::try $try of '$*' reached its limit of ${limit}s and was stopped"
+  # A second push straight after a stalled one has stalled the same way, so it waits a little.
+  [ "$try" -eq 2 ] || sleep "$pause"
 done
 exit 124

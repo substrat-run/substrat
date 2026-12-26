@@ -1235,12 +1235,12 @@ jobs:
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
       # Source builds are required by every push (D-66). Deploy the test builder first.
       # Its image push has stalled with no error and held the job to its limit, so each try is
-      # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more;
-      # a deploy failing for any other reason fails at once (tools/deploy-try-twice.sh says why
-      # the second try is safe). Two tries fit the job's 25 minutes; the step's own limit is the
-      # backstop if the script itself hangs.
+      # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more,
+      # a minute later. A deploy failing for any other reason fails at once
+      # (tools/deploy-try-twice.sh says why the second try is safe). Two tries fit the job's 25
+      # minutes. The step's own limit is the backstop if the script itself hangs.
       - run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy:test
-        timeout-minutes: 18
+        timeout-minutes: 20
       # The two signers' deploys (control plane, router) run the signers' release gate first
       # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
       # signed-only, a signer that would stop signing is refused.
