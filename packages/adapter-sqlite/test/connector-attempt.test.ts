@@ -49,7 +49,7 @@ describe('a connector attempt with no outcome after it, in the directory (#3324)
           fetch: (() => Promise.reject(new Error('unused'))) as unknown as FetchLike,
           sweepers: { drive: async () => { polls += 1; } },
           clock: () => now,
-          recordSweepRun: (e) => void host.admin.recordSweepRun(e),
+          recordSweepRun: async (e) => void host.admin.recordSweepRun(e),
           recordSweepAttempt: (e) => host.admin.recordSweepRun(e),
         });
 
