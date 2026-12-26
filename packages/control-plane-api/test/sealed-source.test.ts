@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { carriedAwayDump, metaValueIn, ulid } from '@substrat-run/kernel';
+import { BIND_EXPORT_BREAK_REFUSAL, carriedAwayDump, metaValueIn, ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type PromoteSafetyCopy, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
@@ -52,6 +52,7 @@ describe('a copy marked as carried away is refused as a source', () => {
   const exportFails = new Map<string, number>();
   const exportGate = (sc: string) => {
     const status = exportFails.get(sc);
+    if (status === 409) throw new ControlPlaneError(409, `${BIND_EXPORT_BREAK_REFUSAL} (the export refused)`);
     if (status !== undefined) throw new ControlPlaneError(status, `the export answered ${status}`);
   };
   /** Scopes whose copy is read in pages, so a move stages it at its destination. */
@@ -267,6 +268,21 @@ describe('a copy marked as carried away is refused as a source', () => {
       expect(res.status, await res.clone().text()).toBe(502);
       expect(await res.text()).not.toContain('installsNotMoved');
       expect((await host.admin.listOpsFailures(staff, { tenantId: w.t, operation: 'promote.serve' })).filter((r) => r.stage === 'adopt-skipped')).toEqual([]);
+    });
+
+    // The answer that stops after the serve (an install an export break holds back) still names the
+    // install left behind for its marked copy, beside it.
+    it('a promote refused after the serve for an export break still names the install with a marked copy', async () => {
+      const w = await world();
+      const sealed = await w.install('sealed', { legacy: true });
+      const held = await w.install('plain', { legacy: true });
+      const v2 = await w.push('0.2.0', 'g1');
+      exportFails.set(held.s, 409);
+      const res = await w.promote(v2.id);
+      exportFails.delete(held.s);
+      expect(res.status, await res.clone().text()).toBe(409);
+      const body = (await res.json()) as { installsNotMoved?: { scopeId: string; reason: string }[] };
+      expect(body.installsNotMoved?.map((x) => x.scopeId)).toEqual([sealed.s]);
     });
 
     it('twin: moves a scope its script serves from the facet, and one never moved', async () => {

@@ -1,3 +1,4 @@
+import { notMovedIn, notMovedSentence } from '../src/not-moved.js';
 import { ApiError as TeamApiError } from '../web/src/lib/api.generated.js';
 import { describe, expect, it } from 'vitest';
 import { FACET_SCOPES_NEED_CLASS_REASON, facetScopesWithoutClassRefusal, type MigrationDiff } from '@substrat-run/contracts';
@@ -844,6 +845,15 @@ describe('the toast after a promote (K-79)', () => {
       'Install s3 was not moved onto the new version: the copy its script serves holds only a mark; its data is not lost. The installs that could move did. ' +
         'It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.',
     );
+  });
+});
+
+describe('installs a refused promote left behind', () => {
+  it('are read off the 409\'s body, in the sentence the toast uses', () => {
+    const left = { scopeId: 's6', reason: 'a mark' };
+    expect(notMovedIn(JSON.stringify({ detail: 'x', installsNotMoved: [left, { scopeId: 1 }] }))).toEqual([left]);
+    expect(notMovedIn('not json')).toEqual([]);
+    expect(promotedToast('acme/helpdesk', 'prod', [], [left]).detail).toContain(notMovedSentence(left));
   });
 });
 

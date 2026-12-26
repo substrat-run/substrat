@@ -1,4 +1,5 @@
 import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { notMovedSentence } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -435,7 +436,7 @@ export function promotedToast(
       `Install ${s.scopeId} was not copied before the release: ${s.reason}. ` +
       (unmoved.has(s.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it.' : 'The migration runs on it without a copy.'),
     ),
-    ...notMoved.map((s) => `Install ${s.scopeId} was not moved onto the new version: ${s.reason}. The installs that could move did. It keeps running on the version it had, and shows that emptied copy until it is fixed. Platform staff see it on an ops row; a later promote moves it once its script serves where its data is.`),
+    ...notMoved.map(notMovedSentence),
   ];
   const said = [
     ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),
