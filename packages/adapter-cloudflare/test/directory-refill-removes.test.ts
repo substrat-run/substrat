@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
-import { DirectoryBackfill } from '../src/directory-mirror-backfill.js';
+import { DirectoryBackfill, parseDirectoryRefillRemove } from '../src/directory-mirror-backfill.js';
 import { MIRROR_REMOVE_MAX, MIRROR_REMOVE_READ_CHUNK } from '../src/directory-mirror-apply.js';
 import type { MirrorBatch, MirrorChange, MirrorRange } from '../src/directory-mirror.js';
 import { countRowsWritten, useStorage } from './rows-written.js';
@@ -198,6 +198,24 @@ describe('the refill after a resume removes a row deleted while the dual-write w
     expect(await rolesOf(t)).toEqual([]);
     expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: planted + 2 });
     expect(await compared(directory, t)).toMatchObject({ verified: true, extra: 0, extraByTable: {} });
+  });
+
+  it('is off unless DIRECTORY_REFILL_REMOVE is on', () => {
+    expect([undefined, '', 'off', 'yes', 'ON'].map(parseDirectoryRefillRemove)).toEqual([false, false, false, false, false]);
+    expect(parseDirectoryRefillRemove(' on ')).toBe(true);
+  });
+
+  it('with the switch off, the refill removes nothing, and the comparison reads what it would remove (the dry reading)', async () => {
+    const { directory, t } = await deletedWhileStopped();
+    await runInDurableObject(directory, (instance) => {
+      (instance as unknown as { directoryBackfill: { options: { removes: boolean } } }).directoryBackfill.options.removes = false;
+    });
+    expect(await directory.directoryBackfillStatus()).toMatchObject({ removes: false });
+    expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
+    await refilled(directory);
+    expect(await rolesOf(t)).toEqual(['editor', 'viewer']);
+    expect(await directory.directoryMirrorStatus()).toMatchObject({ removed: 0 });
+    expect(await compared(directory, t)).toMatchObject({ extra: 2, extraByTable: { [ROLES]: 2 } });
   });
 
   it('a page the directory fails to read removes nothing, and the next one does', async () => {
