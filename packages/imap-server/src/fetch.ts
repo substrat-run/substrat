@@ -24,7 +24,7 @@ const MACROS: Record<string, string[]> = {
 };
 const SIMPLE = new Set(['FLAGS', 'UID', 'INTERNALDATE', 'RFC822.SIZE', 'ENVELOPE', 'BODYSTRUCTURE', 'BODY']);
 const BODY = /^BODY(\.PEEK)?\[([^\]]*)\](?:<(\d{1,10})\.(\d{1,10})>)?$/i;
-const SECTION = /^((?:\d+\.)*\d+)?(?:\.?(HEADER\.FIELDS\.NOT|HEADER\.FIELDS|HEADER|TEXT|MIME))?$/i;
+const SECTION = /^(?:(?:[1-9]\d*)(?:\.[1-9]\d*)*(?:\.(HEADER\.FIELDS\.NOT|HEADER\.FIELDS|HEADER|TEXT|MIME))?|(HEADER\.FIELDS\.NOT|HEADER\.FIELDS|HEADER|TEXT))?$/i;
 
 /** The items of a FETCH, from its second argument. A macro, one item, or a list. */
 export function parseFetchItems(arg: Token | undefined, meter?: Meter): FetchItem[] {
@@ -51,14 +51,14 @@ function item(name: string, meter?: Meter): FetchItem {
   let fields: string[] = [];
   // `HEADER.FIELDS (a b)`: cut at the parenthesis by hand, since a pattern over a client's long run of spaces backtracks.
   const open = section.indexOf('(');
-  const list = open >= 0 && section.endsWith(')') && !section.slice(open + 1, -1).includes('(') && !section.slice(open + 1, -1).includes(')');
+  const list = open >= 0 && section.endsWith(')');
   if (list) {
     const inner = section.slice(open + 1, -1);
     section = section.slice(0, open).trimEnd();
     fields = splitFields(inner, meter);
   }
   const s = SECTION.exec(section);
-  if (!s || (/^HEADER\.FIELDS/i.test(s[2] ?? '') !== list)) throw new ImapSyntaxError('bad section');
+  if (!s || (/^HEADER\.FIELDS/i.test(s[1] ?? s[2] ?? '') !== list)) throw new ImapSyntaxError('bad section');
   const partial = m[3] === undefined ? null : { start: Number(m[3]), length: Number(m[4]) };
   const label = `BODY[${section}${list ? ` (${fields.map((f) => (/^[^\s"()\\]+$/.test(f) ? f : `"${f.replace(/["\\]/g, '\\$&')}"`)).join(' ')})` : ''}]${partial ? `<${partial.start}>` : ''}`;
   return { kind: 'section', label, section, fields, marksSeen: !m[1], partial };
@@ -94,6 +94,7 @@ function splitFields(inner: string, meter?: Meter): string[] {
       }
     } else {
       while (i < inner.length && inner[i] !== ' ' && inner[i] !== '"') {
+        if (inner[i] === '(' || inner[i] === ')') throw new ImapSyntaxError('a header field list does not nest');
         if (meter) meter.steps++;
         v += inner[i++];
       }

@@ -65,6 +65,7 @@ const FAMILIES: Record<string, (n: number) => number> = {
   'parseCommand: nested lists': (n) => steps((m) => parseCommand([`a X ${'('.repeat(n)}`], m)),
   'parseCommand: a section padded with spaces': (n) => steps((m) => parseCommand([`a FETCH 1 BODY[${' '.repeat(n)}]`], m)),
   'parseCommand: quotes inside a section': (n) => steps((m) => parseCommand([`a FETCH 1 BODY[HEADER.FIELDS ("${'\\"'.repeat(n / 2)}")]`], m)),
+  'parseCommand: many quoted strings inside a section': (n) => steps((m) => parseCommand([`a FETCH 1 BODY[HEADER.FIELDS (${'"a" '.repeat(n / 4)})]`], m)),
   'parseCommand: many atoms': (n) => steps((m) => parseCommand([`a X ${'a '.repeat(n / 2)}`], m)),
   'parseFetchItems: long names with escapes': (n) => {
     const name = `"${'\\"'.repeat(n / 120)}"`;
@@ -115,8 +116,9 @@ describe('hostile inputs of growing size cost about as much as they weigh', () =
  * over the whole input, the old HEADER.FIELDS list, is handed the input once per name, or once and
  * backtracks quadratically inside it; either way a run that hands more than a few patterns a long string
  * is refused. Cutting by hand and testing only what was cut leaves every pattern a short string.
- * Not held: the message model's own header and address patterns, which do meet strings as long as a
- * header value by design (bounded by MAX_HEADER_VALUE and read one by one, see the pull request).
+ * Not held: the message model's header patterns, which meet strings as long as a header value by design
+ * (bounded by MAX_HEADER_VALUE; patterns.test lists each with its reason). An address list is held too,
+ * so a split by one pattern over the whole list is refused.
  */
 const LONG = 1024;
 const longCalls = (run: (n: number) => number, n: number): number => {
@@ -134,7 +136,7 @@ const longCalls = (run: (n: number) => number, n: number): number => {
   return long;
 };
 // How many long strings one run may hand to a pattern: the FETCH item's own `BODY[...]` match is one.
-const BUDGET = (name: string): number | null => (name.startsWith('parseMessage') || name.startsWith('parseAddresses') ? null : name.startsWith('parseFetchItems') ? 1 : 2);
+const BUDGET = (name: string): number | null => (name.startsWith('parseMessage') ? null : name.startsWith('parseAddresses') ? 3 : name.startsWith('parseFetchItems') ? 1 : 2);
 
 describe('a pattern is never handed a long hostile input more than a few times', () => {
   afterEach(() => vi.restoreAllMocks());

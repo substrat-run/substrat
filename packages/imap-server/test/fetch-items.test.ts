@@ -13,6 +13,19 @@ describe('parseFetchItems', () => {
     expect(() => parseFetchItems(atom(a))).toThrow(ImapSyntaxError);
   });
 
+  it.each(['BODY[0]', 'BODY[1.0.TEXT]', 'BODY[01]', 'BODY[1HEADER]', 'BODY[.HEADER]', 'BODY[.1]', 'BODY[MIME]', 'BODY[1..2]'])('refuses the section of %s, which RFC 3501 does not allow', (a) => {
+    expect(() => parseFetchItems(atom(a))).toThrow(ImapSyntaxError);
+  });
+
+  it.each(['BODY[]', 'BODY[1]', 'BODY[1.2.3]', 'BODY[TEXT]', 'BODY[HEADER]', 'BODY[2.HEADER]', 'BODY[1.2.MIME]', 'BODY[3.TEXT]'])('takes the section of %s', (a) => {
+    expect(parseFetchItems(atom(a))).toHaveLength(1);
+  });
+
+  it('takes a parenthesis inside a quoted field name and refuses one outside', () => {
+    expect(parseFetchItems(atom('BODY[HEADER.FIELDS ("X(A" "B)")]'))[0]).toMatchObject({ fields: ['X(A', 'B)'] });
+    for (const bad of ['BODY[HEADER.FIELDS (a (b))]', 'BODY[HEADER.FIELDS (a) b)]', 'BODY[HEADER.FIELDS (a(b)]']) expect(() => parseFetchItems(atom(bad))).toThrow(ImapSyntaxError);
+  });
+
   it('reads a section padded with a very long run of spaces without backtracking over it', () => {
     // A pattern with a lazy prefix and optional white space before a parenthesis is quadratic here.
     const pad = ' '.repeat(60000);
