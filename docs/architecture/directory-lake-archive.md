@@ -263,3 +263,17 @@ owner's key, which takes its newer rows too. The proposed shape: one key per own
 tombstone. The rows sealed before that change stay under today's key, which then counts as the year it
 stopped sealing. Nothing in the archive can be 7 years old before 2033, so this does not hold back the
 window; it does need to be built before then.
+
+## Before any prune is switched on: the lake's retention is declared
+
+A prune deletes rows from the directory that the lake then holds alone, and a directory copy taken after it
+lacks them (`directory-copy-reference.ts`). So every prune of a directory data set is refused unless
+`DIRECTORY_LAKE_RETENTION_DAYS` says what the lake keeps: `none` (nothing in it expires, the stated policy), or a
+whole number of days at least the data set's window plus 30 (the admin log's own window, 397 days as chosen, for the
+admin log). Unset is refused with its reason in the pass's log; a value that is neither `none` nor a whole number is
+refused too and is never read as `none`.
+
+It is a **declaration, not a fact.** The code cannot read the bucket's lifecycle rules (the R2 binding exposes none),
+so a rule set by hand on the bucket is invisible to it. Before a prune is switched on, a person reads the bucket's
+lifecycle rules in the Cloudflare dashboard, confirms none expires the lake's objects (or notes the days), and only
+then declares it. The variable is set in no environment today; turning a prune on is the owner's decision.

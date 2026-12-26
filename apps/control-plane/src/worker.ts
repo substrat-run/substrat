@@ -284,6 +284,7 @@ import {
   parseDirectoryLakeReads,
   adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
+  parseDirectoryLakeRetention,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
   createR2SqlEngine,
@@ -1503,6 +1504,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
+  /**
+   * K-70: what the lake's retention is DECLARED to be, which every prune requires: `none` (nothing in the lake
+   * expires, the stated policy) or a whole number of days, at least the prune's window plus 30. Unset or anything
+   * else and nothing is pruned, with the reason logged; a value that is not exactly `none` is never read as it.
+   * A declaration, not a fact: the code cannot read the bucket's lifecycle rules, so a person confirms them before
+   * any prune is switched on. Set in no environment.
+   */
+  DIRECTORY_LAKE_RETENTION_DAYS?: string;
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
@@ -4276,7 +4285,7 @@ function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDatas
   const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll, {
     archive: directoryLakeAdminArchiveOf(env, false),
     windowDays,
-  });
+  }, parseDirectoryLakeRetention(env.DIRECTORY_LAKE_RETENTION_DAYS));
   if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
   return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
