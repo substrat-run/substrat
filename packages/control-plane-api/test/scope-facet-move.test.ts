@@ -20,8 +20,8 @@ import {
 
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
- * does the move (`adapter-cloudflare`'s `scope-facets/move.test.ts`, and the door in vertical-host's
- * `surface.test.ts`); this is the route in front of it: a registration only for an app the selection
+ * does the move (`adapter-cloudflare`'s `scope-facets/move.test.ts` and `move-load-rollback.test.ts`, and the
+ * door in vertical-host's `surface.test.ts`); this is the route in front of it: a registration only for an app the selection
  * names, reading, withdrawing and rolling back whatever it says, and every write in the admin log with
  * the scope's own answer.
  */
