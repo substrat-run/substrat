@@ -170,6 +170,20 @@ describe('the supervisor\'s alarm writes', () => {
       expect(await alarmOf(stub)).not.toBeNull();
     });
 
+    it('a deletion that completes while another call is inside the facet keeps the alarm, and that call gets its wake', async () => {
+      const { s } = await freshScope(held);
+      const stub = stubIn(e.HELD_SCOPE, s);
+      const inside = stub.holdUntilReleased();
+      await until(() => alarmOf(stub), (a) => a !== null, 5_000);
+      await stub.destroyStorage();
+      expect(await alarmOf(stub)).not.toBeNull();
+      await stub.release();
+      await inside.catch(() => undefined);
+      // The call that was inside settles with its wake standing, and the wake runs.
+      expect(await alarmOf(stub)).not.toBeNull();
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    });
+
     it('a completed deletion drops the alarm standing from an earlier call; one that fails keeps it', async () => {
       const failed = await freshScope(held);
       const failing = stubIn(e.HELD_SCOPE, failed.s);
