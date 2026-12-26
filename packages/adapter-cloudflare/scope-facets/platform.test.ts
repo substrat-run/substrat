@@ -219,12 +219,20 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
   it("an app's facet holds no binding of the platform", async () => {
     const { s } = await pinnedScope();
     const { walked, handleNames, handleCalls } = await stub(s).walk();
-    expect(walked.scanned).toBeGreaterThan(100);
+    // The walk went everywhere it should have, and ended: from the facet, its context, the globals and the handle.
+    expect(walked.capped).toBe(false);
+    expect(walked.perRoot.self).toBeGreaterThan(100);
+    expect(walked.perRoot.ctx).toBeGreaterThan(10);
+    expect(walked.perRoot.globalThis).toBeGreaterThan(100);
+    expect(walked.perRoot.handle).toBeGreaterThan(0);
     // Besides the facet's own class, which serves its own scope and no other, nothing reached is a scope
-    // namespace, carries a scope's call methods or is an export of the isolate.
-    expect({ namespaces: walked.namespaces, calls: walked.calls, exportHits: walked.exportHits }).toEqual({
-      namespaces: [],
-      calls: ['self', 'self.constructor.prototype'],
+    // namespace or carries a scope's call methods.
+    expect({ namespaces: walked.namespaces, calls: walked.calls }).toEqual({ namespaces: [], calls: ['self', 'self.constructor.prototype'] });
+    // The one way out of the isolate is the handle the call carries, and the isolate exports its own class alone.
+    expect(walked.stubs).toEqual([{ path: 'handle', kind: 'RpcStub' }]);
+    expect({ ambientEnvKeys: walked.ambientEnvKeys, exportKeys: walked.exportKeys, exportHits: walked.exportHits }).toEqual({
+      ambientEnvKeys: [],
+      exportKeys: ['ScopeFacet'],
       exportHits: [],
     });
     expect(walked.fetched).toEqual({
@@ -234,11 +242,6 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'https://control-plane.facets.test/': expect.stringMatching(/not permitted to access the internet/),
     });
     for (const [name, answer] of Object.entries(handleCalls)) expect(answer, name).not.toBe('answered');
-    // Of everything reached, only the facet's own class and state, and the handle the call carries: no namespace,
-    // fetcher, loader or storage binding of any kind, and the isolate exports its own class alone.
-    expect(walked.kinds.filter((k) => /Namespace|Fetcher|WorkerLoader|Binding|Bucket|Queue|D1Database/.test(k))).toEqual([]);
-    expect(walked.kinds).toEqual(expect.arrayContaining(['RpcStub', 'DurableObjectState']));
-    expect(walked.exportKeys).toEqual(['ScopeFacet']);
     expect(handleNames).toEqual(['constructor', 'dup']);
   });
 
