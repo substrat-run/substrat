@@ -586,6 +586,21 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     expect((await off.introspectScopeQuery(s2, { sql: statement })).rows).toHaveLength(1);
   });
 
+  it("reads one person's data through the host's plain name, mapped to the twin where a proof is held, and refuses it with none", async () => {
+    const { t, s } = await freshScope();
+    const target = '/internal/read-subject';
+    const proof = await signed(t, s, post(target, { scopeId: s, subjectId: 'sub-1' }));
+    // With the proof the host names the twin; without one the plain name is refused, the switch being on.
+    expect(await host.withPlatformProof(proof).readSubjectLocal(s, 'sub-1')).toBeDefined();
+    await expect(host.readSubjectLocal(s, 'sub-1')).rejects.toThrow(/answered only through the control plane's signed call/);
+    // Off: the same call needs no proof, as before.
+    const off = platformHost(e.PLATFORM_SCOPE);
+    const t2 = tenantId.parse(ulid());
+    const s2 = scopeId.parse(ulid());
+    await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    expect(await off.readSubjectLocal(s2, 'sub-1')).toBeDefined();
+  });
+
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {
     // A supervisor with the switch off, and an app running both classes whose object form serves the
     // scope: the stub leaves the dump out whenever it carries a proof, so each reads it from the body.

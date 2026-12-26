@@ -87,9 +87,8 @@ describe('the control plane routes the supervisor holds', () => {
     // are read off the host: each one whose body asks a stub for a twin's plain name.
     const methods = new Set<string>();
     for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
-      const at = (hostSource as string).indexOf(`.${plain}(`);
-      // `readSubject` is asked for by its twin's name alone (`readSubjectPlatform?.(`): no host method asks the plain one.
-      if (plain === 'readSubject') { expect(at, plain).toBe(-1); continue; }
+      // `readSubject` is an optional call on the stub (an older scope class lacks it), so its call reads `.readSubject?.(`.
+      const at = (hostSource as string).search(new RegExp(`\\.${plain}(?:\\?\\.)?\\(`));
       expect(at, plain).toBeGreaterThan(-1);
       const before = (hostSource as string).slice(0, at);
       const owner = [...before.matchAll(/\n  async (\w+)\(/g)].at(-1)?.[1];
@@ -141,9 +140,8 @@ describe('the control plane routes the supervisor holds', () => {
     // The plain name is refused to everyone once the relay is on, so a second caller (the host admin's
     // reads, say) would break with the switch. Each is called from one place in the host: the `…Local` read.
     for (const plain of Object.keys(PLATFORM_READ_TWINS)) {
-      const calls = [...(hostSource as string).matchAll(new RegExp(`\\.${plain}\\(`, 'g'))].length;
-      // `readSubject` is asked for by its twin's name alone: the host's one call is `readSubjectPlatform?.(`, an optional call.
-      expect(calls, plain).toBe(plain === 'introspectQueryIfHeld' ? 2 : plain === 'readSubject' ? 0 : 1);
+      const calls = [...(hostSource as string).matchAll(new RegExp(`\\.${plain}(?:\\?\\.)?\\(`, 'g'))].length;
+      expect(calls, plain).toBe(plain === 'introspectQueryIfHeld' ? 2 : 1);
     }
   });
 });
