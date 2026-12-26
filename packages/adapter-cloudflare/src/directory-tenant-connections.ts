@@ -21,6 +21,7 @@
  * tenant-level grant's record, ride the object's write there (`CarriedWrite`).
  */
 import { MAIL_IN_PROVIDER } from '@substrat-run/contracts';
+import { CONNECTION_USE_WINDOW } from '@substrat-run/kernel';
 import type { ConnectionDoRow, ConnectionGrantDoRow } from './control-plane-do.js';
 
 export const CONNECTIONS = '_substrat_connections';
@@ -483,27 +484,33 @@ export function insertConnectionKeyIn(store: ConnectionStore, row: ConnectionKey
 
 /**
  * Settle the health line, and answer with the row's identity (#1691), read from the ROW rather than
- * from anything the caller handed in. `null` when no row has that id.
+ * from anything the caller handed in. `null` when no row has that id. Written on change (the kernel's
+ * `CONNECTION_USE_WINDOW`): a use the line already says, stamped within the window, writes nothing.
  */
 export function recordConnectionUseIn(store: ConnectionStore, id: string, error: string | null, at: string): ConnectionIdentity | null {
+  const restampBefore = CONNECTION_USE_WINDOW.restampBefore(at);
+  const message = error?.slice(0, 2000) ?? null;
   const written =
-    error === null
+    message === null
       ? store.sql.exec(
           `UPDATE _substrat_connections
            SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-           WHERE id = ?`,
+           WHERE id = ? AND ${CONNECTION_USE_WINDOW.okChanges}`,
           at,
           id,
+          restampBefore,
         ).rowsWritten
       : store.sql.exec(
           `UPDATE _substrat_connections
            SET last_error = ?, last_error_at = ?,
                status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-           WHERE id = ?`,
-          error.slice(0, 2000),
+           WHERE id = ? AND ${CONNECTION_USE_WINDOW.errorChanges}`,
+          message,
           at,
           id,
+          message,
+          restampBefore,
         ).rowsWritten;
   if (written > 0) store.touched?.(CONNECTIONS, [id]);
   const row = store.sql.exec(`SELECT tenant_id, vertical, provider FROM _substrat_connections WHERE id = ?`, id).toArray()[0] as
@@ -525,15 +532,18 @@ function refuseRevokedConnectorState(store: ConnectionStore, id: string): void {
 
 export function putConnectorStateIn(store: ConnectionStore, id: string, key: string, value: string, at: string): void {
   refuseRevokedConnectorState(store, id);
-  store.sql.exec(
+  const written = store.sql.exec(
     `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT (connection_id, state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+     ON CONFLICT (connection_id, state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+     WHERE _substrat_connector_state.value IS NOT excluded.value`,
     id,
     key,
     value,
     at,
-  );
-  store.touched?.(CONNECTOR_STATE, [id, key]);
+  ).rowsWritten;
+  // Written on change: the same value again writes nothing. `updated_at` is read by nobody (the
+  // sweep lease keeps its own deadline in its value), so it is no heartbeat this skips.
+  if (written > 0) store.touched?.(CONNECTOR_STATE, [id, key]);
 }
 
 /** Compare-and-set, atomic because the unit runs with no other call between its read and its write. `expected` null: only if absent. */

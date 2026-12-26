@@ -1830,6 +1830,7 @@ export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snap
 export type { ConnectionBinder, ConnectionLandingOptionsInput, DeclaredLanding, ExclusiveLandings, LandingOutcome } from './connection-landings.js';
 // #2732: a scope binding its own connection, held to the landing pass's own reading of a version.
 export { binderOf, declaredLandingFor, exclusiveLandingsOf, onRequestLandingFor } from './connection-landings.js';
+export { CONNECTION_USE_WINDOW } from './connection-use.js';
 export { SCHEDULE_CLAIM_MS, SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, ScheduleClaims, scheduleStateHasKind } from './schedule-state.js';
 export {
   CADENCE_DUE_BINDING,
