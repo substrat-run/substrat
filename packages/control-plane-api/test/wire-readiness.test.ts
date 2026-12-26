@@ -974,14 +974,14 @@ describe('the readiness report', () => {
 
   it('the first page shows what the relay caller requirement covers, and the unproven relay calls per route and app', async () => {
     const window: string[] = [];
+    let shape = { sampled: false, complete: true };
     const observability = {
       relayUnprovenCounts: async ({ since, until }: { since: string; until: string }) => {
         window.push(since, until);
         return {
           since,
           until,
-          sampled: false,
-          complete: true,
+          ...shape,
           rows: [
             { path: '/internal/email/send', vertical: 'app-b', count: 1 },
             { path: '/internal/email/send', vertical: 'app-a', count: 2 },
@@ -1002,6 +1002,7 @@ describe('the readiness report', () => {
         until: window[1],
         sampled: false,
         complete: true,
+        notes: [R.relayUnprovenSpelling],
         routes: [
           { path: '/internal/drain-scope', required: false, count: 5, apps: {}, unattributed: 5 },
           { path: '/internal/email/send', required: true, count: 4, apps: { 'app-a': 2, 'app-b': 1 }, unattributed: 1 },
@@ -1011,6 +1012,11 @@ describe('the readiness report', () => {
     // The first page alone; a later page is the fleet's next scripts, not the setting again.
     expect(r.pages.length).toBeGreaterThan(1);
     expect(r.pages.slice(1).every((p) => p.relayCaller === undefined)).toBe(true);
+    // Sampled or incomplete counts say so in words, beside the flags.
+    shape = { sampled: true, complete: false };
+    const partial = await report(appWith(fleet(), observability, undefined, { relayCaller }));
+    const partialCounts = partial.first.relayCaller?.unproven;
+    expect(partialCounts && 'notes' in partialCounts ? partialCounts.notes : null).toEqual([R.relayUnprovenSampled, R.relayUnprovenIncomplete, R.relayUnprovenSpelling]);
     // A plane that says nothing of its setting, and reads no counts: both shown as unread, the report still answers.
     const bare = await report(appWith(fleet()));
     expect(bare.first.relayCaller).toEqual({ setting: { unread: R.relayCallerSettingUnread }, unproven: { unread: R.relayUnprovenNoReader } });

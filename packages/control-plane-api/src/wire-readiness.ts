@@ -222,6 +222,8 @@ export interface RelayCallerReport {
         readonly until: string;
         readonly sampled: boolean;
         readonly complete: boolean;
+        /** What the figure cannot say, in words: sampled or incomplete counts, and lines from before routes were named by their match. */
+        readonly notes: readonly string[];
         readonly routes: readonly {
           readonly path: string;
           /** Whether the setting refuses an unproven call to it now; `null` when the setting is unread. */
@@ -252,7 +254,12 @@ export function relayCallerReport(coverage: RelayCallerCoverage | undefined, cou
   const routes = [...byPath.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([path, route]) => ({ path, required: coverage ? coverage.covers(path) : null, ...route }));
-  return { setting, unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, routes } };
+  const notes = [
+    ...(counts.sampled ? [WIRE_READINESS_REASONS.relayUnprovenSampled] : []),
+    ...(counts.complete ? [] : [WIRE_READINESS_REASONS.relayUnprovenIncomplete]),
+    WIRE_READINESS_REASONS.relayUnprovenSpelling,
+  ];
+  return { setting, unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, routes } };
 }
 
 /** The family a route path belongs to (`WIRE_UP_CALLS`), or the path itself for one no family lists. */
@@ -398,6 +405,10 @@ export const WIRE_READINESS_REASONS = {
   relayUnprovenNoReader: 'this control plane reads no up-call lines, so the relay calls that arrived with no proven caller are unknown',
   relayUnprovenUnread: 'the counts of relay calls with no proven caller could not be read',
   relayCallerSettingUnread: 'this control plane does not say what its relay caller requirement covers',
+  relayUnprovenSampled: 'the unproven relay call counts are estimated from sampled lines, so a route showing none may have had some',
+  relayUnprovenIncomplete: 'the unproven relay call counts do not hold every route and app: the log store answered its first page of groups only',
+  relayUnprovenSpelling:
+    'a line written before the control plane named each relay route by its matched route carries the path as the request spelled it, which may be counted under that spelling instead of the route: read a window that starts after that release',
   trafficNoReader: 'this control plane reads no per-deployment counts, so a version whose entry wrote nothing where the router routed traffic cannot be named',
   trafficUnread: 'the per-deployment counts could not be read',
   trafficIncomplete: 'the per-deployment counts do not hold every script of this page',
