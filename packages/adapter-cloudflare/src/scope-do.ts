@@ -16498,6 +16498,9 @@ function scopeClass(
       await this.reachFacetCopies('a deletion');
       await this.ctx.storage.deleteAll();
       this.applied.clear();
+      // A facet answers its supervisor no tenant from here on (`facetTenant`), as for a scope never
+      // provisioned, so a call that finds this reaped scope takes its pre-arm back and nothing wakes it.
+      this.#facetTenant = null;
       // The tombstone is written AFTER the wipe, on purpose: `deleteAll()` takes
       // everything, so a marker written before would go with it and a reaped DO
       // would be indistinguishable from a fresh one. Which is exactly how a

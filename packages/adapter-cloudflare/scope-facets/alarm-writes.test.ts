@@ -114,6 +114,16 @@ describe('the supervisor\'s alarm writes', () => {
     expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
   });
 
+  it('takes the pre-arm back for a call that finds no scope, so a scope never provisioned is never woken', async () => {
+    const s = scopeId.parse(ulid());
+    const stub = stubIn(e.HELD_SCOPE, s);
+    await tally(stub, s);
+    // The first call after the facet loads is armed, even a read; it finds no scope, so it commits
+    // nothing a wake is owed for, and the pre-arm it set is taken back.
+    await stub.lifecycle();
+    expect([writesOf(s), await alarmOf(stub)]).toEqual([2, null]);
+  });
+
   it('holds every listed read to leaving the facet\'s storage as it found it', async () => {
     const { t, s } = await freshScope(held);
     const stub = stubIn(e.HELD_SCOPE, s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>> & SupervisedStub;
