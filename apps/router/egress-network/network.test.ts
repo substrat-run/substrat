@@ -33,6 +33,15 @@ describe('the app egress network service (allow public only)', () => {
     'http://[fd00:ec2::254]/',
     'http://2130706433/',
     'http://0x7f.1/',
+    // IPv4 carried through a translator, and the benchmark range: denied beside `public`, which admits them
+    'http://[64:ff9b::a00:1]/',
+    'http://[64:ff9b:1::1]/',
+    'http://[2002:a00:1::]/',
+    'http://[2002:7f00:1::]/',
+    'http://[::a00:1]/',
+    'http://[::127.0.0.1]/',
+    'http://[2001::1]/',
+    'http://198.18.0.1/',
   ])('refuses %s at connect', async (url) => {
     expect(await refused(env.NET_PUBLIC, url)).toMatch(/not allowed/);
   });
@@ -67,6 +76,12 @@ describe('the real RegionEgress entrypoint over that network service', () => {
 });
 
 describe('a wrong binding cannot open the egress', () => {
+  it('a network that allows public and denies nothing else is closed by the probe', async () => {
+    const response = await env.EGRESS_BARE.fetch('https://localhost/');
+    expect(response.status).toBe(503);
+    await response.text();
+  });
+
   it('a service that allows private ranges by CIDR (not "private") is refused by the probe of every range', async () => {
     const response = await env.EGRESS_CIDR.fetch('https://localhost/');
     expect(response.status).toBe(503);

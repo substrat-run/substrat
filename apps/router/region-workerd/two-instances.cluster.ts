@@ -159,7 +159,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       ] },
       worker_loaders: [{ binding: 'LOADER' }],
       migrations: [{ new_sqlite_classes: ['AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
-    }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true, networks: [{ name: 'EGRESS_NET', allow: ['public'], trustBrowserCas: true }] });
+    }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true, networks: [{ name: 'EGRESS_NET', allow: ['public'], deny: ['127.0.0.1'], trustBrowserCas: true }] });
     envFile = join(dir, 'region.env');
     writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
     const s3 = await freePort();

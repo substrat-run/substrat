@@ -120,9 +120,12 @@ An app's facet has no outbound unless the region turns it on. With `REGION_EGRES
 entrypoint, which needs three things from the region's own config, and starts nothing without any of them:
 
 - `EGRESS_NET`: a named network service the entrypoint alone is bound to. It allows public addresses only and denies the
-  addresses of the region's other nodes (a node's public address is public to workerd). The supervisor's own network is not it.
+  region's other nodes' addresses (a node's public address is public to workerd) and the forms of `public` that carry an
+  IPv4 address or are not a host (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`,
+  `::/96`, and `198.18.0.0/15`). `tools/local-env/capnp.mjs` writes it that way and refuses any `allow` but `public`; a
+  node does not run NAT64 or DNS64. The supervisor's own network is not it.
 - `REGION_CLUSTER_ADDRESSES`: those other nodes' addresses, comma-separated, or `none` for a region with one node. Before
-  the first call the entrypoint asks `EGRESS_NET` for ten private, loopback, link-local and mapped addresses and for each of
+  the first call the entrypoint asks `EGRESS_NET` for sixteen private, loopback, link-local, mapped and translated addresses and for each of
   these, on a port nothing listens on, and requires the runtime's own refusal every time; anything else closes the whole egress
   with one log line.
 - `REGION_EGRESS_HOSTS`: the hosts the region lets any app reach. An app also has to declare a host to reach it. An empty

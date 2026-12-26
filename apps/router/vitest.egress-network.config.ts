@@ -12,6 +12,8 @@ import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+// @ts-expect-error plain JS
+import { EGRESS_DENY } from '../../tools/local-env/capnp.mjs';
 import { workerdTestTimeout } from '../../tools/vitest/timeout-policy.mjs';
 
 const egress = async () =>
@@ -47,12 +49,14 @@ export default defineConfig(async () => ({
         compatibilityDate: '2025-01-01',
         bindings: { LOOPBACK_PORT: await loopback() },
         serviceBindings: {
-          NET_PUBLIC: { network: { allow: ['public'] } },
-          NET_LOOPBACK: { network: { allow: ['public', '127.0.0.1/32'] } },
+          NET_PUBLIC: { network: { allow: ['public'], deny: EGRESS_DENY } },
+          NET_BARE: { network: { allow: ['public'] } },
+          NET_LOOPBACK: { network: { allow: ['public', '127.0.0.1/32'], deny: EGRESS_DENY } },
           EGRESS_OPEN: { name: 'egress-open', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS_CIDR: { name: 'egress-cidr', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS_CLUSTER_OPEN: { name: 'egress-cluster-open', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS_CLUSTER_DENIED: { name: 'egress-cluster-denied', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
+          EGRESS_BARE: { name: 'egress-bare', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS: { name: 'egress', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
         },
         workers: [
@@ -70,14 +74,14 @@ export default defineConfig(async () => ({
             modules: [{ type: 'ESModule', path: 'egress-cluster-open.mjs', contents: await egress() }],
             compatibilityDate: '2025-01-01',
             bindings: { REGION_CLUSTER_ADDRESSES: '198.51.100.9' },
-            serviceBindings: { EGRESS_NET: { network: { allow: ['public'] } } },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public'], deny: EGRESS_DENY } } },
           },
           {
             name: 'egress-cluster-denied',
             modules: [{ type: 'ESModule', path: 'egress-cluster-denied.mjs', contents: await egress() }],
             compatibilityDate: '2025-01-01',
             bindings: { REGION_CLUSTER_ADDRESSES: '198.51.100.9' },
-            serviceBindings: { EGRESS_NET: { network: { allow: ['public'], deny: ['198.51.100.0/24'] } } },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public'], deny: [...EGRESS_DENY, '198.51.100.0/24'] } } },
           },
           {
             name: 'egress-open',
@@ -89,6 +93,14 @@ export default defineConfig(async () => ({
           {
             name: 'egress',
             modules: [{ type: 'ESModule', path: 'egress.mjs', contents: await egress() }],
+            compatibilityDate: '2025-01-01',
+            bindings: { REGION_CLUSTER_ADDRESSES: 'none' },
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public'], deny: EGRESS_DENY } } },
+          },
+          {
+            // `public` alone, without the generator's deny: the translated-IPv4 forms are admitted, so the probe closes it
+            name: 'egress-bare',
+            modules: [{ type: 'ESModule', path: 'egress-bare.mjs', contents: await egress() }],
             compatibilityDate: '2025-01-01',
             bindings: { REGION_CLUSTER_ADDRESSES: 'none' },
             serviceBindings: { EGRESS_NET: { network: { allow: ['public'] } } },
