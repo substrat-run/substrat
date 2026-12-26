@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HELD_SOURCE_UNRESOLVED } from '@substrat-run/contracts';
 import { push } from '../src/push.js';
-import { collectSourceSnapshot } from '../src/source-snapshot.js';
+import { collectSourceSnapshot, uploadedPaths } from '../src/source-snapshot.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -184,5 +184,38 @@ describe('source submission', () => {
     const dir = project();
     symlinkSync('/etc/passwd', join(dir, 'outside'));
     expect(() => collectSourceSnapshot(dir)).toThrow(/symlink/);
+  });
+});
+
+/** One listing for the upload and for the nested-lockfile check (#4656): they cannot part. */
+describe('uploadedPaths', () => {
+  function tree() {
+    const dir = project();
+    writeFileSync(join(dir, '.gitignore'), 'preview/\n');
+    for (const d of ['.tools', 'dist', 'preview', 'app']) {
+      mkdirSync(join(dir, d), { recursive: true });
+      writeFileSync(join(dir, d, 'package.json'), '{}');
+      writeFileSync(join(dir, d, 'package-lock.json'), '{}');
+    }
+    writeFileSync(join(dir, 'a.txt'), 'a');
+    execFileSync('git', ['-C', dir, 'add', '-f', 'dist']);
+    return dir;
+  }
+
+  it('lists a dot directory, leaves out an excluded one (even tracked) and an ignored one', () => {
+    const dir = tree();
+    expect(uploadedPaths(dir)).toEqual([
+      '.gitignore', '.tools/package-lock.json', '.tools/package.json', 'a.txt',
+      'app/package-lock.json', 'app/package.json', 'package.json',
+    ]);
+  });
+
+  it('is exactly what the snapshot carries, and the snapshot is unchanged', () => {
+    const dir = tree();
+    const snapshot = collectSourceSnapshot(dir);
+    expect(snapshot.files.map((f) => f.path)).toEqual(uploadedPaths(dir));
+    expect(snapshot.files.find((f) => f.path === 'a.txt')).toEqual({ path: 'a.txt', base64: 'YQ==', executable: false });
+    // Pinned before the listing was shared: the whole snapshot, byte for byte.
+    expect(createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')).toBe('7db9672c44ba9d0a5f1b41e9e1f5de614eae5b8b01bbbe73120a390c4b5e6b69');
   });
 });

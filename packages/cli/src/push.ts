@@ -12,7 +12,6 @@ import {
   bareSlug, declarableEntitlementKey,
   migrationDigestOf,
   permissionDigestOf,
-  excludedSourcePath,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -120,7 +119,7 @@ import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
-import { collectSourceSnapshot, SourceOverUploadLimit } from './source-snapshot.js';
+import { collectSourceSnapshot, SourceOverUploadLimit, uploadedPaths } from './source-snapshot.js';
 import { failureMessage } from './problem.js';
 import { assertWorkerNodeImports } from './worker-node-imports.js';
 import { cliVersion } from './version.js';
@@ -1456,30 +1455,6 @@ export function assertUiIsServed(
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb']);
 
 /**
- * The files the push would upload, relative to `dir`: what git lists (tracked, and untracked but not
- * ignored) less `excludedSourcePath`, as the source snapshot judges them. Outside a git checkout the
- * disk is walked instead, with the same exclusions. `node_modules` and dot directories are left out
- * either way (dependencies ship their own lockfiles; a dot directory is a tool's cache).
- */
-function pushedFiles(dir: string): string[] {
-  let names: string[];
-  try {
-    names = execFileSync('git', ['-C', dir, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'],
-      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
-  } catch {
-    const walk = (prefix: string): string[] => readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((e) => {
-      const path = prefix ? `${prefix}/${e.name}` : e.name;
-      if (e.isDirectory()) return e.name === 'node_modules' || e.name.startsWith('.') ? [] : walk(path);
-      return e.isFile() ? [path] : [];
-    });
-    names = walk('');
-  }
-  return [...new Set(names)]
-    .filter((n) => !excludedSourcePath(n) && !n.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.')) && existsSync(join(dir, n)))
-    .sort();
-}
-
-/**
  * A vertical is one pnpm package with one lockfile (#4656). A lockfile BELOW the vertical's root
  * makes its directory a separate project: the root `pnpm install` leaves it empty, so the next
  * machine fails on a missing dependency, its install follows none of the root's pnpm policy, and
@@ -1487,13 +1462,13 @@ function pushedFiles(dir: string): string[] {
  * else says it is wrong. It warned for one release
  * (0.104.0, #5131) and refuses since. The root's own lockfile is the push's to judge (#2959), not this one's.
  *
- * Judged on the files the push uploads (`pushedFiles`), so an ignored or excluded directory is not read.
+ * Judged on the files the push uploads (`uploadedPaths`, the listing the upload uses), so an ignored or excluded directory is not read.
  * Only a lockfile whose directory also holds a `package.json` counts: that pair is a project of its
  * own, while a fixture, a static folder or a vendored example with a stray lockfile is not one.
  *
  */
 export function assertNoNestedLockfile(dir: string): void {
-  const names = pushedFiles(dir);
+  const names = uploadedPaths(dir).filter((n) => existsSync(join(dir, n)));
   const projects = new Set(names.filter((n) => basename(n) === 'package.json').map((n) => dirname(n)));
   const found = names.filter((n) => n.includes('/') && LOCKFILES.has(basename(n)) && projects.has(dirname(n)));
   if (found.length === 0) return;

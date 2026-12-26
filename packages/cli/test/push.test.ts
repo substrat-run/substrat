@@ -1544,6 +1544,12 @@ describe('assertNoNestedLockfile — a vertical is one package (#4656)', () => {
       expect(() => assertNoNestedLockfile(dir)).not.toThrow();
     });
 
+    it('refuses a tracked dot directory, which the upload carries', () => {
+      const dir = project();
+      nested(dir, '.tools');
+      expect(() => assertNoNestedLockfile(dir)).toThrow('.tools/package-lock.json');
+    });
+
     it('refuses the same directory once it is tracked or untracked-but-not-ignored', () => {
       const dir = project();
       nested(dir, 'preview');
