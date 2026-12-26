@@ -659,6 +659,27 @@ describe('the installs a vertical still backs', () => {
     expect((await host.admin.getScopeRecord(staff, b.tenant, theirs))?.status).toBe('active');
   });
 
+  it('a retire that includes a plugin, bound or not, archived or not, asks that its export was offered, and names it, before anything is taken down (D-84)', async () => {
+    const { a } = await teams();
+    const plugin = await install(a, a.vertical, 'hr');
+    const ordinary = await install(a, a.vertical, 'sales');
+    await host.admin.archiveScope(staff, a.tenant, plugin);
+    // The plane lists it as a plugin with no host binding at all: the reading is the declared flag.
+    planeAnswers = (method, path) => (method === 'GET' && path === `/tenants/${a.tenant}/plugin-hosts` ? Response.json({ plugins: [], installs: [plugin] }) : undefined);
+    const retire = (body: object) => req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body });
+    const refused = await retire({ scopeIds: [plugin, ordinary], confirm: '2' });
+    expect(await refused.json()).toMatchObject({
+      retired: [],
+      needsExport: [{ scopeId: plugin, name: expect.any(String) }],
+      failure: { scopeId: plugin, message: expect.stringContaining('is a plugin') },
+    });
+    // Nothing was touched, the ordinary install in the same list included.
+    expect([(await host.admin.getScopeRecord(staff, a.tenant, plugin))?.status, (await host.admin.getScopeRecord(staff, a.tenant, ordinary))?.status]).toEqual(['archived', 'active']);
+    expect(effects).toEqual([]);
+    const done = await retire({ scopeIds: [plugin, ordinary], confirm: '2', exportOffered: true });
+    expect(await done.json()).not.toHaveProperty('needsExport');
+  });
+
   it('moves the team’s own install onto another of the team’s verticals, and answers 200 { moved, refusal }', async () => {
     const { a, b } = await teams();
     const mine = await install(a, a.vertical, 'hr');

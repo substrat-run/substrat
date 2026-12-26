@@ -167,14 +167,89 @@ export function sourceBindingModeKey(scopeId: string): string {
  * A binding made again (unbound and bound, or re-bound to another folder) has another `boundAt`, so a
  * choice made for the old one reads as `read` for the new one, and is never carried over silently.
  */
-export const storedSourceBindingMode = z.object({ mode: sourceBindingMode, boundAt: instant, setAt: instant }).strict();
+/**
+ * #4315: a connection's credential generation, kept at {@link SOURCE_CREDENTIAL_GENERATION_KEY}. Every rotation a
+ * person or an app makes (one that names who rotated it) raises it before the new credential is written; a token
+ * refresh never does. Absent until the first such rotation after it was introduced.
+ */
+export const SOURCE_CREDENTIAL_GENERATION_KEY = 'vc:credential-generation';
+export const storedCredentialGeneration = z.object({ generation: z.number().int().positive(), rotatedAt: instant }).strict();
+export type StoredCredentialGeneration = z.infer<typeof storedCredentialGeneration>;
+
+/** The generation a stored value names, or `null` while none is kept (or it cannot be read). */
+export function credentialGenerationOf(stored: unknown): number | null {
+  const parsed = storedCredentialGeneration.safeParse(stored);
+  return parsed.success ? parsed.data.generation : null;
+}
+
+/**
+ * A folder's chosen mode, for one binding (`boundAt`) and one credential (`generation`, #4315). A choice made
+ * with no generation counts only while the connection keeps none, so a choice made before generations existed
+ * keeps working until the next rotation.
+ */
+export const storedSourceBindingMode = z
+  .object({ mode: sourceBindingMode, boundAt: instant, setAt: instant, generation: z.number().int().positive().optional() })
+  .strict();
 export type StoredSourceBindingMode = z.infer<typeof storedSourceBindingMode>;
 
-/** The binding's mode: `read-write` only when the stored choice says so for this very binding. Anything unreadable is `read`. */
-export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknown): SourceBindingMode {
+/**
+ * The binding's mode: `read-write` only when the stored choice says so for this very binding and this very
+ * credential. `generation` is the connection's stored generation ({@link SOURCE_CREDENTIAL_GENERATION_KEY});
+ * once a rotation has raised it, a choice made for an earlier credential reads `read`. Anything unreadable is `read`.
+ */
+export function sourceBindingModeOf(binding: { boundAt: string }, stored: unknown, generation?: unknown): SourceBindingMode {
   const parsed = storedSourceBindingMode.safeParse(stored);
   if (!parsed.success || parsed.data.boundAt !== binding.boundAt) return SOURCE_BINDING_MODE_DEFAULT;
+  if ((parsed.data.generation ?? null) !== credentialGenerationOf(generation)) return SOURCE_BINDING_MODE_DEFAULT;
   return parsed.data.mode;
+}
+
+/**
+ * What a person reads as "the folder" for one binding, in the connector's own words (#4315): the text its
+ * `bind` answered beside the options it normalised (`connectorBindResult.label`). Kept beside the binding
+ * and never inside it, for the reason {@link SOURCE_BINDING_MODE_PREFIX} gives, and keyed to the binding's
+ * `boundAt`, so a binding made again never shows the text of the one before. The platform reads no root
+ * of its own here: a connector with any kind of root names it the same way.
+ */
+export const SOURCE_BINDING_LABEL_PREFIX = 'vc:root-label:';
+export function sourceBindingLabelKey(scopeId: string): string {
+  return `${SOURCE_BINDING_LABEL_PREFIX}${scopeId}`;
+}
+/** The longest root text a connector may give. */
+export const SOURCE_BINDING_LABEL_MAX = 200;
+export const sourceBindingLabel = z.string().min(1).max(SOURCE_BINDING_LABEL_MAX);
+export const storedSourceBindingLabel = z.object({ label: sourceBindingLabel, boundAt: instant }).strict();
+export type StoredSourceBindingLabel = z.infer<typeof storedSourceBindingLabel>;
+
+/** The most option entries {@link sourceBindingRootText} shows, and the longest each value is shown. */
+const ROOT_TEXT_ENTRIES = 6;
+const ROOT_TEXT_VALUE_MAX = 120;
+
+/**
+ * The text a page shows for a binding's root: the connector's own (`stored`, when it was given for this very
+ * binding), else the binding's normalised options as the connector answered them, `key: value` for each
+ * string, number or boolean, in key order and bounded, so a binding made before connectors gave a text still
+ * names where it points. `null` when neither says anything.
+ */
+export function sourceBindingRootText(binding: { boundAt: string; options: Record<string, unknown> }, stored: unknown): string | null {
+  const given = storedSourceBindingLabel.safeParse(stored);
+  if (given.success && given.data.boundAt === binding.boundAt) return given.data.label;
+  const flat = (v: unknown): string | null =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).slice(0, ROOT_TEXT_VALUE_MAX) : null;
+  const parts: string[] = [];
+  const walk = (prefix: string, value: unknown) => {
+    if (parts.length >= ROOT_TEXT_ENTRIES) return;
+    const scalar = flat(value);
+    if (scalar !== null) {
+      if (scalar !== '') parts.push(`${prefix}: ${scalar}`);
+      return;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const key of Object.keys(value).sort()) walk(prefix ? `${prefix}.${key}` : key, (value as Record<string, unknown>)[key]);
+    }
+  };
+  walk('', binding.options);
+  return parts.length > 0 ? parts.join(', ') : null;
 }
 
 /**
