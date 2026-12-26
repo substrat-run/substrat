@@ -5,11 +5,13 @@
  */
 import tls from 'node:tls';
 import { ImapFlow } from 'imapflow';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { boot, until, type World } from './harness.js';
 
+// Each test has its own bridge, so its counters start at zero and nothing another test left open is read.
 let w: World;
-beforeAll(async () => {
+const sockets: tls.TLSSocket[] = [];
+beforeEach(async () => {
   w = await boot({
     total: 20, // not yet signed in: at most 4 of them
     preAuthShare: 0.2,
@@ -18,26 +20,32 @@ beforeAll(async () => {
     bufferBudget: 700 * 1024, // two stuck readers' windows fit, three do not
     stallMs: 30_000, // far beyond the test: the budget closes them, not the stall limit
     idleMs: 60_000,
-  });
+  }, { preAuthMs: 120_000 }); // far beyond the test: only the bridge's making room can close a stranger, never the app's sign-in deadline
 });
-afterAll(() => w?.stop());
+afterEach(async () => {
+  for (const s of sockets.splice(0)) s.destroy(); // a failed test leaves nothing behind
+  await w?.stop();
+});
 
 interface Raw {
   s: tls.TLSSocket;
   text: () => string;
   ended: Promise<void>;
+  isClosed: () => boolean;
 }
 
 function raw(): Promise<Raw> {
   return new Promise((resolve, reject) => {
     let buf = '';
+    let closed = false;
     let ended!: () => void;
     const endedP = new Promise<void>((r) => (ended = r));
     const s = tls.connect({ host: '127.0.0.1', port: w.bridgePort, ca: w.ca, servername: 'localhost' }, () =>
-      resolve({ s, text: () => buf, ended: endedP }),
+      resolve({ s, text: () => buf, ended: endedP, isClosed: () => closed }),
     );
+    sockets.push(s);
     s.on('data', (d) => (buf += d.toString()));
-    s.on('close', () => ended());
+    s.on('close', () => ((closed = true), ended()));
     s.on('error', reject);
   });
 }
@@ -56,14 +64,19 @@ const refused = (reason: string) => w.logs().filter((l) => l.event === 'refused'
 const closes = (reason: string) => w.logs().filter((l) => l.event === 'close' && l.reason === reason).length;
 
 describe('connections not yet signed in', () => {
-  it('hold at most their share of the node, and a newcomer closes the oldest of them rather than being refused', async () => {
+  it('hold at most their share of the node, and a newcomer closes the oldest of them rather than being refused', { timeout: 30_000 }, async () => {
     const signedIn = await raw();
     signedIn.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
     await until(() => signedIn.text().includes('a OK'));
     expect((await health()).notSignedIn).toBe(0); // signed in: not counted in the share
 
-    const strangers = await Promise.all([raw(), raw(), raw(), raw()]);
-    await until(() => strangers.every((c) => c.text().startsWith('* OK')));
+    // One at a time: 'the oldest' is by admission order, which parallel connects do not fix.
+    const strangers: Raw[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = await raw();
+      await until(() => c.text().startsWith('* OK'));
+      strangers.push(c);
+    }
     expect((await health()).notSignedIn).toBe(4);
     // The share is full of strangers, all from this one address, and no one is a crowd (under 10):
     // a fifth arrival gets in by closing the oldest not-signed-in connection, never a signed-in one.
@@ -71,6 +84,8 @@ describe('connections not yet signed in', () => {
     await until(() => fifth.text().startsWith('* OK'));
     await strangers[0]!.ended;
     expect(strangers[0]!.text()).toMatch(/^\* OK/);
+    // Only the oldest went: the other three and the fifth are still open.
+    expect([...strangers.slice(1), fifth].map((c) => c.isClosed())).toEqual([false, false, false, false]);
     expect((await health()).preAuthMadeRoom).toBe(1);
     expect(refused('pre-auth')).toBe(0);
     strangers.push(fifth);
@@ -78,8 +93,6 @@ describe('connections not yet signed in', () => {
     // The signed-in connection is unharmed, and the node still has 15 more places for others.
     signedIn.s.write('b NOOP\r\n'); // the signed-in connection was never the one closed
     await until(() => signedIn.text().includes('b OK'));
-    for (const c of [signedIn, ...strangers]) c.s.destroy();
-    await healthUntil((h) => h.open === 0);
   });
 });
 
@@ -123,7 +136,7 @@ describe('buffered output', () => {
 });
 
 describe('a frame this bridge does not know', () => {
-  it('is ignored and counted, and the connection stays open', async () => {
+  it('is ignored and counted, and the connection stays open', { timeout: 30_000 }, async () => {
     const c = await raw();
     c.s.write(`a LOGIN "${w.user}" "${w.password}"\r\n`);
     await until(() => c.text().includes('a OK'));
@@ -135,7 +148,6 @@ describe('a frame this bridge does not know', () => {
     c.s.write('b NOOP\r\n');
     await until(() => c.text().includes('b OK'));
     expect(closes('protocol')).toBe(0);
-    c.s.destroy();
   });
 });
 

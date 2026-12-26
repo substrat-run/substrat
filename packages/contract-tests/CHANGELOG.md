@@ -1,5 +1,11 @@
 # @substrat-run/contract-tests
 
+## 0.299.0
+
+### Patch Changes
+
+- @substrat-run/kernel@0.299.0
+
 ## 0.298.0
 
 ### Patch Changes
