@@ -759,6 +759,64 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(noStore.lines).toEqual([expect.objectContaining({ outcome: 'fault', fault: 'no-nonce-store', legacy: 'valid' })]);
   });
 
+  describe('the routes that ask for the platform’s verified caller, behind the entry, with the signed platform switch on', () => {
+    type Calls = string[];
+    function door(state: 'dual' | 'signed-only') {
+      const calls: Calls = [];
+      const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 });
+      const host = {
+        requestFacetMoveLocal: async (s: string) => (calls.push(`request ${s}`), { registered: registration(s) }),
+        facetMoveStateLocal: async (s: string) => (calls.push(`state ${s}`), { class: 'object', registration: null }),
+        withdrawFacetMoveLocal: async (s: string) => (calls.push(`withdraw ${s}`), { withdrawn: true, class: 'object' }),
+        rollbackScopeFromFacetLocal: async (s: string) => (calls.push(`rollback ${s}`), { class: 'object', attempt: 1, pages: 3, batches: 1 }),
+        importEventsLocal: async (_t: string, s: string) => (calls.push(`import ${s}`), { delivered: 0, deadLettered: 0, duplicates: 0, withheld: 0, cursor: null, stale: false, paused: null }),
+      } as unknown as VerticalScopeHost;
+      const app = new Hono<{ Bindings: Env }>();
+      mountPlatformSurface<Env>(app, { platformSecret: (e) => e['CALL_SECRET'], hostFor: () => host, roles: [], ownerRoleKey: 'admin' });
+      const env = { ...deploymentEnv(state), SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on' };
+      const gate = withWireGate<Env>({ fetch: (request: Request, e: Env) => app.fetch(request, e) } as GatedWorker<Env>, {
+        routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e['ROUTER_SECRET'] }),
+        routerSecret: (e) => e['ROUTER_SECRET'],
+        platformSecret: (e) => e['CALL_SECRET'],
+        log: () => undefined,
+        nonceCache: () => ({ claim: () => true }),
+      });
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
+      return { fetch, calls };
+    }
+    const batch = { source: { vertical: 'peer-a', scopeId: S }, after: null, next: ulidFloor(1), events: [], withheld: [] };
+    const wave = async (c: VerticalClient) => {
+      await c.facetMoveState(S);
+      await c.requestFacetMove(S);
+      await c.withdrawFacetMove(S);
+      await c.requestFacetMove(S);
+      await c.rollbackScopeFromFacet(T, S);
+      await c.importEvents({ tenantId: T, scopeId: S, batch } as never);
+    };
+
+    it.each(['dual', 'signed-only'] as const)('%s: a move wave, a withdrawal, a rollback and an import, signed by the control plane’s own client, are served', async (state) => {
+      const d = door(state);
+      const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey }, AUD, d.fetch, { tenantId: T, id: S }), platformSecret: SECRET });
+      await wave(client);
+      expect(d.calls).toEqual([`state ${S}`, `request ${S}`, `withdraw ${S}`, `request ${S}`, `rollback ${S}`, `import ${S}`]);
+    });
+
+    it('a call that carries the shared value alone is refused at each of them, and reaches no host', async () => {
+      const d = door('dual');
+      const client = new VerticalClient({ fetch: d.fetch, platformSecret: SECRET });
+      for (const call of [
+        () => client.facetMoveState(S),
+        () => client.requestFacetMove(S),
+        () => client.withdrawFacetMove(S),
+        () => client.rollbackScopeFromFacet(T, S),
+        () => client.importEvents({ tenantId: T, scopeId: S, batch } as never),
+      ]) {
+        expect(await call().then(() => 200, (e: unknown) => (e as ControlPlaneError).status)).toBe(403);
+      }
+      expect(d.calls).toEqual([]);
+    });
+  });
+
   it('a route held to the platform’s verified caller answers a nonce store that fails as the store’s fault, resent once; any other route in dual is served as today', async () => {
     const owner = principalId.parse('01JZ0000000000000000PRNCP1');
     const provision = (c: VerticalClient) => c.provisionInstance({ tenantId: T, scopeId: S, owner, slug: 'acme', name: 'Acme' } as never);

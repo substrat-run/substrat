@@ -1198,7 +1198,8 @@ export const WIRE_PLATFORM_CALL_ONLY_PATHS: readonly string[] = Object.freeze(
   [
     'service-accounts', 'owner-claim', 'broker/dead-letters', 'broker/dead-letters/resend', 'broker/dead-letters/discard',
     'broker/queue', 'broker/queue/resume', 'broker/queue/send-now', 'owner-transfer', 'platform-contract', 'connector-invoke',
-    'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase',
+    'snapshot', 'provision', 'environment-seat', 'reconcile', 'attachment-sweep', 'people/erase', 'facet-move', 'facet-move/withdraw',
+    'facet-rollback', 'members/invite', 'import-events',
   ].map((name) => `/internal/${name}`),
 );
 export const WIRE_PLATFORM_CALL_ONLY_PREFIXES: readonly string[] = Object.freeze(['/internal/staff-read/']);
