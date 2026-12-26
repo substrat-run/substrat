@@ -22,6 +22,7 @@ import type { ControlPlaneRpcMethod } from './control-plane-object.js';
 import type { ScopePurgeAnswer } from './scope-sweeper-do.js';
 import type { ScopeWorkCount } from './scope-work.js';
 import type { WakeAnswer, WakeKick } from './scope-wake.js';
+import { tableExists } from './table-exists.js';
 
 /**
  * The table a supervisor keeps in its object's own storage, and the marker the rollback fence reads.
@@ -53,7 +54,7 @@ interface FenceStorage {
 }
 
 function hasTable(storage: FenceStorage, name: string): boolean {
-  return storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
+  return tableExists(storage.sql, name);
 }
 
 /** Does this object's own storage hold a scope's rows (the forward fence's question)? */
