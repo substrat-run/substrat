@@ -550,6 +550,7 @@ import {
   SCOPE_TRANSITION_FENCE_KEY,
   SCOPE_TRANSITION_ISSUED_KEY,
   SUPERSEDED_TRANSITION_REFUSAL,
+  ROUND_TEXT_LOST,
   type FacetMoveCheck,
   type FacetMoveProgressFacts,
   type FacetMoveRegistration,
@@ -13996,7 +13997,9 @@ function scopeClass(
         (this.sql.exec(`SELECT DISTINCT tbl FROM _substrat_capture_changes WHERE copy_id = ?`, copyId).toArray() as { tbl: string }[]).map((r) => r.tbl),
       );
       for (const [n, { name, sql }] of defs.entries()) {
-        if (!logged.has(name)) continue;
+        // Not the attachment text: only a capture that does not follow is cut, and it serves no text, so nothing would
+        // read a body kept here.
+        if (!logged.has(name) || name === ATTACHMENT_TEXT_TABLE) continue;
         const { columns, byRowid } = this.tableShape(name, sql);
         const { where, bindings } = sampledRowFilter(name, filters);
         const cells = columns.map((_, i) => `c${i}`).join(', ');
@@ -15259,7 +15262,15 @@ function scopeClass(
           // row under its rowid, and a rowid the source no longer holds deleted.
           if (attachmentText) {
             const spine = doSpineSql(this.sql);
-            takeAttachmentTextPage(spine, attachmentText.rows, false, { keepRids: true });
+            // Every row is taken, or the round is refused whole. One batch reads the capture's log in one synchronous
+            // turn, ordered by table, and `_substrat_attachments` sorts before the text table; a batch that stops inside
+            // a table ends there. The source drops an attachment's text in the same transaction as the attachment, so a
+            // text row read live has its attachment logged ahead of it and applied above: one missing here, the copy lost.
+            // (A load's own text pages skip such a row, rightly: an attachment newer than the load comes by the rounds.)
+            const taken = takeAttachmentTextPage(spine, attachmentText.rows, false, { keepRids: true });
+            if (taken < attachmentText.rows.length) {
+              throw substratError('precondition_failed', `${ROUND_TEXT_LOST} (${attachmentText.rows.length - taken} of ${attachmentText.rows.length}); nothing was applied`);
+            }
             for (let i = 0; i < attachmentText.deleted.length; i += CAPTURE_IN_CHUNK) {
               const chunk = attachmentText.deleted.slice(i, i + CAPTURE_IN_CHUNK);
               this.sql.exec(`DELETE FROM ${ATTACHMENT_TEXT_TABLE} WHERE rid IN (${chunk.map(() => '?').join(', ')})`, ...chunk);

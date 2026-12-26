@@ -418,6 +418,67 @@ describe('attachment text follows the rounds, out of the window', () => {
     expect(await jobRunsIn(e.SCOPE, s)).toBe(before.jobRuns);
   });
 
+  it('refuses a round that carries a text row the load cannot take, and the move copies again', async () => {
+    const { t, s, ids } = await scopeWithAttachments();
+    const to = bound(side(e.SCOPE, s));
+    const apply = to.applyLoadedChanges.bind(to);
+    let lost = 0;
+    // The first round carries one text row whose attachment the load does not hold, as a copy that lost it would.
+    to.applyLoadedChanges = (stageId, round, tables, opts = {}) => {
+      if (lost++ > 0) return apply(stageId, round, tables, opts);
+      const row = {
+        rid: 1_000_000, attachmentId: ulid(), status: 'indexed' as const, extractor: 'text', body: 'walrus lost',
+        bodyBytes: 11, truncated: false, detail: null, updatedAt: new Date().toISOString(),
+      };
+      return apply(stageId, round, tables, { ...opts, attachmentText: { rows: [row], deleted: [] } });
+    };
+    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised' });
+    expect(sealed.attempt).toBe(2);
+    await setClass(s, 'supervised');
+    expect((await sideText(e.SCOPE, s)).map((r) => r.attachment_id)).toEqual(ids);
+  });
+
+  it('cuts a frozen load\'s capture without the attachment text, which nothing would read there, settles it, and carries the text after the load', async () => {
+    const { t, s, ids } = await scopeWithAttachments();
+    await runInDurableObject(objectStub(s), (_i, state) => {
+      state.storage.sql.exec('CREATE TABLE fx_gen (id TEXT PRIMARY KEY, n INTEGER NOT NULL, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)');
+      state.storage.sql.exec('CREATE UNIQUE INDEX fx_gen_g ON fx_gen (g)');
+    });
+    const from = bound(side(e.OBJECT_SCOPE, s));
+    const changes = from.exportDumpChanges.bind(from);
+    let wrote = false;
+    const cuts: { tables: number; bodies: unknown[] }[] = [];
+    let final = false;
+    from.exportDumpChanges = async (copyId, seq, opts) => {
+      if (!wrote) {
+        // Before the first batch: a text write and enough rows that the batches, one row each, reach the cut.
+        wrote = true;
+        await doors(e.OBJECT_SCOPE, s).attachmentTextRecord(ids[0]!, indexed('walrus while frozen'));
+        for (let i = 0; i < 14; i++) await (await routed.getScope(owner, t, s)).invoke('facets/touch', { noteId: `n${i}` });
+      }
+      const reply = await changes(copyId, seq, { ...opts, maxBytes: 1 });
+      if (unwrapReply(reply).final) final = true;
+      else if (seq >= 10) {
+        cuts.push(
+          await runInDurableObject(objectStub(s), (_i, state) => {
+            const sql = state.storage.sql;
+            const tables = (sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_capture_cut_*'`).toArray() as { name: string }[]).map((r) => r.name);
+            return { tables: tables.length, bodies: tables.flatMap((name) => sql.exec(`SELECT * FROM "${name}"`).toArray().filter((r) => JSON.stringify(r).includes('walrus'))) };
+          }),
+        );
+      }
+      return reply;
+    };
+    const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' });
+    expect([wrote, final, sealed.attempt, typeof sealed.frozen]).toEqual([true, true, 1, 'string']);
+    // Cut, and no cut table holds a text body.
+    expect(cuts.length).toBeGreaterThan(0);
+    expect(cuts.every((c) => c.tables > 0 && c.bodies.length === 0)).toBe(true);
+    await setClass(s, 'supervised');
+    expect((await sideText(e.SCOPE, s))[0]).toEqual({ attachment_id: ids[0], status: 'indexed', body: 'walrus while frozen' });
+    expect(await search(e.SCOPE, t, s, 'walrus')).toEqual([ids[0]]);
+  });
+
   it('counts the text\'s changes against the bound a followed capture holds, and moves by the frozen load past it', async () => {
     const { t, s, ids } = await scopeWithAttachments();
     const from = bound(side(e.OBJECT_SCOPE, s));

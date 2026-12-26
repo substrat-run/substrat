@@ -272,7 +272,12 @@ later claim wrote, seal one, or move the route:
    once its rows are in, before the rounds (`exportAttachmentTextPage`, `takeLoadedAttachmentText`), each
    row under the rowid the source holds it by and each page a boundary like a load step. The capture logs the
    text table beside the dumped ones, so each round carries the text written, changed or deleted since its
-   page was read, by rowid (`ScopeDumpChanges.attachmentText`), and the window reads no text at all. The
+   page was read, by rowid (`ScopeDumpChanges.attachmentText`), and the window reads no text at all. A round
+   takes every text row it carries or is refused whole, and the move copies again: one batch reads the log in
+   one turn, ordered by table, with the attachments ahead of the text, so a text row without its attachment at
+   the target is one the copy lost (a load's own text pages skip such a row, rightly). A body that differs
+   after the census but has the same length is caught by nothing, as for ordinary rows. A capture that does not
+   follow serves no text, so its logged text rows are only marked served, and its cut keeps no text body. The
    first page is taken before the boundary after the rows, so a copy continued from any later one knows it
    follows the text by its progress. A source that does not say it logs the text (`followed` on its page), a
    target whose load does not say it takes it (`takesText`), and the frozen load, carry it as before: after the

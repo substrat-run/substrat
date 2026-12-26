@@ -671,6 +671,9 @@ export const FACET_MOVE_MAX_WINDOWS = 20;
 export const FACET_MOVE_CALL_HOLD_MS = 2_000;
 /** The longest hold a source admits, whatever a move asks (`holdCalls`), ms. */
 export const FACET_MOVE_CALL_HOLD_MAX_MS = 10_000;
+
+/** A round of changes refused because it carried attachment text the load could not take: the copy lost a row. */
+export const ROUND_TEXT_LOST = 'a round of changes carried attachment text whose attachment the load does not hold';
 /**
  * How long a call waits at the object form for a rollback's route back, ms, once the facet is sealed toward
  * the object form's copy and the record still names the facet: the moment between a rollback's seal and its
@@ -1526,18 +1529,19 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
             const round = async (): Promise<void> => {
               if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
               const changes = await followed(pageOpts);
-              const applied = unwrapReply(
-                await to.applyLoadedChanges(
-                  stageId,
-                  { seq, fromRevision: chainRevision, toRevision: changes.revision },
-                  changes.tables,
-                  {
-                    ...fenceOpts,
-                    ...(changes.sequences ? { sequences: changes.sequences } : {}),
-                    ...(textFollowed && changes.attachmentText ? { attachmentText: changes.attachmentText } : {}),
-                  },
-                ),
+              const reply = await to.applyLoadedChanges(
+                stageId,
+                { seq, fromRevision: chainRevision, toRevision: changes.revision },
+                changes.tables,
+                {
+                  ...fenceOpts,
+                  ...(changes.sequences ? { sequences: changes.sequences } : {}),
+                  ...(textFollowed && changes.attachmentText ? { attachmentText: changes.attachmentText } : {}),
+                },
               );
+              // A round whose text the load could not take, refused whole: the copy lost a row, so it copies again.
+              if (reply.failure?.message.includes(ROUND_TEXT_LOST)) throw new CopyBehind(reply.failure.message);
+              const applied = unwrapReply(reply);
               if (!applied.applied) throw new CopyBehind('the target holds a round of changes this run had not recorded');
               seq++;
               batches++;
