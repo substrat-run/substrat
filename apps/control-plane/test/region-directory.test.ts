@@ -252,6 +252,31 @@ it('records by the pass that started last: two passes answered 204 that land in 
   await db.prepare('DELETE FROM fleet_region_releases').run();
 });
 
+it('a scope a check skips for one pass keeps its row, so a promote to an unsupported release still leaves its release serving', async () => {
+  const { db, actor, west, scope, secrets } = fixture;
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+  await db.prepare('DELETE FROM fleet_region_adopt').run();
+  let route = 'r1';
+  let ref: string | null = 'serving';
+  const admin = {
+    manifestOf: async (_v: string, id: string) => id === 'r2' ? JSON.stringify({ declaredEvents: [], schedules: [{ id: 'nightly' }] }) : '{"declaredEvents":[]}',
+    listHostnames: async (_actor: string, filter: { tenantId: string }) => filter.tenantId === west ? [{ hostname: 'west', scopeId: scope }] : [],
+    readRegionRoute: async () => ({ release: route, target: { tenantId: west, scopeId: scope, verticalSlug: 'todo', surface: 'app', region: null, primary: true, hostnames: ['west'], deploymentRef: ref } }),
+  } as unknown as Parameters<typeof publishRegionDirectories>[1];
+  const pass = () => publishRegionDirectories(db, admin, actor, secrets, async () => new Response(null, { status: 204 }));
+  const row = () => db.prepare('SELECT serving_release s, held_release h FROM fleet_region_releases WHERE tenant_id = ?').bind(west).first();
+  await pass();
+  expect(await row()).toEqual({ s: 'r1', h: null });
+  ref = null; // one pass in which the route check skips the scope
+  await pass();
+  expect(await row()).toEqual({ s: 'r1', h: null });
+  ref = 'serving';
+  route = 'r2'; // promoted to a release regions do not support yet
+  await pass();
+  expect(await row()).toEqual({ s: 'r1', h: 'r2' });
+  await db.prepare('DELETE FROM fleet_region_releases').run();
+});
+
 it('encrypts configuration for the placed app only and never falls back when its key is missing', async () => {
   const { db, west, scope, secrets } = fixture;
   const app = { id: scope, tenantId: west, vertical: 'todo', status: 'active', jurisdiction: 'global' } as Scope;

@@ -106,10 +106,13 @@ async function snapshot(db: D1Database, admin: Directory, actor: PlatformActorId
         pass_at = excluded.pass_at WHERE excluded.pass_at > pass_at`)
         .bind(tenantId, verticalSlug, scopeId, published, held?.release ?? null, held ? JSON.stringify(held.reasons) : null, held ? now : null, startedAt));
     }
-    // A scope that routes nowhere any more keeps no row, unless a newer pass wrote it since (it then sits out this older one).
+    // A scope that no hostname names any more keeps no row, unless a newer pass wrote it since (it then sits out this older one). A scope still named
+    // but skipped by a check this pass keeps its row: one skipped pass must not take its serving release away.
+    // Whoever builds the removal of a placement deletes its rows in fleet_region_releases AND fleet_region_adopt, or a placement made again reuses a stale serving release.
+    const named = new Set(hosts.map(h => h.scopeId as string));
     for (const key of known.keys()) {
       const [t, v, scopeId] = key.split('\0');
-      if (t === tenantId && v === verticalSlug && !seen.has(scopeId!)) {
+      if (t === tenantId && v === verticalSlug && !named.has(scopeId!)) {
         writes.push(db.prepare('DELETE FROM fleet_region_releases WHERE tenant_id = ? AND vertical_slug = ? AND scope_id = ? AND pass_at < ?').bind(tenantId, verticalSlug, scopeId, startedAt));
       }
     }
