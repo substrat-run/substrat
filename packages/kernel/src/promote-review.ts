@@ -169,7 +169,7 @@ export function promoteReviewRefusalOf(err: unknown): 'stale' | 'unbound' | null
  *
  * - A binding is always checked, whatever it acknowledges: the base it names must be the
  *   channel's, and the digest must be the one the stored rows give now.
- * - Without one, a copy waiver or a permission or migration acknowledgement the gate is about to consume is
+ * - Without one, a copy waiver (`withoutCopy`, `copySkipped`) or a permission or migration acknowledgement the gate is about to consume is
  *   refused.
  *
  * The refusals carry neither the current base's digest nor anything to retry with: a client
@@ -188,7 +188,7 @@ export async function assertPromoteReviewCurrent(opts: {
 }): Promise<void> {
   const review: PromotionReviewBinding | undefined = opts.ack.review;
   if (review === undefined) {
-    if (opts.ack.withoutCopy) {
+    if (opts.ack.withoutCopy || opts.ack.copySkipped) {
       throw substratError('precondition_failed', 'Releasing without a safety copy requires a current review. Read the review again before waiving the copy.', {
         reason: PROMOTE_REVIEW_REASONS.unbound,
       });

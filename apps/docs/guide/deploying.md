@@ -608,6 +608,23 @@ substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c
 Whoever may acknowledge the database change may choose this, and the choice is recorded with the
 acknowledgements. A deploy from CI never makes it, so that deploy goes red instead.
 
+Some installs **cannot** be copied: their data was moved into the install's facet or into another
+script, and the copy their script serves now holds none of it. Releasing the version is how such an
+install is served from its data again, so it is not refused for good, but it is not released silently
+either. The promote is refused, with nothing changed, and the refusal lists every such install and
+why. A person who has read the list goes on by naming those installs:
+
+```bash
+substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c… --copy-skipped 01JA…,01JB…
+```
+
+In the dashboard, the promote dialog lists the same installs with a box of their own. The
+acknowledgement covers the installs it names and no more: if another install has joined the list
+since, the promote is refused again with the whole list. `--without-copy` does not stand in for it.
+It is taken only from a person signed in to the CLI or the dashboard. A push token, a service token
+or a deploy from CI is refused, so such a deploy goes red and prints the command a person runs. The
+installs named are recorded with the acknowledgements.
+
 A copy is a backup of the install's data, kept for 30 days. It holds what was there when it was
 taken, and it does not hold attachments. What people write between the copy and the migration is
 covered by the [rewind](/concepts/deploying#backup-restore-and-backout). An install whose data must

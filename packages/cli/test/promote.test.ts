@@ -47,6 +47,8 @@ function plane(o: {
   review?: { base: string | null; digest: string };
   /** The promote bodies sent. */
   bodies?: unknown[];
+  /** More of the refusal's problem body (K-79: the installs a skip refusal names). */
+  extra?: Record<string, unknown>;
 }) {
   const seen: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
@@ -56,7 +58,7 @@ function plane(o: {
       o.bodies?.push(JSON.parse(String(init?.body)));
       return o.refusal
         ? Response.json(
-            { error: o.refusal, ...(o.exportBreaks ? { exportBreaks: o.exportBreaks } : {}), ...(o.reason ? { reason: o.reason } : {}) },
+            { error: o.refusal, ...(o.exportBreaks ? { exportBreaks: o.exportBreaks } : {}), ...(o.reason ? { reason: o.reason } : {}), ...o.extra },
             { status: o.reason ? 412 : 409 },
           )
         : Response.json({ channel: 'prod', versionId: 'v2' });
@@ -593,6 +595,19 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     // It waits on nobody's reading of a diff, so it does not point at the pane that shows them.
     await expect(refused).rejects.not.toThrow('waiting for a person');
     expect(seen).toHaveLength(1);
+  });
+
+  // K-79 (amended): a copy that would be skipped names every install, and the command a person runs.
+  it('a skipped copy lists every install and prints the promote naming them, never --without-copy alone', async () => {
+    const digest = 'c'.repeat(64);
+    const copySkipped = [{ scopeId: 's1', reason: 'its script serves a copy that was moved' }, { scopeId: 's2', reason: 'the same' }];
+    plane({ refusal: 'nothing was changed: no safety copy can be taken of 2 installs', reason: 'pre_promote_copy_skipped', migrations: diff(), review: { base: 'v1', digest }, extra: { copySkipped } });
+    const text = await promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge: { migrationChange: true } })
+      .then(() => '', (e: Error) => e.message);
+    expect(text).toContain('no safety copy of install s1: its script serves a copy that was moved');
+    expect(text).toContain('no safety copy of install s2');
+    expect(text).toContain(`substrat promote desk --version v2 --ack-migrations --review v1:${digest} --copy-skipped s1,s2`);
+    expect(text).not.toContain('--without-copy');
   });
 
   describe('a promote whose answer is lost says what prod says, and never more', () => {
