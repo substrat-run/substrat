@@ -24,7 +24,7 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 86;
+const UNHELD = 75;
 
 /** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
 function internalRoutes(supplied = false): string[] {

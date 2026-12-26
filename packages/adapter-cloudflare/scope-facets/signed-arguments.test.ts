@@ -187,6 +187,17 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/system-switch': () => none.systemSwitchLocal(s, 'm1', 'off', { tenantHeld: true, fence: 'f1', tenantId: t }),
       '/internal/system-grants': () => none.systemGrantsStatusLocal(s),
       '/internal/peer-grants': () => none.peerGrantsStatusLocal(s),
+      '/internal/mark-copy': () => none.markCopyLocal(s, { kind: 'preview', forkedFrom: null } as never),
+      '/internal/clear-copy-mark': () => none.clearCopyMarkLocal(s, { kind: 'primary', forkedFrom: null } as never),
+      '/internal/mark-drained': () => none.markEventsDrainedLocal(s, [ulid()], '2026-01-01T00:00:00.000Z'),
+      '/internal/redrain-events': () => none.redrainEventsLocal(s, '2026-01-01T00:00:00.000Z'),
+      '/internal/platform-requests/retry': () => none.retryPlatformRequestLocal!(t as never, s, ulid()),
+      '/internal/executor-deliveries/retry': () => none.retryExecutorDeliveryLocal!(t as never, s, ulid() as never, 'executor:x1' as never),
+      '/internal/platform-requests/settle': () => none.settlePlatformRequest(t as never, s, ulid() as never, { status: 'failed', result: null, lastError: 'x', failure: null } as never),
+      '/internal/connector-grant': () => none.connectorGrantLocal('conn-1' as never, s, 'facets:read' as never, null, t as never),
+      '/internal/connector-entity-grant': () => none.connectorGrantLocal('conn-1' as never, s, 'facets:read' as never, null, t as never, { entityType: 'note', entityId: ulid() } as never),
+      '/internal/connector-revoke': () => none.connectorRevokeLocal!('conn-1' as never, s, 'facets:read' as never, t as never),
+      '/internal/import-cursor': () => none.importCursorLocal!(t as never, s, { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId: s }, replayId: ulid() } as never),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.
@@ -225,7 +236,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
     const stamp = Date.parse((asked[2] as { switchOff: { at: string } }).switchOff.at);
     const judge = (offsetMs: number, args: Args = asked) => {
       const skew: ClockSkew = { refused: false };
-      const out = signedArguments(row.method, args, body, s, new URLSearchParams(), stamp + offsetMs, skew);
+      const out = signedArguments(row.method, args, body, s, new URLSearchParams(), new URL(call.target, 'https://door.invalid').pathname, stamp + offsetMs, skew);
       return { admitted: out !== null, skew: skew.refused };
     };
     const min = 60 * 1000;
@@ -234,7 +245,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
     // Without a skew to fill in, a time out of the margin is refused as an argument always was.
     for (const offset of [6 * min, -6 * min]) {
       expect(judge(offset), `${offset} ms`).toEqual({ admitted: true, skew: true });
-      expect(signedArguments(row.method, asked, body, s, new URLSearchParams(), stamp + offset)).toBeNull();
+      expect(signedArguments(row.method, asked, body, s, new URLSearchParams(), new URL(call.target, 'https://door.invalid').pathname, stamp + offset)).toBeNull();
     }
     // Out of the margin and wrong in another way: the argument's refusal, not the clock's.
     expect(judge(6 * min, within(asked, 2, 'exact', false))).toEqual({ admitted: false, skew: true });

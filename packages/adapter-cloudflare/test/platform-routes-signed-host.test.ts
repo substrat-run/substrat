@@ -49,6 +49,17 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/system-switch': { body: { scopeId, tenantId, moduleId: 'm1', to: 'off', tenantHeld: true, fence: 'f1' } },
   'GET /internal/system-grants': { query: { scopeId } },
   'GET /internal/peer-grants': { query: { scopeId } },
+  'POST /internal/mark-copy': { body: { scopeId, lineage: { kind: 'preview', forkedFrom: null } }, onlyHost: true },
+  'POST /internal/clear-copy-mark': { body: { scopeId, lineage: { kind: 'primary', forkedFrom: null } }, onlyHost: true },
+  'POST /internal/mark-drained': { body: { scopeId, eventIds: [ulid()], drainedAt: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
+  'POST /internal/redrain-events': { body: { scopeId, drainedBefore: '2026-01-01T00:00:00.000Z' }, onlyHost: true },
+  'POST /internal/platform-requests/retry': { body: { tenantId, scopeId, id: ulid() }, onlyHost: true },
+  'POST /internal/executor-deliveries/retry': { body: { tenantId, scopeId, eventId: ulid(), executorId: 'x1' }, onlyHost: true },
+  'POST /internal/platform-requests/settle': { body: { tenantId, scopeId, id: ulid(), status: 'failed', lastError: 'x' }, onlyHost: true },
+  'POST /internal/connector-grant': { body: { connectionId: ulid(), scopeId, permission: 'facets:read', tenantId }, onlyHost: true },
+  'POST /internal/connector-entity-grant': { body: { connectionId: ulid(), scopeId, permission: 'facets:read', tenantId, entity: { entityType: 'note', entityId: ulid() } }, onlyHost: true },
+  'POST /internal/connector-revoke': { body: { connectionId: ulid(), scopeId, permission: 'facets:read', tenantId }, onlyHost: true },
+  'POST /internal/import-cursor': { body: { tenantId, scopeId, at: { move: { mode: 'skip', from: 'todo', through: 'now', acknowledge: 'skip-events', reason: 'test' }, source: { vertical: 'todo', scopeId }, replayId: ulid() } }, onlyHost: true },
 };
 
 /** The route table with every optional dependency supplied as a stub, so a route registered only behind one is reached. */

@@ -15339,6 +15339,65 @@ function scopeClass(
       return this.revokeCapabilityAsPlatform(id, actor);
     }
 
+    /**
+     * The platform's writes to one scope's bookkeeping, each under a name of its own so the supervisor
+     * can hold it to the signed body (`PLATFORM_SIGNED_SCOPE_CALLS`): each does what its plain name does.
+     */
+    markCopyPlatform(): boolean {
+      return this.markCopy();
+    }
+
+    clearCopyMarkPlatform(expect?: LoadMarker): 'cleared' | 'absent' | 'changed' {
+      return this.clearCopyMark(expect);
+    }
+
+    markEventsDrainedPlatform(eventIds: readonly string[], at: string): Promise<number> {
+      return this.markEventsDrained(eventIds, at);
+    }
+
+    redrainEventsPlatform(drainedBefore: string): Promise<number> {
+      return this.redrainEvents(drainedBefore);
+    }
+
+    retryPlatformRequestPlatform(id: string): boolean {
+      return this.retryPlatformRequest(id);
+    }
+
+    retryExecutorDeliveryPlatform(eventId: string, deliveryId: string): boolean {
+      return this.retryExecutorDelivery(eventId, deliveryId);
+    }
+
+    settlePlatformRequestPlatform(
+      id: string,
+      status: 'pending' | 'done' | 'failed',
+      result: string | null,
+      lastError: string | null,
+      lastFailure: string | null = null,
+    ): void {
+      return this.settlePlatformRequest(id, status, result, lastError, lastFailure);
+    }
+
+    settlePlatformRequestWithEventPlatform(
+      tenantId: TenantId,
+      scopeId: ScopeId,
+      id: PlatformRequestId,
+      outcome: PlatformRequestSettle,
+    ): Promise<void> {
+      return this.settlePlatformRequestWithEvent(tenantId, scopeId, id, outcome);
+    }
+
+    writeConnectionKeyPlatform(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>> {
+      return this.writeConnectionKey(subject, relation, object, expiresAt);
+    }
+
+    revokeConnectionKeyPlatform(subject: string, relation: string, at: string): Promise<boolean> {
+      return this.revokeConnectionKey(subject, relation, at);
+    }
+
+    importCursorMovePlatform(input: ImportCursorMoveAt & { now: number }): Promise<ImportCursorMoved> {
+      return this.importCursorMove(input);
+    }
+
     /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
     revokeScopeRolesBoundedPlatform(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
