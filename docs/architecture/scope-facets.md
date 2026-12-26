@@ -351,7 +351,16 @@ hour. The progress of a wave shows it as `stopped`. A script built on an older a
 know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
 backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
 before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
-only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). A paused copy
+that gets no further is a failed try too. Each page boundary writes `progressAt` on the registration, and a wake
+that finds its paused copy unchanged for `FACET_MOVE_STALL_MS` (15 minutes, ten times the wake's 90 s lease) ends
+the copy, wipes what the facet holds and backs off. The clock runs only while a copy is paused, never during a
+backoff. A record from before the clock starts it at the first wake that reads it. A second stall in a row stops the
+move (`tries`, its detail saying so). Each stop writes one `facet-move-stopped` error line with the reason, the
+scope's size, the tries and the last error, never a row. A wake after the stop writes nothing. And a registered move
+that no alarm covers is armed by the next call into the object (`migrate`), so a lost alarm delays a move but does
+not strand it. With the switch off a call arms nothing, as the wake would run nothing; the registration stays, and the
+first call after the switch is on again arms it. Shown in local workerd (`move-stall.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
@@ -536,7 +545,11 @@ wipes what is still marked); a wake whose try fails wipes it once its claim is r
 platform's own move when it throws. An erasure and a deletion end a paused copy's capture and stage (the
 copy then starts again) and wipe a marked copy first, and are refused, with nothing changed, while a move
 or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
-finish with a copy they never reached. A scope that was never moved is not asked: nothing is marked, and
+finish with a copy they never reached. An erasure and a move take turns: the erasure (and a deletion) holds the
+scope's transition claim from before the wipe until its own work is done (the redaction and the broker's, or the
+deletion), and lets it go when it fails too, so a registered move's wake that runs meanwhile (an erasure's own call arms it) is refused, copies
+nothing, and moves the scope after, erased. One that dies holding it frees it when the claim's lease lapses
+(15 minutes). A deletion also drops the scope's alarm. A scope that was never moved is not asked: nothing is marked, and
 its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
 platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
 

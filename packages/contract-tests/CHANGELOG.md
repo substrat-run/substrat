@@ -1,5 +1,33 @@
 # @substrat-run/contract-tests
 
+## 0.303.0
+
+### Minor Changes
+
+- 51781c5: A table with generated columns (VIRTUAL or STORED) is exported and copied as the columns it stores, and a restore computes the generated ones again; a dump that names them still loads.
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
+## 0.302.0
+
+### Patch Changes
+
+- 231b594: A connection's health line is written on change: an OK the line already says is stamped at most once every five minutes (`CONNECTION_USE_WINDOW`), while an error, a changed error and the first OK after an error are written at once. Connector state, and the route read model's cursor, are written only when the value differs.
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- a468dc3: An executor drain reads the last day's events for first attempts and walks every kept event once a day, and finds due retries through a new partial index on the delivery journal, so an idle scope's drain no longer reads more as its history grows.
+- f1d77c4: A sweep-run entry that repeats its unit's newest row writes nothing while that row is younger than its window, on both hosts, by one rule (`SWEEP_REPEAT` in the kernel): a schedule a scope cannot run (held, switched off or deferred, twenty minutes; failing the same way, ten), a scope's liveness pulse (eight), and a connector sweep's OK its sender marked `mayRepeat` (an hour). Any change, or a run that fired, is written at once.
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
 ## 0.301.0
 
 ### Patch Changes
