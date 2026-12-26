@@ -1,4 +1,5 @@
 import { toRouteTarget } from './route-resolver.js';
+import { tableExists } from './table-exists.js';
 import { reconcileOwnedByTenant, scopeCopyOwnedByTenant, tenantDueWorkName, type ReconcileOwnerEnv, type ScopeCopyOwnerEnv, type TenantDueItem, type TenantDueWorkDo } from './tenant-due-work-do.js';
 import { DurableObject } from 'cloudflare:workers';
 import {
@@ -4395,7 +4396,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   private hasCopyTable(): boolean {
-    return this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, COPY_TABLE).toArray().length > 0;
+    return tableExists(this.sql, COPY_TABLE);
   }
 
   /**
@@ -4747,8 +4748,7 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The restore this directory has staged (#3494), or null. */
   private restoreHead(): { stageId: string; nextSeq: number; touchedAt: string } | null {
-    const present = this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, RESTORE_TABLE).toArray();
-    if (present.length === 0) return null;
+    if (!tableExists(this.sql, RESTORE_TABLE)) return null;
     const row = this.sql.exec(`SELECT stage_id, next_seq, touched_at FROM ${RESTORE_TABLE}`).toArray()[0] as
       | { stage_id: string; next_seq: number; touched_at: string }
       | undefined;
