@@ -1923,18 +1923,11 @@ export const sweepRunsPayload = z.object({
           elapsedMs: z.number().int().nonnegative().nullable().optional(),
           /**
            * A schedule run that went ok and did nothing: emitted no event and asked the platform for
-           * nothing. The scope that files the report may hold it back and count it (`runs`) instead of
-           * filing a row for each (`SWEEP_IDLE_HOLD_MS`). Only the sender's word to the scope: the scope
-           * removes it before the report is filed.
+           * nothing. The scope that files the report may hold it back instead of filing a row for each
+           * (`SWEEP_IDLE_HOLD_MS`). Only the sender's word to the scope: the scope removes it before the
+           * report is filed, so a control plane never sees it.
            */
           idle: z.literal(true).optional(),
-          /**
-           * How many ok runs this one entry stands for, itself included, when the scope held back idle
-           * ones since its last row for the schedule; `firstAt` is the oldest of them and `at` the newest.
-           * A control plane that does not know them reads one ok row at `at`, which is still true.
-           */
-          runs: z.number().int().min(2).optional(),
-          firstAt: instant.optional(),
         })
         .superRefine((e, ctx) => {
           // The identity field follows the kind: a schedule entry names its
