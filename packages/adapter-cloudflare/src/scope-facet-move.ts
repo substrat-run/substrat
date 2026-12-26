@@ -267,6 +267,26 @@ export interface FacetMoveWakeOptions {
   holdCallsMs?: number;
   /** The page size the wake's copy asks for, bytes. Default the exporter's. */
   maxBytes?: number;
+  /** How long the wake's transition claim is leased between renewals, ms. Default `facetMoveWakeLeaseMs`. */
+  claimLeaseMs?: number;
+}
+
+/**
+ * What a wake adds to its budget and the longest call hold for its claim's lease: the one step a wake
+ * may still be in when its budget runs out (a load piece, the check, a page of attachment text).
+ */
+export const FACET_MOVE_WAKE_LEASE_SLACK_MS = 60_000;
+
+/**
+ * How long a wake leases its transition claim, ms: the wake's own bound, its budget plus the longest hold
+ * it may run past that budget plus one step, never the fifteen minutes a rollback's single request may
+ * copy for (`SCOPE_TRANSITION_LEASE_MS`). A wake reset in the middle of its copy (a deploy resets every
+ * object) never reaches the release in its `finally`, and every later wake is refused the claim until the
+ * lease lapses: with the rollback's lease that was fifteen minutes of wakes copying nothing, and a
+ * withdrawal refused as in flight. A wake that outlasts its lease anyway is fenced as any lapsed claim is.
+ */
+export function facetMoveWakeLeaseMs(opts: FacetMoveWakeOptions): number {
+  return opts.claimLeaseMs ?? (opts.budgetMs ?? FACET_MOVE_WAKE_BUDGET_MS) + FACET_MOVE_CALL_HOLD_MAX_MS + FACET_MOVE_WAKE_LEASE_SLACK_MS;
 }
 
 /** What `serveCall` answers on either class: the method's own answer, or that the other class serves the scope

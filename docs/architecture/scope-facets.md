@@ -315,7 +315,11 @@ platform registers a move on one scope (`requestFacetMoveLocal`), which arms its
 form's alarm runs the move first, before its other work, with its own pages, capture and fenced wipe
 in place and the supervisor's object as the target. A move that does not finish leaves the scope
 where it was, whole, records why and how often it tried (`facetMoveState`), and tries again after a
-backoff. The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+backoff. The wake's transition claim is leased for the wake's own bound (`facetMoveWakeLeaseMs`: its budget,
+the longest call hold and one step, 90 s by default), not the fifteen minutes a rollback's single request may
+copy for: a wake reset in the middle of its copy (a deploy resets every object) never releases its claim, and
+until the lease lapses every later wake is refused it and a withdrawal answers `in-flight`. Shown in local
+workerd (`move-wake-reset.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move

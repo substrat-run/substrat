@@ -499,6 +499,7 @@ import {
   facetMoveBackoffMs,
   FacetMovePaused,
   FACET_MOVE_WAKE_BUDGET_MS,
+  facetMoveWakeLeaseMs,
   FACET_MOVE_CALL_HOLD_MS,
   facetMoveDueAt,
   lifecycleKey,
@@ -15813,7 +15814,9 @@ function scopeClass(
       }
       const scope = registration.scopeId as ScopeId;
       const claim = ulid();
-      const claimed = await this.claimScopeTransition(claim, 'supervised');
+      // Leased for this wake's own bound: a wake reset mid-copy never releases it, and its lease is what frees the scope.
+      const leaseMs = facetMoveWakeLeaseMs(facetMoveWake);
+      const claimed = await this.claimScopeTransition(claim, 'supervised', leaseMs);
       if ('refused' in claimed) {
         // Another move or a rollback holds the scope: this wake tries again after it.
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
@@ -15856,7 +15859,7 @@ function scopeClass(
           // A busy scope: from this try's first copy again, the calls the route sends here wait at the seal.
           holdCallsMs: facetMoveWake.holdCallsMs ?? FACET_MOVE_CALL_HOLD_MS,
           beforeAttempt: async () => {
-            if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
+            if ('refused' in (await this.claimScopeTransition(claim, 'supervised', leaseMs))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
             }
           },
