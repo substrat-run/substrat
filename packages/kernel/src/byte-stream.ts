@@ -173,6 +173,58 @@ export function lengthHeldStream(body: SizedByteStream): SizedByteStream {
   return { stream: relay(body.stream, body.length), length: body.length };
 }
 
+/** What a relay reads with: a read, and a cancel. */
+interface ChunkReader {
+  read(): Promise<ByteStreamRead>;
+  cancel(reason?: unknown): Promise<void>;
+}
+
+/**
+ * The fewest bytes a relay waits for before it hands a read on, and the most one read holds (a
+ * source that ends sooner hands on what it has). A body arrives in whatever pieces the network cuts,
+ * often tens of KiB, and each piece costs a read, a digest write and a hand-off in JavaScript, which
+ * for a body of gigabytes was most of the CPU a Worker spends on it. Read in larger pieces, the same
+ * bytes cost a fraction. A cancel is seen after the read in flight, so the source is stopped within
+ * `RELAY_READ_BUFFER_BYTES`.
+ */
+export const RELAY_READ_AT_LEAST_BYTES = 256 * 1024;
+export const RELAY_READ_BUFFER_BYTES = 1024 * 1024;
+
+/**
+ * A reader for `source` that waits for `RELAY_READ_AT_LEAST_BYTES` where the runtime has a BYOB reader
+ * with `readAtLeast` (workerd's: a byte stream such as a fetch body), and the default reader, one
+ * chunk as the source gives it, everywhere else: Node, a browser, and a stream that is not a byte stream.
+ */
+function chunkReaderOf(source: ByteStream): ChunkReader {
+  try {
+    const byob = (source as unknown as {
+      getReader(options: { mode: 'byob' }): {
+        readAtLeast?(min: number, view: Uint8Array): Promise<{ done: boolean; value?: Uint8Array }>;
+        cancel(reason?: unknown): Promise<void>;
+        releaseLock(): void;
+      };
+    }).getReader({ mode: 'byob' });
+    if (typeof byob.readAtLeast === 'function') {
+      const readAtLeast = byob.readAtLeast.bind(byob);
+      return {
+        // A fresh buffer each read: the chunk goes on to a digest and a store, which may hold it.
+        read: async () => {
+          const got = await readAtLeast(RELAY_READ_AT_LEAST_BYTES, new Uint8Array(RELAY_READ_BUFFER_BYTES));
+          return got.done && (!got.value || got.value.byteLength === 0)
+            ? { done: true }
+            : { done: false, ...(got.value ? { value: got.value } : {}) };
+        },
+        cancel: (reason) => byob.cancel(reason),
+      };
+    }
+    byob.releaseLock();
+  } catch {
+    // Not a byte stream, or a runtime with no BYOB reader: the default reader below.
+  }
+  const reader = source.getReader();
+  return { read: () => reader.read(), cancel: (reason) => reader.cancel(reason) };
+}
+
 /**
  * A new stream that passes `source` through chunk by chunk, holding it to `length`. Pull-driven
  * with no queue of its own (`highWaterMark: 0`), so a chunk is read from the source only when the
@@ -185,7 +237,7 @@ function relay(
   onEnd?: () => void | Promise<void>,
 ): ByteStream {
   assertDeclaredLength(length);
-  const reader = source.getReader();
+  const reader = chunkReaderOf(source);
   let size = 0;
   return new ReadableStream(
     {
