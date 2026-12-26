@@ -64,6 +64,6 @@ export function parseProofStamp(raw: string | null): MigrationProofStamp | null 
 export function proofHolds(stamp: MigrationProofStamp | null, now: number, fp: string, head: number | null): boolean {
   if (!stamp || head === null) return false;
   // A stamp from the future (a clock that stepped back) proves nothing about the age.
-  if (stamp.at > now || now - stamp.at > MIGRATION_PROOF_MAX_AGE_MS) return false;
+  if (stamp.at > now || now - stamp.at >= MIGRATION_PROOF_MAX_AGE_MS) return false;
   return stamp.head === head && stamp.fp === fp;
 }
