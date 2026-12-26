@@ -158,7 +158,11 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). While the scope's newest such row
  * is younger than this, a pulse writes nothing, so an adapter that pulses on every pass of a window (two,
  * two minutes apart) writes once a window, and that write is the row's own time moved on, not a new row (`recordSweepRunIn`) while
- * the app, version and operation are the same. Not longer: with one pass in a window and that pass missed, a
+ * the app, version and operation are the same. What this leaves of the pulse's history: the table keeps ONE
+ * row per scope, app and version with the time of its latest pulse (nothing reads several back: a list of runs filters
+ * on `ok` or `failed`, the chart drops skipped rows, the failure digest's watermark reads newest times); the retention is by that
+ * time, so the row lives as long as the scope pulses; the lake, which captures an update of this table as it does an insert,
+ * receives a version of the row for each move, so the history is there; and the per-tenant copy follows (`touched`). Not longer: with one pass in a window and that pass missed, a
  * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
  *
  * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
