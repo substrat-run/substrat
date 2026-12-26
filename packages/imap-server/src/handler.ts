@@ -38,6 +38,12 @@ export interface ImapDeps {
   idleMs?: number;
 }
 
+/**
+ * The connections signed in to each account, kept by the app. The handler releases a claim when it
+ * closes the connection and when the host reports the connection closed (`closed`), but a host that is
+ * lost reports nothing: a claim needs an end of its own too, such as the removal of the connection's
+ * `accountTopic` subscription, or an expiry the app renews while the connection is alive.
+ */
 export interface SessionRegistry {
   /** Records `connection` as signed in to `account` unless `max` are already, in one step atomic per account; false refuses. */
   claim(account: string, connection: string, max: number): Promise<boolean>;
@@ -157,6 +163,18 @@ export class ImapHandler implements Handler<ImapState> {
 
   async end(c: Connection<ImapState>): Promise<void> {
     this.closing(c, 'client eof');
+  }
+
+  /**
+   * The host reports the connection gone, however it ended. A connection still signed in gives its
+   * session claim back; one the handler closed itself gave it back then (its phase is `logout`).
+   */
+  async closed(c: Connection<ImapState>, reason: string): Promise<void> {
+    const { phase, account } = c.state;
+    if (!this.deps.sessions || account === undefined || phase === 'notauth' || phase === 'logout') return;
+    await this.deps.sessions
+      .release(account, c.id)
+      .catch((e: unknown) => this.deps.log?.({ event: 'session-release-failed', connection: c.id, reason, error: e instanceof Error ? e.name : 'unknown' }));
   }
 
   async timeout(c: Connection<ImapState>): Promise<void> {
