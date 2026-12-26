@@ -54,7 +54,7 @@ import {
   type SignedRelayProof,
 } from '@substrat-run/contracts';
 import { decodeWireEnvelope, type WireNonceCache } from '@substrat-run/contracts/wire-signing';
-import { brokerName, claimWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceClaim } from '@substrat-run/kernel';
+import { brokerName, claimCarryingWireNonceIn, WIRE_NONCE_DDL, WIRE_NONCE_FULL, type BrokerErasure, type WireNonceMemo } from '@substrat-run/kernel';
 import { READ_SIGNAL_CLOSE, READ_SIGNAL_LIMITS, READ_SIGNALS_ON } from '@substrat-run/kernel';
 import { READS_TAG } from './read-signals.js';
 import {
@@ -1381,6 +1381,9 @@ export function defineScopeSupervisorDO(
       return relayAnswer.parse(await broker.acceptRelayed(verdict.envelope));
     }
 
+    /** What this object, the store's only writer, remembers about its nonce store between claims (#NONCEPR). */
+    #nonceMemo: WireNonceMemo = {};
+
     /**
      * This supervisor's own nonce store: the kernel's, in the object's storage beside the marker
      * table, never in the facet's. A relay's nonce is spent once here, whatever the entry spent.
@@ -1389,11 +1392,16 @@ export function defineScopeSupervisorDO(
       return {
         claim: (nonce, until) => {
           const storage = this.ctx.storage;
-          let answer!: WireNonceClaim;
-          storage.transactionSync(() => {
-            storage.sql.exec(WIRE_NONCE_DDL);
-            answer = claimWireNonceIn(switchSqlOver(storage.sql), nonce, until, Math.floor(Date.now() / 1000));
-          });
+          // #NONCEPR: a store from before the ledger is carried into it by the first claim this object makes.
+          const answer = claimCarryingWireNonceIn(
+            switchSqlOver(storage.sql),
+            (fn) => storage.transactionSync(fn),
+            () => storage.sql.exec(WIRE_NONCE_DDL),
+            nonce,
+            until,
+            Math.floor(Date.now() / 1000),
+            this.#nonceMemo,
+          );
           if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
           return answer;
         },

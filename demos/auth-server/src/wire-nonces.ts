@@ -1,4 +1,4 @@
-import { WIRE_NONCE_DDL, WIRE_NONCE_FULL, claimWireNonceIn } from '@substrat-run/kernel';
+import { WIRE_NONCE_DDL, WIRE_NONCE_FULL, claimCarryingWireNonceIn, type WireNonceMemo } from '@substrat-run/kernel';
 import type { SqlExec } from './introspect.js';
 
 /**
@@ -22,24 +22,21 @@ export interface NonceStorage {
   transactionSync<T>(fn: () => T): T;
 }
 
-/** `true` once per nonce; `false` for one already spent or claimed after `until`. Throws at the cap. */
-export function claimIssuerNonce(storage: NonceStorage, nonce: string, until: number, nowSeconds: number): boolean {
+/**
+ * `true` once per nonce; `false` for one already spent or claimed after `until`. Throws at the cap.
+ * `memo` is what the issuer object, the store's only writer, keeps between claims (#NONCEPR).
+ */
+export function claimIssuerNonce(storage: NonceStorage, nonce: string, until: number, nowSeconds: number, memo: WireNonceMemo = {}): boolean {
   const { sql } = storage;
-  const answer = storage.transactionSync(() => {
-    sql.exec(WIRE_NONCE_DDL);
-    return claimWireNonceIn(
-      {
-        all: (statement, ...params) => sql.exec(statement, ...params).toArray(),
-        run: (statement, ...params) => {
-          sql.exec(statement, ...params);
-        },
-      },
-      nonce,
-      until,
-      nowSeconds,
-    );
-  });
-  // After the transaction, so the purge that lets a full store drain is kept.
+  const over = {
+    all: (statement: string, ...params: (string | number | null)[]) => sql.exec(statement, ...params).toArray(),
+    run: (statement: string, ...params: (string | number | null)[]) => {
+      sql.exec(statement, ...params);
+    },
+  };
+  // A store from before the ledger is carried into it by the first claim this object makes.
+  const answer = claimCarryingWireNonceIn(over, (fn) => storage.transactionSync(fn), () => sql.exec(WIRE_NONCE_DDL), nonce, until, nowSeconds, memo);
+  // After the transaction: the answer is the claim's, the throw the entry's to count.
   if (answer === 'full') throw new Error(WIRE_NONCE_FULL);
   return answer;
 }

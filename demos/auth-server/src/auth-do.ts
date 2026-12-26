@@ -21,6 +21,7 @@ import {
 import { introspectTables, introspectTable } from './introspect.js';
 import { exportDump } from './dump.js';
 import { claimIssuerNonce } from './wire-nonces.js';
+import type { WireNonceMemo } from '@substrat-run/kernel';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
@@ -1288,9 +1289,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return exportDump(this.ctx.storage.sql);
   }
 
+  /** What this object, its nonce store's only writer, remembers between claims (#NONCEPR). */
+  private readonly wireNonceMemo: WireNonceMemo = {};
+
   /** Spend a signed platform call's nonce in this issuer's own store (K-58, `wire-nonces.ts`). */
   async claimWireNonce(nonce: string, until: number): Promise<boolean> {
-    return claimIssuerNonce(this.ctx.storage, nonce, until, Math.floor(Date.now() / 1000));
+    return claimIssuerNonce(this.ctx.storage, nonce, until, Math.floor(Date.now() / 1000), this.wireNonceMemo);
   }
 
   /**

@@ -970,23 +970,34 @@ or on a kernel from before it, asks on the shared credential as it did.
      (follow-on 2's note).
    It also counts an unscoped call that keeps nonces under a fault kind of its own (§4).
    The store for calls pinned to a scope lands first, and decided:
-   - **Where it lives.** Two spine tables in every scope's own storage, built on both adapters from
-     one kernel definition (`WIRE_NONCE_DDL`, in each `KERNEL_DDL`, held by `lint:spine-ddl`): the
-     live nonces (`_substrat_wire_nonces`: the nonce, primary key, and `until_s`, the Unix second
-     after which it may be forgotten, indexed) and their count (`_substrat_wire_nonce_count`, one
-     row). `until_s` is an integer, not ISO text, because the envelope states its times in Unix
-     seconds and every comparison is numeric (Q4, amended).
+   - **Where it lives.** One spine table in every scope's own storage, built on both adapters from
+     one kernel definition (`WIRE_NONCE_DDL`, in each `KERNEL_DDL`, held by `lint:spine-ddl`):
+     `_substrat_wire_nonce_ledger`, keyed `(until_s, nonce)` without a rowid, where `until_s` is the
+     Unix second after which a nonce may be forgotten. `until_s` is an integer, not ISO text, because
+     the envelope states its times in Unix seconds and every comparison is numeric (Q4, amended).
+     The key leads with `until_s` for two reasons. A replay is the same signed bytes, so it carries the
+     same `exp` and reaches the same `until`, and the replay check stays one primary-key lookup. And
+     the oldest row is the first in key order, so no second index is needed to find a row to reuse.
+     The store first landed as two tables, the nonces keyed by the nonce with an index on `until_s`
+     and a one-row count. A claim cost about 3.3 rows written, and #NONCEPR replaced them: a scope that
+     has them has its live rows carried into the ledger, and the two dropped, in one transaction when
+     its object starts, before any claim (`carryWireNoncesIn`).
    - **One claim, both adapters** (`claimWireNonceIn`, through each host's `claimWireNonceLocal`):
-     in one transaction it purges up to 64 rows whose window has passed, answers `false` for a claim
-     after `until` or a nonce already held, refuses at the cap, and records the nonce. Its cost is one
-     indexed insert and one count-row write; the purge is usually empty. No provisioned check: the
-     call that provisions a scope spends its nonce there too.
-   - **The cap.** At most 180 000 live nonces per scope (`WIRE_NONCE_CAP`): a row lives at most 180 s
+     in one transaction it answers `false` for a claim after `until` or a nonce already held. Otherwise
+     it records the nonce by rewriting the oldest row if that row's `until` is past, or else by adding
+     a row, and refuses at the cap. It writes one row, a replay none, and the budget test in
+     `packages/adapter-cloudflare/test/wire-nonce.test.ts` holds that per table. A row whose `until` is
+     this second is still live and is not reused. No provisioned check: the call that provisions a
+     scope spends its nonce there too.
+   - **The cap.** At most 180 000 rows per scope (`WIRE_NONCE_CAP`): a row lives at most 180 s
      (an envelope's 120 s and 30 s of skew each side), the control plane makes its scoped calls one
      at a time per scope (at most 100 a second, so 18 000 rows, and ten times that), and a scope's
-     object serves about 1 000 requests a second (180 000 rows). A claim at the cap throws, after its
-     purge committed, and the entry takes it as the store's failure (counted as
-     `nonce-store`; answered or, beside a valid legacy credential in `dual`, served, §3.4); the store drains as rows expire.
+     object serves about 1 000 requests a second (180 000 rows). A row is added only when none has
+     expired, so at the cap every row is live. The object keeps the row count in memory and counts
+     again once after it starts. A remembered count is never below the truth, and a claim recounts
+     before it refuses. The SQLite host, whose file several processes may open, counts on every claim
+     that adds a row. A claim at the cap throws, and the entry takes it as the store's failure (counted as
+     `nonce-store`; answered or, beside a valid legacy credential in `dual`, served, §3.4); the store frees a row as each expires.
    - **How the entry reaches it.** Through the host the vertical registered (§4), so a version carries
      the store once it is rebuilt on a current vertical-host and adapter. A bundle that registers no
      host, or a host from before the store, is the static `no-nonce-store`. The readiness report

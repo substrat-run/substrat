@@ -1215,6 +1215,7 @@ import {
   type ExportRow,
   WIRE_NONCE_DDL,
   WIRE_NONCE_FULL,
+  carryWireNoncesIn,
   claimWireNonceIn,
   isWireNonceTable,
   JOB_RUN_DDL,
@@ -8233,9 +8234,10 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * RFC wire-signing §4: spend a signed call's nonce in this scope's own store, the hosted
    * object's `claimWireNonce` here: `true` once, `false` for a nonce already spent or a claim after
-   * `until`, and a throw when the store is at its cap (after its purge committed). Judged against
-   * this host's clock. No provisioned check, as on the hosted object: the call that provisions a
-   * scope spends its nonce there too.
+   * `until`, and a throw when the store is at its cap. Judged against this host's clock. No memo of
+   * the row count: several processes may open one scope's file, so each claim that adds a row
+   * counts. No provisioned check, as on the hosted object: the call that provisions a scope spends
+   * its nonce there too.
    */
   async claimWireNonceLocal(tenantId: TenantId, scopeId: ScopeId, nonce: string, until: number): Promise<boolean> {
     const rt = this.runtime(tenantId, scopeId);
@@ -20669,6 +20671,9 @@ export class SqliteScopeHost implements ScopeHost {
     db.pragma('journal_mode = WAL');
     execSqlStatements(db, KERNEL_DDL);
     this.ensureSpineColumns(db);
+    // #NONCEPR: a store from before the nonce ledger has its live rows carried into it and its old
+    // tables dropped, in one transaction, before any claim can run.
+    db.transaction(() => carryWireNoncesIn(switchSqlOf(db), Math.floor(Date.parse(this.clock()) / 1000)))();
     const appliedMigrations = readAppliedMigrations(db);
     // #1335: the floor this scope's ids have to clear is the highest id already in
     // its outbox, not wherever the wall clock happens to be. Read once, here, because
