@@ -41,6 +41,8 @@ function parseId<T extends string>(value: unknown, what: string): T {
 
 /** Roster keys in the sweeper's own storage: `scope:<scopeId>` → tenantId. */
 const ROSTER_PREFIX = 'scope:';
+/** The window the script's pulse reports were last sent for, and which of them. */
+const SCRIPT_PULSE_KEY = 'script-pulse';
 const JOB_START_PREFIX = 'job-start:';
 
 /**
@@ -441,11 +443,6 @@ export function defineScopeSweeperDO<Env>(
   return class ScopeSweeperDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running — the overlap guard. */
     #pass: Promise<ScopeSweepOutcome> | null = null;
-    /**
-     * The ten-minute window the script's liveness pulse was last sent for (memory only: a restart sends one
-     * more in its window, which the platform's stamp absorbs).
-     */
-    #scriptPulsed: { window: number; sent: Set<number> } = { window: -1, sent: new Set() };
 
     async noteScope(tenantId: TenantId, scopeId: ScopeId): Promise<{ scopes: number }> {
       // Parse, don't trust: RPC delivers plain strings; a malformed id must fail
@@ -869,12 +866,17 @@ export function defineScopeSweeperDO<Env>(
       // full) goes to the next idle scope. A scope the pass did not reach is not named.
       const pulseWindow = Math.floor(Date.now() / PULSE_PERIOD_MS);
       if (idleScopes.length > 0 && host.enqueueSweepRuns) {
-        if (this.#scriptPulsed.window !== pulseWindow) this.#scriptPulsed = { window: pulseWindow, sent: new Set() };
+        // Which reports this window has sent is kept in storage, not memory: an idle object is evicted within
+        // seconds, so between two passes (two minutes apart) memory is usually gone and a held-in-memory
+        // window would send its report on every pass in it.
+        const kept = await this.ctx.storage.get<{ window: number; sent: number[] }>(SCRIPT_PULSE_KEY);
+        const sentNow = new Set(kept?.window === pulseWindow ? kept.sent : []);
+        const sentBefore = sentNow.size;
         const perReport = Math.max(1, Math.min(config.pulsesPerReport?.(this.env) ?? PULSES_PER_REPORT, PULSES_PER_REPORT));
         const chunks = Math.ceil(idleScopes.length / perReport);
         const unsent = (c: number) => report.errors.push({ kind: 'schedule', id: 'script-pulse', error: `no idle scope took report ${c + 1} of ${chunks} (${Math.min(idleScopes.length, PULSE_CARRIER_TRIES)} tried); it is sent on the next pass in the window` });
         for (let c = 0; c < chunks; c++) {
-          if (this.#scriptPulsed.sent.has(c)) continue;
+          if (sentNow.has(c)) continue;
           const named = idleScopes.slice(c * perReport, (c + 1) * perReport).map(({ scopeId, operation }) => ({ scopeId, operation }));
           for (let attempt = 0; attempt < Math.min(idleScopes.length, PULSE_CARRIER_TRIES); attempt++) {
             const carrier = idleScopes[(pulseWindow + c + attempt) % idleScopes.length]!;
@@ -885,15 +887,16 @@ export function defineScopeSweeperDO<Env>(
                 pulses: named,
               });
               if (queued === null) continue;
-              this.#scriptPulsed.sent.add(c);
+              sentNow.add(c);
               this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, carrier.tenantId, carrier.scopeId)).catch(() => {}));
               break;
             } catch {
               // Telemetry never sinks a pass — the next candidate, then the next pass in the window, tries again.
             }
           }
-          if (!this.#scriptPulsed.sent.has(c)) unsent(c);
+          if (!sentNow.has(c)) unsent(c);
         }
+        if (sentNow.size !== sentBefore) await this.ctx.storage.put(SCRIPT_PULSE_KEY, { window: pulseWindow, sent: [...sentNow] });
       }
       // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.
       if (net?.rowsHeld && netRowsHeldAt !== null && host.enqueueSweepRuns) {

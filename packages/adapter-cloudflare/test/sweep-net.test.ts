@@ -63,6 +63,8 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(sent[0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
     const entriesSent = Object.values(sweepNetTest().reported ?? {}).flat().filter((e) => e.kind === 'schedule');
     expect(entriesSent.length, 'the carrier’s own entry and nothing for the other scopes').toBe(sent.length);
+    // Held in storage, so an object evicted between two passes does not send the window's report again.
+    expect(await runInDurableObject(sweeper, (_i, state) => state.storage.get('script-pulse'))).toMatchObject({ sent: [0] });
   });
 
   it('a carrier whose room is full is passed over for the next idle scope, so the window is not lost', async () => {
