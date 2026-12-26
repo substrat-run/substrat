@@ -321,6 +321,9 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect([row?.status, row?.provision_result]).toEqual(['failed', 'delete_unfinished']);
       const events = (await dash.invoke('dashboard/app-events', { appScopeId: mine.active, limit: 50 })) as { entries: { kind: string }[] };
       expect(events.entries.filter((e) => e.kind === 'failed')).toHaveLength(1);
+      // Nothing brings it back to active: not a recovery of a finished install, not a direct activation.
+      await dash.invoke('dashboard/mark-app-active', { appScopeId: mine.active });
+      expect((await byScope(tenant, mine.active))?.status).toBe('failed');
       const before = await appsOf(tenant);
       const retried = await send('POST', `/api/teams/${tenant}/apps/${mine.active}/retry`);
       expect(retried.status).toBe(409);

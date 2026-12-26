@@ -751,7 +751,7 @@ const markAppActiveOp: OperationHandler<z.infer<typeof markAppActiveInput>, Dash
   const input = markAppActiveInput.parse(raw);
   ctx.sql.exec(
     `UPDATE dashboard_apps SET status = 'active', hostname = COALESCE(?, hostname),
-       provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ?`,
+       provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ? AND COALESCE(provision_result, '') != '${DELETE_UNFINISHED}'`,
     [input.hostname ?? null, input.provisionResult ? JSON.stringify(input.provisionResult) : null, input.appScopeId],
   );
   clearPendingInstall(ctx, input.appScopeId);

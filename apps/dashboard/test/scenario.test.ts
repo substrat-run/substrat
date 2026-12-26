@@ -1491,6 +1491,42 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(unbinds.every((u) => u === 'failed/delete_unfinished')).toBe(true);
   });
 
+  it('a mark that cannot be written stops the delete before anything is released, and the row is unchanged', async () => {
+    const acme = await bootstrap('acme-mark-fails');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Marked',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status: 'archived' }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      unbindScopeHostnames: async () => void calls.push('unbind'),
+      listSnapshots: async () => [],
+      reapScopeAsJob: async () => {
+        calls.push('reap-job');
+        throw new ControlPlaneError(409, 'names bound', undefined, { body: JSON.stringify({ reason: 'names_bound' }) });
+      },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+    // The same host, but the team's mark is refused.
+    const refusing = Object.create(host) as typeof host;
+    refusing.getScope = (async (...args: Parameters<typeof host.getScope>) => {
+      const scope = await host.getScope(...args);
+      return Object.create(scope, {
+        invoke: { value: (op: string, ...rest: unknown[]) => (op === 'dashboard/mark-app-failed' ? Promise.reject(new Error('the mark was refused')) : (scope.invoke as (...a: unknown[]) => unknown)(op, ...rest)) },
+      });
+    }) as typeof host.getScope;
+    const before = (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).find((a) => a.app_scope_id === appScopeId);
+
+    await expect(deleteApp(refusing, { node: acme, appScopeId, controlPlane: cp })).rejects.toThrow(/mark was refused/);
+    expect(calls).toEqual(['reap-job']);
+    const after = (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).find((a) => a.app_scope_id === appScopeId);
+    expect(after).toEqual(before);
+  });
+
   it.each([
     ['backup_empty', /^The backup .* came out empty, so the data was kept/],
     ['kept_copy', /^An earlier version .* so the data was kept/],

@@ -180,7 +180,7 @@ export const isTooLargeToCopy = (e: unknown): boolean => e instanceof ControlPla
 
 /** The sentence a delete ends with while the copy of a large app is still being made: nothing is deleted yet. */
 export const COPYING_TEXT =
-  'The app is offline, and its data is being copied before it is deleted. Nothing has been deleted yet. ' +
+  'The app is offline, and its data is being copied before it is deleted. Nothing has been deleted yet, and until it is the app still counts toward your storage. ' +
   'Press Delete again when the copy is whole. If the copy fails, nothing is deleted: the app stays offline with its data kept, and Substrat support can bring it back.';
 
 /** A refused or failed wipe of an offline app as its team reads it: why the data is kept, and what to do. The plane's own sentence speaks to staff, so it is never passed on. */
