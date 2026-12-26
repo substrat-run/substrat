@@ -1120,8 +1120,10 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       }
     };
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      // A busy scope (`holdCallsMs`): from this try's first copy again, the calls at the source's door wait
-      // from the last page to the seal. Ended here whatever the attempt does, and by the source at its bound.
+      // A busy scope (`holdCallsMs`): from this try's first copy again, the calls at the source's door wait through
+      // the window (from the round that found the source caught up; on the frozen load, from the last page) to the
+      // seal. Ended here whatever the attempt does, and by the source at its bound. While it stands the source's
+      // alarm runs nothing (decision (a), `CallDoor.unlessHeld`).
       const holdId = ulid();
       let holdUntil = 0;
       const holdCalls = async (): Promise<void> => {

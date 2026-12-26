@@ -3,14 +3,15 @@
  * frozen load instead when it cannot: a store whose unique key reads a generated column, decided before the first
  * page; or once, after `FACET_MOVE_MAX_WINDOWS` rounds that each caught up with a source written again.
  */
-import { runInDurableObject } from 'cloudflare:test';
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { SCOPE_COPY_LEASE_MS } from '@substrat-run/kernel';
 import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
+import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
 import { bound } from './move-sides.js';
-import { e, eventually, existingScope, invoke, routed, side } from './move-fixture.js';
+import { e, eventually, existingScope, invoke, movedScope, routed, side } from './move-fixture.js';
 
 /** The source's store gains `fx_gen`, whose unique key is on its generated column `g`, with two rows. */
 const withGeneratedKey = (s: string) =>
@@ -139,4 +140,64 @@ it('takes no round from a source that does not follow its capture, and moves it 
   const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: to.side, toClass: 'supervised' });
   expect(sealed).toMatchObject({ attempt: 2, frozen: 'the source does not follow a capture (it was deployed before rounds)' });
   expect(to.rounds.n).toBe(0);
+});
+
+/** The object form's daily outbox prune, due now: an alarm job that records when it ran (`ranAt`). */
+const pruneDue = (s: string) =>
+  runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), async (_i, state) => {
+    await state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 1 });
+    await state.storage.setAlarm(Date.now());
+  });
+/** When the prune last ran, and the alarm the object holds. */
+const pruneSeen = (s: string) =>
+  runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), async (_i, state) => ({
+    ranAt: (await state.storage.get<{ ranAt?: number }>(OUTBOX_PRUNE_ALARM_KEY))?.ranAt ?? null,
+    alarm: await state.storage.getAlarm(),
+  }));
+
+it('runs the alarm a hold deferred exactly once after the hold ends', async () => {
+  const { s } = await existingScope();
+  const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  const source = side(e.OBJECT_SCOPE, s);
+  expect(await source.holdCalls!('h', 5_000)).toEqual({ held: true });
+  await pruneDue(s);
+  await runDurableObjectAlarm(stub);
+  expect((await pruneSeen(s)).ranAt).toBeNull();
+  await source.releaseCalls!('h');
+  await runDurableObjectAlarm(stub);
+  const ran = (await pruneSeen(s)).ranAt;
+  expect(ran).not.toBeNull();
+  // Due again only tomorrow: a second alarm does not run it again.
+  await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
+  await runDurableObjectAlarm(stub);
+  expect((await pruneSeen(s)).ranAt).toBe(ran);
+});
+
+it("keeps a facet's due wake for the hold's end while a rollback holds the supervisor's calls", async () => {
+  const { s } = await movedScope();
+  const supervisor = e.SCOPE.get(e.SCOPE.idFromName(s));
+  const seen = () =>
+    runInDurableObject(supervisor, async (_i, state) => ({
+      want: (state.storage.sql.exec(`SELECT value FROM _substrat_supervisor WHERE key = 'want_at'`).toArray()[0]?.value as string | undefined) ?? null,
+      alarm: await state.storage.getAlarm(),
+    }));
+  const due = () =>
+    runInDurableObject(supervisor, async (_i, state) => {
+      state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_supervisor (key, value) VALUES ('want_at', ?)`, String(Date.now() - 1));
+      await state.storage.setAlarm(Date.now());
+    });
+  const asked = Date.now();
+  expect(await side(e.SCOPE, s).holdCalls!('h', 5_000)).toEqual({ held: true });
+  await due();
+  await runDurableObjectAlarm(supervisor);
+  const held = await seen();
+  expect(Number(held.want)).toBeGreaterThan(asked);
+  expect(Number(held.want)).toBeLessThanOrEqual(asked + 5_000 + 50);
+  expect(held.alarm).toBeLessThanOrEqual(Number(held.want));
+  // Released, a wake due is taken and the facet's alarm forwarded, as before any hold.
+  await side(e.SCOPE, s).releaseCalls!('h');
+  await due();
+  const planted = (await seen()).want;
+  await runDurableObjectAlarm(supervisor);
+  expect((await seen()).want).not.toBe(planted);
 });

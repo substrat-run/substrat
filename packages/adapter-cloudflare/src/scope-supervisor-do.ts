@@ -833,6 +833,12 @@ export function defineScopeSupervisorDO(
       return v === null ? null : Number(v);
     }
 
+    /** The facet's wake, deferred to `at` (a hold's end): nothing it wants runs before. */
+    #deferUntil(at: number): void {
+      const want = this.#wantAt();
+      this.#write(KEY_WANT_AT, String(Math.max(want ?? at, at)));
+    }
+
     #want(at: number): void {
       const current = this.#wantAt();
       if (current === null || at < current) this.#write(KEY_WANT_AT, String(at));
@@ -1162,19 +1168,29 @@ export function defineScopeSupervisorDO(
       if (this.#fenced !== null) return;
       this.#inflight += 1;
       let reply: SupervisedReply | undefined;
+      let deferred = false;
       try {
         // Arm again first, so this wake's own work is covered whatever happens below.
         await this.#preArm();
         const want = this.#wantAt();
         if (want !== null && want <= Date.now()) this.#write(KEY_WANT_AT, null);
         this.#closeEnded();
-        reply = await this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall()));
+        // Track B, decision (a): while a rollback holds this scope's calls (`holdCalls`), the facet's alarm is not
+        // forwarded, so it runs nothing and writes nothing: what it wanted waits for the hold's end at the latest,
+        // which the hold's bound caps (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already forwarded when a hold begins
+        // counts as a call inside. This object's own rows (the pre-arm, the wake) are not the scope's store.
+        const ran = await this.#door.unlessHeld(() => this.#inside((facet) => facet.supervisedCall('alarm', [], this.#platformCall())));
+        if ('heldUntil' in ran) {
+          deferred = true;
+          this.#deferUntil(ran.heldUntil);
+        } else reply = ran.value;
       } catch (err) {
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
         this.#inflight -= 1;
         try {
-          this.#note(reply);
+          // A deferred alarm did not fail: what it wanted is kept for the hold's end.
+          if (!deferred) this.#note(reply);
           await this.#settleAlarm();
         } catch (err) {
           console.error('substrat: scope supervisor could not settle its alarm', err);

@@ -7037,12 +7037,20 @@ function scopeClass(
       if (runtime === 'object' && this.env.SCOPE_SUPERVISED && (await this.facetMoveOnWake())) return;
       this.#alarmRuns++;
       try {
-        await this.armLiveExpiry();
-        await this.runScopeWake();
-        await this.retryHandoff();
-        await this.runPurgeAlarm();
-        // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
-        await this.runOutboxPruneAlarm();
+        // Track B, decision (a): while a move holds this scope's calls (`holdCalls`), its alarm runs nothing and
+        // writes nothing, and comes back when the hold ends at the latest, which its bound caps
+        // (`FACET_MOVE_CALL_HOLD_MAX_MS`). One already running when a hold begins counts as a call inside: the hold
+        // waits for it, or answers `held: false` if it outlasts the bound. A facet's alarm is deferred by its
+        // supervisor, whose door is the one a rollback holds.
+        const ran = await this.#door.unlessHeld(async () => {
+          await this.armLiveExpiry();
+          await this.runScopeWake();
+          await this.retryHandoff();
+          await this.runPurgeAlarm();
+          // Last, so it sees what the others armed and asks no wake of its own if one is due within a day.
+          await this.runOutboxPruneAlarm();
+        });
+        if ('heldUntil' in ran) await this.armAlarmBy(ran.heldUntil);
       } finally {
         this.#alarmRuns--;
       }
