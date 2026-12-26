@@ -1454,7 +1454,9 @@ answers that the call is not available, so the group is additive. The source cal
 the presign and the process) and the call that redeems a proof are not in it yet.
 What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
 upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
-and app, and refused for another (`apps/vertical-egress/test/relay-from-handle.workerd.test.ts`). It does not show
+and app. An active sibling scope of the same tenant and app is admitted for a proven caller, by the relay's existing
+policy; any other scope, another tenant's included, is refused (`apps/vertical-egress/test/relay-from-handle.workerd.test.ts`,
+which answers its scope lookup for a sibling, another app's scope, an inactive one and an unknown one). It does not show
 Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
 held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
 
