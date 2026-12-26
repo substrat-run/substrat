@@ -12,7 +12,7 @@ import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID, DUE_SCHEDULE, scheduleMod } from '@substrat-run/contract-tests';
 import { OVERDUE_SEEN_KEY, PURGE_ALARM_KEY, SCOPE_SERVED_KEY, type PurgeAlarmState } from '../src/scope-do.js';
 import { SCOPE_SWEEPER_NAME, SWEEP_NET_PREFIX, type ScopeSweeperDo, type ScopeSweepOutcome, type SweepNetMark } from '../src/scope-sweeper-do.js';
-import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, FIRST_DUE_NET_MODE, firstDueScript, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
+import { CADENCE_EXECUTOR_TEST, cadenceDueHost, FIRST_DUE_GRACE_MS, FIRST_DUE_NET_MODE, FIRST_DUE_NET_PULSE, firstDueScript, SCOPE_WORK_POINTS, type CadenceExecutorTestState } from './worker.js';
 import { warmDurableObject } from './do-warmup.js';
 
 const SCHED = scheduleMod.manifest.id;
@@ -952,21 +952,31 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     const tallyOf = (name: string) => ({ ...(globalThis as Record<symbol, Record<string, Record<string, number>>>)[TALLY]?.[name] });
 
     /**
-     * The budget: what one idle pass over a proven scope writes, per table. `compare` visits the scope as a
-     * pass with the net unbound does, and in the pulse window (pinned on here) that visit reports its pulse:
-     * 3 rows of `_substrat_platform_requests` (the queued report, index entries included) and 1 of
-     * `_substrat_meta`. `on` leaves the scope: it writes nothing, and the sweeper writes no row, only arming
-     * its next pass. A failure names the table that moved.
+     * The budget: what one idle pass over a proven scope writes, per table, counted as `tallied` counts. A visit
+     * in the pulse window reports the scope's pulse: 3 rows of `_substrat_platform_requests` (the queued
+     * report, index entries included) and 1 of `_substrat_meta`. A visit outside it writes nothing. The net
+     * adds one key in the sweeper's own storage (`kv`) at each visit that proves the scope, which `on` makes
+     * once per net interval (twenty minutes, so about 72 a day per scope). A pass the net leaves the scope in
+     * writes nothing. Every pass re-arms the sweeper's own alarm, which is no row. A failure names the table
+     * that moved.
      */
     it.each([
-      ['compare', { _substrat_platform_requests: 3, _substrat_meta: 1 }],
-      ['on', {}],
-    ] as const)('budget: one idle pass over a proven scope in %s writes, per table, what it did', async (mode, scopeRows) => {
+      ['compare, in the pulse window, mark held', 'compare', true, false, { _substrat_platform_requests: 3, _substrat_meta: 1 }, { alarm: 1 }],
+      ['compare, outside the pulse window', 'compare', false, false, {}, { alarm: 1 }],
+      ['on, the scope left', 'on', true, false, {}, { alarm: 1 }],
+      ['on, the net due: visited and marked again', 'on', true, true, { _substrat_platform_requests: 3, _substrat_meta: 1 }, { kv: 1, alarm: 1 }],
+    ] as const)('budget: one idle pass, %s, writes per table what it did', async (_name, mode, pulse, due, scopeRows, netRows) => {
       const { s, net, netPass } = await provenIn(mode);
-      await tallied(fdDo(s), `scope-${mode}`);
-      await tallied(net, `net-${mode}`);
-      expect(await netPass()).toMatchObject(mode === 'on' ? { skipped: 1 } : { wouldSkip: 1, missed: 0 });
-      expect({ scope: tallyOf(`scope-${mode}`), net: tallyOf(`net-${mode}`) }).toEqual({ scope: scopeRows, net: { alarm: 1 } });
+      if (due) await netDue(net as unknown as DurableObjectStub, s);
+      await tallied(fdDo(s), `scope-${_name}`);
+      await tallied(net, `net-${_name}`);
+      (globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_PULSE] = pulse;
+      try {
+        await netPass();
+      } finally {
+        delete (globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_PULSE];
+      }
+      expect({ scope: tallyOf(`scope-${_name}`), net: tallyOf(`net-${_name}`) }).toEqual({ scope: scopeRows, net: netRows });
     });
 
     it.each(['compare', 'on'] as const)('%s: a retry due while a new version is served is made exactly once', async (mode) => {
