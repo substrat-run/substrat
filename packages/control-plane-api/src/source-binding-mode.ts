@@ -1,6 +1,8 @@
 import {
+  SOURCE_CREDENTIAL_GENERATION_KEY,
   SOURCE_READ_REASON,
   fileSourceRoot,
+  storedCredentialGeneration,
   isVerticalConnectorProvider,
   permissionKey,
   sourceBindingModeKey,
@@ -11,7 +13,9 @@ import {
   type PlatformActorId,
   type ScopeId,
   type SourceBindingMode,
+  type ConnectionId,
   type SourceBindingModeView,
+  type StoredCredentialGeneration,
   type StoredSourceBindingMode,
   type TenantId,
   substratError,
@@ -102,7 +106,8 @@ async function storedChoice(host: ScopeHost, connection: Connection, scopeId: Sc
 }
 
 function viewOf(bound: Bound, scopeId: ScopeId, mode: SourceBindingMode, stored: StoredSourceBindingMode | null, askedBy: string | undefined): SourceBindingModeView {
-  const current = stored && stored.boundAt === bound.prepared.binding.boundAt ? stored : null;
+  // A choice made for an earlier binding or an earlier key (#4315) is not the folder's: no time is shown for it.
+  const current = stored && stored.boundAt === bound.prepared.binding.boundAt && stored.mode === mode ? stored : null;
   return sourceBindingModeView.parse({
     connectionId: bound.connection.id,
     scopeId,
@@ -130,24 +135,58 @@ export async function readSourceBindingMode(
 export async function setSourceBindingMode(
   host: ScopeHost,
   actor: PlatformActorId,
-  input: SourceBindingModeTarget & { mode: SourceBindingMode; changedBy: string },
+  input: SourceBindingModeTarget & {
+    mode: SourceBindingMode;
+    changedBy: string;
+    /**
+     * #4315 (B4, C1): the generation this very submit's rotation wrote (`raiseCredentialGeneration`), when the
+     * person typed the connection's credential in it. It is the proof that lets them choose `read-write`
+     * whoever connected the account first, and the write lands only while it is still the connection's
+     * generation. Without it (the dashboard's door), the generation held now is the one the write is fenced on.
+     */
+    credential?: StoredCredentialGeneration;
+    /**
+     * #4315: the binding the person's answer was for (its `boundAt`), when a form showed one. The choice is recorded
+     * for that binding and no other: refused when the folder is bound another way now, and stored with this
+     * `boundAt`, so a binding made again at any later moment matches no choice and reads `read`.
+     */
+    boundAt?: string;
+  },
   options: SourceBindingModeOptions,
 ): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
   const bound = await boundForUploads(host, actor, input, options);
   const { connection, prepared } = bound;
-  // D-99, §20: widening a connection that is not the scope's own is its holder's alone; narrowing is anyone's the caller permits.
-  if (input.mode === 'read-write' && bound.holderOnly && !isConnectionHolder(connection, input.changedBy)) {
+  // D-99, §20: widening a connection that is not the scope's own is its holder's alone; narrowing is anyone's the
+  // caller permits. A person who typed the credential in this submit holds it, which is the proof (B4).
+  if (input.mode === 'read-write' && bound.holderOnly && !input.credential && !isConnectionHolder(connection, input.changedBy)) {
     throw substratError('forbidden', SHARED_WRITE_HOLDER_ONLY);
   }
+  const of = { tenantId: connection.tenantId };
+  // C1: the generation the write is fenced on, and the one the choice is recorded for.
+  if (input.boundAt !== undefined && input.boundAt !== prepared.binding.boundAt) {
+    throw substratError('conflict', 'the folder was connected again after the question was shown; nothing was changed');
+  }
+  const fence = input.credential ?? (await host.admin.getConnectorState(connection.id, SOURCE_CREDENTIAL_GENERATION_KEY, of));
+  const generation = storedCredentialGeneration.safeParse(fence);
   if (prepared.mode === input.mode) {
     return { ...viewOf(bound, input.scopeId, prepared.mode, await storedChoice(host, connection, input.scopeId), input.changedBy), changed: false };
   }
-  const value = storedSourceBindingMode.parse({ mode: input.mode, boundAt: prepared.binding.boundAt, setAt: new Date(options.now()).toISOString() });
+  const value = storedSourceBindingMode.parse({
+    mode: input.mode,
+    boundAt: input.boundAt ?? prepared.binding.boundAt,
+    setAt: new Date(options.now()).toISOString(),
+    ...(generation.success ? { generation: generation.data.generation } : {}),
+  });
   const operationId = ulid();
   const done = await auditedChange({
     flow: 'source-binding-mode',
     operationId,
-    run: () => host.admin.putConnectorState(connection.id, sourceBindingModeKey(input.scopeId), value, { tenantId: connection.tenantId }),
+    // Written only while the connection's generation is still the fence: a rotation in between wins, and the
+    // choice made for the credential it replaced is never recorded for the new one.
+    run: async () => {
+      const landed = await host.admin.putConnectorStateFenced(connection.id, { key: SOURCE_CREDENTIAL_GENERATION_KEY, expected: fence }, [{ key: sourceBindingModeKey(input.scopeId), value }], of);
+      if (!landed) throw substratError('conflict', "the connection's key changed while its folder's mode was being set; nothing was changed");
+    },
     refused: () => false,
     record: (phase) =>
       host.admin.recordConnectionBindingChange(actor, {

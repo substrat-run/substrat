@@ -1,5 +1,12 @@
 # @substrat-run/vertical-host
 
+## 0.303.0
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
 ## 0.302.0
 
 ### Minor Changes

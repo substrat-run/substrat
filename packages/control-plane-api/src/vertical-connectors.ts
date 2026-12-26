@@ -52,6 +52,9 @@ import {
   type SourceProcessDeclaration,
   type SourceProcessRequest,
   sourceBindingModeKey,
+  SOURCE_CREDENTIAL_GENERATION_KEY,
+  sourceBindingLabelKey,
+  storedSourceBindingLabel,
   sourceBindingModeOf,
   fileSourceRoot,
   type FileSourceChange,
@@ -961,6 +964,8 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   const resolved = await deps.resolve({ tenantId: connection.tenantId, vertical: connection.vertical, scopeId, provider: connection.provider, connectionOwner: connection.ownerScopeId });
   if ('refused' in resolved) throw new Error(resolved.refused);
   let options: Record<string, unknown> = raw;
+  // #4315: the connector's own words for where the binding points, if its `bind` gave them.
+  let label: string | undefined;
   if (resolved.declaration.binds) {
     const lease = await claimStateLease(deps, connection, scopeId);
     if (!lease) throw new Error(`another call of connection ${connection.id} is writing scope ${scopeId}'s connector state; bind again shortly`);
@@ -982,11 +987,19 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
     const result = connectorBindResult.safeParse(outcome.result);
     if (!result.success) throw new Error(`the ${connection.provider} connector answered a binding that does not read as one`);
     options = result.data.options;
+    label = result.data.label;
   } else if (Object.keys(raw).length > 0) {
     throw new Error(`'${connection.provider}' takes no binding options (its connector declares no bind); got ${Object.keys(raw).join(', ')}`);
   }
   const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
+  // Beside the binding, keyed to its `boundAt`; a bind without a text clears the one before.
+  await host.admin.putConnectorState(
+    connection.id,
+    sourceBindingLabelKey(scopeId),
+    label ? storedSourceBindingLabel.parse({ label, boundAt: binding.boundAt }) : null,
+    { tenantId: connection.tenantId },
+  );
   // #4315 §4.9: a connector that signs read links has its server's headers checked on the folder just bound.
   if (resolved.declaration.presign) await headerCheckThrough(deps, connection, scopeId);
   return binding;
@@ -1182,7 +1195,12 @@ export function verticalConnectorUploader(deps: VerticalConnectorDeps) {
     const binding = stored.data;
     const root = fileSourceRoot.safeParse(binding.options.fileSourceRoot);
     if (!root.success) return { ok: false, why: 'unsupported' };
-    const mode = sourceBindingModeOf(binding, await deps.host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), at));
+    // #4315: the choice holds for this binding and this credential; a rotation since it was made reads `read`.
+    const mode = sourceBindingModeOf(
+      binding,
+      await deps.host.admin.getConnectorState(connection.id, sourceBindingModeKey(scopeId), at),
+      await deps.host.admin.getConnectorState(connection.id, SOURCE_CREDENTIAL_GENERATION_KEY, at),
+    );
     // The key from the connection's own opened credential, never from a request, and never handed to code.
     const secret = opened.secret as Readonly<Record<string, string>>;
     const { signing } = presign;
