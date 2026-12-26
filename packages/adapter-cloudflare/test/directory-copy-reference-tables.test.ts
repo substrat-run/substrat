@@ -49,3 +49,11 @@ it('names each table read by reference with its rows at the instant, and writes 
   for (const t of page.referenceTables!) expect(written[t.table], `${t.table} wrote rows on the first page: ${JSON.stringify(written)}`).toBeUndefined();
   expect(written['_directory_copy_tables'] ?? 0, JSON.stringify(written)).toBeLessThanOrEqual(120);
 });
+
+it('names them on a copy of ONE page too, whose first page is also its last and drops the snapshot', async () => {
+  const stub = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`ref-tables-one-${ulid()}`));
+  const page = await runInDurableObject(stub, (instance) =>
+    (instance as unknown as { exportDumpPage(c: null, o: object): Promise<DirectoryDumpPage> }).exportDumpPage(null, { byReference: 'on', maxBytes: 1e9 }));
+  expect(page.next).toBeNull();
+  expect(page.referenceTables!.length).toBe(5);
+});

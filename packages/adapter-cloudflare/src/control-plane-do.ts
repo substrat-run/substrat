@@ -4299,6 +4299,8 @@ export class ControlPlaneDO extends DurableObject {
     }
     // A full page that ended on the last row of the last table still says `next`; the page after
     // it is empty, and is the one that drops the snapshot.
+    // Read before the last page drops the snapshot: a copy of one page is both its first and its last.
+    const referenceTables = taken && mode === 'on' ? this.referenceTables() : undefined;
     let referenceCheck: DirectoryCopyReferenceCheck[] | undefined;
     if (next === null) {
       if (mode === 'verify') referenceCheck = this.checkReferences();
@@ -4309,7 +4311,7 @@ export class ControlPlaneDO extends DurableObject {
       tables,
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
-      ...(taken && mode === 'on' ? { referenceTables: this.referenceTables() } : {}),
+      ...(referenceTables ? { referenceTables } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
   }
