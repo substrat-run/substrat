@@ -59,12 +59,17 @@ async function movedScope() {
  * The supervisor class as the rolling-back host reaches it, with a person's write sent through the route
  * just before every seal of the facet (`wipeCarried`), by `write`. `releaseCalls` is reported to
  * `onRelease` first, and dropped when `keepHold`, so only the hold's own bound can let a held write in.
+ * `routeBackAfterMs` keeps a seal that held the calls from answering for that long, so the route moves back
+ * that much after the seal: past the hold's bound, the held write meets the sealed facet and the record
+ * still naming it.
  */
-function writtenBeforeEverySeal(write: (n: number) => Promise<unknown>, opts: { onRelease?: () => Promise<void>; keepHold?: boolean } = {}) {
+function writtenBeforeEverySeal(write: (n: number) => Promise<unknown>, opts: { onRelease?: () => Promise<void>; keepHold?: boolean; routeBackAfterMs?: number } = {}) {
   const writes: Promise<unknown>[] = [];
   /** When the hold of the attempt sending the write was asked for, or null when it holds nothing. */
   let heldSince: number | null = null;
   const waited: number[] = [];
+  /** How long after its hold began a seal that held the calls answered. */
+  const sealedAfter: number[] = [];
   const ns = {
     idFromName: (name: string) => e.SCOPE.idFromName(name),
     get: (id: DurableObjectId) => {
@@ -93,7 +98,10 @@ function writtenBeforeEverySeal(write: (n: number) => Promise<unknown>, opts: { 
               const sent = write(writes.length);
               writes.push(since === null ? sent : sent.then(() => void waited.push(Date.now() - since)));
               if (since === null) await sent;
-              return target.wipeCarried!(...args);
+              const sealed = await target.wipeCarried!(...args);
+              if (since !== null) sealedAfter.push(Date.now() - since);
+              if (since !== null && opts.routeBackAfterMs) await new Promise((resolve) => setTimeout(resolve, opts.routeBackAfterMs));
+              return sealed;
             };
           }
           return (...args: unknown[]) => target[name]!(...args);
@@ -101,14 +109,14 @@ function writtenBeforeEverySeal(write: (n: number) => Promise<unknown>, opts: { 
       });
     },
   } as unknown as DurableObjectNamespace;
-  return { ns, writes, waited };
+  return { ns, writes, waited, sealedAfter };
 }
 
 const routes: [string, (t: TenantId, s: ScopeId) => (n: number) => Promise<unknown>][] = [
   // Under the hint the route learned: straight to the supervisor's door.
   ['with a moved hint', (t, s) => (n) => invoke(routed, t, s, 'facets/touch', { noteId: `w${n}` })],
-  // With none: the object form answers that the scope moved, and the call is made at the supervisor's door.
-  // The one call alone, as the route sends it, since a host's own reads before it would teach it the hint.
+  // With none: the object form answers that the scope moved, and the call is made at the supervisor's door;
+  // past the facet's seal, the object form waits for the route back instead and serves it. The one call alone, as the route sends it, since a host's own reads before it would teach it the hint.
   ['with no hint yet', (t, s) => (n) => unhinted(s).invoke('facets/touch', { noteId: `w${n}` }, owner, t, s)],
 ];
 
@@ -129,14 +137,29 @@ describe('a busy scope rolled back out of its facet (scope-facets.md §6)', () =
     expect(await notes(t, s)).toEqual([4, 4]);
   });
 
-  it.each(routes)('holds a write %s at the supervisor until the bound, when the rollback never releases it', async (_label, writer) => {
+  it.each(routes)('holds a write %s until the bound or the route back, when the rollback never releases it', async (label, writer) => {
     const { t, s } = await movedScope();
     const holdMs = 200;
-    const { ns, writes, waited } = writtenBeforeEverySeal(writer(t, s), { keepHold: true });
+    const { ns, writes, waited, sealedAfter } = writtenBeforeEverySeal(writer(t, s), { keepHold: true });
     expect(await hostOver(ns).rollbackScopeFromFacetLocal(s, { holdCallsMs: holdMs })).toMatchObject({ class: 'object', attempt: 2 });
     await Promise.all(writes);
-    // Sent after the hold began, and let in by its bound alone: never sooner. A lower bound, so a slow run
-    // can only make it later.
+    // Sent after the hold began. Under the hint it waits at the supervisor's door, and only the bound lets it
+    // in. With none, the object form may meet it after the facet's seal and wait for the route back instead:
+    // then it runs once the route is back, which is after the seal. Never sooner either way. Lower bounds, so
+    // a slow run can only make it later.
+    expect(waited).toHaveLength(1);
+    expect(waited[0]).toBeGreaterThanOrEqual(label === 'with a moved hint' ? holdMs : Math.min(holdMs, sealedAfter[0]!));
+    expect(await notes(t, s)).toEqual([4, 4]);
+  });
+
+  it.each(routes)('serves a write %s that its bound lets in between the seal and the route back, once the route is back', async (_label, writer) => {
+    const { t, s } = await movedScope();
+    const holdMs = 200;
+    // The route moves back well past the bound: the held write reaches the sealed facet first, and is then
+    // asked of the object form, which waits for the route rather than send it to the facet.
+    const { ns, writes, waited } = writtenBeforeEverySeal(writer(t, s), { keepHold: true, routeBackAfterMs: holdMs + 150 });
+    expect(await hostOver(ns).rollbackScopeFromFacetLocal(s, { holdCallsMs: holdMs })).toMatchObject({ class: 'object', attempt: 2 });
+    await Promise.all(writes);
     expect(waited).toHaveLength(1);
     expect(waited[0]).toBeGreaterThanOrEqual(holdMs);
     expect(await notes(t, s)).toEqual([4, 4]);
