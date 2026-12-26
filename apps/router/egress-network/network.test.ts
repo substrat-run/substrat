@@ -42,6 +42,8 @@ describe('the app egress network service (allow public only)', () => {
     'http://[::127.0.0.1]/',
     'http://[2001::1]/',
     'http://198.18.0.1/',
+    'http://[::ffff:0:a00:1]/',
+    'http://[::ffff:0:7f00:1]/',
   ])('refuses %s at connect', async (url) => {
     expect(await refused(env.NET_PUBLIC, url)).toMatch(/not allowed/);
   });

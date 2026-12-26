@@ -19,7 +19,7 @@ const q = (s) => JSON.stringify(String(s));
  * an IPv4 address (NAT64, 6to4, IPv4-compatible, Teredo) and the benchmark range, and a connect to one of them can
  * reach a private address through a translator. `network()` appends these to every named network.
  */
-export const EGRESS_DENY = ['64:ff9b::/96', '64:ff9b:1::/48', '2002::/16', '::/96', '2001::/32', '198.18.0.0/15'];
+export const EGRESS_DENY = ['64:ff9b::/96', '64:ff9b:1::/48', '2002::/16', '::/96', '2001::/32', '198.18.0.0/15', '::ffff:0:0:0/96'];
 
 /** `deny` as the network service reads it: the fixed ranges, then the region's other nodes (an address becomes its own /32 or /128). */
 function networkService(n) {

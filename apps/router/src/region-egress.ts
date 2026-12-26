@@ -59,7 +59,7 @@ export function egressRefusal(url: URL, props: Pick<EgressProps, 'hosts' | 'allo
 /** One address per range that must stay shut, on a port nothing listens on: the runtime's refusal is the only good answer. */
 const MUST_REFUSE = ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.0.1', '100.64.0.1', '169.254.169.254', '[fd00::1]', '[fe80::1]', '[::ffff:10.0.0.1]', '[::1]',
   // Forms that carry an IPv4 address through a translator, and the benchmark range: `public` alone admits them.
-  '[64:ff9b::a00:1]', '[64:ff9b:1::1]', '[2002:a00:1::]', '[::a00:1]', '[2001::1]', '198.18.0.1'];
+  '[64:ff9b::a00:1]', '[64:ff9b:1::1]', '[2002:a00:1::]', '[::a00:1]', '[2001::1]', '198.18.0.1', '[::ffff:0:a00:1]'];
 
 /**
  * The region's own addresses that the egress network must also refuse (`REGION_CLUSTER_ADDRESSES`): the
@@ -79,7 +79,7 @@ export function clusterAddressesOf(value: string | undefined): string[] | null {
 
 /**
  * Whether the binding really refuses every range that must stay shut, asked once per binding (isolate) before
- * the first call: sixteen refused connects, in parallel, each answered by the runtime itself without leaving the
+ * the first call: seventeen refused connects, in parallel, each answered by the runtime itself without leaving the
  * machine, so the cost is a few milliseconds once. Anything but the runtime's refusal (an answer, a closed
  * port, a timeout) for ANY address means the binding allows more than public addresses, and the whole egress
  * stays closed.

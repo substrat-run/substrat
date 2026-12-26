@@ -111,15 +111,21 @@ export async function regionHealth(request: Request, env: DirectoryEnv): Promise
  * then the last failure. Only a READ the region makes for itself, before anything is dispatched to an app, is passed
  * through here; a call to an app is never retried.
  */
-export async function withDirectoryRetry<T>(env: DirectoryEnv, read: () => Promise<T>): Promise<T> {
+export const directoryRetryBudget = (env: DirectoryEnv) => {
   const budget = Number(env.REGION_DIRECTORY_RETRY_MS ?? 2000);
-  const until = Date.now() + (Number.isFinite(budget) && budget >= 0 ? budget : 2000);
+  return Number.isFinite(budget) && budget >= 0 ? budget : 2000;
+};
+
+export async function withDirectoryRetry<T>(env: DirectoryEnv, read: () => Promise<T>): Promise<T> {
+  const until = Date.now() + directoryRetryBudget(env);
   for (let wait = 50; ; wait = Math.min(wait * 2, 400)) {
     try {
       return await read();
     } catch (error) {
-      if (Date.now() + wait >= until) throw error;
-      await new Promise((resolve) => setTimeout(resolve, wait));
+      // Jittered, so requests meeting a struggling owner together do not come back together.
+      const pause = Math.round(wait * (0.5 + Math.random()));
+      if (Date.now() + pause >= until) throw error;
+      await new Promise((resolve) => setTimeout(resolve, pause));
     }
   }
 }

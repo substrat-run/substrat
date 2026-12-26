@@ -3,7 +3,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { FLEET_CONFIGURE_PATH, FLEET_CONFIGURE_MAX_BYTES, fleetConfigure, fleetConfigureKey, fleetConfigureRefusal } from '@substrat-run/contracts';
 import { FLEET_DIRECTORY_PATH, FLEET_HEALTH_PATH, REGION_UNAVAILABLE_BINDING, regionUnavailableValue, type FleetDirectory, type RouteTarget } from '@substrat-run/contracts';
 import router, { answerProblem, type Env } from './worker.js';
-import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, withDirectoryRetry, type DirectoryEnv } from './region-directory.js';
+import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, withDirectoryRetry, directoryRetryBudget, type DirectoryEnv } from './region-directory.js';
 
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
@@ -37,6 +37,8 @@ interface Placement extends Installation {
   app: string;
   scope: string;
   hosts?: string[] | null;
+  /** What is left of the worker's directory-read budget, for the supervisor's own read: the two together stay within it. */
+  retryMs?: number;
 }
 
 // The scope owns one current installation. A ref may still serve other scopes after this one moves.
@@ -51,7 +53,7 @@ function publishedInstall(entry: FleetDirectory['entries'][number] | undefined, 
   return { team: tenant, release: entry.release, deploymentRef: target.deploymentRef };
 }
 
-async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number]): Promise<Response> {
+async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, entry?: FleetDirectory['entries'][number], retryMs?: number): Promise<Response> {
   const { tenantId: tenant, verticalSlug: app, scopeId: scope, deploymentRef } = target;
   if (!app || !deploymentRef) return answerProblem(502, 'This application is not available.');
   const install = env.REGION_ID ? publishedInstall(entry, tenant, app, scope) : await installation(env.ROUTES!, tenant, app, scope);
@@ -63,7 +65,7 @@ async function dispatch(env: RegionEnv, target: RouteTarget, request: Request, e
   const supervisor = env.APPS.getByName(JSON.stringify([team, app]));
   // celld 0.6.3 cannot carry a streaming request over a custom RPC. The router
   // stripped the caller's x-substrat-* headers. Only this hop sees placement.
-  const placement: Placement = { team, app, tenant, scope, release, deploymentRef, hosts: target.outboundHosts };
+  const placement: Placement = { team, app, tenant, scope, release, deploymentRef, hosts: target.outboundHosts, ...(retryMs === undefined ? {} : { retryMs }) };
   request.headers.set('x-substrat-placement', JSON.stringify(placement));
   return supervisor.fetch(request);
 }
@@ -207,7 +209,8 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
   }
 
   private async forward(request: Request): Promise<Response> {
-    const { team, app, tenant, scope, release, deploymentRef, hosts } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const { team, app, tenant, scope, release, deploymentRef, hosts, retryMs } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
+    const readEnv = retryMs === undefined ? this.env : { ...this.env, REGION_DIRECTORY_RETRY_MS: String(retryMs) };
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
@@ -222,7 +225,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
       let latest;
       try {
         latest = this.env.REGION_ID
-          ? publishedInstall(await withDirectoryRetry(this.env, () => directoryEntry(this.env, new URL(request.url).hostname)), tenant, app, scope)
+          ? publishedInstall(await withDirectoryRetry(readEnv, () => directoryEntry(this.env, new URL(request.url).hostname)), tenant, app, scope)
           : await installation(this.env.ROUTES!, tenant, app, scope);
       } catch {
         return unreachable();
@@ -316,6 +319,8 @@ export default {
     // The directory's owner not answering is a wait, not a fault: a request and the health probe get 503 with Retry-After.
     if (url.pathname === FLEET_HEALTH_PATH) return regionHealth(request, env).catch(unreachable);
     if (url.pathname === FLEET_CONFIGURE_PATH) return configure(request, env);
+    const began = Date.now();
+    const remaining = () => Math.max(0, directoryRetryBudget(env) - (Date.now() - began));
     let entry;
     try {
       entry = managed ? await withDirectoryRetry(env, () => directoryEntry(env, url.hostname)) : undefined;
@@ -327,7 +332,7 @@ export default {
       RATE_LIMIT_DO: env.RATE_LIMIT_DO,
       RATE_LIMITS: env.RATE_LIMITS,
       CONTROL_PLANE: noDirectory,
-      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry),
+      regionDispatch: (target, forwarded) => dispatch(env, target, forwarded, entry, remaining()),
     }, ctx);
   },
 };

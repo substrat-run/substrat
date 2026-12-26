@@ -358,15 +358,25 @@ it('retries only its own directory read while the owner moves, and dispatches an
   expect(reads).toBe(3); // two failed reads retried, the third answered
   expect(appFetch).toHaveBeenCalledTimes(1);
 
+  // A request with a body reaches the app whole after the retried reads: the body is not read before them.
+  // workerd's identity stream, which node lacks, is an ordinary transform here.
+  vi.stubGlobal('IdentityTransformStream', TransformStream);
+  failures = 2;
+  const posted = await region.fetch(new Request('https://app.example.test/', { method: 'POST', body: 'payload-body' }), env, { waitUntil: () => undefined } as unknown as ExecutionContext);
+  expect(posted.status).toBe(200);
+  expect(await appFetch.mock.calls.at(-1)![0].text()).toBe('payload-body');
+  vi.unstubAllGlobals();
+  expect(appFetch).toHaveBeenCalledTimes(2);
+
   // A failure after dispatch is the app's: the call is not made a second time.
   appFetch.mockRejectedValueOnce(new Error('node gone'));
   const lost = await ask().catch((e: unknown) => e);
   expect(lost instanceof Response ? lost.status : 'threw').not.toBe(200);
-  expect(appFetch).toHaveBeenCalledTimes(2);
+  expect(appFetch).toHaveBeenCalledTimes(3);
 
   // An owner that stays away costs the budget and no more: 503 with Retry-After, the app never called.
   failures = Infinity;
   const gone = await region.fetch(new Request('https://app.example.test/'), { ...env, REGION_DIRECTORY_RETRY_MS: '120' } as never, {} as ExecutionContext);
   expect([gone.status, gone.headers.get('retry-after')]).toEqual([503, '1']);
-  expect(appFetch).toHaveBeenCalledTimes(2);
+  expect(appFetch).toHaveBeenCalledTimes(3);
 });
