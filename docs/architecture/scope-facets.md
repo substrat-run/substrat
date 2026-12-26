@@ -1432,7 +1432,7 @@ The reads have one: `door.platform`, a group of calls on the door handle, answer
 the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
 `requestCheckout`, `listConnectLinks`, `mailInAddress` and the source calls `presignSourceItem`,
 `processSourceItem` and `uploadSourceItem` (one of its five steps): a fixed list, each with a strict schema, no path or URL
-to name, and arguments bounded to 64 KiB, and 1 MiB for an upload step, whose completion may report 10 000 ETags. Only control
+to name, and arguments bounded to 64 Ki characters, and 1 Mi characters (and a margin) for an upload step, whose completion may report 10 000 ETags; the bound counts characters of the JSON, not bytes. Only control
 data crosses: the file's bytes go from the browser to the customer's own storage by the links the platform signs, never
 through the host or the handle. The tenant is the handle's, pinned when the platform made it, and the
 scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
@@ -1442,7 +1442,7 @@ proven caller nor a credential, and the mail-in address reads only on a proven o
 answers that the call is not available, so the group is additive. The mounts take the source calls as `relay`:
 `mountSourceUpload(app, { …, relay: door.platform.uploadSourceItem })` and
 `mountSourceItemOpen(app, { …, relay: door.platform.presignSourceItem })`; they answer a refusal in the
-platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text.
+platform's code and reason alone, as from a worker, and a source call's refusal through the handle carries no detail text. A `Retry-After` survives the handle for a `rate_limited` refusal, the one code with a field for it; a `503`'s does not, and the caller sees the plain refusal.
 A mount given neither `relay` nor `access` refuses when it is set up, so it fails as the app starts. One given an `access` that reads
 `CONTROL_PLANE_URL` from a facet's env cannot be told from one on a worker, neither by the mount nor by the build check, so it
 fails at the first request with the helper's own error ("none was given").

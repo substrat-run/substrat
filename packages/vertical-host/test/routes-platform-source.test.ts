@@ -114,10 +114,19 @@ describe('the source calls through the door handle (25d A)', () => {
     expect(sent).toEqual([]);
   });
 
-  it('only the five steps are answered, and an argument past the bound is refused', async () => {
+  it('only the five steps are answered, and an upload step past the bound is refused as too large, with every other check passed', async () => {
     sent = [];
-    expect((await raw('uploadSourceItem', 'delete', { proof: PROOF, connectionId: 'c', sessionId: 'S1' })).code).toBe('validation_failed');
-    expect((await raw('uploadSourceItem', 'start', { proof: PROOF, connectionId: 'c', sessionId: 'S1', target: { name: 'x'.repeat(2_000_000) } })).code).toBe('validation_failed');
+    const upload = { proof: PROOF, connectionId: 'c', sessionId: 'S1' };
+    expect((await raw('uploadSourceItem', 'delete', upload)).code).toBe('validation_failed');
+    // A completion the schema allows: 10 000 ETags of 200 characters is 2.2M characters, over the bound.
+    const etags = (n: number, length: number) => Array.from({ length: n }, (_, i) => ({ number: i + 1, etag: 'e'.repeat(length) }));
+    const over = await raw('uploadSourceItem', 'complete', { ...upload, etags: etags(10_000, 200) });
+    expect(over).toMatchObject({ code: 'validation_failed', message: expect.stringContaining('too large') });
     expect(sent).toEqual([]);
+    // Under the bound, the same shape is sent: 3 500 ETags of 256 characters (the longest an ETag may be) is ~1.0M.
+    answer = () => new Response(JSON.stringify({ itemId: 'item-1' }), { status: 200 });
+    const under = await raw('uploadSourceItem', 'complete', { ...upload, etags: etags(3_500, 256) });
+    expect(under).toMatchObject({ ok: { itemId: 'item-1' } });
+    expect(sent).toHaveLength(1);
   });
 });
