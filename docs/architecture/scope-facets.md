@@ -356,7 +356,11 @@ script that ships the facet and binds the supervisor class beside the object for
 the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
 environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
 scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
-`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one before its
+`requestFacetMove`), `GET` reads where it stands (the class, the registration, and for a move under way its
+`progress`: the phase, `waiting`, `copying`, `loading`, `checking` or `sealed`, the try and the copy within it,
+the pages, change batches and load steps this copy did, when it last read the scope and when the scope last
+emitted an event; read from what the move and the scope keep anyway, so the read writes nothing and no step of
+the move writes more for it. No total is kept, and the load's steps leave no time), `POST …/facet-move/withdraw` withdraws one before its
 seal, a move under way included (`withdrawFacetMove`; refused `sealed` from the seal on, since that move
 finishes and a rollback is the way back, and `withdrawn: false` once it has finished, and `in-flight` while a rollback holds the scope's transition claim,
 or a move holds it with nothing registered to withdraw), and `POST …/facet-rollback` rolls a moved scope back while the

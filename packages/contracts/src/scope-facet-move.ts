@@ -49,8 +49,36 @@ export const facetMoveRegistration = z.object({
 });
 export type FacetMoveRegistrationWire = z.infer<typeof facetMoveRegistration>;
 
-/** Where one scope's move stands. */
-export const facetMoveState = z.object({ class: scopeClass, registration: facetMoveRegistration.nullable() });
+/**
+ * How far a move under way has come, read from what the move keeps anyway: nothing is written to say it.
+ * `phase`: `waiting` (registered: before its first wake, or between two tries), `copying` (pages, then the
+ * change batches since, read from the scope), `loading` (the target takes the copy in steps, then the
+ * attachment text), `checking` (loaded: the count check and the seal are next, in one run, with no boundary
+ * between them), `sealed` (past the seal, the point of no return: the route moves next). `try` is the try
+ * under way or next (the failed ones plus one), `copy` the copy within it (it copies again from the start
+ * when a write lands after its final batch). `pages`, `batches` and `loadSteps` count what this copy did; no
+ * total is kept. `sourceReadAt` is when the copy last read the scope (a page or a batch; the load reads it
+ * not), `lastEventAt` when the scope last emitted an event, which every write of an app's does. Absent
+ * when the move has stopped or no move is registered.
+ */
+export const facetMoveRunProgress = z.object({
+  phase: z.enum(['waiting', 'copying', 'loading', 'checking', 'sealed']),
+  try: z.number().int().positive(),
+  copy: z.number().int().positive().optional(),
+  pages: z.number().int().nonnegative().optional(),
+  batches: z.number().int().nonnegative().optional(),
+  loadSteps: z.number().int().nonnegative().optional(),
+  sourceReadAt: z.string().optional(),
+  lastEventAt: z.string().optional(),
+});
+export type FacetMoveRunProgress = z.infer<typeof facetMoveRunProgress>;
+
+/** Where one scope's move stands, and how far a move under way has come (absent from an older adapter). */
+export const facetMoveState = z.object({
+  class: scopeClass,
+  registration: facetMoveRegistration.nullable(),
+  progress: facetMoveRunProgress.optional(),
+});
 export type FacetMoveStateWire = z.infer<typeof facetMoveState>;
 
 /**

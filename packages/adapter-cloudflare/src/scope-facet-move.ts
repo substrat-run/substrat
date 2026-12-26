@@ -50,6 +50,7 @@
  */
 import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
+  FacetMoveRunProgress,
   ScopeDumpChange,
   ScopeDumpChanges,
   ScopeDumpPage,
@@ -197,6 +198,42 @@ export interface FacetMoveRegistration {
   copiedTries?: number;
   /** The move stopped by itself: no wake tries it again until a person asks again or withdraws it. */
   stopped?: FacetMoveStopped;
+}
+
+/** What the state read knows besides the registration, all of it read and none of it written for the read. */
+export interface FacetMoveProgressFacts {
+  /** The seal is written here: a tombstone toward the facet, or the record already naming it. */
+  sealed: boolean;
+  /** When the copy under way last read this scope (its capture's last touch), epoch ms. */
+  sourceReadAt: number | null;
+  /** When this scope last emitted an event (its newest outbox id's time), epoch ms. */
+  lastEventAt: number | null;
+}
+
+/**
+ * How far a move under way has come (`facetMoveRunProgress` in contracts), from its registration and what the
+ * scope keeps anyway. Null when nothing runs: no registration, or one that stopped by itself.
+ */
+export function facetMoveProgressOf(registration: FacetMoveRegistration | null, facts: FacetMoveProgressFacts): FacetMoveRunProgress | null {
+  if (!registration || registration.stopped) return null;
+  const times = {
+    ...(facts.sourceReadAt !== null && registration.copy ? { sourceReadAt: new Date(facts.sourceReadAt).toISOString() } : {}),
+    ...(facts.lastEventAt !== null ? { lastEventAt: new Date(facts.lastEventAt).toISOString() } : {}),
+  };
+  const tryNumber = registration.attempts + 1;
+  if (facts.sealed) return { phase: 'sealed', try: tryNumber, ...times };
+  const copy = registration.copy;
+  if (!copy) return { phase: 'waiting', try: tryNumber, ...times };
+  const phase = copy.loaded && copy.text && 'done' in copy.text ? 'checking' : copy.final ? 'loading' : 'copying';
+  return {
+    phase,
+    try: tryNumber,
+    copy: (copy.restarts ?? 0) + 1,
+    pages: copy.pages,
+    ...(copy.batches ? { batches: copy.batches } : {}),
+    ...(copy.loading ? { loadSteps: copy.loading } : {}),
+    ...times,
+  };
 }
 
 /** What a request for a move answers (`requestFacetMove`): registered, or refused with nothing written. */
