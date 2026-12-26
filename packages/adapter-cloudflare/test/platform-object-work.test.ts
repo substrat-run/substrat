@@ -105,9 +105,9 @@ describe('platform object work: rows per method', () => {
     expect(entryOf(points, 'cold-start')).toMatchObject([{ vertical: 'DirectoryRegistryDO', written: 0, read: 0 }]);
     expect(entryOf(points, 'claim')[0]!.written).toBeGreaterThan(0);
 
-    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.METERED_CONTROL_PLANE });
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.METERED_CP });
     await host.admin.getTenant(platformActorId.parse(ulid()), tenantId.parse(ulid()));
-    const planeId = env.METERED_CONTROL_PLANE.idFromName('control-plane').toString();
+    const planeId = env.METERED_CP.idFromName('control-plane').toString();
     const plane = ((g[PLATFORM_OBJECT_POINTS] ?? []) as Point[]).filter((p) => p.blobs[2] === planeId).map(named);
     expect(plane.length).toBeGreaterThan(0);
     expect(plane.every((p) => p.vertical === 'ControlPlaneDO' && p.kind === 'platform')).toBe(true);

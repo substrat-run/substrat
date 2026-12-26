@@ -131,7 +131,7 @@
       { "name": "METER_PROBE", "class_name": "MeterProbeDO" },
       { "name": "UNBOUND_PROBE", "class_name": "UnboundProbeDO" },
       { "name": "METERED_REGISTRY", "class_name": "MeteredRegistryDO" },
-      { "name": "METERED_CONTROL_PLANE", "class_name": "MeteredControlPlaneDO" },
+      { "name": "METERED_CP", "class_name": "MeteredControlPlaneDO" },
       { "name": "UNMETERED_SCOPE", "class_name": "UnmeteredScopeDO" },
       // K-69: scopes that wake themselves for their pending work — scope-wake.test.ts.
       { "name": "WAKE_SCOPE", "class_name": "WakeScopeDO" },
