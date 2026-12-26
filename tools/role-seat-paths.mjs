@@ -117,6 +117,8 @@ export const ALLOWED = {
     "a control-plane-full load's second read (`applyJudgedProjectionReply`): the ScopeDO judges the directory's role set inside the unit that writes it, against the seats the load brought (#2555)",
   'packages/adapter-cloudflare/src/host.ts#restoreScopeLocal':
     "a load's role repair (`importDumpJudged`), judged by the ScopeDO on the seats the dump brings, in the load's own transaction (#2531)",
+  'packages/adapter-cloudflare/src/host.ts#restoreStagedScopeLocal':
+    "a staged load's role repair (`commitStagedDumpJudged`), judged by the ScopeDO on the seats the staged rows bring, in the load's own transaction (#2531)",
   'packages/adapter-cloudflare/src/scope-do.ts#commitStagedDumpJudgedPlatform':
     "the platform's name for a staged load's role repair (`commitStagedDumpJudged`), which the ScopeDO judges on the seats the staged rows bring, in the load's own transaction (#2531)",
 };
@@ -132,6 +134,8 @@ const PROJECTIONS = [
   'applyJudgedProjectionReply',
   'importDumpJudged',
   'commitStagedDumpJudged',
+  // The platform's name for it (`PLATFORM_SIGNED_SCOPE_CALLS`): a caller of either is a staged load's role repair.
+  'commitStagedDumpJudgedPlatform',
   // #2531: the ScopeDO's own ways into the projection's writes, so a new caller (one passing no
   // judge, say) is reported unless it is listed with its reason.
   'projectInUnit',

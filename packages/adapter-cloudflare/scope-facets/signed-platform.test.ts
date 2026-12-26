@@ -26,49 +26,7 @@ import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
-const e = env as unknown as SignedRelayEnv;
-const owner = principalId.parse(ulid());
-const host = platformHost(e.SIGNED_RELAY_SCOPE);
-
-interface Call {
-  readonly method: 'GET' | 'POST';
-  readonly target: string;
-  readonly body?: string;
-}
-
-interface Change {
-  readonly iss?: 'platform' | 'router';
-  readonly tenantId?: string;
-  readonly scopeId?: string;
-  readonly aud?: string;
-  /** What the door received as the body, where it differs from what was signed. */
-  readonly bodyReceived?: string;
-}
-
-/** The door call `call` to scope `s` of tenant `t`, signed as the control plane signs one, with any one fact changed. */
-async function signed(t: string, s: string, call: Call, change: Change = {}): Promise<SignedPlatformProof> {
-  const iss = change.iss ?? 'platform';
-  const body = call.body ?? '';
-  const issued = await signWireEnvelope(await importWireSigningKey(iss === 'platform' ? e.SIGNED_PLATFORM_PRIVATE : e.SIGNED_RELAY_ROUTER_PRIVATE), {
-    iss,
-    kind: 'call',
-    aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
-    tenantId: change.tenantId ?? t,
-    scopeId: change.scopeId ?? s,
-    // The control plane's call names no app; the router's names the one it calls.
-    ...(iss === 'router' ? { vertical: PLATFORM_APP } : {}),
-    // Away from the peer invocation, both issuers' call carries the platform caller row.
-    actor: 'platform' as const,
-    method: call.method,
-    target: call.target,
-    body,
-  });
-  return { envelope: issued.header, signature: issued.signature, body: change.bodyReceived ?? body, method: call.method, target: call.target };
-}
-
-const exportCall = (s: string): Call => ({ method: 'GET', target: `/internal/export?scopeId=${s}` });
-const deleteCall = (t: string, s: string): Call => ({ method: 'POST', target: '/internal/delete-scope', body: JSON.stringify({ scopeId: s, tenantId: t }) });
-const post = (target: string, body: unknown): Call => ({ method: 'POST', target, body: JSON.stringify(body) });
+import { e, exportCall, deleteCall, FINALLY, FOR_NOW, freshScope, host, owner, post, signed } from './signed-support.js';
 
 /** A store runner that records each reserved call, as the store suite's does. */
 const recordingRunner = (log: string[]): ScopeStoreRunner => ({
@@ -80,18 +38,6 @@ const recordingRunner = (log: string[]): ScopeStoreRunner => ({
     return { result: {} };
   },
 });
-
-/** A provisioned scope, pinned by the platform's own call (its first invoke) unless `pinned` is false. */
-async function freshScope(pinned = true): Promise<{ t: TenantId; s: ScopeId }> {
-  const t = tenantId.parse(ulid());
-  const s = scopeId.parse(ulid());
-  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
-  if (pinned) await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
-  return { t, s };
-}
-
-const FOR_NOW = /refused for now: it carries no version 2 signature of the control plane/;
-const FINALLY = /refused: the control plane's call was not signed for it at this scope/;
 
 describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
   it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
