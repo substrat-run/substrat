@@ -161,7 +161,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     registered.set(other, 0);
     const pending = await post(other, 'facet-rollback');
     expect(pending.status).toBe(409);
-    expect(await pending.json()).toMatchObject({ reason: 'move-registered', detail: expect.stringMatching(/withdrawing it stops it/) });
+    expect(await pending.json()).toMatchObject({ reason: 'move-registered', detail: expect.stringMatching(/has not finished: withdraw it/) });
     expect(calls).toEqual([]);
     expect(registered.get(other)).toBe(0);
     expect(await audited(other)).toHaveLength(before);

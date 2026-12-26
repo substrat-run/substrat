@@ -10646,7 +10646,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         c,
         'conflict',
         state.registration
-          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not run yet, and withdrawing it stops it. Nothing was asked'
+          ? 'no facet serves this scope, so there is nothing to roll back; a move registered on it has not finished: withdraw it to stop it, which waits while a wake is copying it. Nothing was asked'
           : 'no facet serves this scope, so there is nothing to roll back. Nothing was asked',
         { reason },
       );

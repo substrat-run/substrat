@@ -484,6 +484,24 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
   });
 
+  it('rolls a moved scope back on a script without the move switch, its rows whole', async () => {
+    // As after the app is taken out of the selection and served again: the supervisor class stays
+    // bound, `SUBSTRAT_SCOPE_FACET_MOVE` is gone. The way back must not need it (scope-facets.md §6).
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const off = hostOver(e.OBJECT_SCOPE_OFF, e.SCOPE);
+    await off.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    for (const noteId of ['a', 'b']) await invoke(off, t, s, 'facets/touch', { noteId });
+    expect(await off.requestFacetMoveLocal(s)).toEqual({ refused: 'switched-off' });
+    await off.moveScopeIntoFacetLocal(s);
+    await invoke(off, t, s, 'facets/touch', { noteId: 'c' }); // written in the facet
+    expect(await off.scopeClassLocal(s)).toBe('supervised');
+
+    expect(await off.rollbackScopeFromFacetLocal(s, { tenantId: t })).toMatchObject({ class: 'object' });
+    expect(await off.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
+    expect(await count(hostOver(e.OBJECT_SCOPE_OFF), t, s)).toBe(3);
+  });
+
   it('runs no move withdrawn before its wake, and refuses a withdrawal while a move holds the scope', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
