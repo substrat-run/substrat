@@ -8697,7 +8697,8 @@ export class SqliteScopeHost implements ScopeHost {
         });
         // An ok run that emitted nothing and asked for nothing (`idle`), as the Durable Object host marks it.
         const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
-        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed', ...(idle ? { idle: true as const } : {}) });
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // On the scope actor (#1678): the cadence row joined whatever transaction an invoke
         // held open, so its rollback forgot the run and the next pass fired it AGAIN.

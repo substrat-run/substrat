@@ -1872,13 +1872,13 @@ export interface ScheduleRunReport {
    * fired. Optional so a pre-widening fake or a stored report stays valid; both
    * adapters' drivers always fill it.
    */
-  runs?: {
-    operation: string;
-    outcome: 'ok' | 'failed' | 'skipped';
-    reason?: ScheduleSkipReason;
-    /** An ok run that emitted no event and asked the platform for nothing (`SWEEP_IDLE_HOLD_MS`). Never a purge. */
-    idle?: true;
-  }[];
+  runs?: { operation: string; outcome: 'ok' | 'failed' | 'skipped'; reason?: ScheduleSkipReason }[];
+  /**
+   * The positions in `runs` of the ok runs that emitted no event and asked the platform for nothing
+   * (`SWEEP_IDLE_HOLD_MS`; never a purge). Beside `runs` rather than on its entries, so a caller that
+   * pins a run entry exactly reads the same entry as before. Absent when no run was idle.
+   */
+  idleRuns?: number[];
   /**
    * Platform requests this pass's runs enqueued (#2431): exactly what
    * `ScopeStubOptions.onPlatformRequests` reports for each fire's invoke. That is the

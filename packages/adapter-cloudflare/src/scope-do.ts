@@ -12907,7 +12907,7 @@ function scopeClass(
         // An earlier entry of this report counts as filed already.
         const last = marks.get(key) ?? kv.get<LastFiled>(key);
         const age = last ? nowMs - last.at : -1;
-        if (idle && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
+        if (idle && entry.outcome === 'ok' && last && last.outcome === 'ok' && last.version === report.version && age >= 0 && age < SWEEP_IDLE_HOLD_MS) continue;
         entries.push(entry);
         marks.set(key, { at: nowMs, outcome: entry.outcome, version: report.version });
       }

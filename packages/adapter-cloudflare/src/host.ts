@@ -9674,7 +9674,8 @@ export class CloudflareScopeHost implements ScopeHost {
         });
         // An ok run that emitted nothing and asked for nothing: its report may be held back and counted.
         const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
-        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed', ...(idle ? { idle: true as const } : {}) });
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
+        report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // #1288: 'schedule', whatever this operation happens to be called — including
         // `freshness:<something>`, which is exactly the row the evaluator no longer eats.

@@ -213,6 +213,7 @@ export function asyncLogContractSuite(adapterName: string, makeFixture: () => Pr
         { operation: 'asynclog/tick', outcome: 'ok' },
         { operation: 'asynclog/tick-fails', outcome: 'failed' },
       ]);
+      expect(report.idleRuns).toBeUndefined();
       const ok = fixture.lines().find((l) => l.kind === 'schedule' && l.scopeId === s && l.operation === 'asynclog/tick');
       expect(ok).toMatchObject({
         kind: 'schedule',

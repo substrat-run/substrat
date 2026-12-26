@@ -11,8 +11,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { SWEEP_IDLE_HOLD_MS, scopeId, sweepRunsPayload, type SweepRunsPayload } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type ScheduleRunReport } from '@substrat-run/kernel';
 import { LAST_FILED_PREFIX, type LastFiled } from '../src/scope-do.js';
+import { scheduleRunEntries } from '../src/scope-sweeper-do.js';
 import { countRowsWritten, useStorage } from './rows-written.js';
 
 const OP = 'sched/tick';
@@ -133,4 +134,51 @@ it('a report whose row cannot be written moves no mark, so the next idle run is 
   expect(await runInDurableObject(s, (_i, state) => state.storage.kv.get(`${LAST_FILED_PREFIX}${OP}`))).toBeUndefined();
   expect((await file(s, [ok(true)])).id).not.toBeNull();
   expect(await outcomes(s)).toEqual([['ok']]);
+});
+
+it('the sweeper marks idle exactly the runs `idleRuns` names by position, and only an ok one: anything else files the run as today', () => {
+  const when = at();
+  const report = (idleRuns?: number[]): ScheduleRunReport => ({
+    fired: 3,
+    skipped: 0,
+    failed: 1,
+    errors: [{ operation: 'sched/d', error: 'the provider is down' }],
+    runs: [
+      { operation: 'sched/a', outcome: 'ok' },
+      { operation: 'sched/b', outcome: 'ok' },
+      { operation: 'sched/c', outcome: 'ok' },
+      { operation: 'sched/d', outcome: 'failed' },
+    ],
+    ...(idleRuns ? { idleRuns } : {}),
+  });
+  const filed: Entry[] = [
+    { kind: 'schedule', operation: 'sched/a', outcome: 'ok', at: when },
+    { kind: 'schedule', operation: 'sched/b', outcome: 'ok', at: when },
+    { kind: 'schedule', operation: 'sched/c', outcome: 'ok', at: when },
+    { kind: 'schedule', operation: 'sched/d', outcome: 'failed', at: when, error: 'the provider is down' },
+  ];
+  // The middle run is idle and its neighbours are not: the mark lands on that run and no other.
+  expect(scheduleRunEntries(report([1]), when)).toEqual({ entries: filed.map((e, i) => (i === 1 ? { ...e, idle: true } : e)), unreasoned: false });
+  // No field (a host from before it), an index out of range, a negative one, one naming the failed run:
+  // nothing is marked, every run is filed as it always was.
+  for (const idleRuns of [undefined, [], [4], [-1], [3]]) expect(scheduleRunEntries(report(idleRuns), when)).toEqual({ entries: filed, unreasoned: false });
+});
+
+it('a scope never holds a failed run, even one the sender marked idle', async () => {
+  const s = scope();
+  await file(s, [ok(true)]);
+  expect((await file(s, [{ ...failed(), idle: true }])).id).not.toBeNull();
+  expect(await outcomes(s)).toEqual([['ok'], ['failed']]);
+});
+
+it('version skew files every run, both ways', async () => {
+  // An older sweeper with this scope: it sends no `idle`, so nothing is held, however often it reports.
+  const s = scope();
+  for (let i = 0; i < 3; i++) expect((await file(s, [ok(false)])).id).not.toBeNull();
+  expect(await outcomes(s)).toEqual([['ok'], ['ok'], ['ok']]);
+  // This sweeper with an older scope: that scope files the report as it came, `idle` included. Each
+  // entry still parses as a sweep run (the schema strips no entry over a key it does not hold) and is
+  // drained as a row, so no run is lost; an older control plane's schema, without the key, drops it.
+  const asSent = { version: 'v1', entries: [ok(true), ok(true), failed()] };
+  expect(sweepRunsPayload.parse(asSent).entries.map((e) => e.outcome)).toEqual(['ok', 'ok', 'failed']);
 });
