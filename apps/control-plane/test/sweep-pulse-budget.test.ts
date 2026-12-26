@@ -113,6 +113,7 @@ SELECT 1 FROM u WHERE u.unit IS NOT NULL AND EXISTS (SELECT 1 FROM _substrat_swe
 
 // The statement `recordSweepRunIn` runs, written out here: a change to the one means the other. The scope is resting, so its
 // pulse's id is old; its tenant's other scopes (and its own earlier runs) write rows after it. Neither may be read.
+const seen: number[] = [];
 it.each([300, 900])('the look for a later row of the scope reads about one row per operation, whatever the scope\'s history or its tenant\'s other scopes wrote since: %i rows', async (history) => {
   const out = await inCp(async (cp, state) => {
     const scope = `01SCOPEBUSY${history}00000000000`.slice(0, 26);
@@ -125,6 +126,8 @@ it.each([300, 900])('the look for a later row of the scope reads about one row p
     for (let i = 0; i < history; i++) {
       const other = `01OTHER${history}${i % 5}0000000000000`.slice(0, 26);
       await cp.recordSweepRun({ ...pulse(other, t + (i + 1) * 1000), tenant_id: 't1', id: `${t + (i + 1) * 1000}-${other}`, outcome: 'ok', unit: `${other}:op${i % 2}` });
+      // and its connectors' runs, another kind in the same tenant
+      await cp.recordSweepRun({ ...pulse(other, t + (i + 1) * 1000 + 500), tenant_id: 't1', id: `${t + (i + 1) * 1000 + 500}-${other}-c`, kind: 'connector', outcome: 'ok', unit: `conn${i % 4}`, scope_id: null });
     }
     const args = [`${scope}:`, `${scope};`, `${t}-${scope}`];
     const cursor = state.storage.sql.exec(LATER_ROW_SQL, ...args);
@@ -135,4 +138,7 @@ it.each([300, 900])('the look for a later row of the scope reads about one row p
   });
   expect(out.found).toBe(0);
   expect(out.rowsRead, `the tenant's own index would have read ${out.tenantIndexRows}`).toBeLessThanOrEqual(20);
+  // The same constant at both sizes: it is not a number that grows with the history.
+  seen.push(out.rowsRead);
+  if (seen.length === 2) expect(seen[0]).toBe(seen[1]);
 });
