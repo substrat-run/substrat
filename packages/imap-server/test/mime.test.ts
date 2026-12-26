@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { bodyStructure, envelope, parseMessage, sectionOf, MAX_PARTS, MAX_ADDRESSES, MAX_HEADERS, MAX_HEADER_VALUE, MAX_PARAMS, type MimePart, type ParseMeter } from '../src/index.js';
+import { describe, expect, it, vi } from 'vitest';
+import { bodyStructure, envelope, parseMessage, sectionOf, MAX_PARTS, MAX_ADDRESSES, MAX_BOUNDARY, MAX_HEADER_BLOCK, MAX_HEADERS, MAX_HEADER_VALUE, MAX_PARAMS, type MimePart, type ParseMeter } from '../src/index.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -182,5 +182,83 @@ describe('parseMessage costs what the message weighs, not its parts times its si
     const m = parseMessage(raw);
     expect(sectionOf(raw, m, 'HEADER')!.byteLength).toBe(raw.byteLength - 4);
     expect(sectionOf(raw, m, 'TEXT')!.byteLength).toBe(4);
+  });
+});
+
+describe('parseMessage on hostile multiparts', () => {
+  const meter = (raw: Uint8Array): ParseMeter => {
+    const m: ParseMeter = { parts: 0, scanned: 0, delimiters: 0 };
+    parseMessage(raw, m);
+    return m;
+  };
+
+  it('takes a 60 KB boundary that nearly matches on every line for no more than the message weighs, and builds no parts from it', () => {
+    const boundary = 'a'.repeat(60000);
+    const raw = crlf(`Content-Type: multipart/mixed; boundary="${boundary}"\n\n` + `--${boundary.slice(1)}x\n`.repeat(100));
+    const m: ParseMeter = { parts: 0, scanned: 0, delimiters: 0 };
+    expect(parseMessage(raw, m).children).toEqual([]);
+    expect(m.scanned).toBeLessThanOrEqual(4 * raw.byteLength);
+  });
+
+  it('takes a 70-character boundary that nearly matches on 60,000 lines for a few passes over the message', () => {
+    const boundary = 'a'.repeat(MAX_BOUNDARY);
+    const raw = crlf(`Content-Type: multipart/mixed; boundary="${boundary}"\n\n` + `--${boundary.slice(1)}x\n`.repeat(60000));
+    const m = meter(raw);
+    expect(m.scanned).toBeLessThanOrEqual(4 * raw.byteLength);
+    expect(m.delimiters).toBe(0);
+  });
+
+  it('collects no more delimiters than MAX_PARTS + 1, and builds no more parts', () => {
+    const raw = crlf('Content-Type: multipart/mixed; boundary=b\n\n' + '--b\n'.repeat(200000));
+    const m: ParseMeter = { parts: 0, scanned: 0, delimiters: 0 };
+    parseMessage(raw, m);
+    expect(m.delimiters).toBe(MAX_PARTS + 1);
+    expect(m.parts).toBeLessThanOrEqual(MAX_PARTS);
+  });
+
+  it('parses a header block up to MAX_HEADER_BLOCK and no further, and parameters up to MAX_PARAMS', () => {
+    const raw = crlf('To: ' + 'a@b, '.repeat((MAX_HEADER_BLOCK / 5) * 2) + '\nSubject: late\n\nbody');
+    expect(parseMessage(raw).headers.map((h) => h.name)).toEqual(['To']);
+    const names = Array.from({ length: 5000 }, (_, i) => `p${i}=1`).join('; ');
+    const m = parseMessage(crlf(`Content-Type: text/plain; ${names}\n\nbody`));
+    expect(Object.keys(m.params)).toHaveLength(MAX_PARAMS);
+  });
+
+  it('looks at no more of a big message than its size: every search, comparison and slice of it is counted', () => {
+    // A thousand parts, none with a blank line: where a scan to the end of the message per part shows.
+    const raw = crlf('Content-Type: multipart/mixed; boundary=b\n\n' + ('--b\nX-Filler: ' + 'y'.repeat(3000) + '\n').repeat(1000) + '--b--\n');
+    const big = 1 << 20;
+    let cost = 0;
+    const io = String.prototype.indexOf;
+    const ex = RegExp.prototype.exec;
+    const sl = String.prototype.slice;
+    const sw = String.prototype.startsWith;
+    const spies = [
+      vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, search: string, from?: number) {
+        const i = io.call(this, search, from);
+        if (this.length >= big) cost += (i < 0 ? this.length : i) - (from ?? 0) + 1;
+        return i;
+      }),
+      vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, str: string) {
+        if (str.length >= big) cost += str.length - (this.global || this.sticky ? this.lastIndex : 0);
+        return ex.call(this, str);
+      }),
+      vi.spyOn(String.prototype, 'slice').mockImplementation(function (this: string, a?: number, b?: number) {
+        const out = sl.call(this, a, b);
+        if (this.length >= big) cost += out.length;
+        return out;
+      }),
+      vi.spyOn(String.prototype, 'startsWith').mockImplementation(function (this: string, search: string, pos?: number) {
+        if (this.length >= big) cost += search.length;
+        return sw.call(this, search, pos);
+      }),
+    ];
+    try {
+      parseMessage(raw);
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+    expect(raw.byteLength).toBeGreaterThan(big);
+    expect(cost).toBeLessThanOrEqual(4 * raw.byteLength);
   });
 });
