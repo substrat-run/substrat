@@ -50,6 +50,8 @@ export interface Limits {
    * node, and one office reconnecting alone (one group), keep the full burst.
    */
   pressureBurst: number;
+  /** Milliseconds after pressure was last seen before a burst parked during it is returned. */
+  pressureGiveBackMs: number;
   pressureAbove: number;
   pressureBelow: number;
   pressureMinGroups: number;
@@ -100,6 +102,7 @@ export const DEFAULT_LIMITS: Limits = {
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
   preAuthGroupShare: 0.1,
+  pressureGiveBackMs: 30_000, // a parked burst comes back this long after pressure was last seen
   pressureBurst: 30, // a client opens up to ~10 connections for an account: three accounts at once
   pressureAbove: 0.5,
   pressureBelow: 0.35,
@@ -147,6 +150,7 @@ export function configProblems(cfg: BridgeConfig): string[] {
   positive('newPerPrefixPerMinute');
   positive('bufferBudget');
   positive('pressureBurst');
+  positive('pressureGiveBackMs');
   positive('pressureMinGroups');
   fraction('pressureAbove');
   fraction('pressureBelow');

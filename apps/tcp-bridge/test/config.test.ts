@@ -110,7 +110,7 @@ describe('a configuration out of range is refused, never read as no limit', () =
     ['perPrefix', 0], ['perPrefix', 1.5], ['perPrefix', -1], ['perPrefix', '800'],
     ['newPerPrefixPerMinute', 0], ['newPerPrefixPerMinute', NaN],
     ['bufferBudget', 0], ['bufferBudget', Infinity], ['bufferBudget', 1.5],
-    ['pressureBurst', 0], ['pressureBurst', 2.5], ['pressureBurst', NaN], ['pressureMinGroups', 0], ['pressureMinGroups', '5'],
+    ['pressureBurst', 0], ['pressureGiveBackMs', 0], ['pressureBurst', 2.5], ['pressureBurst', NaN], ['pressureMinGroups', 0], ['pressureMinGroups', '5'],
     ['pressureAbove', 0], ['pressureAbove', 1.1], ['pressureBelow', -1], ['pressureBelow', NaN],
   ])('refuses %s = %j', (k, v) => {
     expect(configProblems(withLimit(k as string, v))).toEqual(expect.arrayContaining([expect.stringContaining(`limits.${k}`)]));

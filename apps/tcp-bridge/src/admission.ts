@@ -63,6 +63,9 @@ export function prefixKey(key: string): string | undefined {
   return `${key.slice(0, -'::/64'.length).split(':').slice(0, 3).join(':')}::/48`;
 }
 
+/** A group of up to this many connections is a few people behind one address, not a source holding a crowd's part of the share. */
+const FEW = 5;
+
 type Bucket = { tokens: number; at: number; parked?: number };
 
 export class Admission {
@@ -124,12 +127,19 @@ export class Admission {
       }
     }
     const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
+    const pressed = this.underPressure();
+    if (pressed) this.lastPressureAt = now;
+    // A burst parked during a flood is returned once the pressure has been over for a while, not at the first calm
+    // moment: a source cycling its connections would otherwise be given its full burst back each time the flood dips.
+    else if (bucket.parked && now - this.lastPressureAt >= this.limits.pressureGiveBackMs) {
+      bucket.tokens = Math.min(this.limits.perAddress, bucket.tokens + bucket.parked);
+      bucket.parked = 0;
+    }
     // Under pressure a source's burst is cut: its steady rate is not, so a person is never starved by it.
-    if (this.underPressure() && bucket.tokens > this.limits.pressureBurst) {
+    if (pressed && bucket.tokens > this.limits.pressureBurst) {
       // Parked, not lost: a source that was seen during a flood gets its burst back when the pressure ends, so a past flood never throttles the next drain.
       bucket.parked = (bucket.parked ?? 0) + (bucket.tokens - this.limits.pressureBurst);
       bucket.tokens = this.limits.pressureBurst;
-      this.parkedKeys.add(key);
     }
     const pb = prefix
       ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
@@ -168,15 +178,16 @@ export class Admission {
     let biggest: Set<Ticket> | undefined;
     let first: Ticket | undefined;
     for (const set of this.groups.values()) {
-      if (!biggest || set.size > biggest.size || (set.size === biggest.size && this.oldest(set).seq < this.oldest(biggest).seq)) biggest = set;
       const o = this.oldest(set);
       if (!first || o.seq < first.seq) first = o;
+      if (!biggest || set.size > biggest.size || (set.size === biggest.size && this.oldest(set).seq < this.oldest(biggest).seq)) biggest = set;
     }
-    if (biggest && biggest.size > crowd) {
-      if ((this.groups.get(own)?.size ?? 0) >= biggest.size) return undefined;
-      return this.oldest(biggest);
-    }
-    return first;
+    if (!biggest || !first) return undefined;
+    // A newcomer from a crowd is refused instead of closing another's connection.
+    if (biggest.size > crowd && (this.groups.get(own)?.size ?? 0) >= biggest.size) return undefined;
+    // The biggest group pays first, so a person with one or a few connections is not closed by sources that hold dozens each,
+    // however many of them there are. Among groups no bigger than a household the oldest of the share goes: nobody is favoured.
+    return biggest.size > FEW ? this.oldest(biggest) : first;
   }
 
   private oldest(set: Set<Ticket>): Ticket {
@@ -208,7 +219,7 @@ export class Admission {
   }
 
   private pressure = false;
-  private parkedKeys = new Set<string>();
+  private lastPressureAt = -Infinity;
   private change: 'entered' | 'left' | undefined;
   /** Times pressure was entered since the node started. */
   pressureEntered = 0;
@@ -219,7 +230,8 @@ export class Admission {
    * `pressureBelow` or the groups under the minimum. A band, so it does not flap.
    */
   underPressure(): boolean {
-    const f = this.inShare / this.preAuthCap;
+    // A node whose total is nearly full is as pressed as one whose share is: room is made at the total too.
+    const f = Math.max(this.inShare / this.preAuthCap, this.active / this.limits.total);
     const spread = this.groups.size >= this.limits.pressureMinGroups;
     const was = this.pressure;
     if (f > this.limits.pressureAbove && spread) this.pressure = true;
@@ -227,21 +239,9 @@ export class Admission {
     if (this.pressure !== was) {
       this.change = this.pressure ? 'entered' : 'left';
       if (this.pressure) this.pressureEntered++;
-      else this.giveBackBursts();
+      
     }
     return this.pressure;
-  }
-
-  /** Pressure ended: every source's parked burst is returned (up to its burst), so the node is as before the flood. */
-  private giveBackBursts(): void {
-    for (const key of this.parkedKeys) {
-      const b = this.buckets.get(key);
-      if (b?.parked) {
-        b.tokens = Math.min(this.limits.perAddress, b.tokens + b.parked);
-        b.parked = 0;
-      }
-    }
-    this.parkedKeys.clear();
   }
 
   /** The last change of pressure since asked, once: for one log line on entering and on leaving. */
@@ -279,8 +279,10 @@ export class Admission {
   sweep(now: number): void {
     // A source with connections open keeps its bucket: dropping it would let it re-enter past `sources`.
     for (const k of [...this.buckets.keys()])
-      if (!this.perKey.has(k) && this.refill(this.buckets, k, now, this.limits.perAddress, this.limits.newPerAddressPerMinute).tokens >= this.limits.perAddress)
-        this.buckets.delete(k);
+      if (!this.perKey.has(k)) {
+        const b = this.refill(this.buckets, k, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
+        if (b.tokens + (b.parked ?? 0) >= this.limits.perAddress) this.buckets.delete(k);
+      }
     for (const k of [...this.prefixBuckets.keys()])
       if (!this.perPrefixCount.has(k) && this.refill(this.prefixBuckets, k, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute).tokens >= this.limits.perPrefix)
         this.prefixBuckets.delete(k);

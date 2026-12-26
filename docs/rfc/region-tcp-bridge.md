@@ -264,12 +264,20 @@ the door shut for someone about to sign in. Only a connection not yet signed in 
 a newcomer; a signed-in one never is, so a total full of signed-in connections refuses as before.
 The connections in the share are grouped by source, an IPv4 /24 or an IPv6 /48:
 
-- if one group holds **more than a crowd** (`preAuthGroupShare`, 10 % of the share, and at least 10
-  connections), it is that group's oldest that is closed, and a newcomer from the group that holds
-  most is refused (`pre-auth`, or `total`): a flood from one place loses its own connections;
-- otherwise the **oldest of the whole share** is closed. A few people behind one address (an
-  office, a campus, a carrier address) are then no more likely to be closed than one person alone, even when strangers arrive one
-  from each network: first in, first out.
+- if the biggest group holds **more than a few** connections (more than five), it is that group's
+  oldest that is closed: the biggest source pays first, so a person with one or a few connections is not
+  closed by sources that hold dozens each, however many of them there are, and sources that close their own
+  connections and return, or move to new networks, do not change that. The share ends up divided about
+  equally between the sources trying, and a person gets their equal part. If that group holds more than a
+  crowd (`preAuthGroupShare`, 10 % of the share, and at least 10 connections), a newcomer from the group
+  that holds most is refused (`pre-auth`, or `total`): a flood from one place loses its own connections;
+- otherwise (no group above five) the **oldest of the whole share** is closed. A few people behind one
+  address (an office, a campus, a carrier address) are then no more likely to be closed than one person alone:
+  first in, first out.
+
+The bound is the number of sources: with a share of 250 and groups of five, from about fifty sources a
+person is among equals and the rule is first in, first out again; beyond that the answer is protection in
+front of the node.
 
 Counters in `/health`: `preAuthMadeRoom`, `preAuthRefused`. The victim is closed from its own
 timer, within a second, and counts as gone at once, so the node can briefly hold a few more than
@@ -285,7 +293,7 @@ over several times in a moment. Past that number of sources the person is closed
 sign in, whatever the sign-in time. That bound is far lower than the number of places in the share.
 So the node has one more rule:
 
-**Pressure.** While the share is more than half full (`pressureAbove`) **and** at least five
+**Pressure.** While the share, or the node's total, is more than half full (`pressureAbove`) **and** at least five
 source groups hold connections not yet signed in (`pressureMinGroups`), until it falls under 35 %
 (`pressureBelow`, a band so it does not flap) or the groups under five, a source's burst of new
 connections is cut from `perAddress` to `pressureBurst` (30, room for a client that opens ten connections for each of three accounts); its steady rate (`newPerAddressPerMinute`,
@@ -293,12 +301,12 @@ connections is cut from `perAddress` to `pressureBurst` (30, room for a client t
 `t` seconds, and by about `N × rate × t` once the bursts are spent, so a person who signs in within
 `t` seconds survives while that stays under the share: with the first values (a share of 250, a
 burst of 30, 2 a second, `t` = 2) that is between `250 ÷ (30 + 2 × 2)` and `250 ÷ (2 × 2)` sources,
-a few tens; the simulation carries 50 (bursts are rarely all spent at once) and fails at 100. A person opening 5 or 10 connections at once gets all of them in among 20 and 50 sources; with 30 at once, 25 (the crowd limit of one group). A burst of 100 or more already fails at 50 sources, which is why it is 30. Beyond that the rule does not help,
+a few tens; the simulation carries 50 (bursts are rarely all spent at once) and fails at 100. A person opening 5 or 10 connections at once gets all of them in among 20 sources, and their equal part (5) among 50; with 30 at once, fewer than they asked for. A burst of 100 or more already fails at 50 sources, which is why it is 30. Beyond that the rule does not help,
 and the answer is protection in front of the node (or more nodes), not a tighter rule here. The condition on five
 groups is what leaves **one office reconnecting after a restart** its full burst: it is one group.
 An office that reconnects **during** an attack is slow, since it shares the turnover with the
 strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, about a sixth of 200
-connections back in 3 seconds, against all of them on a calm node). Pressure lifts by itself once the flood has stopped and its connections have timed out (the sign-in deadline, 15 s), and a drain well after it gets its full burst: a past flood does not throttle the next one. `/health` shows
+connections back in 3 seconds, against all of them on a calm node). Pressure lifts by itself once the flood has stopped and its connections have timed out (the sign-in deadline, 15 s), and a burst the cap cut is returned to its source once the pressure has been over for `pressureGiveBackMs` (30 s), not at the first calm moment, so a past flood does not throttle the next drain while a source that cycles its connections is not given its burst back each time the flood dips. `/health` shows
 `underPressure` and `pressureEntered` (how many times), and the bridge logs one `pre-auth-pressure` line on
 entering and on leaving, so an attack is seen. A grace period (a fresh connection is never the one
 closed) was simulated and rejected: strangers retake each place the instant it ages out, so the

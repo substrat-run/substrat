@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
-import { drains, office, people, person } from '../load/share-sim.js';
+import { drains, hostile, office, people, person } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
@@ -270,12 +270,17 @@ describe('admission', () => {
     // The first values: total 1,000, a share of 250. Simulated at 10 ms steps (load/share-sim.ts).
     it('lets a person from a never-seen address sign in against 10, 20 and 50 sources, each in its own /24, at full burst', () => {
       for (const n of [10, 20, 50]) expect(person(n, {}), `${n} sources`).toBe('signed in');
-      // Without the rule the same person is closed before they can sign in.
-      expect(person(10, { pressureBurst: 1_000_000 })).toBe('closed before signing in');
     });
 
-    it('lets a person who opens 5 or 10 connections at once get all of them in, among 20 and 50 sources', () => {
-      for (const n of [20, 50]) for (const k of [5, 10]) expect(people(n, {}, k), `${k} among ${n}`).toBe(k);
+    it('lets a person who opens 5 or 10 connections at once get them in: all among 20 sources, a fair share among 50', () => {
+      for (const k of [5, 10]) expect(people(20, {}, k), `${k} among 20`).toBe(k);
+      expect(people(50, {}, 5)).toBe(5);
+      expect(people(50, {}, 10)).toBe(5); // 250 / 50: each source holds an equal part
+    });
+
+    it('keeps a person in on a busy node, and against sources that cycle or rotate to new groups', () => {
+      for (const o of [{ signedIn: 900 }, { cycleMs: 500, at: 8000 }, { cycleMs: 200, at: 8000, fresh: true }, { cycleMs: 500, at: 8000, fresh: true }])
+        for (const n of [4, 10, 20]) expect(hostile(n, {}, o), `${n} sources, ${JSON.stringify(o)}`).toBe('signed in');
     });
 
     it('lifts the pressure by itself after a flood, and the next office drain is not throttled by the past one', () => {
@@ -316,6 +321,22 @@ describe('admission', () => {
       expect(got).toBe(10);
       const later = Array.from({ length: 5 }, () => a.admit('198.51.100.9', 2001, 'imaps')).filter((t) => typeof t !== 'string').length;
       expect(later).toBe(4); // two seconds at two a second
+    });
+
+    it('returns a parked burst only after the pressure has been over for a while, and keeps no record of a swept source', () => {
+      const a = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, preAuthGroupShare: 1, pressureGiveBackMs: 1000 });
+      const flood: Ticket[] = [];
+      for (let i = 0; i < 60; i++) flood.push(a.admit(`10.0.${i % 6}.${i}`, 0, 'imaps') as Ticket);
+      for (let i = 0; i < 10; i++) a.admit('198.51.100.9', 1, 'imaps'); // burst of 10 used, 190 parked
+      for (const t of flood) a.signIn(t); // pressure ends
+      const early = Array.from({ length: 30 }, () => a.admit('198.51.100.9', 500, 'imaps')).filter((t) => typeof t !== 'string').length;
+      expect(early).toBeLessThan(5); // not yet: the flood was a moment ago
+      const late = Array.from({ length: 30 }, () => a.admit('198.51.100.8', 5000, 'imaps')).filter((t) => typeof t !== 'string').length;
+      expect(late).toBe(30); // a source first seen after it has its whole burst
+      const b = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, pressureGiveBackMs: 1000 });
+      for (let i = 0; i < 60; i++) b.release(b.admit(`10.0.${i % 6}.${i}`, 0, 'imaps') as Ticket);
+      b.sweep(10 * 60_000);
+      expect((b as unknown as { buckets: Map<string, unknown> }).buckets.size).toBe(0);
     });
   });
 });

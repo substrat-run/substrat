@@ -65,6 +65,41 @@ export function person(strangers: number, over: Partial<Limits>): string {
   return outcome;
 }
 
+/**
+ * A person arriving at `at` among strangers who try every 10 ms from `strangers` sources, with the node's total
+ * `signedIn` connections short of full (a busy node), and who close all their own connections every `cycleMs`
+ * and burst again, from the same sources or, with `fresh`, from new source groups each cycle.
+ */
+export function hostile(strangers: number, over: Partial<Limits>, o: { signedIn?: number; cycleMs?: number; fresh?: boolean; at?: number } = {}): string {
+  const { a, open, reap, addr } = world(over);
+  const at = o.at ?? PERSON_AT;
+  for (let i = 0; i < (o.signedIn ?? 0); i++) {
+    const x = a.admit(`198.${(i >> 8) & 255}.${i & 255}.9`, -100_000, 'imaps');
+    if (typeof x !== 'string') a.signIn(x);
+  }
+  let me: Ticket | undefined;
+  let outcome = 'refused';
+  let cycle = 0;
+  for (let t = 0; t <= at + 5000; t += STEP) {
+    if (o.cycleMs && t > 0 && t % o.cycleMs === 0) {
+      for (const x of open) (open.delete(x), a.release(x));
+      cycle++;
+    }
+    for (let s = 0; s < strangers; s++) {
+      const x = a.admit(addr(o.fresh ? cycle * strangers + s : s), t, 'imaps');
+      if (typeof x !== 'string') open.add(x);
+    }
+    reap();
+    if (t === at) {
+      const x = a.admit('192.0.2.200', t, 'imaps');
+      if (typeof x !== 'string') (me = x, open.add(x), (outcome = 'in'));
+    }
+    if (me && t === at + 2000) outcome = me.evicted ? 'closed before signing in' : 'signed in';
+    if (me && t === at + 2000 && !me.evicted) a.signIn(me);
+  }
+  return outcome;
+}
+
 /** A never-seen person whose client opens `k` connections at once and signs each in 2 s later: how many get in and stay. */
 export function people(strangers: number, over: Partial<Limits>, k: number, at = PERSON_AT): number {
   const { a, open, reap, addr } = world(over);
