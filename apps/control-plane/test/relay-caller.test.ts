@@ -157,6 +157,65 @@ describe('the relay holds a proven caller to its own scope', () => {
     });
   });
 
+  describe('RELAY_REQUIRE_CALLER names routes one by one, by the path the up-call line writes', () => {
+    const UNPROVEN = 'relay refused: this call carries no proven caller (it must come from a dispatched app)';
+    const LISTED = { RELAY_REQUIRE_CALLER: '/internal/email/send, /internal/connections/connect-links/list' };
+    const upsert = (provider: string) => ({ tenantId: tA, scopeId: sA, provider, secret: { apiToken: 'T' }, grants: [], createdBy: admin });
+    const drain = () => ({ tenantId: tA, scopeId: sA });
+
+    it.each([
+      ['/internal/email/send', () => mail(tA, sA)],
+      ['/internal/connections/connect-links/list', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
+    ])('a listed route (%s) refuses an unproven call, and admits a proven one', async (path, body) => {
+      const before = sent.length;
+      const unproven = await direct(path, body(), {}, LISTED);
+      expect(unproven.status).toBe(403);
+      expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
+      expect(sent).toHaveLength(before);
+      const proven = await viaGateway(path, body(), callerHeader(tA, sA), LISTED);
+      expect(proven.status).toBe(200);
+    });
+
+    it('a route the list does not name takes an unproven call as before, the drain prompt included', async () => {
+      const stored = await direct('/internal/connections/upsert', upsert('relay-caller-unlisted'), {}, LISTED);
+      expect(stored.status).toBe(200);
+      const drained = await direct('/internal/drain-scope', drain(), {}, LISTED);
+      expect(drained.status).toBe(200);
+    });
+
+    it("'true' still holds every route that checks its caller, and leaves the drain prompt as it was", async () => {
+      const refused = await direct('/internal/connections/upsert', upsert('relay-caller-all'), {}, { RELAY_REQUIRE_CALLER: 'true' });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ detail: UNPROVEN });
+      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-all')).toBeUndefined();
+      const drained = await direct('/internal/drain-scope', drain(), {}, { RELAY_REQUIRE_CALLER: 'true' });
+      expect(drained.status).toBe(200);
+    });
+
+    it('the drain prompt checks its caller once the list names it', async () => {
+      const named = { RELAY_REQUIRE_CALLER: '/internal/drain-scope' };
+      const unproven = await direct('/internal/drain-scope', drain(), {}, named);
+      expect(unproven.status).toBe(403);
+      expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
+      const other = await viaGateway('/internal/drain-scope', { tenantId: tB, scopeId: sB }, callerHeader(tA, sA), named);
+      expect(other.status).toBe(403);
+    });
+
+    it('an unknown name is warned about, and the names beside it still hold', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const before = sent.length;
+        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: 'connections/upsert,/internal/email/send' });
+        expect(res.status).toBe(403);
+        expect(sent).toHaveLength(before);
+        const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: ['connections/upsert'], holding: ['/internal/email/send'] });
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
   describe('a sibling scope its own install serves (#2803)', () => {
     it('a proven caller sends for a same-vertical sibling of its tenant', async () => {
       const before = sent.length;

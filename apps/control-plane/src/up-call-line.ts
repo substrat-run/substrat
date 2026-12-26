@@ -15,7 +15,8 @@
  * - `proven`: whether the egress gateway proved who called (`relayCallerOf`), whatever let it in. On a
  *   route the proof alone cannot open, a worker's call arrives `credential` or `per-deployment` and
  *   `proven`; one made from inside a Durable Object, or off the dispatch, arrives unproven. This is
- *   what tells, before `RELAY_REQUIRE_CALLER` goes on, which calls it would refuse.
+ *   what tells, before `RELAY_REQUIRE_CALLER` goes on for a route (it names routes by this line's `path`),
+ *   which calls it would refuse.
  * - `origin`: `binding` for a request whose URL names no public host (a service binding's
  *   placeholder, as the router's drain kick sends), else `public`. The router's kick is the
  *   platform's own call, not an app's, so a reader leaves `binding` out of an app's count.
@@ -28,7 +29,7 @@
  * Counting only: it never decides a call, and a lookup that fails writes the line unattributed.
  *
  * The refusal line (`{ substrat: 'relay-refused' }`) is its other half: one for every call the caller
- * check refuses (`checkRelayCaller`), `unproven` (with `RELAY_REQUIRE_CALLER` on) or `other-scope` (a
+ * check refuses (`checkRelayCaller`), `unproven` (`RELAY_REQUIRE_CALLER` on for its path) or `other-scope` (a
  * proven caller naming a scope it does not serve). It names the app the gateway proved, if any, and
  * the script serving the named scope, which for an unproven refusal is the app the call claimed to
  * be for: the one to look at when the switch refuses something it should not.

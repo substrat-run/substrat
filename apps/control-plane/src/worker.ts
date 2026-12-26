@@ -31,7 +31,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerRequirementOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
@@ -4727,7 +4727,8 @@ async function upCallRefusal(
  * should not have made is named rather than only counted.
  */
 async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
-  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+  // The route by the path the up-call line writes, which is what `RELAY_REQUIRE_CALLER` names.
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env), new URL(c.req.url).pathname);
   if (verdict.ok) return verdict;
   const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
   try {
@@ -8444,10 +8445,19 @@ export default {
     // bypasses). The body only NAMES which scope to drain: the tenant/vertical are re-derived
     // from this directory's own record and the intents run are the scope's own, so a caller with
     // the global secret can at most accelerate a scope's own pending work — never act across it.
-    app.post('/internal/drain-scope', async (c) => {
+    //
+    // The caller check runs here only when `RELAY_REQUIRE_CALLER` names this route: its usual callers
+    // (a script's Durable Objects, the router's kick) can carry no proven caller, so `'true'` leaves it
+    // out, and an unnamed route behaves as it always did.
+    app.post(RELAY_DRAIN_ROUTE, async (c) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw));
-      return unauthorized ?? drainScopeAnswer(c.env, raw);
+      if (unauthorized) return unauthorized;
+      if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
+        const caller = await relayCallerFor(c, scopeNamedBy(raw));
+        if (!caller.ok) return refuse('forbidden', caller.error);
+      }
+      return drainScopeAnswer(c.env, raw);
     });
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at

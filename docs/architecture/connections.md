@@ -351,7 +351,9 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   scope but its own is refused, on this relay, the connect-url and connect-link relays and the
   email relay alike. A call that cannot carry a caller (one made from inside a Durable Object,
   or while serving a dispatch the router did not make) is unproven, and passes until
-  `RELAY_REQUIRE_CALLER` is turned on.
+  `RELAY_REQUIRE_CALLER` is turned on: `true` for every relay route, or a comma-separated list
+  of route paths, as the control plane's `up-call` line writes them, for those routes alone. A
+  name no route answers to is warned about, and the names beside it still hold.
 - **A read on the worker's own request path needs no credential** (K-58 step 6, #3374
   decision (d)(2)). The binding list, the poll-now, the checkout, the connect-link list and
   reading the mail-in address accept the caller `RelayGateway` proved *instead of* the shared
