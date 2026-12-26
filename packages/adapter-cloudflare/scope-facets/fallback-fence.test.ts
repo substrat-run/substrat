@@ -6,17 +6,21 @@
  * the facet) holds a token issued before that word, and serves the call as before.
  *
  * Each case starts where a remembered route is refused and the record is followed: a rollback has fenced the
- * facet under its claim, and the route has not moved back.
+ * facet under its claim, and the route has not moved back. An erasure and a deletion, which take no remembered
+ * route, are fenced the same way.
  */
+import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import type { PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
+import { errorCodeOf, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { copyAndSeal, servingScopeStub, type FacetMoveSide, type ServedCall } from '../src/scope-facet-move.js';
-import { e, existingScope, objectStub, owner, routed, side } from './move-fixture.js';
-import { evictedAfter, loadStep } from './move-sides.js';
+import { unwrapReply } from '../src/do-reply.js';
+import { e, existingScope, facetNotes, objectNotes, objectStub, owner, routed, side } from './move-fixture.js';
+import { evictedAfter, loadStep, type MoveCall } from './move-sides.js';
 
 type Stub = Record<string, (...a: unknown[]) => Promise<unknown>>;
 type Invoker = { invoke(op: string, input: unknown, principal: PrincipalId, t: TenantId, s: ScopeId): Promise<unknown> };
+type Reaching = { redactSubject(subjectId: string): Promise<unknown>; destroyStorage(): Promise<unknown> };
 
 /** `ns`, with `serveCall` on its stubs replaced: a namespace object of its own, so a stub over it holds no moved hint. */
 const withServeCall = (ns: DurableObjectNamespace, serveCall: (real: Stub['serveCall'], args: unknown[]) => Promise<unknown>) =>
@@ -34,9 +38,23 @@ const withServeCall = (ns: DurableObjectNamespace, serveCall: (real: Stub['serve
   }) as unknown as DurableObjectNamespace;
 const plain = (ns: DurableObjectNamespace) => withServeCall(ns, (real, args) => real(...args));
 
-/** A scope moved into its facet with two notes, then a rollback's claim, under which the facet is fenced. */
+/** Mark the scope's oldest event as person-a's, with a payload an erasure must clear. */
+const markSubject = (s: ScopeId) =>
+  runInDurableObject(e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s)), (_i, state) =>
+    state.storage.sql.exec(`UPDATE _substrat_outbox SET subject_id = 'person-a', pii_class = 'personal' WHERE id = (SELECT MIN(id) FROM _substrat_outbox)`),
+  );
+/** Person-a's event payloads a side's dump holds: null once erased. */
+const subjectPayloads = async (ns: DurableObjectNamespace, s: ScopeId): Promise<unknown[]> => {
+  const page = unwrapReply(await side(ns, s).exportDumpPage(null, { maxBytes: 50_000_000 }));
+  const outbox = page.tables.find((x) => x.name === '_substrat_outbox')!;
+  const [subject, payload] = [outbox.columns.indexOf('subject_id'), outbox.columns.indexOf('payload')];
+  return outbox.rows.filter((r) => r[subject] === 'person-a').map((r) => r[payload]);
+};
+
+/** A scope moved into its facet with two notes (one event person-a's), then a rollback's claim, under which the facet is fenced. */
 async function fencedForRollback() {
   const { t, s } = await existingScope();
+  await markSubject(s);
   await routed.moveScopeIntoFacetLocal(s);
   const claimId = ulid();
   const claim = await objectStub(s).claimScopeTransition(claimId, 'object');
@@ -45,6 +63,28 @@ async function fencedForRollback() {
   expect(await facet.fenceRollback(claim.fence)).toMatchObject({ fenced: true });
   return { t, s, release: () => objectStub(s).releaseScopeTransition(claimId) };
 }
+/** The rollback finishes, and a new move's wake is evicted right after `step`: its claim held, the facet holding an unsealed copy. */
+async function rolledBackThenEvicted(t: TenantId, s: ScopeId, release: () => Promise<unknown>, step: (c: MoveCall) => boolean) {
+  await release();
+  await routed.rollbackScopeFromFacetLocal(s);
+  expect(await routed.scopeClassLocal(s)).toBe('object');
+  const claimId = ulid();
+  const claim = await objectStub(s).claimScopeTransition(claimId, 'supervised');
+  if ('refused' in claim) throw new Error(claim.refused);
+  const run = evictedAfter(side(e.OBJECT_SCOPE, s), side(e.SCOPE, s), step, false);
+  await expect(
+    copyAndSeal({ scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', fence: claim.fence }),
+  ).rejects.toThrow('evicted');
+  return () => objectStub(s).releaseScopeTransition(claimId);
+}
+/** The load has committed: the facet holds the scope's rows, unsealed. */
+const loadCommitted = (c: MoveCall) => c.method === 'loadStagedStep' && (c.out as { done?: true }).done === true;
+/** Whether a side's storage still holds the scope's notes table: a deletion leaves none. */
+const holdsNotes = (ns: DurableObjectNamespace, s: ScopeId) =>
+  runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) =>
+    state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM sqlite_master WHERE name = 'fixture_notes'`).one().n === 1,
+  );
+const refusedAgain = /found the scope served by the other class, and nothing ran; make the call again/;
 const count = async (stub: Invoker, t: TenantId, s: ScopeId) => ((await stub.invoke('facets/count', {}, owner, t, s)) as { result: number }).result;
 
 describe("a call the object form's record sends to the facet", () => {
@@ -72,22 +112,69 @@ describe("a call the object form's record sends to the facet", () => {
     const racing = withServeCall(e.OBJECT_SCOPE, async (real, args) => {
       const out = (await real(...args)) as ServedCall;
       if (!('moved' in out) || ++second !== 2) return out;
-      await release();
-      await routed.rollbackScopeFromFacetLocal(s);
-      expect(await routed.scopeClassLocal(s)).toBe('object');
-      const claim = await objectStub(s).claimScopeTransition(ulid(), 'supervised');
-      if ('refused' in claim) throw new Error(claim.refused);
-      const run = evictedAfter(side(e.OBJECT_SCOPE, s), side(e.SCOPE, s), loadStep(1), false);
-      await expect(
-        copyAndSeal({ scopeId: s, tenantId: t, from: run.from, to: run.to, toClass: 'supervised', fence: claim.fence }),
-      ).rejects.toThrow('evicted');
+      await rolledBackThenEvicted(t, s, release, loadStep(1));
       return out;
     });
-    await expect(count(servingScopeStub<Invoker>(racing, s, plain(e.SCOPE)), t, s)).rejects.toThrow(
-      /found the scope served by the other class, and nothing ran; make the call again/,
-    );
+    await expect(count(servingScopeStub<Invoker>(racing, s, plain(e.SCOPE)), t, s)).rejects.toThrow(refusedAgain);
     expect(second).toBe(2);
     // The scope is still the object form's, whole.
     expect(await count(servingScopeStub<Invoker>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)), t, s)).toBe(2);
+  });
+
+  // An erasure and a deletion take no remembered route: the object form's first word sends them on, and the
+  // rollback and the new move's eviction come between that word and the supervisor.
+  const racingFirst = (between: () => Promise<void>) => {
+    const seen = { moved: 0 };
+    const ns = withServeCall(e.OBJECT_SCOPE, async (real, args) => {
+      const out = (await real(...args)) as ServedCall;
+      if ('moved' in out && ++seen.moved === 1) await between();
+      return out;
+    });
+    return { ns, seen };
+  };
+
+  it('refuses a deletion once another move has begun to load the facet, and deletes on the object form when made again', async () => {
+    const { t, s, release } = await fencedForRollback();
+    let releaseMove: () => Promise<unknown> = async () => undefined;
+    const racing = racingFirst(async () => {
+      releaseMove = await rolledBackThenEvicted(t, s, release, loadStep(1));
+    });
+    const refused = await servingScopeStub<Reaching>(racing.ns, s, plain(e.SCOPE)).destroyStorage().then(() => undefined, (err: unknown) => err);
+    // `unavailable`: a door answers it as the platform's (503), which its caller makes again.
+    expect([errorCodeOf(refused), (refused as Error | undefined)?.message]).toEqual(['unavailable', expect.stringMatching(refusedAgain)]);
+    expect(racing.seen.moved).toBe(1);
+    // Nothing was deleted: the object form still serves the scope, whole.
+    expect(await objectNotes(s)).toBe(2);
+    await releaseMove();
+    await servingScopeStub<Reaching>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)).destroyStorage();
+    expect([await holdsNotes(e.OBJECT_SCOPE, s), await holdsNotes(e.SCOPE, s)]).toEqual([false, false]);
+  });
+
+  it('refuses an erasure once another move has loaded the facet unsealed, and erases on the object form when made again', async () => {
+    const { t, s, release } = await fencedForRollback();
+    let releaseMove: () => Promise<unknown> = async () => undefined;
+    const racing = racingFirst(async () => {
+      releaseMove = await rolledBackThenEvicted(t, s, release, loadCommitted);
+    });
+    await expect(servingScopeStub<Reaching>(racing.ns, s, plain(e.SCOPE)).redactSubject('person-a')).rejects.toThrow(refusedAgain);
+    expect(racing.seen.moved).toBe(1);
+    // Nothing was erased: the object form serves the scope, and still holds the payload.
+    expect(await subjectPayloads(e.OBJECT_SCOPE, s)).not.toEqual([null]);
+    await releaseMove();
+    expect(await servingScopeStub<Reaching>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE)).redactSubject('person-a')).toMatchObject({ events: 1 });
+    expect(await subjectPayloads(e.OBJECT_SCOPE, s)).toEqual([null]);
+    expect(await facetNotes(s)).toBe(0);
+  });
+
+  it.each(['moved', 'fenced for a rollback'] as const)('erases and deletes a scope the facet serves, %s', async (state) => {
+    const { t, s, release } = await fencedForRollback();
+    if (state === 'moved') await release();
+    const stub = servingScopeStub<Reaching & Invoker>(plain(e.OBJECT_SCOPE), s, plain(e.SCOPE));
+    expect(await stub.redactSubject('person-a')).toMatchObject({ events: 1 });
+    expect(await subjectPayloads(e.SCOPE, s)).toEqual([null]);
+    expect(await count(stub, t, s)).toBe(2);
+    await stub.destroyStorage();
+    expect(await holdsNotes(e.SCOPE, s)).toBe(false);
+    if (state !== 'moved') await release();
   });
 });

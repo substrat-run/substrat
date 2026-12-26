@@ -48,7 +48,7 @@
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
  * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
-import { errorCodeOf, SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
+import { errorCodeOf, SCOPE_FACET_MOVE_VAR, substratError, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
   FacetMoveRunProgress,
   ScopeDumpChange,
@@ -533,7 +533,8 @@ export function servingScopeStub<T extends object>(
   const named = (method: string) => (platformProof !== undefined ? (Object.hasOwn(PLATFORM_READ_TWINS, method) ? PLATFORM_READ_TWINS[method]! : method) : method);
   const served = (answer: ServedCall, method: string): unknown => {
     if ('served' in answer) return answer.served;
-    throw new Error(`scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
+    // `unavailable`: nothing ran, and a door answers it as the platform's (503), so the caller makes it again.
+    throw substratError('unavailable', `scope ${scopeId}: '${method}' found the scope served by the other class, and nothing ran; make the call again`);
   };
   if (!supervised) {
     return new Proxy(
@@ -581,9 +582,9 @@ export function servingScopeStub<T extends object>(
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
     if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
     // Under the record's word: a facet loaded since under a later token (a rollback came back and another
-    // move began) answers that it moved, and nothing ran. An object form that sends no `upTo` is followed
-    // as before.
-    if (answer.upTo !== undefined && !REACHES_OBJECT_COPY.has(method)) {
+    // move began) answers that it moved, and nothing ran. An erasure and a deletion too: the object form has
+    // reached its own copy by now. An object form that sends no `upTo` is followed as before.
+    if (answer.upTo !== undefined) {
       return served((await supervisor().serveCall!(method, args, undefined, answer.upTo)) as ServedCall, method);
     }
     return supervisor()[method]!(...args);
