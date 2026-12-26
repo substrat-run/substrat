@@ -15816,7 +15816,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
     /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
+    opts: { maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15836,10 +15836,12 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
+    opts: { maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
-      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      // The tenant is the source's own provision receipt, never a caller's: the copy's receipt is held to it,
+      // and the move's final step pins it in the supervisor (scope-facets.md §2).
+      const tenantId = (await from.sweepFenceFacts()).tenant as TenantId | null;
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
       const sealed = await copyAndSeal({
         scopeId,

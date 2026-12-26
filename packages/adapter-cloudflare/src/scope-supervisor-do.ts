@@ -362,7 +362,36 @@ const namedEnvironment = (environment: string | undefined): string | undefined =
  * facet is the app's code, so its reply alone never picks an isolate (#3784 review). Until both
  * agree, the scope keeps an isolate of its own object.
  */
-const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invokeApprovedProcess: 3, invokeReadOnly: 3 };
+const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = {
+  invoke: 3,
+  invokeApprovedProcess: 3,
+  invokeReadOnly: 3,
+  // The sweeper's pass, which names the tenant its roster holds for the scope (platform-fed, from the
+  // provision), and which leaves due work to the scope's alarm without invoking anything: a scope moved
+  // into a facet before a move pinned its tenant is pinned by its next pass, so its alarm can ask the
+  // sweeper again.
+  dueScheduleGate: 1,
+};
+
+/**
+ * The tenant a forwarded call lets the supervisor pin, with the facet's receipt agreeing (`#pinTenant`):
+ * the one the platform names (`PLATFORM_TENANT_ARG`), or a move's. A move's final load step
+ * (`loadStagedStep`, held to the platform) names the tenant the move read from the source's own receipt
+ * (`provisionedFor`), which the load has held the copy to; it pins only once that step is done and
+ * admitted, before the move points the route at the facet, so no facet serves without a pinned tenant.
+ */
+function pinnableTenantOf(method: string, args: unknown[], reply: SupervisedReply | undefined): string | undefined {
+  if (Object.hasOwn(PLATFORM_TENANT_ARG, method)) {
+    const named = args[PLATFORM_TENANT_ARG[method]!];
+    return typeof named === 'string' ? named : undefined;
+  }
+  if (method === 'loadStagedStep') {
+    const answer = reply?.value as { refused?: unknown; done?: unknown } | undefined;
+    const opts = args[2] as { provisionedFor?: unknown } | undefined;
+    if (answer?.refused === false && answer.done === true && typeof opts?.provisionedFor === 'string') return opts.provisionedFor;
+  }
+  return undefined;
+}
 
 /**
  * The tenant the platform's own call in flight names, for a directory read made before the tenant is
@@ -373,7 +402,7 @@ const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = { invoke: 3, invok
  */
 function callTenantOf(method: string, args: unknown[]): string | null {
   // Every listed method that takes the call's tenant, at its position (`SCOPE_CALL_TENANT_ARG`).
-  // Pinning still reads only `PLATFORM_TENANT_ARG`.
+  // Pinning reads only `pinnableTenantOf`.
   if (Object.hasOwn(SCOPE_CALL_TENANT_ARG, method)) {
     const named = args[SCOPE_CALL_TENANT_ARG[method as keyof typeof SCOPE_CALL_TENANT_ARG]];
     return typeof named === 'string' ? named : null;
@@ -1144,9 +1173,7 @@ export function defineScopeSupervisorDO(
       } finally {
         this.#inflight -= 1;
         try {
-          const at = Object.hasOwn(PLATFORM_TENANT_ARG, method) ? PLATFORM_TENANT_ARG[method] : undefined;
-          const named = at === undefined ? undefined : args[at];
-          this.#note(reply, typeof named === 'string' ? named : undefined);
+          this.#note(reply, pinnableTenantOf(method, args, reply));
           await this.#settleAlarm();
         } catch (err) {
           // The pre-arm stands, so a failure here costs an early alarm, never a lost one.

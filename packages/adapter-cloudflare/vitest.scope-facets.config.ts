@@ -81,6 +81,10 @@ writeFileSync(
         { name: 'OBJECT_SCOPE_SHORT_LEASE', class_name: 'ObjectScopeShortLeaseDO' },
         // `move-try-bound.test.ts`: the object form whose wake judges a move against a 4 KB object limit.
         { name: 'OBJECT_SCOPE_SMALL_LIMIT', class_name: 'ObjectScopeSmallLimitDO' },
+        // `move-pins-tenant.test.ts`: a move pins the supervisor's tenant, so an idle moved scope runs its due work.
+        { name: 'PIN_SCOPE', class_name: 'PinScopeDO' },
+        { name: 'PIN_OBJECT_SCOPE', class_name: 'PinObjectScopeDO' },
+        { name: 'PIN_SWEEPER', class_name: 'PinSweeperDO' },
       ],
     },
     migrations: [
@@ -102,6 +106,7 @@ writeFileSync(
       { tag: 'v16', new_sqlite_classes: ['OlderFacetScopeDO'] },
       { tag: 'v17', new_sqlite_classes: ['ObjectScopeShortLeaseDO'] },
       { tag: 'v18', new_sqlite_classes: ['ObjectScopeSmallLimitDO'] },
+      { tag: 'v19', new_sqlite_classes: ['PinScopeDO', 'PinObjectScopeDO', 'PinSweeperDO'] },
     ],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     // #3476: the egress gate, bound as an upload binds the platform's, with the release's static
@@ -118,6 +123,7 @@ writeFileSync(
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
       OLDER_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'older-facet.ts'), { nodeCompat: true })),
+      PIN_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'pin-facet.ts'), { nodeCompat: true })),
       TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
       // 25d A: an app's routes facet, loaded as text by the fixture's main module.
       ROUTES_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'routes-facet.ts'), { nodeCompat: true })),
