@@ -5694,10 +5694,10 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         await reapRetainedScope(deps, t, s, { archivedBy: retentionCutoff(days, nowMs) });
       } catch (e) {
         if (!(e instanceof RetentionNeedsCopy)) throw e;
-        // Staff see it as one failure class, and it is asked again tomorrow: no copy is taken here, so a
-        // scope waiting for one costs a listing a day.
+        // Staff see it as one failure class, and it is asked again tomorrow, held there against the pass handing it
+        // over again: no copy is taken here, so a scope waiting for one costs a listing and one record a day.
         await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: e.reason === 'no_store' ? 'no-store' : 'no-copy', tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch(() => undefined);
-        return { at: nowMs + 24 * 3_600_000 };
+        return { at: nowMs + 24 * 3_600_000, held: true };
       }
     }
     return 'done';

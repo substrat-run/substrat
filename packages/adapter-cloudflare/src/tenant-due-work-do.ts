@@ -82,9 +82,11 @@ export interface TenantDueRow extends Omit<TenantDueItem, 'fresh'> {
  * - `done`: finished, or no longer due at all: drop the row. A reap that becomes due again is handed
  *   over again by the pass;
  * - `{ at }`: look again then (not due yet, or more to do);
+ * - `{ at, held: true }`: refused on purpose until then, and not to be pulled earlier by the pass handing the
+ *   same item over again (a standing back-off, as a failed run has, which only a fresh handoff ends);
  * - `retry`: it failed; look again after the back-off. A throw reads the same.
  */
-export type TenantDueRun = 'done' | 'retry' | { at: number };
+export type TenantDueRun = 'done' | 'retry' | { at: number; held?: true };
 
 /** What the pass's check found for the items it handed one object. */
 export interface TenantDueCheck {
@@ -512,7 +514,7 @@ export function defineTenantDueWorkDO<Env>(
               // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
               if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
             } else {
-              await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
+              await this.ctx.storage.put(key, { ...current, attempts: run.held ? 1 : 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
             }
           });
         } finally {

@@ -439,6 +439,33 @@ describe('K-69 tenant due work', () => {
     expect(items.filter((i) => i.kind === 'retention').length).toBe(armed ? 1 : 0);
   });
 
+  it('an app refused for want of a copy is asked again a day later, whatever the pass hands over meanwhile, with one failure recorded', async () => {
+    const { h, t, s } = await provision(false);
+    await h.admin.archiveScope(actor, t, s);
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec('UPDATE scopes SET archived_at = ? WHERE scope_id = ?', new Date(Date.now() - 3 * 86_400_000).toISOString(), s);
+    });
+    const bindings = { SCOPE_RETENTION_DAYS: '1' };
+    const item: TenantDueItem = { kind: 'retention', unit: s, dueAt: Date.now() - 1 };
+    const failures = async () => (await h.admin.listOpsFailures(actor, {})).filter((f) => f.operation === 'scope.retention-reap' && f.scopeId === s);
+    await fire(t, [item], bindings);
+    expect(await failures()).toHaveLength(1);
+    await runInDurableObject(ownerOf(t), async (_instance, state) => {
+      const key = `row:retention:${s}`;
+      const row = await state.storage.get<{ attempts: number; nextAt: number }>(key);
+      expect(row?.nextAt).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+      // The next pass hands the same item over, past due as it is: the day's wait stands, and nothing reruns.
+      const owner = new TenantDueWorkDO(state, { ...env, ...bindings } as never);
+      await owner.ensure(t, [item]);
+      expect(await state.storage.get(key)).toEqual(row);
+      await owner.alarm();
+      expect(await state.storage.get(key)).toEqual(row);
+      await state.storage.deleteAlarm();
+    });
+    expect(await failures()).toHaveLength(1);
+  });
+
   it("removes a reaped tenant's own studio workspace after its reap, and keeps retrying a builder that cannot be reached (#4379)", async () => {
     const { h, t } = await provision(false);
     await h.admin.setTenantStatus(actor, t, 'deleting');
