@@ -1116,8 +1116,30 @@ export function eventDrainBacklogFor(env: Pick<Env, 'PLATFORM_DRAIN_KICK'>): Pla
  */
 export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise<boolean> {
   if (!(await brokerOwnsLakeOf(env, scope))) return false;
+  // #3540 (c): under `on`, a marked scope outside its hour and not behind is not visited at all: its own
+  // wake asks for this kick (`lakeBackstopSelects`), and its hour's visit kicks it.
+  if (await passLakeKickSkipped(env, scope)) return true;
   await kickPlatformDrain(env, { tenantId: scope.tenantId, scopeId: scope.id }, ['events']);
   return true;
+}
+
+/** #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. */
+function lakeBackstopSelects(env: Env, vertical: string): boolean {
+  const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
+  return net.state === 'selected' && net.mode === 'on' && lakePassNetSelects(net, vertical);
+}
+
+/**
+ * #3540 (c): whether this pass leaves out the drain-object kick for a scope, by the rule its prune is left
+ * out by: under `on`, owned, its version marked, outside its own hour and not behind today.
+ */
+async function passLakeKickSkipped(env: Env, rec: Scope): Promise<boolean> {
+  const net = env[PASS_LAKE_NET];
+  if (!net || net.net.mode !== 'on' || !lakePassNetSelects(net.net, rec.vertical)) return false;
+  if (outboxPruneHour(rec.id) === new Date().getUTCHours() || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
+  if (skipped) net.tally.kickSkipped();
+  return skipped;
 }
 
 /**
@@ -6264,6 +6286,20 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     const queued = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events', BROKER_LAKE_KICK]);
     if (queued === 'lost' || queued === 'unwired') return refuse('unavailable', `the scope's drain object could not take the lake's ship (${queued}); the broker retries`);
     return Response.json({ ...report, wake, brokerLake: 'shipping', lake: queued });
+  }
+  // #3540 (c): under `LAKE_PASS_NET=on`, the pass no longer kicks a marked scope's drain object outside
+  // the scope's hour, so a scope's own wake asking for its lake is that backstop: the same kick, which
+  // leaves a young event to the broker and ships the older ones. Still answered `pass`, so the scope
+  // asks at most once an hour. A kick that cannot land puts the scope in today's behind set, where the
+  // pass visits and kicks it as before for the rest of the day.
+  if (kick.events && body.source === 'scope' && delivery.lake && modeRec?.vertical && modeRec.status === 'active' && lakeBackstopSelects(env, modeRec.vertical)) {
+    const lakeBackstop = await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']);
+    if (lakeBackstop === 'lost' || lakeBackstop === 'unwired') {
+      await lakeBehindStoreOf(env)?.applyLakeBehind({ add: [sids.data], remove: [], hour: -1 }).catch((err: unknown) => {
+        console.error('lake backstop: the behind set could not take the scope; its own hour is its next kick', { scopeId: sids.data, err });
+      });
+    }
+    report = { ...report, lakeBackstop } as typeof report;
   }
   if (intentScopes) {
     const [routed, named] = intentScopes;

@@ -140,7 +140,16 @@ export class LakePassNetTally {
      * (c): the scopes behind their prune, however it ran: an alarm run past its day's grace (`overdue`, whole
      * days late), and a lap still open a day or more after it began (`behind`, whole days it has run).
      */
-    late: { overdue: 0, overdueMaxDays: 0, behind: 0, behindMaxDays: 0, named: [] as { scopeId: string; overdueDays?: number; lapDays?: number }[] },
+    late: {
+      overdue: 0,
+      overdueMaxDays: 0,
+      behind: 0,
+      behindMaxDays: 0,
+      /** Handed-over scopes whose oldest event not shipped to the lake had waited an hour or more at their hour. */
+      lakeHeld: 0,
+      lakeHeldMaxHours: 0,
+      named: [] as { scopeId: string; overdueDays?: number; lapDays?: number; undrainedHours?: number }[],
+    },
     /** (c): under `on`, what the hand-over did. */
     on: {
       skipped: 0,
@@ -149,6 +158,8 @@ export class LakePassNetTally {
       refused: 0,
       failed: 0,
       refusals: {} as Record<string, number>,
+      /** Drain-object kicks left out: a marked scope outside its hour, not behind, whose own wake asks instead. */
+      kicksSkipped: 0,
       /** Marked scopes visited outside their hour, by why. */
       visitedBehind: { behind: 0, 'missed-hour': 0, full: 0, unreadable: 0 } as Record<LakeBehindVisit, number>,
     },
@@ -157,6 +168,11 @@ export class LakePassNetTally {
 
   constructor(mode: 'compare' | 'on' = 'compare') {
     this.#mode = mode;
+  }
+
+  /** (c): the pass left out a scope's drain-object kick. */
+  kickSkipped(): void {
+    this.#line.on.kicksSkipped += 1;
   }
 
   /** A version's census verdict was read for this pass. */
@@ -184,7 +200,7 @@ export class LakePassNetTally {
         const key = reason in line.on.refusals || Object.keys(line.on.refusals).length < LAKE_PASS_NET_NAMED ? reason : 'other';
         line.on.refusals[key] = (line.on.refusals[key] ?? 0) + 1;
       }
-      this.#late(v.scopeId, on.lateDays, on.lapDays);
+      this.#late(v.scopeId, on.lateDays, on.lapDays, on.undrainedHours);
     }
     // A hand-over's answer says nothing of the alarm; an unmarked or behind scope was compared.
     if (on === 'skipped' || on === null || (on !== undefined && on !== 'unmarked' && !('behind' in on))) return;
@@ -212,9 +228,14 @@ export class LakePassNetTally {
   }
 
   /** Count a scope behind its prune: overdue by whole days, or a lap open a day or more. */
-  #late(scopeId: string, overdueDays: number | undefined, lapDays: number | undefined): void {
+  #late(scopeId: string, overdueDays: number | undefined, lapDays: number | undefined, undrainedHours?: number): void {
     const late = this.#line.late;
     const behind = lapDays !== undefined && lapDays >= 1;
+    const held = undrainedHours !== undefined && undrainedHours >= 1;
+    if (held) {
+      late.lakeHeld += 1;
+      late.lakeHeldMaxHours = Math.max(late.lakeHeldMaxHours, undrainedHours);
+    }
     if (overdueDays !== undefined) {
       late.overdue += 1;
       late.overdueMaxDays = Math.max(late.overdueMaxDays, overdueDays);
@@ -223,8 +244,8 @@ export class LakePassNetTally {
       late.behind += 1;
       late.behindMaxDays = Math.max(late.behindMaxDays, lapDays);
     }
-    if ((overdueDays !== undefined || behind) && late.named.length < LAKE_PASS_NET_NAMED) {
-      late.named.push({ scopeId, ...(overdueDays === undefined ? {} : { overdueDays }), ...(behind ? { lapDays } : {}) });
+    if ((overdueDays !== undefined || behind || held) && late.named.length < LAKE_PASS_NET_NAMED) {
+      late.named.push({ scopeId, ...(overdueDays === undefined ? {} : { overdueDays }), ...(behind ? { lapDays } : {}), ...(held ? { undrainedHours } : {}) });
     }
   }
 

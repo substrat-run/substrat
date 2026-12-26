@@ -4726,16 +4726,25 @@ function scopeClass(
       const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
           const sql = this.switchSql();
+          // The lake's side, for the pass's line: how long its oldest unshipped event has waited, by the drain's own index.
+          const oldest = sql.all(`SELECT occurred_at FROM _substrat_outbox WHERE drained_at IS NULL AND ${emittedHere()} ORDER BY id LIMIT 1`)[0] as
+            | { occurred_at: string }
+            | undefined;
+          const waited = oldest ? Math.floor((now - Date.parse(oldest.occurred_at)) / 3_600_000) : 0;
+          const undrainedHours = Number.isFinite(waited) && waited >= 1 ? waited : undefined;
           if (refusal === null && !('unavailable' in alarmIn)) {
             this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now } satisfies OutboxPruneHandOff);
-            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now) };
+            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours };
           }
           this.dropOutboxPruneHandOff();
           const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
-          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now) };
+          return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours };
         }),
       );
-      const lap = done.lapDays === undefined ? {} : { lapDays: done.lapDays };
+      const lap = {
+        ...(done.lapDays === undefined ? {} : { lapDays: done.lapDays }),
+        ...(done.undrainedHours === undefined ? {} : { undrainedHours: done.undrainedHours }),
+      };
       if (refusal !== null) {
         const late = state && outboxPruneAlarmStateOf(state, now) === 'overdue' ? { lateDays: outboxPruneLateDays(state, now) } : {};
         return { pruned: done.pruned, handedOver: false, reason: refusal.slice(0, 300), ...lap, ...late };

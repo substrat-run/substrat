@@ -104,7 +104,7 @@ describe('the lake-pass-net line', () => {
     tally.add({ scopeId: 'quiet', owned: true, on: 'skipped' });
     tally.add({ scopeId: 'old-version', owned: true, on: 'unmarked', alarm: { state: 'overdue', lateDays: 4 } });
     tally.add({ scopeId: 'failed', owned: true, on: null });
-    tally.add({ scopeId: 'taken', owned: true, on: { pruned: 0, handedOver: true, lapDays: 0 } });
+    tally.add({ scopeId: 'taken', owned: true, on: { pruned: 0, handedOver: true, lapDays: 0, undrainedHours: 5 } });
     tally.add({ scopeId: 'behind', owned: true, on: { pruned: 500, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 2, lapDays: 3 } });
     for (let i = 0; i < LAKE_PASS_NET_NAMED + 1; i++) tally.add({ scopeId: `r-${i}`, owned: true, on: { pruned: 1, handedOver: false, reason: `reason ${i}` } });
     const line = tally.line();
@@ -118,7 +118,9 @@ describe('the lake-pass-net line', () => {
         overdueMaxDays: 4,
         behind: 1,
         behindMaxDays: 3,
-        named: [{ scopeId: 'old-version', overdueDays: 4 }, { scopeId: 'behind', overdueDays: 2, lapDays: 3 }],
+        lakeHeld: 1,
+        lakeHeldMaxHours: 5,
+        named: [{ scopeId: 'old-version', overdueDays: 4 }, { scopeId: 'taken', undrainedHours: 5 }, { scopeId: 'behind', overdueDays: 2, lapDays: 3 }],
       },
     });
     // Ten reasons by name; the rest under one key.

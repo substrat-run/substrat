@@ -5,7 +5,7 @@ import { platformActorId, scopeId, tenantId, type ScopeId } from '@substrat-run/
 import { outboxPruneHour, ulid } from '@substrat-run/kernel';
 import { LAKE_BEHIND_KEY, type LakeBehindState } from '../src/lake-behind.js';
 import { SCHEDULED_PASS_OBJECT } from '../src/scheduled-pass.js';
-import worker from '../src/worker.js';
+import worker, { delegateLakeToDrainObject, drainScopeAnswer } from '../src/worker.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -60,7 +60,8 @@ beforeAll(async () => {
 afterEach(() => void vi.restoreAllMocks());
 
 /** The behind set the pass keeps in the scheduled pass's instance: each test starts it from what it says. */
-const passObject = () => env.PLATFORM_DRAIN_KICK.get(env.PLATFORM_DRAIN_KICK.idFromName(SCHEDULED_PASS_OBJECT));
+const kickNs = (env as unknown as { PLATFORM_DRAIN_KICK: DurableObjectNamespace }).PLATFORM_DRAIN_KICK;
+const passObject = () => kickNs.get(kickNs.idFromName(SCHEDULED_PASS_OBJECT));
 const keepBehind = (state: Partial<LakeBehindState> | undefined) =>
   runInDurableObject(passObject(), async (_o, st) => {
     if (state === undefined) await st.storage.delete(LAKE_BEHIND_KEY);
@@ -71,16 +72,21 @@ const keptBehind = () => runInDurableObject(passObject(), (_o, st) => st.storage
 const EVERY_HOUR = Array.from({ length: 24 }, (_, h) => h);
 beforeEach(() => keepBehind(undefined));
 
+/** The settings every call here runs with: the four broker-owned apps' lakes switched to their brokers. */
+const baseEnv = (settings: Record<string, unknown>) => ({
+  ...env,
+  DIRECTORY_BACKUPS: undefined,
+  PLATFORM_SECRET: 'test-secret',
+  SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
+  DELIVERY_BROKER_LAKE: [apps.owned, apps.unmarked, apps.handIn, apps.handOut].map((app) => `${tenant}:${app}`).join(','),
+  ...settings,
+});
+
 /** The pass, with every vertical's deployment answering its prune; the bodies it was sent, by scope. */
 const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> = { pruned: 0, handedOver: true }) => {
   const prunes = new Map<string, Record<string, unknown>[]>();
   const b = {
-    ...env,
-    DIRECTORY_BACKUPS: undefined,
-    PLATFORM_SECRET: 'test-secret',
-    SUBSTRAT_OUTBOX_STREAM: { send: async () => {} },
-    DELIVERY_BROKER_LAKE: [apps.owned, apps.unmarked, apps.handIn, apps.handOut].map((app) => `${tenant}:${app}`).join(','),
-    ...settings,
+    ...baseEnv(settings),
     DISPATCH: {
       get: () => ({
         fetch: async (input: string | Request, init?: RequestInit) => {
@@ -161,7 +167,8 @@ it('under `on`, hands a marked scope its prune in its own hour, calls none outsi
     expect.objectContaining({
       mode: 'on',
       owned: 3,
-      on: expect.objectContaining({ skipped: 1, unmarked: 1, taken: 1, refused: 0, failed: 0, refusals: {} }),
+      // The marked scope outside its hour: neither its prune nor its drain object's kick.
+      on: expect.objectContaining({ skipped: 1, kicksSkipped: 1, unmarked: 1, taken: 1, refused: 0, failed: 0, refusals: {} }),
       behindSet: { size: 0, full: false, hours: 24, added: 0, removed: 1 },
     }),
   ]);
@@ -178,4 +185,41 @@ it('under `on`, visits a scope outside its hour while it is behind today, and ke
     }),
   ]);
   expect((await keptBehind())?.scopes.sort()).toEqual([scopes.handIn, scopes.handOut].sort());
+});
+
+/** A scope's own wake asking for its lake, as `scope-wake.ts` sends it. */
+const ownAsk = (s: ScopeId) => ({ tenantId: tenant, scopeId: s, platformRequests: false, events: true, source: 'scope', brokerEnvironments: true });
+
+it("under `on`, a scope's own ask for its lake kicks its drain object, and under compare kicks nothing", async () => {
+  for (const [settings, kicked] of [[onSettings(), true], [{ LAKE_PASS_NET: `compare:${apps.handOut}` }, false]] as const) {
+    const answer = (await (await drainScopeAnswer(baseEnv(settings) as never, ownAsk(scopes.handOut))).json()) as Record<string, unknown>;
+    expect(answer.lakeBackstop, JSON.stringify(settings)).toEqual(kicked ? expect.stringMatching(/^(ran|coalesced|deferred)$/) : undefined);
+    // Still `pass`: the scope keeps asking at most once an hour.
+    expect(answer.wake).toMatchObject({ events: 'pass' });
+  }
+});
+
+it("under `on`, a scope's ask whose kick cannot land puts it in today's behind set, so the pass kicks it as before", async () => {
+  const applied: unknown[] = [];
+  const fake = {
+    idFromName: (name: string) => name,
+    get: (id: string) =>
+      id === SCHEDULED_PASS_OBJECT
+        ? { applyLakeBehind: async (change: unknown) => void applied.push(change) }
+        : { kick: async () => { throw new Error('unreachable'); } },
+  };
+  const answer = (await (await drainScopeAnswer(baseEnv({ ...onSettings(), PLATFORM_DRAIN_KICK: fake }) as never, ownAsk(scopes.handOut))).json()) as Record<string, unknown>;
+  expect(answer.lakeBackstop).toBe('lost');
+  expect(applied).toEqual([{ add: [scopes.handOut], remove: [], hour: -1 }]);
+});
+
+it("is one pass of the drain object when the scope's ask and the pass's kick come at once", async () => {
+  const rec = await new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE }).admin.getScopeRecord(staff, tenant, scopes.handIn);
+  const [ask, delegated] = await Promise.all([
+    drainScopeAnswer(baseEnv(onSettings()) as never, ownAsk(scopes.handIn)).then((r) => r.json() as Promise<Record<string, unknown>>),
+    delegateLakeToDrainObject(baseEnv({}) as never, rec!),
+  ]);
+  expect(delegated).toBe(true);
+  // Neither ran a drain in its caller: both joined the object's one pending pass, run from its alarm, one at a time.
+  expect(ask.lakeBackstop).toEqual(expect.stringMatching(/^(coalesced|deferred)$/));
 });

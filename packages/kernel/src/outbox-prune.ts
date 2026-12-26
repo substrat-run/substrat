@@ -210,6 +210,8 @@ export const outboxPruneHandOffAnswer = z.object({
   reason: z.string().max(300).optional(),
   lapDays: z.number().int().min(0).optional(),
   lateDays: z.number().int().min(0).optional(),
+  /** Whole hours its oldest event not yet shipped to the lake has waited, where that is an hour or more. */
+  undrainedHours: z.number().int().min(0).optional(),
 });
 export type OutboxPruneHandOffAnswer = z.infer<typeof outboxPruneHandOffAnswer>;
 

@@ -163,7 +163,7 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
       }],
     ]));
 
-  it("grants no lease past an hour after its next prune hour, whatever the pass asks, and refuses while its alarm is overdue", async () => {
+  it("grants no lease past an hour after its next prune hour, whatever the pass asks, and refuses while its alarm is overdue, saying how late", async () => {
     executors = [MAIL];
     const s = await freshScope();
     const now = Date.now();
@@ -171,7 +171,15 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect((await handOffOf(s))!.leaseUntil).toBe(outboxPruneHourStart(s, now) + DAY + 2 * 3_600_000);
     await runInDurableObject(scopeDo(s), (_i, state) => state.storage.put(OUTBOX_PRUNE_ALARM_KEY, { armedFor: Date.now() - 3 * DAY, ranAt: Date.now() - 4 * DAY }));
     await plant(s);
-    expect(await take(s)).toMatchObject({ pruned: 1, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 3 });
+    // And an event the lake has not had for three hours, which the answer says.
+    await runInDurableObject(scopeDo(s), (_i, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class)
+           VALUES ('01J0000000000000000000000U', 'c.sent', 1, ?, ?, ?, 'a', 'thing', 'e3', 'none')`,
+        new Date(Date.now() - 3 * 3_600_000 - 60_000).toISOString(), tenant, s,
+      );
+    });
+    expect(await take(s)).toMatchObject({ pruned: 1, handedOver: false, reason: 'its alarm prune is overdue', lateDays: 3, undrainedHours: 3 });
     expect(await handOffOf(s)).toBeUndefined();
   });
 
