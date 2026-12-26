@@ -237,8 +237,20 @@ freshness checks run from its supervisor's alarm, as the object form's run from 
 forwards `SUBSTRAT_EXECUTOR_FIRST_DUE` with its other switches, and the facet's alarm asks the sweeper the
 supervisor reaches to run them (`ScopeAlarmWork`), which says what it took, so the sweeper's net can leave
 a facet scope as it leaves an object (scheduler.md §3.3). A move carries the alarm's record both ways, a
-first attempt it holds among it, and the side that serves makes it once. A moved facet's calls to the
-sweeper wait for its supervisor's tenant pin, which the app's first call after the move sets. In an app that runs both classes the
+first attempt it holds among it, and the side that serves makes it once.
+
+Before any scope moves into a facet in production, two things must hold:
+
+- **The supervisor's alarm writes are bounded.** The supervisor sets its alarm before every call it
+  forwards and settles it after, two alarm writes a call. One idle visit of the sweeper is fourteen calls,
+  so 28 alarm writes beside the facet's own rows (which equal the object form's), about 20 000 a day per
+  idle facet scope without the net and about 2 000 with it, where the object form writes none; every
+  ordinary call pays the same two. The budget in `scope-facets/first-due.test.ts` holds today's figures.
+- **A move pins the supervisor's tenant.** Today only an invocation pins it, and until it is pinned the
+  supervisor refuses the facet's calls to the sweeper, so a scope that is idle when it moves runs no
+  purge, schedule, retry or first attempt until something calls it.
+
+In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways
 (`copyAndSeal` in `scope-facet-move.ts`), under the scope's **transition claim**: one move or rollback
