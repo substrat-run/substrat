@@ -11,6 +11,9 @@ describe('kickPlatformDrain', () => {
     const env = { SUBSTRAT_SCOPE_PROMPTS: { fetch: async () => new Response(body, { status: 202 }) } };
     await kickPlatformDrain(env, tenantId.parse(ulid()), scopeId.parse(ulid()));
     expect(cancelled).toBe(true);
+    // A cancel that fails does not fail a kick that landed.
+    const bad = { SUBSTRAT_SCOPE_PROMPTS: { fetch: async () => new Response(new ReadableStream({ cancel: () => Promise.reject(new Error('x')) }), { status: 202 }) } };
+    await expect(kickPlatformDrain(bad, tenantId.parse(ulid()), scopeId.parse(ulid()))).resolves.toBeUndefined();
     await expect(kickPlatformDrain({}, tenantId.parse(ulid()), scopeId.parse(ulid()))).resolves.toBeUndefined();
   });
 });
