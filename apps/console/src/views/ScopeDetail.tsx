@@ -556,7 +556,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
             This permanently wipes the scope's Durable Object storage — every table, event,
             and migration record. A copy is taken first and kept for up to
-            30 days; staff restore it into a new scope of this tenant from the Backups card (uploaded files are not in it), and if it cannot be taken the scope is left
+            30 days; staff can restore it into a new scope of this tenant (uploaded files are not in it), and if it cannot be taken the scope is left
             archived. The reap itself <strong>cannot be undone</strong>: unlike archive, this
             scope does not come back. The directory row is kept as a tombstone (audit trail + burned slug).
           </p>
