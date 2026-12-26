@@ -487,6 +487,9 @@ import {
   FACET_MOVE_KEY,
   FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
+  FACET_ROLLBACK_REQUEST_KEY,
+  type FacetRollbackRequest,
+  type FacetRollbackRequestAnswer,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -15566,6 +15569,8 @@ function scopeClass(
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
       this.ctx.storage.kv.delete(FACET_ROLLBACK_KEY);
+      // A rollback registered to run on this scope's wakes is done, whoever moved the route.
+      this.ctx.storage.kv.delete(FACET_ROLLBACK_REQUEST_KEY);
       // The alarm does nothing here while a facet serves the scope: now its work is this object's again.
       await this.armAlarmBy(Date.now());
       return { class: 'object' };
@@ -15681,6 +15686,16 @@ function scopeClass(
       } finally {
         await this.releaseScopeTransition(claim);
       }
+    }
+
+    /**
+     * Run a rollback registered on this scope (`FACET_ROLLBACK_REQUEST_KEY`) for one wake's budget. The
+     * skeleton: the request is kept and nothing is copied yet; the run is the next step, once its design
+     * is reviewed.
+     */
+    private async facetRollbackOnWake(): Promise<void> {
+      const request = this.ctx.storage.kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      if (!request || request.stopped) return;
     }
 
     /**
@@ -15851,6 +15866,25 @@ function scopeClass(
       if (fresh) await this.ctx.storage.put(FACET_MOVE_KEY, registration);
       await this.armAlarmBy(Date.now());
       return { registered: registration };
+    }
+
+    /**
+     * Register a rollback that this scope's own wakes run (`FACET_ROLLBACK_REQUEST_KEY`), for a moved scope
+     * whose rollback does not fit one platform call. Refused, nothing is written: `not-moved` (no facet
+     * serves the scope), `no-class` (the script binds no supervisor class to read the facet through). One
+     * registered already is answered as it stands; one that stopped by itself is asked afresh.
+     */
+    async requestFacetRollback(): Promise<FacetRollbackRequestAnswer> {
+      this.assertObjectForm('requestFacetRollback');
+      if (!this.env.SCOPE_SUPERVISED) return { refused: 'no-class' };
+      if ((await this.scopeClassHere()) !== 'supervised') return { refused: 'not-moved' };
+      const { kv } = this.ctx.storage;
+      const held = kv.get<FacetRollbackRequest>(FACET_ROLLBACK_REQUEST_KEY);
+      const fresh = !held || held.stopped !== undefined;
+      const request: FacetRollbackRequest = fresh ? { requestedAt: new Date().toISOString(), attempts: 0 } : held;
+      if (fresh) kv.put(FACET_ROLLBACK_REQUEST_KEY, request);
+      await this.armAlarmBy(Date.now());
+      return { registered: request };
     }
 
     /**
@@ -16109,6 +16143,7 @@ function scopeClass(
       if ((await this.scopeClassHere()) === 'supervised') {
         await this.recordSealedMove();
         await this.routeSealedRollback();
+        await this.facetRollbackOnWake();
         return true;
       }
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);

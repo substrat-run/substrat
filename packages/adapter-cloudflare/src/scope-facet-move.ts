@@ -117,6 +117,32 @@ export const OBJECT_COPY_KEY = 'substrat:object-copy';
  */
 export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
 
+/**
+ * A rollback registered on a moved scope and run by the scope's own wakes, in its object form's key-value
+ * storage (`FacetRollbackRequest`), as a move is (`FACET_MOVE_KEY`): for a scope whose rollback does not fit
+ * one platform call. Written by the request (`requestFacetRollback`) and by the wake that runs it (its
+ * attempts, its stop); cleared when the route moves back, by a withdrawal, and replaced by a new request
+ * after a stop. Its copy is the rollback's own record (`FACET_ROLLBACK_KEY`). An adapter without the wake
+ * that runs it never reads it: the rollback does not run, and the facet goes on serving the scope.
+ */
+export const FACET_ROLLBACK_REQUEST_KEY = 'substrat:facet-rollback-request';
+
+/** A rollback registered on a moved scope (`FACET_ROLLBACK_REQUEST_KEY`): a move's registration without its copy. */
+export interface FacetRollbackRequest {
+  requestedAt: string;
+  /** Wakes that tried and did not finish. */
+  attempts: number;
+  lastError?: string;
+  lastTriedAt?: string;
+  /** Failed tries that copied at least one page; the rollback stops by itself after `FACET_MOVE_MAX_COPIED_TRIES`. */
+  copiedTries?: number;
+  /** The rollback stopped by itself: no wake tries it again until a person asks again or withdraws it. */
+  stopped?: FacetMoveStopped;
+}
+
+/** What a request for a rollback by wakes answers: registered, or refused with nothing written. */
+export type FacetRollbackRequestAnswer = { registered: FacetRollbackRequest } | { refused: 'not-moved' | 'no-class' };
+
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
 export interface FacetRollbackProgress {
   fence: number;

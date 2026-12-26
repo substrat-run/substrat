@@ -922,6 +922,7 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
+  type FacetRollbackRequestAnswer,
   type FacetMoveSide,
   type ScopeClass,
 } from './scope-facet-move.js';
@@ -2625,6 +2626,8 @@ interface ScopeStubRpc {
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
+  /** Track B: register a rollback the scope's own wakes run. */
+  requestFacetRollback(): Promise<FacetRollbackRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
@@ -15955,6 +15958,11 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
   ): Promise<FacetMoveRequestAnswer> {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
+  }
+
+  /** Register a rollback this moved scope's own wakes run, for a scope whose rollback does not fit one call. */
+  async requestFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackRequestAnswer> {
+    return this.objectFormStub(scopeId).requestFacetRollback();
   }
 
   /** Where one scope's move stands: the class serving it, and a move still owed. */
