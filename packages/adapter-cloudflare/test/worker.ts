@@ -1281,7 +1281,8 @@ export class MeteredRegistryDO extends DirectoryRegistryDO {
 }
 export class MeteredControlPlaneDO extends ControlPlaneDO {
   constructor(ctx: DurableObjectState, env: unknown) {
-    super(ctx, withPlatformRecorder(env));
+    // A short access-pair window (platform-access-pairs.test.ts); production's is a minute.
+    super(ctx, { ...withPlatformRecorder(env), PLATFORM_ACCESS_PAIRS_WINDOW_MS: '40' });
   }
 }
 
