@@ -25,7 +25,9 @@ export interface RegionRunRoutes {
 /** A cloud token as typed: one line, no spaces. It goes to the object and comes back in no answer. */
 const token = z.string().min(8).max(4096).regex(/^\S+$/);
 const submitBody = z.object({ form: provisionForm, token, tokenExpiresAt: z.string().datetime() }).strict();
-const undoBody = z.object({ token, deleteBucket: z.boolean().optional(), acceptUnaccounted: z.boolean().optional() }).strict();
+const undoBody = z.object({
+  token, tokenExpiresAt: z.string().datetime(), deleteBucket: z.boolean().optional(), acceptUnaccounted: z.boolean().optional(), revokeAnyway: z.boolean().optional(),
+}).strict();
 const regionId = provisionForm.shape.regionId;
 const runId = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 

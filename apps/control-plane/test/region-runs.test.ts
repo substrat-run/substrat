@@ -85,6 +85,8 @@ function world(options: { echoToken?: boolean } = {}) {
   return { cloud, secrets, hooks, clock, logs, alarms, answers, deps, kept };
 }
 type World = ReturnType<typeof world>;
+/** An undo's token, as a person states it: it expires in an hour. */
+const soon = (w: World) => new Date(w.clock.t + 3600_000).toISOString();
 
 const submitted = async (storage: Storage, w: World, regionId: string, tokenExpiresAt = new Date(START + 2 * 3600_000).toISOString(), token = TOKEN) => {
   const answer = w.kept(await submit(storage, w.deps, { form: formFor(regionId), token, tokenExpiresAt, actor }));
@@ -122,6 +124,8 @@ describe('a run, from submit to the registry', () => {
     const w = world();
     const regionId = 'run-full';
     await inObject(regionId, async (storage) => {
+      const longLived = await submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt: new Date(START + 25 * 3600_000).toISOString(), actor });
+      expect(longLived).toMatchObject({ ok: false, status: 400, detail: expect.stringMatching(/longer than a day/) });
       const planned = await submitted(storage, w, regionId);
       expect(await ns().get(ns().idFromName(INDEX)).regions()).toContain(regionId);
       expect(planned).toMatchObject({ status: 'planned', plan: { totalMonthly: '57.416', currency: 'EUR', taxIncluded: false } });
@@ -196,9 +200,14 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       expect(stopped).toMatchObject({ ok: true, run: { status: 'stopped', reason: expect.stringMatching(/^stopped at network: cancelled by .*; costs 5 EUR a month until undone$/) } });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
       expect(w.cloud.count('access-key', runId)).toBe(2);
-      const undone = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }));
-      expect(undone).toMatchObject({ ok: true, outcome: { kept: 2, failed: [], token: 'revoked' }, run: { status: 'undone' } });
-      expect(w.cloud.count('access-key', runId) + w.cloud.count('user', runId)).toBe(0);
+      // A person added a user of their own to the run's storage: the undo leaves it, and says so.
+      w.cloud.plant({ kind: 'user', id: 'a-person', name: 'a-person', labels: {}, parent: (await stepIds(storage, runId)).storage! });
+      const undone = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor }));
+      expect(undone).toMatchObject({
+        ok: true, outcome: { kept: 2, failed: [], token: 'revoked', left: [{ kind: 'user', id: 'a-person', reason: expect.stringMatching(/did not name/) }] }, run: { status: 'undone' },
+      });
+      expect(w.cloud.resources.some((r) => r.id === 'a-person')).toBe(true);
+      expect(w.cloud.count('access-key', runId)).toBe(0);
       expect(w.cloud.count('bucket', runId)).toBe(1);
     });
     // Past the deadline: the token's expiry, here 40 minutes after the submit.
@@ -211,7 +220,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       expect(run).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/^stopped at storage: the deadline passed/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
       w.cloud.failAlways.delete('list:storage');
-      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN_2, actor, deleteBucket: true })).toMatchObject({ ok: true, outcome: { removed: 0, kept: 0 }, run: { status: 'undone' } });
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN_2, tokenExpiresAt: soon(w), actor, deleteBucket: true })).toMatchObject({ ok: true, outcome: { removed: 0, kept: 0 }, run: { status: 'undone' } });
     });
   });
 
@@ -263,9 +272,9 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
     snapshots.push(await entries(storage));
     w.kept(await cancel(storage, w.deps, runId, actor));
     w.cloud.failOnce.add(`remove:${(await stepIds(storage, runId))['user-nodes']}`);
-    const partly = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor })); // the provider refuses one, echoing the token
+    const partly = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor })); // the provider refuses one, echoing the token
     expect(partly).toMatchObject({ ok: true, outcome: { failed: [{ kind: 'user', error: 'the provider answered failed' }], token: 'not-revoked' }, run: { status: 'stopped' } });
-    expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }))).toMatchObject({ ok: true, run: { status: 'undone' } });
+    expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor }))).toMatchObject({ ok: true, run: { status: 'undone' } });
     snapshots.push(await entries(storage));
   });
   // The routes: what an issue says about a token typed in the wrong shape.
@@ -324,11 +333,12 @@ describe('the stored run, under the run\'s guarantees', () => {
       await alarm(storage, w.deps);
       expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
       expect(w.cloud.count('network', runId)).toBe(0);
+      expect(w.logs).toContainEqual(expect.objectContaining({ runId, step: 'refused-write' }));
       expect((await storage.get<StoredRun>(`run:${runId}`))!.record).toMatchObject({ stopped: expect.stringMatching(/cancelled by/) });
     });
   });
 
-  it('stops a running run before its undo, and waits out a step whose create was not seen to succeed', async () => {
+  it('stops a running run before its undo, waits out a step whose create was not seen to succeed, and finds it on a later undo', async () => {
     const w = world();
     const regionId = 'run-undo-running';
     await inObject(regionId, async (storage) => {
@@ -338,16 +348,21 @@ describe('the stored run, under the run\'s guarantees', () => {
       w.cloud.listLag = 6;
       w.cloud.loseAnswer.add(resourceName(runId, 'server-1'));
       await alarm(storage, w.deps); // server-1 made, its answer lost: uncertain
-      const early = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true });
+      const early = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true });
       expect(early).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/may still show what it made/) });
       expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
       await alarm(storage, w.deps);
       expect(w.cloud.count('server', runId)).toBe(1); // the stop held: nothing more was made
       w.clock.t += 120_000;
-      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true })).toMatchObject({ ok: false, detail: expect.stringMatching(/confirm the undo without them/) });
-      const accepted = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true, acceptUnaccounted: true });
-      expect(accepted).toMatchObject({ ok: true, outcome: { unaccounted: ['server-1'], token: 'not-revoked' }, run: { status: 'stopped' } });
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true })).toMatchObject({ ok: false, detail: expect.stringMatching(/confirm the undo without them/) });
+      const accepted = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true });
+      expect(accepted).toMatchObject({ ok: true, outcome: { unaccounted: ['server-1'], token: 'not-revoked', tokenExpiresAt: soon(w) }, run: { status: 'stopped' } });
       expect(w.cloud.revoked.has(UNDO_TOKEN)).toBe(false);
+      // The list catches up: the next undo finds the server, the run keeps it as accounted, and is undone.
+      const later = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, tokenExpiresAt: soon(w), actor, deleteBucket: true, acceptUnaccounted: true });
+      expect(later).toMatchObject({ ok: true, outcome: { accounted: ['server-1'], unaccounted: [], failed: [], remaining: 0, token: 'revoked' }, run: { status: 'undone' } });
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.record.steps.find((s) => s.key === 'server-1')).toMatchObject({ accounted: true });
+      expect(w.cloud.count('server', runId) + w.cloud.count('disk', runId)).toBe(0);
     });
   });
 });

@@ -6,7 +6,10 @@ import { insertRegion } from '../fleet-regions.js';
 import { openRunSecret, sealRunSecret } from '../region-credentials.js';
 import { plan, resourceName, stillCosting, type EarlierRun, type Plan, type ProvisionForm } from './plan.js';
 import { guardedProvider, ProviderError, type CloudProvider } from './provider.js';
-import { advance, runState, startRun, stopRun, undo, UndoRefused, type KeyVault, type RegisterInput, type RunDeps, type RunRecord, type UndoOutcome } from './run.js';
+import {
+  advance, RecordChanged, runState, startRun, stopRun, TOKEN_LIFETIME_MAX_MS, undo, UndoRefused,
+  type KeyVault, type LeftAlone, type RegisterInput, type RunDeps, type RunRecord, type UndoOutcome,
+} from './run.js';
 
 /**
  * A region's provisioning runs (#4646), one Durable Object per region id, stepped by its alarm. The
@@ -23,6 +26,13 @@ import { advance, runState, startRun, stopRun, undo, UndoRefused, type KeyVault,
  *
  * One more object of the class, `INDEX`, holds the ids of every region a run was ever submitted for,
  * written before the run is: no run that costs money can be one nobody can find.
+ *
+ * The object is the storer `run.ts` asks for. It takes one call at a time and steps a run only from its
+ * alarm, so one `advance` per run runs at a time. Its `persist` writes only over the record one revision
+ * before and never over a stop or a run no longer running, else throws `RecordChanged`, on which nothing
+ * is created. A stop (cancel, deadline, undo) goes through `stopRun`, which raises the revision, so a
+ * step in flight cannot write over it. A run counts as live from the moment it is stored, planned or
+ * running, and a submit is refused while one is.
  */
 
 /** A stored run's shape. A record of another version stops the run: a person looks, then undoes it. */
@@ -67,8 +77,13 @@ export interface UndoSummary {
   readonly kept: number;
   readonly failed: UndoOutcome['failed'];
   readonly remaining: number;
+  /** What the undo found and left because it is not the run's, or holds something that is not. */
+  readonly left: readonly LeftAlone[];
+  readonly accounted: readonly string[];
   readonly unaccounted: readonly string[];
   readonly token: UndoOutcome['token'];
+  /** When a token not revoked stops working on its own. */
+  readonly tokenExpiresAt?: string;
 }
 
 export interface RegionRunsDeps {
@@ -180,6 +195,7 @@ export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps
   }
   const now = deps.now().getTime();
   const expires = Date.parse(input.tokenExpiresAt);
+  if (expires - now > TOKEN_LIFETIME_MAX_MS) return no(400, 'the token lives longer than a day: make one that expires sooner');
   const deadline = Math.min(expires, now + RUN_DEADLINE_MAX_MS);
   if (!(deadline > now + CONFIRM_WITHIN_MS)) return no(400, 'the token expires within the time a plan waits for Confirm: make one that lives longer');
   await deps.index(form.regionId);
@@ -322,31 +338,32 @@ export async function alarm(storage: DurableObjectStorage, deps: RegionRunsDeps)
     await stop(storage, deps, run, messageOf(error));
     return;
   }
-  // Whatever happened meanwhile (a cancel or an undo answered while this step waited on the provider)
-  // wins over this step: its stop is kept, and the step's record is saved under it.
-  const save = async (record: RunRecord): Promise<StoredRun | undefined> => {
-    const latest = await storage.get<StoredRun>(runKey(runId));
-    if (!latest) return undefined;
-    const saved = { ...latest, record: latest.record.stopped ? stopRun(record, latest.record.stopped) : record };
-    await storage.put(runKey(runId), saved);
-    return saved.status === 'running' ? saved : undefined;
-  };
-  const next = await advance(run.record, {
-    provider, vault, now: deps.now, log: deps.log,
-    ...(deps.settle ? { settle: deps.settle } : {}),
-    register: (input) => register(deps, run, provider, vault, input),
-    otherLiveRuns: async () => liveOf(await allRuns(storage), runId),
-    // The step, `creating`, is written before its create; the object's output gate holds the create's
-    // request until that write is durable, so a crash in between wakes the next alarm to a `creating` step.
-    // A run stopped meanwhile refuses here, before anything is written or created: a stop is final.
-    persist: async (record) => {
-      const latest = await storage.get<StoredRun>(runKey(runId));
-      if (latest?.status !== 'running') throw new Error('the run was stopped');
-      await storage.put(runKey(runId), { ...latest, record });
-    },
-  });
-  const saved = await save(next);
-  if (!saved) return;
+  try {
+    await advance(run.record, {
+      provider, vault, now: deps.now, log: deps.log,
+      ...(deps.settle ? { settle: deps.settle } : {}),
+      register: (input) => register(deps, run, provider, vault, input),
+      otherLiveRuns: async () => liveOf(await allRuns(storage), runId),
+      // Every write is conditional: over the record one revision before, of a run still running and not
+      // stopped. Whatever happened meanwhile (a cancel or an undo answered while this step waited on the
+      // provider) wins, and nothing more is created. The step, `creating`, is written before its create;
+      // the object's output gate holds the create's request until that write is durable, so a crash in
+      // between wakes the next alarm to a `creating` step.
+      persist: async (record) => {
+        const latest = await storage.get<StoredRun>(runKey(runId));
+        if (latest?.status !== 'running' || latest.record.stopped || latest.record.rev !== record.rev - 1) {
+          throw new RecordChanged(`run ${runId} moved on`);
+        }
+        await storage.put(runKey(runId), { ...latest, record });
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof RecordChanged)) throw error;
+    deps.log({ operation: 'regionRun', runId, regionId: run.regionId, step: 'refused-write', reason: 'the stored run moved on' });
+  }
+  const saved = await storage.get<StoredRun>(runKey(runId));
+  if (saved?.status !== 'running') return;
+  const next = saved.record;
   const state = runState(next);
   if (state === 'done') {
     await end(storage, deps, saved, 'done');
@@ -370,17 +387,23 @@ async function wipeKeys(storage: DurableObjectStorage, runId: string): Promise<v
 
 export interface UndoInput {
   readonly token: string;
+  /** When the token expires, as the person states it: at most a day away. */
+  readonly tokenExpiresAt: string;
   readonly deleteBucket?: boolean;
   /** The person accepts that a step whose create was not seen to succeed may have left something. */
   readonly acceptUnaccounted?: boolean;
+  /** With `acceptUnaccounted`: revoke the token even so. What may remain is in the answer. */
+  readonly revokeAnyway?: boolean;
   readonly actor: PlatformActorId;
 }
 
 /**
  * Remove what a run made, with a token typed for this call and kept nowhere. A running run is stopped
- * first, and the stop holds whatever the undo then answers. The region is the run's own. The run is
- * `undone` only once nothing failed, nothing remains and nothing is unaccounted for; until then it stays
- * `stopped`, with what the last undo did, and a later undo goes on from there.
+ * first, and the stop holds whatever the undo then answers. The region is the run's own. Each undo looks
+ * again for the steps whose create was not seen to succeed, and the run keeps which it found. The run is
+ * `undone` once nothing failed, nothing remains and nothing is unaccounted for, or once the person had
+ * the token revoked anyway (its reason names the steps that may have left something); until then it
+ * stays `stopped`, with what the last undo did and when its token expires, and a later undo goes on.
  *
  * A run that finished registered its region: taking a region out of the registry is not built, so its
  * undo is refused. Today a person removes it by hand (the registry rows, then the resources); a
@@ -405,20 +428,26 @@ export async function undoRun(storage: DurableObjectStorage, deps: RegionRunsDep
         provider, log: deps.log, now: deps.now, ...(deps.settle ? { settle: deps.settle } : {}),
         serves: async (regionId) => !!(await db.prepare('SELECT 1 FROM fleet_tenant_regions WHERE region_id = ?').bind(regionId).first()),
       },
-      { deleteBucket: input.deleteBucket ?? false, acceptUnaccounted: input.acceptUnaccounted ?? false },
+      {
+        tokenExpiresAt: input.tokenExpiresAt, deleteBucket: input.deleteBucket ?? false,
+        acceptUnaccounted: input.acceptUnaccounted ?? false, revokeAnyway: input.revokeAnyway ?? false,
+      },
     );
   } catch (error) {
     return no(error instanceof UndoRefused ? 409 : error instanceof NoProviderClient ? 501 : 502, messageOf(error));
   }
   const outcome: UndoSummary = {
     at: deps.now().toISOString(), removed: result.removed.length, kept: result.kept.length, failed: result.failed,
-    remaining: result.remaining.length, unaccounted: result.unaccounted, token: result.token,
+    remaining: result.remaining.length, left: result.left, accounted: result.accounted, unaccounted: result.unaccounted, token: result.token,
+    ...(result.tokenExpiresAt ? { tokenExpiresAt: result.tokenExpiresAt } : {}),
   };
-  const clean = result.failed.length === 0 && result.remaining.length === 0 && result.unaccounted.length === 0;
-  const latest = { ...run, kept: result.kept.length, lastUndo: outcome };
-  const saved = clean
-    ? await end(storage, deps, latest, 'undone', `undone by ${input.actor}`)
-    : (await storage.put(runKey(runId), latest), latest);
+  const nothingLeft = result.failed.length === 0 && result.remaining.length === 0;
+  const over = nothingLeft && (result.unaccounted.length === 0 || result.token === 'revoked');
+  const latest: StoredRun = { ...run, record: result.record, kept: result.kept.length, lastUndo: outcome };
+  const reason = result.unaccounted.length === 0
+    ? `undone by ${input.actor}`
+    : `undone by ${input.actor}, the token revoked though steps ${result.unaccounted.join(', ')} may have made something no list showed`;
+  const saved = over ? await end(storage, deps, latest, 'undone', reason) : (await storage.put(runKey(runId), latest), latest);
   return { ok: true, run: viewOf(saved), outcome };
 }
 
