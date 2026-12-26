@@ -12,7 +12,15 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 const props = { app: 'todo', tenant: 'team-a', hosts: ['models.example.com', 'files.example.com'], allow: egressAllowOf(' Models.Example.com ,other.example.com') };
-const net = (fetchImpl: (r: Request) => Promise<Response>) => ({ fetch: fetchImpl });
+// A network service that refuses a loopback address as workerd's does, and hands anything else to the test.
+const net = (fetchImpl: (r: Request) => Promise<Response>) => ({
+  fetch: (input: Request | string) => {
+    const request = new Request(input);
+    return new URL(request.url).hostname === '127.0.0.1'
+      ? Promise.reject(new Error('Network connection failed: connecting to 127.0.0.1:1 is not allowed'))
+      : fetchImpl(request);
+  },
+});
 const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never });
 
 it.each([
@@ -99,4 +107,15 @@ it('an app is handed the egress only behind the switch, carrying its own declare
   expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
   expect(on.code.globalOutbound).toBeTruthy();
   expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
+});
+
+it('a binding that does not refuse loopback keeps the egress closed, and says so', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const seen: string[] = [];
+  const open = { fetch: async (r: Request | string) => (seen.push(String(r)), new Response('x')) } as never;
+  const response = await new RegionEgress({ props } as never, { EGRESS_NET: open }).fetch(new Request('https://models.example.com/'));
+  expect(response.status).toBe(503);
+  expect(seen).toEqual(['http://127.0.0.1:1/']); // only the probe went out, never the app's call
+  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)).event)).toContain('region_egress_unavailable');
+  log.mockRestore();
 });

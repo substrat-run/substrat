@@ -49,9 +49,16 @@ export default defineConfig(async () => ({
         serviceBindings: {
           NET_PUBLIC: { network: { allow: ['public'] } },
           NET_LOOPBACK: { network: { allow: ['public', '127.0.0.1/32'] } },
+          EGRESS_OPEN: { name: 'egress-open', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
           EGRESS: { name: 'egress', entrypoint: 'RegionEgress', props: { app: 'todo', tenant: 'team-a', hosts: ['localhost'], allow: ['localhost'] } },
         },
         workers: [
+          {
+            name: 'egress-open',
+            modules: [{ type: 'ESModule', path: 'egress-open.mjs', contents: await egress() }],
+            compatibilityDate: '2025-01-01',
+            serviceBindings: { EGRESS_NET: { network: { allow: ['public', 'local'] } } },
+          },
           {
             name: 'egress',
             modules: [{ type: 'ESModule', path: 'egress.mjs', contents: await egress() }],

@@ -4,6 +4,8 @@ declare namespace Cloudflare {
     NET_PUBLIC: Fetcher;
     NET_LOOPBACK: Fetcher;
     EGRESS: Fetcher;
+    /** The same entrypoint over a network service that wrongly allows loopback. */
+    EGRESS_OPEN: Fetcher;
     LOOPBACK_PORT: number;
   }
 }

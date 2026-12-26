@@ -54,6 +54,24 @@ export function egressRefusal(url: URL, props: Pick<EgressProps, 'hosts' | 'allo
   return null;
 }
 
+/**
+ * Whether the binding really refuses a loopback address at connect, asked once per binding with a call that
+ * never leaves the machine. Anything but the runtime's refusal (an answer, a closed port, a timeout) means
+ * the binding is not what the config says, and the egress stays closed. A wrong config cannot open it.
+ */
+const probed = new WeakMap<object, Promise<boolean>>();
+export function bindingRefusesLoopback(net: Fetcher): Promise<boolean> {
+  let answer = probed.get(net);
+  if (!answer) {
+    answer = net.fetch('http://127.0.0.1:1/', { redirect: 'manual' }).then(
+      async (r) => { await r.body?.cancel().catch(() => undefined); return false; },
+      (e: unknown) => /not allowed/.test(String(e)),
+    );
+    probed.set(net, answer);
+  }
+  return answer;
+}
+
 /** The app's outbound in a region. Logs the host only, never a path, a query or a body. */
 export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
   override async fetch(request: Request): Promise<Response> {
@@ -71,6 +89,11 @@ export class RegionEgress extends WorkerEntrypoint<EgressEnv, EgressProps> {
     if (!net) {
       line('failed');
       return answerProblem(502, 'The call could not be completed.');
+    }
+    if (!(await bindingRefusesLoopback(net))) {
+      line('failed');
+      console.log(JSON.stringify({ event: 'region_egress_unavailable', reason: 'EGRESS_NET does not refuse a loopback address' }));
+      return answerProblem(503, 'The call could not be completed.');
     }
     // Never follow: a hop the app sees is judged here again as a new call.
     const response = await net.fetch(new Request(request, { redirect: 'manual' })).catch(() => undefined);

@@ -64,3 +64,11 @@ describe('the real RegionEgress entrypoint over that network service', () => {
     await response.text();
   });
 });
+
+describe('a wrong binding cannot open the egress', () => {
+  it('an egress over a network service that allows loopback stays closed, and answers 503 without the app call', async () => {
+    const response = await env.EGRESS_OPEN.fetch('https://localhost/');
+    expect(response.status).toBe(503);
+    await response.text();
+  });
+});
