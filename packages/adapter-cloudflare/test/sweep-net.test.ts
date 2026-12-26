@@ -45,10 +45,26 @@ const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) 
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {} });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [] });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
+  it('the scopes of a script with nothing due are reported idle in ONE report a window, naming each, not one report per scope', async () => {
+    sweepNetTest().mode = undefined;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    await reportOf(sweeper);
+    await reportOf(sweeper);
+    const sent = sweepNetTest().pulseReports!;
+    // One report for the window (two when the passes straddle a ten-minute edge), carried by one scope's queue.
+    expect(sent.length).toBeGreaterThanOrEqual(1);
+    expect(sent.length).toBeLessThanOrEqual(2);
+    expect(sent[0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
+    const entriesSent = Object.values(sweepNetTest().reported ?? {}).flat().filter((e) => e.kind === 'schedule');
+    expect(entriesSent.length, 'the carrier’s own entry and nothing for the other scopes').toBe(sent.length);
+  });
+
   it('off by default: every pass visits every scope, and nothing is marked', async () => {
     sweepNetTest().mode = undefined;
     const sweeper = sweeperOf();

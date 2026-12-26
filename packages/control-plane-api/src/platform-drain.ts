@@ -2774,10 +2774,18 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
         requestId: request.id,
       });
     }
+    // A script's whole liveness pulse rides in one report (`pulses`): held per scope, never as rows. The
+    // host judges which of them are this script's own; a host that cannot hold them leaves them unrecorded.
+    let held = 0;
+    const pulses = parsed.data.pulses;
+    if (pulses && pulses.length > 0 && deps.host.admin.recordSweepPulses) {
+      const at = parsed.data.entries.reduce((a, e) => (e.at > a ? e.at : a), '');
+      held = (await deps.host.admin.recordSweepPulses({ vertical: ctx.vertical ?? null, version: parsed.data.version ?? ctx.versionId ?? null, at, pulses })).held;
+    }
     // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
     return {
       status: 'done',
-      result: { recorded: entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+      result: { recorded: entries.length, ...(pulses ? { pulsed: held } : {}), ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
     };
   };
 }

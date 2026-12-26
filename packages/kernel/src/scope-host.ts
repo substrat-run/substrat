@@ -5826,6 +5826,12 @@ export interface HostAdmin {
    * a recorder that throws must never sink the pass it is recording.
    */
   recordSweepRun(entry: SweepRunInput): Promise<void>;
+  /**
+   * The liveness pulse of a script's sweep pass: the scopes it reached with nothing due, held as each
+   * one's stamp instead of one row each. Only a scope of `vertical` is held (a script vouches for its own).
+   * Optional: a host without it records the pulse as rows through `recordSweepRun`.
+   */
+  recordSweepPulses?(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: ScopeId; operation: string }[] }): Promise<{ held: number }>;
 
   /**
    * The recorded operational failures, newest first by default — the console's

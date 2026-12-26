@@ -11939,6 +11939,33 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
   }
 
+  /**
+   * A script's whole liveness pulse in one call: each named scope the directory holds for `vertical` gets
+   * the row a pulse of its own would (`recordSweepRunIn` holds it back while the scope's newest is young),
+   * so a script vouches only for its own scopes and a tenant cut over keeps its own object's rows. A scope
+   * of another vertical, a reaped or an unknown one is passed over.
+   */
+  async recordSweepPulses(input: { vertical: string | null; version: string | null; at: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
+    if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+    const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
+    const scopes = this.sql
+      .exec(
+        `SELECT scope_id, tenant_id FROM scopes WHERE scope_id IN (SELECT value FROM json_each(?)) AND vertical = ? AND status <> 'reaped'`,
+        JSON.stringify([...operations.keys()]),
+        input.vertical,
+      )
+      .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    for (const s of scopes) {
+      const operation = operations.get(s.scope_id)!;
+      await this.recordSweepRun({
+        id: ulid(), kind: 'schedule', unit: `${s.scope_id}:${operation}`, outcome: 'skipped', tenant_id: s.tenant_id, scope_id: s.scope_id,
+        vertical: input.vertical, version: input.version, operation, connection_id: null, error: null, elapsed_ms: null,
+        request_id: null, event_type: null, observed_at: null, platform_requests: null, at: input.at,
+      });
+    }
+    return { held: scopes.length };
+  }
+
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
     if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
     // #1748: the row and its finding in ONE unit, so a replayed drain the unique index ignores

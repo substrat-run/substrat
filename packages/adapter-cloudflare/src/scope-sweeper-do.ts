@@ -431,6 +431,11 @@ export function defineScopeSweeperDO<Env>(
   return class ScopeSweeperDO extends DurableObject<Env> {
     /** The in-flight pass, when one is running — the overlap guard. */
     #pass: Promise<ScopeSweepOutcome> | null = null;
+    /**
+     * The ten-minute window the script's liveness pulse was last sent for (memory only: a restart sends one
+     * more in its window, which the platform's stamp absorbs).
+     */
+    #scriptPulsedIn = -1;
 
     async noteScope(tenantId: TenantId, scopeId: ScopeId): Promise<{ scopes: number }> {
       // Parse, don't trust: RPC delivers plain strings; a malformed id must fail
@@ -588,6 +593,9 @@ export function defineScopeSweeperDO<Env>(
       const netIntervalMs = config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS;
       // K-69: the net's rows this pass, and the scopes over the cap, the first of which carries the summary.
       let netRows = 0;
+      // The scopes this pass reached with nothing due: their liveness is ONE report for the script, not one
+      // report, one drain and one access-log read each.
+      const idleScopes: { scopeId: ScopeId; tenantId: TenantId; operation: string }[] = [];
       let netRowsHeldAt: ScopeId | null = null;
       let next = 0;
       const worker = async (): Promise<void> => {
@@ -740,7 +748,7 @@ export function defineScopeSweeperDO<Env>(
           }
           if (touched) report.schedules.scopes += 1;
           if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
-            passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
+            idleScopes.push({ scopeId, tenantId, operation: pulseOp });
           }
           // #1232: freshness verdicts join the same batch — ONCE per scope, since
           // the evaluator aggregates every module's expectations (per-module calls
@@ -843,6 +851,24 @@ export function defineScopeSweeperDO<Env>(
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
+      // The script's liveness pulse, once a window: one report in the first idle scope's queue naming every
+      // idle scope this pass reached (and carrying that one's own pulse as an entry, which a platform that
+      // does not yet read the list takes as it always did). A scope the pass did not reach is not named.
+      const pulseWindow = Math.floor(Date.now() / PULSE_PERIOD_MS);
+      if (idleScopes.length > 0 && this.#scriptPulsedIn !== pulseWindow && host.enqueueSweepRuns) {
+        const carrier = idleScopes[0]!;
+        try {
+          await host.enqueueSweepRuns(carrier.scopeId, {
+            version: config.versionId?.(this.env) ?? null,
+            entries: [{ kind: 'schedule', operation: carrier.operation, outcome: 'skipped', at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'] }],
+            pulses: idleScopes.slice(0, 1000).map(({ scopeId, operation }) => ({ scopeId, operation })),
+          });
+          this.#scriptPulsedIn = pulseWindow;
+          this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, carrier.tenantId, carrier.scopeId)).catch(() => {}));
+        } catch {
+          // Telemetry never sinks a pass — the next pass in the window tries again.
+        }
+      }
       // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.
       if (net?.rowsHeld && netRowsHeldAt !== null && host.enqueueSweepRuns) {
         try {

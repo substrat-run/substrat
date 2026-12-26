@@ -1417,6 +1417,8 @@ export interface SweepNetTestState {
   pulse?: boolean;
   /** The sweep-run entries each scope's visits reported, in order. */
   reported?: Record<string, SweepRunsPayload['entries']>;
+  /** The reports that named the script's idle scopes (`pulses`), each with the scope whose queue carried it. */
+  pulseReports?: { carrier: string; pulses: NonNullable<SweepRunsPayload['pulses']> }[];
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
@@ -1451,6 +1453,7 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
       },
       enqueueSweepRuns: async (s, payload) => {
         ((state.reported ??= {})[s] ??= []).push(...payload.entries);
+        if (payload.pulses) (state.pulseReports ??= []).push({ carrier: s, pulses: payload.pulses });
       },
     };
   },
