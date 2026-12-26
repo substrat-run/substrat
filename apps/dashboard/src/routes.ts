@@ -2484,6 +2484,7 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({
       promoted: z.literal(true),
       safetyCopiesSkipped: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
+      installsNotMoved: z.array(z.object({ scopeId: z.string(), reason: z.string() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/promote' },
   },

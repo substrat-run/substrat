@@ -321,9 +321,10 @@ function withoutRowCursors(input: unknown): unknown {
  * which methods each may reach. A held method is one the control plane alone asks for, through these
  * routes: a call to it made any other way (the app's own code in the script's isolate, which holds the
  * scope namespace) is refused once `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on. The first group is the
- * calls that move a scope's whole data out, replace it, rewind it, redact a person in it or destroy it.
- * Every other method is forwarded as before, so the move's own copy, a carry in pages and the reads stay
- * as they are until they join a group of their own.
+ * calls that move a scope's whole data out, replace it, rewind it, redact a person in it or destroy it,
+ * and the transfer routes that carry a scope in pages. Each held route has a method of its own name
+ * (`…Platform`), which does what its plain twin does.
+ * Every other method is forwarded as before, so the reads stay as they are until they join a group.
  */
 export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   '/internal/export': ['exportDump', 'exportDumpStamped'],
@@ -333,6 +334,22 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/delete-scope': ['destroyStorage'],
   // #5260: the attachment text of a scope carried onto another script, read and taken.
   '/internal/attachment-text': ['exportAttachmentTextPlatform', 'takeAttachmentTextPlatform'],
+  // The older transfer routes, held the same way: a page read, a page staged and the restore from the stage.
+  '/internal/export-page': ['exportDumpPagePlatform'],
+  '/internal/export-changes': ['exportDumpChangesPlatform'],
+  '/internal/stage': ['stageDumpPagePlatform'],
+  '/internal/stage-changes': ['stageDumpChangesPlatform'],
+  '/internal/restore-staged': ['commitStagedDumpCheckedPlatform', 'commitStagedDumpJudgedPlatform'],
+  '/internal/load-marker': ['loadMarkerPlatform'],
+});
+
+/**
+ * A method answered to its platform name alone once the relay is on: the plain name is refused to every
+ * caller, so no call reaches the method by it. Nothing but the door's own host method calls the plain
+ * name of these, and it calls the platform's.
+ */
+export const PLATFORM_ONLY_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  commitStagedDumpJudged: 'commitStagedDumpJudgedPlatform',
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -387,6 +404,14 @@ function canonical(value: unknown): string | undefined {
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
+/** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
+const FRAGMENT_KEYS = ['name', 'ddl', 'columns', 'rows', 'objects', 'rowids', 'deleted'] as const;
+function doorFragment(table: unknown): unknown {
+  if (table === null || typeof table !== 'object') return table;
+  const t = table as Record<string, unknown>;
+  return Object.fromEntries(FRAGMENT_KEYS.filter((k) => t[k] !== undefined).map((k) => [k, t[k]]));
+}
+
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
 const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
 
@@ -399,12 +424,23 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
   if (args.length !== (judged ? 4 : 3) || args[0] !== null || args[1] !== scopeId) return null;
   const tables = signedTablesOf(body);
   if (!tables) return null;
+  return sameLoadOptions(args, body, judged) ? [tables, ...args.slice(1)] : null;
+}
+
+/** A load staged page by page: the stage named in the body in the dump's place, and the same options. */
+function sameStagedLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): readonly unknown[] | null {
+  if (args.length !== (judged ? 4 : 3) || typeof body.stageId !== 'string' || args[0] !== body.stageId || args[1] !== scopeId) return null;
+  return sameLoadOptions(args, body, judged) ? args : null;
+}
+
+/** The load options (and, judged, the role repair's tenant) a restore's body asks for. */
+function sameLoadOptions(args: readonly unknown[], body: Record<string, unknown>, judged: boolean): boolean {
   const load = args[2];
-  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return null;
+  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return false;
   const { switchOff, ...rest } = load as Record<string, unknown>;
   const { at: _at, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
   const expected = recordedOffFromWire(body as SwitchCarryWire);
-  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return null;
+  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return false;
   if (
     !same(rest, {
       sourceScopeId: body.sourceScopeId,
@@ -418,11 +454,11 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
       ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
     })
   ) {
-    return null;
+    return false;
   }
   // The role repair is the app's own roles (its code), judged by the scope; only its tenant is the call's.
-  if (judged && (args[3] as { tenantId?: unknown } | null)?.tenantId !== body.tenantId) return null;
-  return [tables, ...args.slice(1)];
+  if (judged && (args[3] as { tenantId?: unknown } | null)?.tenantId !== body.tenantId) return false;
+  return true;
 }
 
 /**
@@ -480,6 +516,50 @@ function signedArguments(
         same(opts.expect, body.expect),
       );
     }
+    // The older transfer routes: a page read, a page staged, a batch of changes staged and the restore from the stage.
+    case 'exportDumpPagePlatform': {
+      const opts = args[1] as { stamp?: unknown; maxBytes?: unknown; capture?: unknown; sample?: unknown } | undefined;
+      if (query.get('scopeId') !== scopeId || args.length !== 2 || opts === undefined || opts === null || typeof opts !== 'object') return null;
+      if (!Object.keys(opts).every((k) => k === 'stamp' || k === 'capture' || k === 'sample')) return null;
+      const sample = query.get('sample');
+      let sampled: unknown;
+      try {
+        sampled = sample ? JSON.parse(sample) : undefined;
+      } catch {
+        return null;
+      }
+      return held(
+        (args[0] ?? null) === (query.get('cursor') || null) &&
+        opts.stamp === (query.get('stamp') === '1') &&
+        (opts.capture ?? null) === (query.get('capture') || null) &&
+        same(opts.sample ?? null, sampled ?? null),
+      );
+    }
+    case 'exportDumpChangesPlatform': {
+      const opts = args[2] as { sample?: unknown } | undefined;
+      return held(
+        args.length === 3 &&
+        typeof body.copyId === 'string' && args[0] === body.copyId &&
+        typeof body.seq === 'number' && args[1] === body.seq &&
+        opts !== undefined && opts !== null && typeof opts === 'object' &&
+        Object.keys(opts).every((k) => k === 'sample') &&
+        same(opts.sample ?? null, body.sample ?? null),
+      );
+    }
+    case 'stageDumpPagePlatform':
+    case 'stageDumpChangesPlatform':
+      return held(
+        args.length === 3 &&
+        typeof body.stageId === 'string' && args[0] === body.stageId &&
+        typeof body.seq === 'number' && args[1] === body.seq &&
+        Array.isArray(body.tables) && same(args[2], body.tables.map(doorFragment)),
+      );
+    case 'commitStagedDumpCheckedPlatform':
+      return sameStagedLoad(args, body, scopeId, false);
+    case 'commitStagedDumpJudgedPlatform':
+      return sameStagedLoad(args, body, scopeId, true);
+    case 'loadMarkerPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'importDumpChecked':
       return sameLoad(args, body, scopeId, false);
     case 'importDumpJudged':

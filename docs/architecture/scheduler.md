@@ -450,7 +450,14 @@ visit: the drain says its alarm takes every delivery's retries and first attempt
 no jobs. Anything less drops the mark, and the scope is visited on every pass as before. Lost work is
 `overdue`: an arm a visit makes, for work the alarm already held, that finds it due (within
 `OVERDUE_SLACK_MS`) with the alarm unset while no run of it is in progress, set later, or set well in the past
-and never fired (a runtime that stopped delivering it). The scope notes it
+and never fired (a runtime that stopped delivering it; the arm sets that one again, as it does an unset one).
+Lost too is a first attempt the alarm held (`firstAttempts`) that a pass takes back once
+`SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound with the retries still on the alarm, as a rollback of that switch alone
+does: late by more than the grace and `OVERDUE_SLACK_MS`, with no run of the alarm having met it
+(`firstAttemptsTakenBack`). The delivery then leaves the record, so it is judged once and the pass owns its
+first attempts from there. Unbinding every due switch at once is not judged: it hands all of the alarm's work
+back to the pass, which reads it as with the switches off, so a loss in flight at that moment is made by the
+next pass and not counted. The scope notes it
 (`OVERDUE_SEEN_KEY`) and the next answer of a pass says so (`overdue` on the drain, schedule and freshness
 reports); a pass that only hands work over to the alarm is not judged. A provision, seat or reconcile (`noteScope`) makes the mark
 due (its `at` set to 0, the mark kept) and a new version makes it not hold; `forgetScope` removes it. A lost alarm is re-armed by the net's next visit, so work waits at
@@ -499,7 +506,11 @@ sweeper and no counterpart.
 3. *Before `on`*, all of: the two `compare` windows above, read as they say; `passMs` under fifty seconds on
    every `scope-sweep-net` line of every script (below); and `repaired` read too. It restarts no window, but a
    steady count means alarms are being lost and found by passes, which matters once `on` stops most of those
-   passes: a script whose `repaired` does not stay near zero waits.
+   passes: a script whose `repaired` does not stay near zero waits. What is left is reading, not code: the
+   detector's known gaps from review (a loss in flight when `SUBSTRAT_EXECUTOR_FIRST_DUE` alone is unbound, an
+   alarm stuck in the past, a run in progress mistaken for a stuck alarm) are closed and tested, and the one
+   case it does not judge, every due switch unbound at once, is the way back from the alarm rather than a
+   state `on` runs in.
    *`on` in TEST, seven days*: the same zeros, and no app reads "sweeper silent" on the dashboard. `compare`
    visits every scope, so it cannot show the pulse under `on`: this is where it is read. A scope's pulse holds
    while a whole pass takes under about fifty seconds: the sweeper arms its next pass two minutes after one

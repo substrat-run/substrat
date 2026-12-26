@@ -1165,7 +1165,7 @@ async function reportPushed(
     pushLog(`✓ ${opts.slug} → ${ch.channel} now points at ${version}`);
     for (const line of safetyCopyLines(ch)) pushLog(line);
     reportStoreBackfill(ch, pushLog);
-    if (jsonPush) pushResult('live');
+    if (jsonPush) pushResult('live', [], null, ch.installsNotMoved);
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
     pushLog(
@@ -1185,8 +1185,10 @@ function pushResult(
   outcome: 'live' | 'waiting' | 'failed',
   needs: string[] = [],
   review: ReturnType<typeof reviewJson> | null = null,
+  /** Installs a live promote did not move, for a script reading stdout; present only when there are some. */
+  installsNotMoved: { scopeId: string; reason: string }[] = [],
 ): void {
-  console.log(JSON.stringify({ outcome, version: pushedId, needs, review }));
+  console.log(JSON.stringify({ outcome, version: pushedId, needs, review, ...(installsNotMoved.length > 0 ? { installsNotMoved } : {}) }));
 }
 
 async function cmdVersions(): Promise<void> {
