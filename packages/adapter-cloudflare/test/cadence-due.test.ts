@@ -354,6 +354,14 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
     const delivery = async (s: ScopeId) =>
       (await sql(s, `SELECT attempts, error, next_attempt_at FROM _substrat_deliveries WHERE consumer_module = 'executor:ticked-out'`))[0];
     const alarmState = (s: ScopeId) => runInDurableObject(scopeDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY));
+    /**
+     * What the fixture executor delivered of THIS scope's events. Its list is the isolate's, so a late
+     * delivery of an earlier test's scope lands in it too: count by the scope's own event ids, never its length.
+     */
+    const deliveredIn = async (s: ScopeId) => {
+      const ids = new Set((await sql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`)).map((r) => r['id']));
+      return executor().delivered.filter((d) => ids.has(d));
+    };
     /** A handed-over scope whose alarm ran its tick, the tick's event failing its first attempt, its retry made due. */
     const retrying = async () => {
       Object.assign(executor(), { failures: 1, delivered: [] });
@@ -378,7 +386,7 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
       // The retries are the alarm's, the first attempts still the pass's: the scope's alarm does not own it all.
       expect(drained.alarmOwned).toBeUndefined();
       expect(await alarmState(s)).toMatchObject({ retries: true, passDefers: true });
-      await vi.waitFor(() => expect(executor().delivered).toHaveLength(1), { timeout: 5_000, interval: 50 });
+      await vi.waitFor(async () => expect(await deliveredIn(s)).toHaveLength(1), { timeout: 5_000, interval: 50 });
       expect(await delivery(s)).toMatchObject({ attempts: 2, error: null, next_attempt_at: null });
     });
 
@@ -391,13 +399,13 @@ describe('ordinary schedules run from the scope’s own alarm (K-69)', () => {
         await state.storage.deleteAlarm();
       });
       expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 0, overdue: 1 });
-      await vi.waitFor(() => expect(executor().delivered).toHaveLength(1), { timeout: 5_000, interval: 50 });
+      await vi.waitFor(async () => expect(await deliveredIn(s)).toHaveLength(1), { timeout: 5_000, interval: 50 });
     });
 
     it('while a wait is open on the alarm, the pass drains the retry itself, as before', async () => {
       const s = await retrying();
       expect(await host.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
-      expect(executor().delivered).toHaveLength(1);
+      expect(await deliveredIn(s)).toHaveLength(1);
       expect((await alarmState(s))?.retries).toBeUndefined();
     });
   });
@@ -528,7 +536,11 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     await opened(fdDo(s));
     await runInDurableObject(fdDo(s), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
     expect(await runDurableObjectAlarm(fdDo(s))).toBe(true);
-    expect(executor().delivered).toHaveLength(1);
+    // This scope's own tick, once. The executor's list is the isolate's, so a late delivery of another scope's
+    // event (an earlier test's tail or alarm) may sit in it: never count its length.
+    const ticks = await fdSql(s, `SELECT id FROM _substrat_outbox WHERE type = 'sched.ticked'`);
+    expect(ticks).toHaveLength(1);
+    expect(deliveredTimes(ticks[0]!['id'] as string)).toBe(1);
     await opened(fdDo(s));
     // The state every first-attempt test starts from: no wait open on the alarm (`notBefore`), which is what
     // sends a pass to its own path (`leavesExecutorRetries`), and the alarm out of reach, so none runs under it.
@@ -1018,6 +1030,28 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
       expect(await netPass()).toMatchObject({ wouldSkip: 1, missed: 1, overdue: 1 });
       await vi.waitFor(async () => expect(Number((await fdSql(s, 'SELECT COUNT(*) AS n FROM sched_ticks'))[0]!['n'])).toBe(ticked + 1), { timeout: 5_000, interval: 50 });
     });
+  });
+
+  it('the set-up counts its own scope’s tick, whatever another scope delivers beside it', async () => {
+    // The executor's list is the isolate's. Another scope's first attempt made inside the set-up window used
+    // to read as a second handoff (CI, #5329 shard 4/6: "expected 1 handoff and saw 2"): forced here, in
+    // the order the race has.
+    const x = await handedOver();
+    const strayId = await lose(fdDo(x), 2 * FIRST_DUE_GRACE_MS);
+    await fdHost.drainDue(tenant, x, { alarmRunsRetries: true });
+    await runInDurableObject(fdDo(x), (_i, state) => state.storage.setAlarm(Date.now() + 365 * DAY));
+    const real = fdHost.runDueSchedules.bind(fdHost);
+    fdHost.runDueSchedules = (async (...args: Parameters<typeof real>) => {
+      await fireFd(x); // X's alarm makes its first attempt while Y is being set up
+      return real(...args);
+    }) as typeof real;
+    try {
+      await handedOver();
+    } finally {
+      fdHost.runDueSchedules = real;
+    }
+    // The stray did land in the list during the set-up, and the set-up still passed.
+    expect(deliveredTimes(strayId)).toBe(1);
   });
 
   it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {
