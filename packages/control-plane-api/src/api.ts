@@ -12443,7 +12443,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           e.mark,
         );
       }
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, await storesMarked(c, scope)) : null;
+      // The scope holds nothing now, so no write can be lost to a wipe: a copy taken since its archive that holds its data is
+      // the one that matters, ended or not. An earlier reap may have wiped it, filed the ends, and failed before it marked
+      // the stores (a scope with none to mark), so a retry a day later finds only ended copies.
+      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope, undefined, true) : null;
       if (earlier) return { backup: earlier };
       throw e;
     }

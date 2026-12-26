@@ -917,6 +917,26 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       }
     });
 
+    it('a retry a day after a reap that wiped, ended its copies and failed still goes on, on the copy that holds the data', async () => {
+      const sid = await install();
+      const ref = refOf.get(versions.v1)!;
+      await host.admin.archiveScope(staff, t, sid);
+      wipedAs.set(ref, shell());
+      const status = vi.spyOn(host.admin, 'reapScope').mockRejectedValueOnce(new Error('the directory did not answer'));
+      try {
+        expect((await reapScope(sid, true)).status).toBe(500);
+        const [taken] = (await backupsOf(sid)) as Array<{ capturedAt: string }>;
+        // The first try filed the copies' ends and left the scope archived and unmarked; a day on, they are the sooner.
+        await createR2BackupStore(bucket).endAll({ tenantId: t, scopeId: sid, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+        const retried = await reapScope(sid, true);
+        expect(retried.status, await retried.clone().text()).toBe(200);
+        expect(await retried.json()).toMatchObject({ status: 'reaped', backup: { capturedAt: taken!.capturedAt } });
+      } finally {
+        status.mockRestore();
+        wipedAs.delete(ref);
+      }
+    });
+
     it('reaps an app that never had a version, whose copy is empty because there was nothing', async () => {
       const { sid } = await unrouted({ archived: true });
       storesOf(SERVING).set(sid, { tables: shell(), loadStamp: ulid(), revision: '1' });
