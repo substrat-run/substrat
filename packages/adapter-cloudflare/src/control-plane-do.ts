@@ -372,6 +372,7 @@ import {
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
 import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { isPulse, mergePulses, prunePulses, pulseEntries, recordPulse } from './sweep-pulse.js';
 import { SCRIPT_HOLDS_INDEX_DDL, scriptHoldsIn, type ScriptHolds } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent, refuseUnderDeletedManager, refuseWhileManaging } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
@@ -11940,6 +11941,11 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
+    // A liveness pulse is a held stamp, not a row (`sweep-pulse.ts`). A cut-over tenant keeps its rows.
+    if (isPulse(row) && !this.ledgersCutOver(row.tenant_id)) {
+      recordPulse(this.ctx.storage.kv, row);
+      return;
+    }
     if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
     // #1748: the row and its finding in ONE unit, so a replayed drain the unique index ignores
     // never meets a row whose observation did not commit.
@@ -11948,9 +11954,10 @@ export class ControlPlaneDO extends DurableObject {
 
   listSweepRuns(query: SweepRunQuery): SweepRunEntry[] | Promise<SweepRunEntry[]> {
     if (query.limit !== undefined) assertRowLimit('limit', query.limit);
-    return this.ledgersCutOver(query.tenantId)
-      ? this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query })
-      : listSweepRunsIn(this.sql, query);
+    if (this.ledgersCutOver(query.tenantId)) return this.ledgerRead(query.tenantId, { kind: 'sweepRuns', query });
+    const rows = listSweepRunsIn(this.sql, query);
+    // The held liveness pulses read as the skipped rows they replaced (`sweep-pulse.ts`).
+    return mergePulses(rows, pulseEntries(this.ctx.storage.kv, query) as unknown as SweepRunEntry[], query);
   }
 
   /** The fingerprint-grouped failure classes (#1233), most recently seen first. */
@@ -11959,6 +11966,7 @@ export class ControlPlaneDO extends DurableObject {
     // A negative LIMIT is no limit at all to SQLite (#1632): refused before any statement.
     assertRowLimit('limit', limit);
     const pruned: TelemetryPruneReport = { opsFailures: 0, issues: 0, sweepRuns: 0 };
+    pruned.sweepRuns += prunePulses(this.ctx.storage.kv, Date.now());
     for (const { table, sql, params } of telemetryRetentionStatements(Date.now(), limit, (t) => (t === '_substrat_issues' ? undefined : this.hereOnly(t)))) {
       pruned[table] = this.sql.exec(sql, ...params).toArray().length;
     }
