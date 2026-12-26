@@ -829,6 +829,40 @@ describe('a crashed carry is settled by the copy-ledger sweep (#1722)', () => {
       scopeBackups: createR2BackupStore(bucket),
     });
 
+    describe('a copy that has an end of its own', () => {
+      const endedCopy = async () => {
+        const sid = await install();
+        storesOf(refOf.get(versions.v1)!).set(sid, { tables: notes('kept', 'data'), loadStamp: ulid(), revision: '1' });
+        await host.admin.archiveScope(staff, t, sid);
+        const made = await backed().request(`/tenants/${t}/scopes/${sid}/backups`, { method: 'POST', headers: asStaff });
+        expect(made.status, await made.clone().text()).toBe(201);
+        const { capturedAt } = (await made.json()) as { capturedAt: string };
+        // An earlier reap ended every copy before it began, and failed before the wipe.
+        await createR2BackupStore(bucket).endAll({ tenantId: t, scopeId: sid, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+        return { sid, capturedAt };
+      };
+      const reapAsJob = (sid: ScopeId) =>
+        backed().request(`/tenants/${t}/scopes/${sid}/reap`, { method: 'POST', headers: asStaff, body: JSON.stringify({ copyAs: 'job' }) });
+
+      it('does not stand in for the copy a reap needs: a new one is taken before the wipe', async () => {
+        const { sid, capturedAt } = await endedCopy();
+        const reaped = await reapAsJob(sid);
+        expect(reaped.status, await reaped.clone().text()).toBe(200);
+        const { backup } = (await reaped.json()) as { backup: { capturedAt: string; expiresAt?: string } };
+        expect(backup.capturedAt).not.toBe(capturedAt);
+        expect(await statusOf(sid)).toBe('reaped');
+      });
+
+      it('stands once an earlier try of the reap marked the stores, since that try ended it and may have wiped the rest', async () => {
+        const { sid, capturedAt } = await endedCopy();
+        await host.admin.markScopeStoresFenced(staff, t, sid);
+        const reaped = await reapAsJob(sid);
+        expect(reaped.status, await reaped.clone().text()).toBe(200);
+        expect(((await reaped.json()) as { backup: { capturedAt: string } }).backup.capturedAt).toBe(capturedAt);
+        expect(await statusOf(sid)).toBe('reaped');
+      });
+    });
+
     it('refuses an empty copy of an app that ran a version, keeps no backup of it, and backup=false is the way past', async () => {
       const sid = await install();
       const ref = refOf.get(versions.v1)!;
