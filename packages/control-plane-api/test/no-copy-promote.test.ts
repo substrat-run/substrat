@@ -184,10 +184,13 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     expect(await grown.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
     expect(await w.version(b, first)).toBe(w.v1.id);
 
-    // Never a yes in advance: counts above what the release migrates are refused, though they cover it.
-    const inAdvance = await w.promote(v2.id, { ...ack, noCopy: { installs: 9999, teams: 9999 } }, asPerson);
-    expect(inAdvance.status, await inAdvance.clone().text()).toBe(412);
-    expect(await inAdvance.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
+    // Never a yes in advance: counts above what the release migrates are refused, though they cover it,
+    // above in installs alone or in teams alone.
+    for (const noCopy of [{ installs: 6, teams: 2 }, { installs: 5, teams: 3 }]) {
+      const inAdvance = await w.promote(v2.id, { ...ack, noCopy }, asPerson);
+      expect(inAdvance.status, await inAdvance.clone().text()).toBe(412);
+      expect(await inAdvance.json()).toMatchObject({ noCopy: { installs: 5, teams: 2 } });
+    }
     // Only a team added (an install in a third team, acknowledged in installs and not in teams): asked again.
     const c = tenantId.parse(ulid());
     await host.admin.createTenant(staff, { id: c, slug: `${w.slug}-c`, name: 'c' });
@@ -195,7 +198,8 @@ describe('a promote of an app that is not one team’s own (K-79, amended)', () 
     const teamAdded = await w.promote(v2.id, { ...ack, noCopy: { installs: 6, teams: 2 } }, asPerson);
     expect(teamAdded.status, await teamAdded.clone().text()).toBe(412);
     expect(await teamAdded.json()).toMatchObject({ noCopy: { installs: 6, teams: 3 } });
-    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 6, teams: 3 } }, asPerson);
+    // A `counted` sent by the client is replaced by what the control plane counted.
+    const res = await w.promote(v2.id, { ...ack, noCopy: { installs: 6, teams: 3, counted: { installs: 0, teams: 0 } } }, asPerson);
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { safetyCopies?: unknown; noCopyTaken?: unknown };
     expect(body).toMatchObject({ noCopyTaken: { installs: 6, teams: 3 } });

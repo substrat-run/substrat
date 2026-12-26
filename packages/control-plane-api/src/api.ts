@@ -2623,6 +2623,8 @@ interface CopyBudget {
   count(pages?: number): void;
   /** What is left, for a step with a budget of its own (a store move). */
   left(): { pages: number; ms: number };
+  /** The clock the budget's time is read from, which such a step reads too. */
+  now: () => number;
 }
 
 class CopyBudgetSpent extends ControlPlaneError {
@@ -12507,7 +12509,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // a move that does not fit is given up like a page that does not.
           const base = options.storeMoveBudget ?? STORE_REQUEST_BUDGET;
           const left = opts.budget.left();
-          const step = await moveStoresOrHandOff(ends, reach.stores, { ...base, pages: Math.min(base.pages, left.pages), ms: Math.min(base.ms, left.ms) });
+          const step = await moveStoresOrHandOff(ends, reach.stores, { ...base, pages: Math.min(base.pages, left.pages), ms: Math.min(base.ms, left.ms), now: opts.budget.now });
           if ('plan' in step) {
             await discardMoves(ends, movesOf(step.plan));
             throw new CopyBudgetSpent(scope.id);
@@ -18283,6 +18285,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           spent: () => now() >= deadline || pages >= limit.pages,
           count: (n = 1) => void (pages += n),
           left: () => ({ pages: Math.max(0, limit.pages - pages), ms: Math.max(0, deadline - now()) }),
+          now,
         }
         : undefined;
       const spent = budget?.spent;
