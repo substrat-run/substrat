@@ -1,5 +1,34 @@
 # @substrat-run/dashboard
 
+## 0.59.0
+
+### Minor Changes
+
+- 7f3eedc: The promote's answer names each install it did not move onto the new version, and the toast after a promote says so, per install, with why.
+
+### Patch Changes
+
+- 6ab4155: A promote refused after the serve (an export break holding one install back) now names, in the failure toast, the installs it also left behind for a marked copy, in the words the success toast uses.
+- Updated dependencies [7f3eedc]
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+- Updated dependencies [2d0d332]
+- Updated dependencies [ee7675a]
+- Updated dependencies [e918ab6]
+- Updated dependencies [6b7847f]
+- Updated dependencies [fd9b57b]
+- Updated dependencies [0021fa5]
+- Updated dependencies [8437631]
+- Updated dependencies [8be2e52]
+- Updated dependencies [2efcdae]
+- Updated dependencies [386f0db]
+  - @substrat-run/control-plane-api@0.298.0
+  - @substrat-run/contracts@0.288.0
+  - @substrat-run/kernel@0.298.0
+  - @substrat-run/adapter-cloudflare@0.298.0
+  - @substrat-run/vertical-host@0.298.0
+
 ## 0.58.0
 
 ### Minor Changes
