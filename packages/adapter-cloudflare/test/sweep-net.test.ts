@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { sweepReportCarriesPulses } from '../src/host.js';
 import { SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
 /**
@@ -45,10 +46,94 @@ const netRows = (s: ScopeId) => (sweepNetTest().reported?.[s] ?? []).filter((e) 
 const drained = { attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 };
 
 beforeEach(() => {
-  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {} });
+  Object.assign(sweepNetTest(), { mode: 'on', switches: { firstDue: 'alarm', cadence: 'alarm', purge: 'event' }, version: null, answers: {}, visits: {}, pulse: true, reported: {}, pulseReports: [], scriptPulse: true, carries: true, refuse: 0, perReport: 1000, attempts: [] });
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
+  it('the scopes of a script with nothing due are reported idle in ONE report a window, naming each, not one report per scope', async () => {
+    sweepNetTest().mode = undefined;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    await reportOf(sweeper);
+    await reportOf(sweeper);
+    const sent = sweepNetTest().pulseReports!;
+    // One report for the window (two when the passes straddle a ten-minute edge), carried by one scope's queue.
+    expect(sent.length).toBeGreaterThanOrEqual(1);
+    expect(sent.length).toBeLessThanOrEqual(2);
+    expect(sent[0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
+    const entriesSent = Object.values(sweepNetTest().reported ?? {}).flat().filter((e) => e.kind === 'schedule');
+    expect(entriesSent.length, 'the carrier’s own entry and nothing for the other scopes').toBe(sent.length);
+    // Held in storage, so an object evicted between two passes does not send the window's report again.
+    const held = await runInDurableObject(sweeper, (_i, state) => state.storage.list<string[]>({ prefix: 'script-pulse:' }));
+    expect([...held.values()].flat().sort()).toEqual([...idle].sort());
+  });
+
+  it('a carrier whose room is full is passed over for the next idle scope, so the window is not lost', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().refuse = 2;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    const { attempts, pulseReports } = sweepNetTest();
+    expect(new Set(attempts).size, 'each refusal went to another scope').toBe(3);
+    expect(pulseReports!.length).toBeGreaterThanOrEqual(1);
+    expect(pulseReports![0]!.pulses.map((p) => p.scopeId).sort()).toEqual([...idle].sort());
+    expect(pulseReports![0]!.carrier).toBe(attempts![2]);
+  });
+
+  it('a scope the pass reaches later in the window is named then, and one already named is not named again', async () => {
+    sweepNetTest().mode = undefined;
+    const sweeper = sweeperOf();
+    const first = await noted(sweeper);
+    await reportOf(sweeper);
+    const later = await noted(sweeper);
+    await reportOf(sweeper);
+    await reportOf(sweeper);
+    const sent = sweepNetTest().pulseReports!.flatMap((r) => r.pulses.map((p) => p.scopeId));
+    // Within one window (two when the passes straddle a ten-minute edge, which names each scope once per window).
+    expect(sent).toContain(first);
+    expect(sent).toContain(later);
+    expect(sent.filter((id) => id === first).length).toBeLessThanOrEqual(2);
+  });
+
+  it('when no idle scope takes the report, the pass says so and sends nothing, and the next pass tries again', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().refuse = 3;
+    const sweeper = sweeperOf();
+    await noted(sweeper); await noted(sweeper); await noted(sweeper);
+    const first = await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports).toEqual([]);
+    expect(first.errors).toContainEqual(expect.objectContaining({ id: 'script-pulse', error: expect.stringContaining('no idle scope took report 1 of 1') }));
+    await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports!.length).toBe(1);
+  });
+
+  it('a script with more idle scopes than one report names sends several, each in a different carrier’s queue', async () => {
+    sweepNetTest().mode = undefined;
+    sweepNetTest().perReport = 2;
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper), await noted(sweeper), await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    const sent = sweepNetTest().pulseReports!;
+    expect(sent.map((r) => r.pulses.length).sort()).toEqual([1, 2, 2]);
+    expect(sent.flatMap((r) => r.pulses.map((p) => p.scopeId)).sort()).toEqual([...idle].sort());
+    expect(new Set(sent.map((r) => r.carrier)).size).toBe(3);
+  });
+
+  it.each([
+    ['the sweeper does not ask for the list (scriptPulse off)', { scriptPulse: false }],
+    ['the host’s report would strip the list, as an adapter from before it does (no marker)', { carries: false }],
+  ])('where %s, each idle scope reports its own pulse, as before', async (_why, off) => {
+    sweepNetTest().mode = undefined;
+    Object.assign(sweepNetTest(), off);
+    const sweeper = sweeperOf();
+    const idle = [await noted(sweeper), await noted(sweeper)];
+    await reportOf(sweeper);
+    expect(sweepNetTest().pulseReports).toEqual([]);
+    for (const s of idle) expect(sweepNetTest().reported?.[s]).toMatchObject([{ kind: 'schedule', outcome: 'skipped' }]);
+  });
+
   it('off by default: every pass visits every scope, and nothing is marked', async () => {
     sweepNetTest().mode = undefined;
     const sweeper = sweeperOf();
@@ -304,5 +389,15 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(netVisitAt(now, 20 * 60_000) % tenMinutes).toBe(0);
     // Shorter than the pulse period, it is not aligned.
     expect(netVisitAt(now, 60_000)).toBe(now + 60_000);
+  });
+});
+
+describe('the host’s report and the list of idle scopes', () => {
+  it('a report schema that names `pulses` carries it, and one from before it does not (it strips the key without a word)', () => {
+    expect(sweepReportCarriesPulses(sweepRunsPayload)).toBe(true);
+    const before = sweepRunsPayload.omit({ pulses: true }); // the same schema as every adapter published before the list
+    const payload = { version: null, entries: [{ operation: 'x/y', outcome: 'skipped', at: '2026-12-26T10:00:00.000Z' }], pulses: [{ scopeId: scopeId.parse(ulid()), operation: 'x/y' }] };
+    expect((before.parse(payload) as Record<string, unknown>).pulses).toBeUndefined();
+    expect(sweepReportCarriesPulses(before)).toBe(false);
   });
 });

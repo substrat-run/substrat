@@ -11954,6 +11954,54 @@ export class ControlPlaneDO extends DurableObject {
     return this.ledgerRead(query.tenantId, { kind: 'opsFailures', query, ...(references ? { references } : {}) });
   }
 
+  /**
+   * A script's whole liveness pulse in one call: each named scope the directory holds gets the row a pulse of
+   * its own would (`recordSweepRunIn` holds it back while the scope's newest is young), so a tenant cut over
+   * keeps its own object's rows. The list is the sender's word and is judged here: a scope is vouched for only
+   * when the SAME script serves it as serves the scope whose queue carried the report (one script serves
+   * all of its tenants, and no other copy's scopes), and `at` is never later than now, so a forged
+   * future time cannot hold off the honest pulses behind it. A scope of another vertical or version, a reaped
+   * or an unknown one is passed over.
+   */
+  async recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }> {
+    if (input.vertical === null || input.pulses.length === 0) return { held: 0 };
+    // "The same script" is the one that SERVES the scope (`readRoute`'s own expression), not the version the
+    // scope is bound to: on a shared serving script a scope runs the served version whatever its binding
+    // says, and other tenants of a listed app keep older bindings.
+    const SCRIPT = 'COALESCE(s.serving_ref, vv.deployment_ref)';
+    const carrier = this.sql
+      .exec(
+        `SELECT s.vertical AS vertical, ${SCRIPT} AS script FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id WHERE s.scope_id = ? AND s.status <> 'reaped'`,
+        input.carrierScopeId,
+      )
+      .toArray()[0] as unknown as { vertical: string | null; script: string | null } | undefined;
+    if (!carrier || carrier.vertical !== input.vertical || carrier.script === null) return { held: 0 };
+    const operations = new Map(input.pulses.map((p) => [p.scopeId, p.operation]));
+    const scopes = this.sql
+      .exec(
+        `SELECT s.scope_id AS scope_id, s.tenant_id AS tenant_id FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+          WHERE s.scope_id IN (SELECT value FROM json_each(?)) AND s.vertical = ? AND ${SCRIPT} = ? AND s.status <> 'reaped'`,
+        JSON.stringify([...operations.keys()]),
+        input.vertical,
+        carrier.script,
+      )
+      .toArray() as unknown as { scope_id: string; tenant_id: string }[];
+    // The time is the earliest of what the report says, when its request was made, and now: a report cannot
+    // stamp a time that holds off the pulses behind it.
+    const now = new Date().toISOString();
+    const at = [input.at, input.requestedAt, now].reduce((a, b) => (b < a ? b : a));
+    if (scopes.length < operations.size) console.warn(JSON.stringify({ msg: 'directory: a sweep report named scopes its own script does not serve', named: operations.size, dropped: operations.size - scopes.length }));
+    for (const s of scopes) {
+      const operation = operations.get(s.scope_id)!;
+      await this.recordSweepRun({
+        id: ulid(), kind: 'schedule', unit: `${s.scope_id}:${operation}`, outcome: 'skipped', tenant_id: s.tenant_id, scope_id: s.scope_id,
+        vertical: input.vertical, version: input.version, operation, connection_id: null, error: null, elapsed_ms: null,
+        request_id: null, event_type: null, observed_at: null, platform_requests: null, at,
+      });
+    }
+    return { held: scopes.length };
+  }
+
   recordSweepRun(row: SweepRunRow): void | Promise<void> {
     if (this.ledgersCutOver(row.tenant_id)) return this.ledgerFirst<null>(row.tenant_id, { kind: 'sweepRun', row }).then(() => undefined);
     // #1748: the row and its finding in ONE unit, so a replayed drain the unique index ignores

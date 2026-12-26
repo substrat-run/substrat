@@ -1843,6 +1843,7 @@ export interface ControlPlaneStub {
   redactSubjectText(target: SubjectTextTarget): Promise<void>;
   listOpsFailures(query: OpsFailureQuery): Promise<OpsFailureEntry[]>;
   recordSweepRun(row: SweepRunRow): Promise<void>;
+  recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
@@ -5432,6 +5433,16 @@ export class CloudflareScopeHost implements ScopeHost {
    * the CP-less deployment's only road to `_substrat_sweep_runs`. Null = the
    * journal is full and the report was deliberately dropped, never queued late.
    */
+  /**
+   * Whether this host's report carries a script's list of idle scopes (`pulses`): it does when the
+   * `sweepRunsPayload` it parses with names it. Every adapter published before the list parses a report with
+   * a schema that strips the key without a word, so a sweeper that sent the list through such a host would
+   * name nobody but the one scope whose own entry rides in the report. The sweeper asks (`ScopeSweepHost`).
+   */
+  get carriesSweepPulses(): boolean {
+    return sweepReportCarriesPulses(sweepRunsPayload);
+  }
+
   async enqueueSweepRuns(scopeId: ScopeId, payload: SweepRunsPayload): Promise<PlatformRequestId | null> {
     return this.scopeStub(scopeId).enqueueSweepRuns(
       JSON.stringify(sweepRunsPayload.parse(payload)),
@@ -14712,6 +14723,7 @@ export class CloudflareScopeHost implements ScopeHost {
           at: entry.at ?? new Date().toISOString(),
         });
       },
+      recordSweepPulses: async (input) => this.cp.recordSweepPulses(input),
       listSweepRuns: async (actor, filter?: SweepRunFilter): Promise<SweepRunEntry[]> => {
         const rows = await this.cp.listSweepRuns({
           kind: filter?.kind,
@@ -18505,3 +18517,6 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
+
+/** Whether a sweep-runs schema keeps `pulses` (a schema from before the list strips it). */
+export const sweepReportCarriesPulses = (schema: { shape: Record<string, unknown> }): boolean => 'pulses' in schema.shape;

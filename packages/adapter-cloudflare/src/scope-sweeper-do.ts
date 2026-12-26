@@ -41,6 +41,8 @@ function parseId<T extends string>(value: unknown, what: string): T {
 
 /** Roster keys in the sweeper's own storage: `scope:<scopeId>` → tenantId. */
 const ROSTER_PREFIX = 'scope:';
+/** The scopes a script's pulse reports named in a window, one key a report. */
+const SCRIPT_PULSE_PREFIX = 'script-pulse:';
 const JOB_START_PREFIX = 'job-start:';
 
 /**
@@ -251,6 +253,12 @@ export interface ScopeSweepHost {
    * without it simply reports nothing, exactly as every pass did before.
    */
   enqueueSweepRuns?(scopeId: ScopeId, payload: SweepRunsPayload): Promise<unknown>;
+  /**
+   * True when this host's report keeps a script's list of idle scopes (`pulses`). A host from an adapter
+   * published before the list strips it, so it has no such property, and the sweeper reports each scope's
+   * own pulse through it, as it always did.
+   */
+  readonly carriesSweepPulses?: boolean;
   /** #1232: declared freshness expectations + their evaluator — optional, like the two above. */
   registeredFreshness?(): FreshnessRegistration[];
   /** K-69: `alarmRunsFreshness`, the pass leaves the scope's checks to its alarm where it agrees. A host older than it ignores it. */
@@ -275,6 +283,16 @@ export interface ScopeSweeperDoConfig<Env> {
    * contracts). Default that; a test pins it.
    */
   schedulePulse?: (atMs: number) => boolean;
+  /**
+   * Report the idle scopes' pulses as ONE report a window naming them all, instead of one entry in each
+   * scope's own report. Only a deployment whose platform reads that list may turn it on: an older drain
+   * records the carrier's own entry and drops the list, so every other scope would read silent. The
+   * platform's supplied sweeper ships inside the platform and sets it; a vertical's own sweeper leaves it
+   * off and keeps one pulse per scope. Default off.
+   */
+  scriptPulse?: (env: Env) => boolean;
+  /** The most scopes one pulse report names (the payload's own cap, 1000, by default); a test lowers it. */
+  pulsesPerReport?: (env: Env) => number;
   /**
    * The deployment's host — build it from the env's bindings per invocation,
    * never cached (a `CloudflareScopeHost` holds DO stubs, which are owned by
@@ -588,6 +606,9 @@ export function defineScopeSweeperDO<Env>(
       const netIntervalMs = config.netIntervalMs ?? SWEEP_NET_INTERVAL_MS;
       // K-69: the net's rows this pass, and the scopes over the cap, the first of which carries the summary.
       let netRows = 0;
+      // The scopes this pass reached with nothing due: their liveness is ONE report for the script, not one
+      // report, one drain and one access-log read each.
+      const idleScopes: { scopeId: ScopeId; tenantId: TenantId; operation: string }[] = [];
       let netRowsHeldAt: ScopeId | null = null;
       let next = 0;
       const worker = async (): Promise<void> => {
@@ -740,7 +761,8 @@ export function defineScopeSweeperDO<Env>(
           }
           if (touched) report.schedules.scopes += 1;
           if (pulseOp !== null && !passRuns.some((x) => x.kind === 'schedule') && (config.schedulePulse ?? schedulePulseDue)(Date.parse(passAt))) {
-            passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
+            if (config.scriptPulse?.(this.env) === true && host.carriesSweepPulses === true) idleScopes.push({ scopeId, tenantId, operation: pulseOp });
+            else passRuns.push({ kind: 'schedule', operation: pulseOp, outcome: 'skipped', at: passAt as SweepRunsPayload['entries'][number]['at'] });
           }
           // #1232: freshness verdicts join the same batch — ONCE per scope, since
           // the evaluator aggregates every module's expectations (per-module calls
@@ -843,6 +865,51 @@ export function defineScopeSweeperDO<Env>(
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, entries.length)) }, worker),
       );
+      // The script's liveness pulse, once a window: the idle scopes this pass reached, named in reports of at
+      // most PULSES_PER_REPORT each. A report goes into one idle scope's queue (the carrier, which also carries
+      // its own pulse as an entry) and the carrier rotates with the window, so a scope whose queue is full or
+      // whose drain is stuck costs at most the windows it is chosen for; a refused report (`null`: the room is
+      // full) goes to the next idle scope. A scope the pass did not reach is not named.
+      const pulseWindow = Math.floor(Date.now() / PULSE_PERIOD_MS);
+      if (idleScopes.length > 0 && host.enqueueSweepRuns) {
+        // Which scopes this window has named is kept in storage, by scope id and not by position: an idle
+        // object is evicted within seconds, so between two passes (two minutes apart) memory is usually gone,
+        // and a scope reached by a later pass of the window is named then, whatever the earlier passes sent.
+        const heldKeys = await this.ctx.storage.list<string[]>({ prefix: SCRIPT_PULSE_PREFIX });
+        const named = new Set<string>();
+        const stale: string[] = [];
+        for (const [key, ids] of heldKeys) {
+          if (key.startsWith(`${SCRIPT_PULSE_PREFIX}${pulseWindow}:`)) for (const id of ids) named.add(id);
+          else stale.push(key);
+        }
+        for (let at = 0; at < stale.length; at += 128) await this.ctx.storage.delete(stale.slice(at, at + 128));
+        const todo = idleScopes.filter((i) => !named.has(i.scopeId));
+        const perReport = Math.max(1, Math.min(config.pulsesPerReport?.(this.env) ?? PULSES_PER_REPORT, PULSES_PER_REPORT));
+        const chunks = Math.ceil(todo.length / perReport);
+        const unsent = (c: number) => report.errors.push({ kind: 'schedule', id: 'script-pulse', error: `no idle scope took report ${c + 1} of ${chunks} (${Math.min(idleScopes.length, PULSE_CARRIER_TRIES)} tried); it is sent on the next pass in the window` });
+        for (let c = 0; c < chunks; c++) {
+          const part = todo.slice(c * perReport, (c + 1) * perReport);
+          const pulses = part.map(({ scopeId, operation }) => ({ scopeId, operation }));
+          let took = false;
+          for (let attempt = 0; attempt < Math.min(idleScopes.length, PULSE_CARRIER_TRIES) && !took; attempt++) {
+            const carrier = idleScopes[(pulseWindow + c + attempt) % idleScopes.length]!;
+            try {
+              const queued = await host.enqueueSweepRuns(carrier.scopeId, {
+                version: config.versionId?.(this.env) ?? null,
+                entries: [{ kind: 'schedule', operation: carrier.operation, outcome: 'skipped', at: new Date().toISOString() as SweepRunsPayload['entries'][number]['at'] }],
+                pulses,
+              });
+              if (queued === null) continue;
+              took = true;
+              await this.ctx.storage.put(`${SCRIPT_PULSE_PREFIX}${pulseWindow}:${Date.now()}-${c}`, part.map((i) => i.scopeId));
+              this.ctx.waitUntil(Promise.resolve().then(() => kickPlatformDrain(this.env, carrier.tenantId, carrier.scopeId)).catch(() => {}));
+            } catch {
+              // Telemetry never sinks a pass — the next candidate, then the next pass in the window, tries again.
+            }
+          }
+          if (!took) unsent(c);
+        }
+      }
       // K-69: the scopes over the net's row cap, said once, in the first one's sweep record.
       if (net?.rowsHeld && netRowsHeldAt !== null && host.enqueueSweepRuns) {
         try {
@@ -905,6 +972,10 @@ function scheduleRunEntry(
  * vertical's upload, and a runtime import of contracts' barrel would add all of it. A test holds the
  * two equal (`test/schedule-pulse.test.ts`).
  */
+/** The most scopes one pulse report names (the payload's own cap). */
+const PULSES_PER_REPORT = 1000;
+/** How many idle scopes a pulse report is offered to, in turn, before the pass leaves it to the next one. */
+const PULSE_CARRIER_TRIES = 3;
 export const schedulePulseDue = (atMs: number): boolean => atMs % (10 * 60_000) < 3 * 60_000;
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
