@@ -17,6 +17,7 @@ import {
   UNDECLARED_STATE,
   defineLifecycles,
   emitLifecycles,
+  eventsOf,
   operationsOf,
   transitionFor,
   type LifecycleDef,
@@ -452,6 +453,30 @@ describe('an edge performed by an event consumer', () => {
     expect(transitionFor(lc, 'planned', 'job.run-ended')).toBeNull();
     expect(() => assertTransition(lc, 'order', 'planned', 'job.run-ended')).toThrow(/invalid transition/);
     expect(operationsOf(lc)).toEqual(['shop/close', 'shop/start']);
+  });
+
+  it('allows the same event from two states, each with its own target; one state has one target per event', () => {
+    const two = defineLifecycles(
+      entities,
+      operations,
+      consumed,
+    )({
+      order: {
+        field: 'status',
+        initial: 'planned',
+        states: {
+          planned: { onEvent: { 'job.run-ended': 'in_progress' } },
+          in_progress: { onEvent: { 'job.run-ended': 'completed' } },
+          completed: {},
+          closed: {},
+        },
+      },
+    }).order as LifecycleDef;
+    expect(transitionFor(two, 'planned', 'job.run-ended')).toEqual({ kind: 'transition', to: 'in_progress' });
+    expect(transitionFor(two, 'in_progress', 'job.run-ended')).toEqual({ kind: 'transition', to: 'completed' });
+    expect(eventsOf(two)).toEqual(['job.run-ended']);
+    // A consumer that may end in several states from ONE state is not expressible: the map holds one target.
+    expect(emitLifecycles({ order: two }).order!.states.planned!.onEvent).toEqual({ 'job.run-ended': 'in_progress' });
   });
 
   it('is emitted sorted, beside `on`, and only where declared', () => {

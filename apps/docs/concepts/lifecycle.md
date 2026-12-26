@@ -139,6 +139,10 @@ whose keys are the types. An edge naming an event outside it is a compile error 
 module load, and so is one when no third argument is given. An event type may not also be an
 operation id in the same state.
 
+Two states may list the same event, each with its own target. One state holds one target per
+event: a consumer whose outcome depends on the payload (success to one state, failure to another)
+is declared as two events, or stays an operation's business. The lifecycle never branches.
+
 It is emitted as `onEvent` beside `on` in `model.json`, drawn in the model view and in the
 Mermaid diagram as `event job.run-ended`, and rendered as an XState transition on the event
 type. A lifecycle that declares none emits exactly what it did before. Adding, removing or
