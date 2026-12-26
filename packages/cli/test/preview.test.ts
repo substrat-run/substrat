@@ -4,6 +4,7 @@ import {
   parsePreviewCopy,
   formatPreviews,
   createPreview,
+  formatSeededLogin,
   deletePreview,
   listPreviews,
   formatPreviewLogin,
@@ -305,6 +306,21 @@ describe('preview create retries a transient platform fault (#1918)', () => {
     await run(createPreview(args));
     expect(without[0]).not.toHaveProperty('keepWorld');
     expect(without[0]).not.toHaveProperty('seed');
+  });
+
+  it('--seed asks for the version\'s own world without keeping one, and formatSeededLogin names who can sign in', async () => {
+    vi.useFakeTimers();
+    const bodies = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview({ ...args, seed: true }));
+    expect(bodies[0]).toMatchObject({ tag: 'pr-7', empty: true, seed: true });
+    expect(bodies[0]).not.toHaveProperty('keepWorld');
+    const plain = script([() => Response.json(ok, { status: 201 })]);
+    await run(createPreview({ ...args, empty: true }));
+    expect(plain[0]).not.toHaveProperty('seed');
+    const seeded = { ...ok, auth: { status: 'personas' } } as unknown as Parameters<typeof formatSeededLogin>[0];
+    expect(formatSeededLogin(seeded).join('\n')).toContain('own Substrat sign-in');
+    const unseeded = { ...ok, auth: { status: 'none' } } as unknown as Parameters<typeof formatSeededLogin>[0];
+    expect(formatSeededLogin(unseeded).join('\n')).toContain('did not seed');
   });
 
   it('a 502 then success succeeds, saying so with the reference, and re-sends the same tag', async () => {

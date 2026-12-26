@@ -92,6 +92,24 @@ export function formatPreviewLogin(created: PreviewCreated): string[] {
 }
 
 /**
+ * What a seeded preview (`--seed`, `--keep-world`) adds to the output: who can be signed in as and where, or
+ * that the plane did not seed. A control plane older than seeded previews ignores the field and answers the
+ * login of a clean room (`not-applicable`), so the status, not the request, says whether it was taken.
+ */
+export function formatSeededLogin(created: PreviewCreated): string[] {
+  if (created.auth?.status !== 'personas') {
+    return [
+      '  ⚠ This control plane did not seed the preview: nobody is seated in it and nobody can sign in. ' +
+        'It is an empty clean room; delete it with `substrat preview delete` and ask for a control plane that seeds previews.',
+    ];
+  }
+  return [
+    `  Sign in at ${created.url} as one of the people listed above: the persona page lists them.`,
+    '  It asks for your own Substrat sign-in first, as a member of the app\'s team.',
+  ];
+}
+
+/**
  * One request, and one reader for what a refusal said (#971).
  *
  * `failureMessage` is the CLI's shared reader: a problem document, the deprecated
@@ -300,6 +318,8 @@ export async function createPreview(opts: {
    * since the call that binds the version is the one that seats.
    */
   keepWorld?: boolean;
+  /** `--seed`: the version's own sample world in a clean room, signed in through the persona page. Needs `empty`. */
+  seed?: boolean;
 }): Promise<PreviewCreated> {
   try {
     return await createPreviewCalls(opts);
@@ -352,6 +372,7 @@ async function createPreviewCalls(opts: Parameters<typeof createPreview>[0]): Pr
             ...(opts.refresh && call === 1 ? { refresh: true } : {}),
             // #3638: every call, since the one that binds the version is judged with it.
             ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}),
+            ...(opts.seed ? { empty: true, seed: true } : {}),
             ...(opts.keepWorld ? { empty: true, seed: true, keepWorld: true } : {}),
             // #2450 step 2: this client takes a 202 and calls again, so a copy too large for one
             // request runs in the background. A control plane that predates it ignores the field.
