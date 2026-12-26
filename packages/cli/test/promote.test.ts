@@ -644,4 +644,15 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     ]);
     expect(safetyCopyLines({})).toEqual([]);
   });
+
+  it('a release names each install it did not copy, why, and that the migration runs on it without a copy', () => {
+    expect(safetyCopyLines({
+      safetyCopies: [{ kind: 'backup', scopeId: 's1', capturedAt: '2026-12-11T10:00:00.000Z', expiresAt: '2027-01-10T10:00:00.000Z' }],
+      safetyCopiesSkipped: [{ scopeId: 's2', reason: 'its script serves a copy that was moved into the scope\'s facet and wiped, which holds none of its data' }],
+    })).toEqual([
+      '  copied install s1 before the release: backup 2026-12-11T10:00:00.000Z, kept until 2027-01-10',
+      '  did NOT copy install s2 before the release: its script serves a copy that was moved into the scope\'s facet and wiped, ' +
+        'which holds none of its data. The migration runs on it without a copy',
+    ]);
+  });
 });
