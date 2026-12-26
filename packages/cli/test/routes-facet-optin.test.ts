@@ -12,8 +12,8 @@ import { PLATFORM_FEATURE_PLATFORM_HOST, PLATFORM_FEATURE_ROUTES_FACET, PLATFORM
 import { CannotRun } from '../src/changeset.js';
 import { assertScopesDeployable, entryVerdict, routesFacetDeclarationRefusal, servesRoutesFacet } from '../src/entry.js';
 import { assertPlaneShipsPlatformHost, assertPlaneShipsRoutesFacet, declaresPlatformHost, declaresRoutesFacet } from '../src/push.js';
-import { bundleRoutesFacet } from '../src/scope-facet.js';
-import { routesFacetCallsRefusal } from '../src/routes-facet-calls.js';
+import { assertRoutesFacetCalls, bundleRoutesFacet } from '../src/scope-facet.js';
+import { RoutesFacetCallsRefused, routesFacetCallsRefusal } from '../src/routes-facet-calls.js';
 import { localConfigFor } from '../src/serve.js';
 
 const write = (root: string, rel: string, body: string) => {
@@ -106,6 +106,16 @@ export function mountRoutes(app: { get(path: string, h: () => unknown): void }) 
     await expect(refused).rejects.toBeInstanceOf(CannotRun);
     await expect(refused).rejects.toThrow(message);
     await expect(refused).rejects.toThrow(/no network and no CONTROL_PLANE_URL/);
+    // The helper is named with the file and line of the app's own code that mentions it.
+    await expect(refused).rejects.toThrow(new RegExp(`${helper}[^(\\n]*\\(src/routes\\.ts:\\d+\\)`));
+  });
+
+  it('is refused before an upload: the push pre-flight raises the call refusal, and only that one', async () => {
+    callsFrom('listBindings', '/internal/connections/bindings');
+    await expect(assertRoutesFacetCalls(root)).rejects.toBeInstanceOf(RoutesFacetCallsRefused);
+    // A facet that does not bundle here (nothing installed) is the platform build's to judge.
+    rmSync(join(root, 'node_modules/@substrat-run/vertical-host'), { recursive: true });
+    await expect(assertRoutesFacetCalls(root)).resolves.toBeUndefined();
   });
 
   it('takes a route that reaches no such helper, and a route that only names one it never calls', async () => {

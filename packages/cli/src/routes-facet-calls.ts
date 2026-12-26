@@ -16,11 +16,16 @@
  */
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX } from '@substrat-run/contracts';
 
+import { CannotRun } from './changeset.js';
+
+/** A routes facet refused for a call it cannot make: a build refusal, told apart so a pre-flight can pass others on. */
+export class RoutesFacetCallsRefused extends CannotRun {}
+
 export interface RoutesFacetCall {
   /** The platform route the helper writes. */
   readonly path: string;
   /** The exports of `@substrat-run/vertical-host` that write it. */
-  readonly helpers: string;
+  readonly helpers: readonly string[];
   /** What to do instead. */
   readonly use: string;
 }
@@ -28,21 +33,21 @@ export interface RoutesFacetCall {
 const NOT_YET = 'There is no way yet for routes that run in their facet. Remove the call, or run the app without substrat.entry.routesFacet.';
 
 export const ROUTES_FACET_CALLS: readonly RoutesFacetCall[] = [
-  { path: '/internal/connections/bindings', helpers: 'listBindings or listOwnConnections', use: NOT_YET },
-  { path: '/internal/connections/sync', helpers: 'syncConnections', use: NOT_YET },
-  { path: '/internal/connections/checkout', helpers: 'requestCheckout', use: NOT_YET },
-  { path: '/internal/connections/connect-links/list', helpers: 'listConnectLinks', use: NOT_YET },
+  { path: '/internal/connections/bindings', helpers: ['listBindings', 'listOwnConnections'], use: NOT_YET },
+  { path: '/internal/connections/sync', helpers: ['syncConnections'], use: NOT_YET },
+  { path: '/internal/connections/checkout', helpers: ['requestCheckout'], use: NOT_YET },
+  { path: '/internal/connections/connect-links/list', helpers: ['listConnectLinks'], use: NOT_YET },
   {
     path: '/internal/mail-in/address',
-    helpers: 'mailInAddress',
+    helpers: ['mailInAddress'],
     use: 'Ask for, rotate or give up the address in an operation with requestMailInAddressChange. Reading the address back has no way yet for routes that run in their facet.',
   },
-  { path: SOURCE_ITEM_PRESIGN_PATH, helpers: 'presignSourceItem or mountSourceItemOpen', use: NOT_YET },
-  { path: SOURCE_ITEM_PROCESS_PATH, helpers: 'processSourceItem', use: NOT_YET },
-  { path: SOURCE_UPLOAD_RELAY_PREFIX, helpers: 'uploadSourceItem or mountSourceUpload', use: NOT_YET },
+  { path: SOURCE_ITEM_PRESIGN_PATH, helpers: ['presignSourceItem', 'mountSourceItemOpen'], use: NOT_YET },
+  { path: SOURCE_ITEM_PROCESS_PATH, helpers: ['processSourceItem'], use: NOT_YET },
+  { path: SOURCE_UPLOAD_RELAY_PREFIX, helpers: ['uploadSourceItem', 'mountSourceUpload'], use: NOT_YET },
   {
     path: '/internal/connections/bind-entity',
-    helpers: 'bindConnectionOnEntity',
+    helpers: ['bindConnectionOnEntity'],
     use: 'Write the request in an operation instead: requestConnectionBind({ connectionId, entity }) from @substrat-run/kernel.',
   },
 ];
@@ -56,11 +61,37 @@ export function routesFacetCallsIn(bundle: string): RoutesFacetCall[] {
   return PATTERNS.filter(([, pattern]) => pattern.test(bundle)).map(([call]) => call);
 }
 
-/** Why a routes facet bundle is refused, or null when it writes none of them. */
-export function routesFacetCallsRefusal(bundle: string): string | null {
+/** A source file of the app that went into the facet, as the build read it. */
+export interface RoutesFacetSource {
+  readonly file: string;
+  readonly text: string;
+}
+
+/** Where the app's own code names a helper: `file:line` of its first mention, or null when no file of the app does. */
+function whereNamed(helpers: readonly string[], own: readonly RoutesFacetSource[]): string | null {
+  for (const { file, text } of own) {
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      if (helpers.some((h) => new RegExp(`\\b${h}\\b`).test(lines[i]!))) return `${file}:${i + 1}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Why a routes facet bundle is refused, or null when it writes none of them. `own` is the app's own
+ * source files that went into the bundle: the helper is named with the file and line that mentions it
+ * where one does, and without where it is reached through a package the app imports.
+ */
+export function routesFacetCallsRefusal(bundle: string, own: readonly RoutesFacetSource[] = []): string | null {
   const found = routesFacetCallsIn(bundle);
   if (found.length === 0) return null;
-  const lines = found.map((c) => `  - ${c.helpers}: ${c.use}`).join('\n');
+  const lines = found
+    .map((c) => {
+      const at = whereNamed(c.helpers, own);
+      return `  - ${c.helpers.join(' or ')}${at !== null ? ` (${at})` : ''}: ${c.use}`;
+    })
+    .join('\n');
   return (
     "substrat.entry.routesFacet: the app's routes call the platform's relay, and a routes facet has no network and no CONTROL_PLANE_URL, " +
     `so the call would fail at the first request:\n${lines}\n` +
