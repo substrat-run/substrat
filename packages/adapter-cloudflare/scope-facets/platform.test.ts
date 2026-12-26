@@ -391,6 +391,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'keptCopyPlatform',
       // A watermark's move: it brings nothing in.
       'importCursorMovePlatform',
+      'migrationBookmarksIfHeldPlatform',
       'endDumpCapturePlatform',
       // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
       'downloadLinkResolveReply',
