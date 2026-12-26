@@ -1,0 +1,193 @@
+import { ControlPlaneError } from '@substrat-run/control-plane-api/browser';
+import { entityObjectRef, permissionKey, principalId as principalIdSchema } from '@substrat-run/contracts';
+import type { AdminLogEntry, EntityRef, PermissionKey, PrincipalId, Scope, ScopeQueryResult } from '@substrat-run/contracts';
+import type { Api } from './api';
+
+/**
+ * #4586: the console's door on one entity's per-entity grants (the revoke, `HostAdmin.revokeEntityGrant`,
+ * #5052). Staff name a scope and an entity, see who holds which permission on it, and take one back.
+ *
+ * The list is the tuples of that one entity, read through the scope's read-only SQL route (#219, the
+ * route the SQL console uses, audited as a delegated read with the statement). No route of its own:
+ * the control plane has no other way into a scope's tuples (control-plane.md §7).
+ */
+
+/** The most holders one read shows; a result past it says it was cut. */
+export const HOLDERS_LIMIT = 200;
+
+const quoted = (text: string): string => `'${text.replace(/'/g, "''")}'`;
+
+/** The entity staff named, as the permission graph spells it, or why it cannot be one. */
+export function entityOfInput(entityType: string, entityId: string): { entity: EntityRef } | { reason: string } {
+  const entity = { entityType: entityType.trim(), entityId: entityId.trim() };
+  if (entity.entityType === '' || entity.entityId === '') return { reason: 'Name the entity by its type and its id.' };
+  try {
+    entityObjectRef(entity, 'entity grants');
+  } catch (error) {
+    return { reason: error instanceof Error ? error.message : 'That is not an entity.' };
+  }
+  return { entity };
+}
+
+/**
+ * The one statement that lists an entity's live grants: its object, `granted:` relations, and no
+ * tombstone (K-21 keeps a revoked row, which holds nothing). The object is built by the permission
+ * graph's own spelling and quoted, never concatenated raw.
+ */
+export function holdersSql(entity: EntityRef): string {
+  const object = entityObjectRef(entity, 'entity grants');
+  return (
+    'SELECT subject, relation, expires_at FROM _substrat_tuples ' +
+    `WHERE object = ${quoted(String(object))} AND relation LIKE 'granted:%' AND revoked_at IS NULL ` +
+    `ORDER BY subject, relation LIMIT ${HOLDERS_LIMIT}`
+  );
+}
+
+export interface Holder {
+  /** The tuple's subject as stored: `principal:<id>`, or another kind of holder (an organisation, a connection). */
+  subject: string;
+  permission: string;
+  expiresAt: string | null;
+  /** The person, when the subject is one: the only holder this door takes a grant back from. */
+  principal: PrincipalId | null;
+}
+
+/** The holders a result lists, in the order it came. A row of an unexpected shape is dropped, never guessed at. */
+export function holdersOf(result: ScopeQueryResult): Holder[] {
+  const at = (name: string) => result.columns.indexOf(name);
+  const [subject, relation, expires] = [at('subject'), at('relation'), at('expires_at')];
+  if (subject < 0 || relation < 0 || expires < 0) return [];
+  const holders: Holder[] = [];
+  for (const row of result.rows) {
+    const s = row[subject];
+    const r = row[relation];
+    if (typeof s !== 'string' || typeof r !== 'string' || !r.startsWith('granted:')) continue;
+    const e = row[expires];
+    const person = s.startsWith('principal:') ? principalIdSchema.safeParse(s.slice('principal:'.length)) : null;
+    holders.push({
+      subject: s,
+      permission: r.slice('granted:'.length),
+      expiresAt: typeof e === 'string' ? e : null,
+      principal: person?.success ? person.data : null,
+    });
+  }
+  return holders;
+}
+
+/** Whether a grant has run out by `now`: it holds nothing, and is still a row until it is taken back. */
+export const lapsed = (holder: Holder, now: string): boolean => holder.expiresAt !== null && holder.expiresAt <= now;
+
+/** The request that takes this grant back, or null for a holder the door cannot take it from (not a person). */
+export function revokeRequestOf(
+  holder: Holder,
+  entity: EntityRef,
+): { principalId: PrincipalId; permission: PermissionKey; entity: EntityRef } | null {
+  if (holder.principal === null) return null;
+  const permission = permissionKey.safeParse(holder.permission);
+  return permission.success ? { principalId: holder.principal, permission: permission.data, entity } : null;
+}
+
+/** What the confirmation says, in the operator's terms. */
+export function confirmLines(holder: Holder, entity: EntityRef, scopeSlug: string): { title: string; description: string } {
+  const what = `${entity.entityType}:${entity.entityId}`;
+  return {
+    title: `Take ${holder.permission} on ${what} back?`,
+    description:
+      `${holder.principal ?? holder.subject} loses ${holder.permission} on ${what} in ${scopeSlug} at once. ` +
+      'Only this one grant goes: a role they hold, or the same key on another record, stays. ' +
+      'It is written to the admin log, and the app can give it again. If the app was deployed before this door ' +
+      'existed, nothing is revoked and you are told so.',
+  };
+}
+
+/** What the admin log recorded of one revoke: its outcome row, matched to the request by person, key and entity. */
+export interface RecordedRevoke {
+  phase: 'applied' | 'refused';
+  changed: boolean;
+  at: string;
+  id: string;
+  /** The error a refusal recorded, when it recorded one. */
+  error?: string;
+}
+
+/**
+ * The outcome row of this revoke in a page of the admin log (newest first), or null while there is none.
+ * The log carries an intent row and then an outcome row for each revoke, both with the request in `after`.
+ */
+export function recordedRevoke(
+  rows: readonly AdminLogEntry[],
+  request: { principalId: string; permission: string; entity: EntityRef },
+  since: string,
+): RecordedRevoke | null {
+  for (const row of rows) {
+    if (row.action !== 'revokeEntityGrant' || row.at < since) continue;
+    const after = row.after as { phase?: string; principalId?: string; permission?: string; entity?: Partial<EntityRef>; changed?: boolean; error?: string } | null;
+    if (!after || (after.phase !== 'applied' && after.phase !== 'refused')) continue;
+    if (after.principalId !== request.principalId || after.permission !== request.permission) continue;
+    if (after.entity?.entityType !== request.entity.entityType || after.entity?.entityId !== request.entity.entityId) continue;
+    return { phase: after.phase, changed: after.changed === true, at: row.at, id: row.id, ...(after.error ? { error: after.error } : {}) };
+  }
+  return null;
+}
+
+/** The line a recorded revoke reads as. */
+export function recordedLine(r: RecordedRevoke): string {
+  const when = `${r.at.replace('T', ' ').replace(/\.\d+Z$/, 'Z')} (admin log ${r.id})`;
+  if (r.phase === 'applied') return `Recorded as applied: the grant was taken back, ${when}.`;
+  if (r.error) return `Recorded as refused: ${r.error}. Nothing was revoked, ${when}.`;
+  return `Recorded as refused: no live grant of it was held, so nothing changed, ${when}.`;
+}
+
+/** A failure that proves nothing was changed: the route said no, or said the app cannot take the revoke yet. */
+export const provesNothingChanged = (e: unknown): boolean =>
+  e instanceof ControlPlaneError && (e.status === 501 || e.status === 503 || (e.status >= 400 && e.status < 500));
+
+/** What one revoke came to: the route's answer or failure, and the admin log's own row of it. */
+export interface TakeBack {
+  answer: { changed: boolean } | null;
+  failure: unknown;
+  recorded: RecordedRevoke | null;
+}
+
+/**
+ * Take one grant back through the audited route, then read the admin log for the outcome row it wrote.
+ * The log is read whatever the call answered: a call whose answer was lost may still have landed, and the
+ * row is where that is seen. A log that cannot be read is `recorded: null`, never a guess.
+ */
+export async function takeBack(
+  api: { revokeEntityGrant: Api['revokeEntityGrant']; adminLog: Api['adminLog'] },
+  scope: { tenantId: Scope['tenantId']; id: Scope['id'] },
+  request: { principalId: PrincipalId; permission: PermissionKey; entity: EntityRef },
+  clock: () => number = Date.now,
+): Promise<TakeBack> {
+  // A second of slack: this clock and the log's are two machines'.
+  const since = new Date(clock() - 1000).toISOString();
+  let answer: { changed: boolean } | null = null;
+  let failure: unknown = null;
+  try {
+    answer = await api.revokeEntityGrant(scope.tenantId, scope.id, request);
+  } catch (e) {
+    failure = e;
+  }
+  let recorded: RecordedRevoke | null = null;
+  try {
+    const log = await api.adminLog({ tenantId: scope.tenantId, scopeId: scope.id, action: ['revokeEntityGrant'], order: 'desc', limit: 10 });
+    recorded = recordedRevoke(log.entries, request, since);
+  } catch {
+    recorded = null;
+  }
+  return { answer, failure, recorded };
+}
+
+/** What a screen says of a revoke: whether it went through, and the sentence, with the log's row beside it. */
+export function takeBackSays(t: TakeBack): { ok: boolean; unknown: boolean; line: string } {
+  const row = t.recorded ? ` ${recordedLine(t.recorded)}` : ' The admin log has no outcome row for it; read it before trying again.';
+  if (t.failure !== null) {
+    const message = t.failure instanceof Error ? t.failure.message : String(t.failure);
+    if (provesNothingChanged(t.failure)) return { ok: false, unknown: false, line: `Refused: ${message}${row}` };
+    return { ok: false, unknown: true, line: `Not confirmed: ${message}. The list above was read just now and shows what is held.${row}` };
+  }
+  return t.answer?.changed
+    ? { ok: true, unknown: false, line: `Taken back.${row}` }
+    : { ok: false, unknown: false, line: `Nothing changed: no live grant of it was held.${row}` };
+}

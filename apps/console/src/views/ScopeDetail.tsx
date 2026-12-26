@@ -30,6 +30,7 @@ import {
 } from '../lib/cf-links';
 import { walkAll, type Api } from '../lib/api';
 import { CapabilitiesCard } from '../patterns/CapabilitiesCard';
+import { EntityGrantsCard } from '../patterns/EntityGrantsCard';
 import { DenialLog } from '../patterns/DenialLog';
 import { PeersCard } from '../patterns/PeersCard';
 import { EdgesCard } from '../patterns/EdgesCard';
@@ -505,6 +506,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       {/* The scope's link-share and claim-link directory (#1686): staff-only read, records
           only — never a secret, never a hash — and the revoke for a leaked link. */}
       <CapabilitiesCard api={api} scope={scope} onToast={onToast} />
+
+      {/* #4586: who holds what on one record of this scope, and the staff revoke of a per-entity grant. */}
+      <EntityGrantsCard api={api} scope={scope} onToast={onToast} />
 
       {/* The #1666 kill switch (#1675): one module's scheduled work, on or off, on
           THIS scope — pulled today by a curl on staff routes the console now fronts. */}
