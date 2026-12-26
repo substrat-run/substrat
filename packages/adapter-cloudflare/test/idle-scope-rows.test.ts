@@ -175,13 +175,12 @@ const BUDGET: Record<Pass, RowsByTable> = {
     _substrat_platform_requests: { read: 2, written: 0 },
   },
   // Every later wake of the same script over the same journal: the stamp, the journal's head, and what
-  // else a start does. `sqlite_master` is the wire nonce carry's one lookup by name (`wire-nonce.ts`),
-  // the one scan of the catalogue left.
+  // else a start does. The catalogue is not read at all (the wire nonce carry asks the lookup by name
+  // no more), so a table missing here is one a wake may not touch.
   wake: {
-    sqlite_master: { read: 450, written: 0 },
-    pragma: { read: 30, written: 0 },
+    pragma: { read: 28, written: 0 },
     _substrat_migrations: { read: 4, written: 0 },
-    _substrat_meta: { read: 8, written: 0 },
+    _substrat_meta: { read: 6, written: 0 },
     _substrat_outbox: { read: 2, written: 0 },
     _substrat_platform_requests: { read: 2, written: 0 },
   },
