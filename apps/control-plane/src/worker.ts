@@ -947,7 +947,10 @@ function sourceDeploymentFor(env: Env, host: ReturnType<typeof hostFor>) {
  */
 export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   owned: (env, connection) => ownsConnectionSweep(connectorSweepOwnerFor(env), connection.id),
-  run: (env, connection) => {
+  run: (alarmEnv, connection) => {
+    // K-73: one slot for every host this run builds, so a read made through the connector delegation's
+    // own directory host (a landing's scope record) joins the sweep's summary rather than its own row.
+    const env: Env = { ...alarmEnv, [PASS_ACCESS_SUMMARY]: new AccessSummarySlot() };
     const host = hostFor(env);
     const writes = pendingWrites();
     const options = connectorSweepOptionsFor(env, host, writes, connectorSweepOwnerFor(env), 'alarm');
