@@ -66,6 +66,8 @@ async function metadataOf(
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
+    executorFirstDueApps?: ReadonlySet<string> | 'all';
+    sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
     scopeFacetMoveApps?: ReadonlySet<string> | 'all';
     facetEgressApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
@@ -100,6 +102,8 @@ async function metadataOf(
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
+    ...(extra.executorFirstDueApps !== undefined ? { executorFirstDueApps: extra.executorFirstDueApps } : {}),
+    ...(extra.sweepNet !== undefined ? { sweepNet: extra.sweepNet } : {}),
     ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
     ...(extra.facetEgressApps !== undefined ? { facetEgressApps: extra.facetEgressApps } : {}),
   });
@@ -465,6 +469,25 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched('acme/todo')).toEqual([]);
     expect(await switched('other/todo', 'all')).toEqual(on);
     expect(await switched(undefined, 'all')).toEqual([]);
+  });
+
+  it('binds the first-attempt and net switches only on an app their settings name, and unset changes nothing (K-69)', async () => {
+    const NAMES = ['SUBSTRAT_EXECUTOR_FIRST_DUE', 'SUBSTRAT_SWEEP_NET'];
+    const upload = (slug: string | undefined, opts: { executorFirstDueApps?: ReadonlySet<string> | 'all'; sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' } }) =>
+      metadataOf({}, { bundle: { ...bundle, bindings: [...bundle.bindings, ...(slug ? scopeWorkBindings(slug, 'preview') : [])] }, ...opts });
+    const switched = async (...args: Parameters<typeof upload>) =>
+      ((await upload(...args))['bindings'] as { type: string; name: string }[]).filter((b) => NAMES.includes(b.name));
+    const named = new Set(['acme/todo']);
+    expect(await switched('acme/todo', { executorFirstDueApps: named, sweepNet: { mode: 'compare', apps: named } })).toEqual([
+      { type: 'plain_text', name: 'SUBSTRAT_EXECUTOR_FIRST_DUE', text: 'alarm' },
+      { type: 'plain_text', name: 'SUBSTRAT_SWEEP_NET', text: 'compare' },
+    ]);
+    expect(await switched('other/todo', { sweepNet: { mode: 'on', apps: 'all' } })).toEqual([{ type: 'plain_text', name: 'SUBSTRAT_SWEEP_NET', text: 'on' }]);
+    expect(await switched(undefined, { executorFirstDueApps: 'all', sweepNet: { mode: 'on', apps: 'all' } })).toEqual([]);
+    // Unset, or naming only other apps, is the upload these settings did not exist for, to the byte.
+    const before = await upload('other/todo', {});
+    expect(await upload('other/todo', { executorFirstDueApps: named, sweepNet: { mode: 'on', apps: named } })).toEqual(before);
+    expect((before['bindings'] as { name: string }[]).filter((b) => NAMES.includes(b.name))).toEqual([]);
   });
 
   it('binds the scope-move switch only on a named app that ships the supervisor class and its facet (Track B)', async () => {

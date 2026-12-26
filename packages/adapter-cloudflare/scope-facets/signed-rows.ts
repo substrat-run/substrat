@@ -215,6 +215,12 @@ const READ_BARE_ROWS: readonly Row[] = [
 ];
 
 const BOOKKEEPING_ROWS: readonly Row[] = [
+  {
+    method: 'readSubjectPlatform',
+    call: posted('/internal/read-subject', (_t, s) => ({ scopeId: s, subjectId: 'sub-1', cursor: 'c1', limit: 5 })),
+    args: () => ['sub-1', { cursor: 'c1', limit: 5 }],
+    vary: { subjectId: (a) => at(a, 0, 'sub-2'), cursor: (a) => within(a, 1, 'cursor', 'c2'), limit: (a) => within(a, 1, 'limit', 6) },
+  },
   { method: 'markCopyPlatform', call: posted('/internal/mark-copy', (_t, s) => ({ scopeId: s, lineage: { kind: 'preview', forkedFrom: null } })), args: () => [], vary: { lineage: () => ['unasked'] } },
   {
     method: 'clearCopyMarkPlatform',

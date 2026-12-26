@@ -6287,7 +6287,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page)).catch((err: unknown) => {
+    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
       if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
       throw err;
     });
