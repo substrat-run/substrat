@@ -13,7 +13,7 @@
  * gives a build it trusts.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
@@ -78,18 +78,58 @@ export async function platformHostRelease(dirArg: string): Promise<PlatformHostR
 
 const ADAPTER_PACKAGE = '@substrat-run/adapter-cloudflare';
 
+/** The packages released together at one version (`fixed` in the repository's changeset config). */
+export const FIXED_GROUP: readonly string[] = [
+  '@substrat-run/kernel',
+  '@substrat-run/adapter-sqlite',
+  '@substrat-run/adapter-cloudflare',
+  '@substrat-run/contract-tests',
+  '@substrat-run/control-plane-api',
+  '@substrat-run/vertical-host',
+  '@substrat-run/platform-host',
+];
+
 /** The `major.minor.patch` of a plain release, or null: a prerelease or build version is not judged. */
 function releaseOf(version: string): [number, number, number] | null {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 
+/** The app's package.json, or null when it cannot be read. */
+function readAppPackage(dir: string): Record<string, Record<string, string> | undefined> | null {
+  try {
+    return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+  } catch {
+    return null;
+  }
+}
+
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const;
+
 /**
- * A host release newer than the app's own `@substrat-run/adapter-cloudflare` is refused at push: the app's
- * scopes run the adapter it pins, beside a host of the release it ships, and the two are written to be of one
- * release. Not judged, never refused: an app that does not resolve the adapter, one that declares it as a
- * workspace, link, file or portal dependency (a checkout, whose version is the working tree's), and a version either
- * side does not state as a plain `major.minor.patch`.
+ * The one command that raises every package of the fixed group the app declares to `version`, for the package
+ * manager its lockfile names (npm without one), so that no two releases of the kernel are installed side by side.
+ */
+export function raiseFixedGroupCommand(dir: string, version: string): string {
+  const pkg = readAppPackage(dir);
+  const declared = FIXED_GROUP.filter((name) => DEPENDENCY_FIELDS.some((k) => pkg?.[k]?.[name] !== undefined));
+  const names = [...new Set([...declared, ADAPTER_PACKAGE])];
+  const specs = names.map((name) => `${name}@${version}`).join(' ');
+  const dev = declared.length > 0 && declared.every((name) => pkg?.devDependencies?.[name] !== undefined && pkg?.dependencies?.[name] === undefined) ? ' -D' : '';
+  const has = (file: string) => existsSync(join(dir, file));
+  if (has('pnpm-lock.yaml')) return `pnpm add${dev} ${specs}`;
+  if (has('yarn.lock')) return `yarn add${dev} ${specs}`;
+  if (has('bun.lock') || has('bun.lockb')) return `bun add${dev ? ' -d' : ''} ${specs}`;
+  return `npm install${dev ? ' --save-dev' : ''} ${specs}`;
+}
+
+/**
+ * A platform host that is a newer minor or major than the app's own `@substrat-run/adapter-cloudflare` is
+ * refused where the host is packaged: the app's scopes run the adapter it pins, beside a host of the release it
+ * ships, and the two are written to be of one release. A newer patch alone passes. Not judged, never refused: an
+ * app that does not resolve the adapter, one that declares it as a workspace, link, file or portal dependency (a
+ * checkout, whose version is the working tree's), and a version either side does not state as a plain
+ * `major.minor.patch`.
  */
 async function refuseNewerHost(dir: string, hostVersion: string | undefined): Promise<void> {
   const host = hostVersion === undefined ? null : releaseOf(hostVersion);
@@ -98,11 +138,12 @@ async function refuseNewerHost(dir: string, hostVersion: string | undefined): Pr
   const adapterVersion = file === null ? undefined : versionAt(pathToFileURL(file).href, ADAPTER_PACKAGE);
   const adapter = adapterVersion === undefined ? null : releaseOf(adapterVersion);
   if (host === null || adapter === null) return;
-  const newer = host.findIndex((n, i) => n !== adapter[i]);
-  if (newer !== -1 && host[newer]! > adapter[newer]!) {
+  // Only the minor and the major are compared: the patch is not part of what the two are written to agree on.
+  const newer = [0, 1].find((i) => host[i] !== adapter[i]);
+  if (newer !== undefined && host[newer]! > adapter[newer]!) {
     throw new Error(
-      `substrat.entry.platformHost: ${PLATFORM_HOST_PACKAGE}@${hostVersion} is newer than the app's ${ADAPTER_PACKAGE}@${adapterVersion}.\n` +
-        `  Remedy: run \`npm install ${ADAPTER_PACKAGE}@${hostVersion}\` (or your package manager's equivalent) in the app, then push again.`,
+      `substrat.entry.platformHost: ${PLATFORM_HOST_PACKAGE}@${hostVersion} is a newer minor or major than the app's ${ADAPTER_PACKAGE}@${adapterVersion}.\n` +
+        `  Remedy: run \`${raiseFixedGroupCommand(dir, hostVersion!)}\` in the app, then push again.`,
     );
   }
 }

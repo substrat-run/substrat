@@ -15,7 +15,7 @@ import {
 import { CannotRun } from '../src/changeset.js';
 import { createHash } from 'node:crypto';
 import { PLATFORM_HOST_DATA_MODULE, PLATFORM_HOST_MODULE } from '@substrat-run/contracts';
-import { formatPlatformHost, platformHostRelease } from '../src/platform-host.js';
+import { FIXED_GROUP, formatPlatformHost, platformHostRelease, raiseFixedGroupCommand } from '../src/platform-host.js';
 import { committedRevision, workingTree } from '../src/surface.js';
 
 /**
@@ -716,23 +716,34 @@ export const moreOperations = { 'desk/more': {} };\n`);
     expect(JSON.parse(new TextDecoder().decode(host.modules[1]!.content))).toEqual((await emitEntry(root)).hostData);
     expect(host).toMatchObject({ digest: createHash('sha256').update(HOST).digest('hex'), state: 'unknown', version: '6.6.6' });
     expect(formatPlatformHost(host)).toMatch(/platform-host@6\.6\.6 \(sha256 [0-9a-f]{12}…\): a build this CLI does not know the platform published/);
-    // The host's release against the app's own adapter: older or equal passes, newer is refused naming the package.
+    // The group the remedy raises is the one the repository releases together.
+    expect([...FIXED_GROUP]).toEqual((JSON.parse(readFileSync(join(__dirname, '../../../.changeset/config.json'), 'utf8')) as { fixed: string[][] }).fixed[0]);
+    // The host's release against the app's own adapter: a newer patch or an older release passes, a newer minor or major is refused.
     const adapter = (version: string) => write(root, 'node_modules/@substrat-run/adapter-cloudflare/package.json',
       JSON.stringify({ name: '@substrat-run/adapter-cloudflare', version, type: 'module', exports: { '.': './index.js' } }));
     write(root, 'node_modules/@substrat-run/adapter-cloudflare/index.js', 'export {};\n');
+    const appPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    write(root, 'package.json', JSON.stringify({ ...appPkg, dependencies: { ...appPkg.dependencies, '@substrat-run/kernel': '6.6.5', '@substrat-run/adapter-cloudflare': '6.6.5', '@substrat-run/platform-host': '6.6.6' } }));
     adapter('6.6.5');
-    await expect(platformHostRelease(root)).rejects.toThrow(/platform-host@6\.6\.6 is newer than the app's @substrat-run\/adapter-cloudflare@6\.6\.5[^]*npm install @substrat-run\/adapter-cloudflare@6\.6\.6/);
-    adapter('6.6.6');
     expect((await platformHostRelease(root)).version).toBe('6.6.6');
+    adapter('6.5.9');
+    // The remedy is the app's own package manager's, and raises every package of the fixed group the app declares.
+    const refusal = (command: string) => new RegExp(`is a newer minor or major than the app's @substrat-run/adapter-cloudflare@6\\.5\\.9[^]*\\\`${command}\\\``);
+    await expect(platformHostRelease(root)).rejects.toThrow(refusal('npm install @substrat-run/kernel@6\\.6\\.6 @substrat-run/adapter-cloudflare@6\\.6\\.6 @substrat-run/platform-host@6\\.6\\.6'));
+    write(root, 'pnpm-lock.yaml', 'lockfileVersion: 9\n');
+    await expect(platformHostRelease(root)).rejects.toThrow(refusal('pnpm add @substrat-run/kernel@6\\.6\\.6 @substrat-run/adapter-cloudflare@6\\.6\\.6 @substrat-run/platform-host@6\\.6\\.6'));
+    rmSync(join(root, 'pnpm-lock.yaml'));
+    write(root, 'yarn.lock', '');
+    expect(raiseFixedGroupCommand(root, '6.6.6')).toBe('yarn add @substrat-run/kernel@6.6.6 @substrat-run/adapter-cloudflare@6.6.6 @substrat-run/platform-host@6.6.6');
+    rmSync(join(root, 'yarn.lock'));
+    adapter('5.9.9');
+    await expect(platformHostRelease(root)).rejects.toThrow(/is a newer minor or major than/);
     adapter('6.7.0');
     expect((await platformHostRelease(root)).version).toBe('6.6.6');
-    adapter('5.9.9');
-    await expect(platformHostRelease(root)).rejects.toThrow(/is newer than/);
     // Not judged: a prerelease of the adapter, and an app that declares the adapter as a workspace dependency.
     adapter('6.6.6-beta.1');
     expect((await platformHostRelease(root)).version).toBe('6.6.6');
     adapter('5.9.9');
-    const appPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     write(root, 'package.json', JSON.stringify({ ...appPkg, dependencies: { ...appPkg.dependencies, '@substrat-run/adapter-cloudflare': 'workspace:^' } }));
     expect((await platformHostRelease(root)).version).toBe('6.6.6');
     write(root, 'package.json', JSON.stringify(appPkg));
