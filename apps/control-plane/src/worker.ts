@@ -176,6 +176,7 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  type ServingPointer,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -9251,7 +9252,15 @@ export default {
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const host = hostFor(c.env);
-      const rows = await buildPackagesList(await host.admin.listScopes(actor, { status: 'active' }), (app, id) => host.admin.getVersion(actor, id, app));
+      const scopes = await host.admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as the other readers of the running version do.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await host.admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const rows = await buildPackagesList(scopes, serving, (app, id) => host.admin.getVersion(actor, id, app));
       console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
       return c.json({ versions: rows });
     });

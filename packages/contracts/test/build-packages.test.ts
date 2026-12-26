@@ -11,6 +11,7 @@ describe('versionOrigin.packages', () => {
     ['a range', [{ name: '@substrat-run/contracts', version: '^0.3.1' }]],
     ['a name off the list', [{ name: 'left-pad', version: '1.0.0' }]],
     ['an empty list', []],
+    ['a package named twice', [{ name: '@substrat-run/kernel', version: '0.3.1' }, { name: '@substrat-run/kernel', version: '0.3.2' }]],
     ['not a list', { '@substrat-run/kernel': '0.3.1' }],
   ])('reads %s as absent without failing the origin', (_why, packages) => {
     expect(versionOrigin.parse({ source: 'cli', gate: 'passed', packages })).toEqual({ source: 'cli', gate: 'passed' });

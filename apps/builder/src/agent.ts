@@ -951,7 +951,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				}).finally(collected);
 				const built = JSON.parse(form.get('origin') as string);
 				const gate = built?.gate;
-				// What the build resolved in the workspace it bundled from: the platform's own record, over anything a client's origin carried.
+				// What the build resolved in the sandbox workspace it bundled from, over anything a client's origin carried. A hint, as the field says.
 				const packages = built?.packages;
 				const origin = entry.repository.kind === 'github' && submittedDirectory === undefined
 					? { source: 'git', gitRepo: `${entry.repository.owner}/${entry.repository.repo}`, gitCommit: revision, gitRef: entry.repository.branch }

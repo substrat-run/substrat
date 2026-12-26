@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
@@ -154,24 +154,36 @@ function pushOrigin(): VersionOrigin {
  * is not installed there is left out, so the platform records it as unknown instead of a guess.
  */
 export function resolvedBuildPackages(dir: string): BuildPackages {
-  const root = resolve(dir);
-  const out: BuildPackages = [];
-  for (const name of BUILD_PACKAGE_NAMES) {
-    let file: string | undefined;
-    for (let at = root; !file; at = dirname(at)) {
-      const candidate = join(at, 'node_modules', name, 'package.json');
-      if (existsSync(candidate)) file = candidate;
-      if (dirname(at) === at) break;
+  const readFrom = (start: string, name: string): { version: string; real: string } | undefined => {
+    for (let at = start; ; at = dirname(at)) {
+      const file = join(at, 'node_modules', name, 'package.json');
+      if (existsSync(file)) {
+        try {
+          const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
+          return typeof version === 'string' ? { version, real: dirname(realpathSync(file)) } : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      if (dirname(at) === at) return undefined;
     }
-    if (!file) continue;
-    try {
-      const version = (JSON.parse(readFileSync(file, 'utf8')) as { version?: unknown }).version;
-      if (typeof version === 'string') out.push({ name, version });
-    } catch {
-      // unreadable: unknown
+  };
+  const found = new Map<string, { version: string; real: string }>();
+  const root = resolve(dir);
+  for (const name of BUILD_PACKAGE_NAMES) {
+    const hit = readFrom(root, name);
+    if (hit) found.set(name, hit);
+  }
+  // pnpm links only a direct dependency into the project, so a package it reaches through another is
+  // looked for beside the ones found, from their real location, the way that package would import it.
+  for (const name of BUILD_PACKAGE_NAMES) {
+    if (found.has(name)) continue;
+    for (const via of [...found.values()]) {
+      const hit = readFrom(via.real, name);
+      if (hit) { found.set(name, hit); break; }
     }
   }
-  return out;
+  return BUILD_PACKAGE_NAMES.flatMap((name) => (found.has(name) ? [{ name, version: found.get(name)!.version }] : []));
 }
 
 async function sha256(bytes: Uint8Array): Promise<string> {

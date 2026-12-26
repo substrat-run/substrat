@@ -426,7 +426,8 @@ const BUILD_PACKAGE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,40}
 export const buildPackages = z
   .array(z.object({ name: z.enum(BUILD_PACKAGE_NAMES), version: z.string().regex(BUILD_PACKAGE_VERSION) }).strict())
   .min(1)
-  .max(BUILD_PACKAGE_NAMES.length);
+  .max(BUILD_PACKAGE_NAMES.length)
+  .refine((list) => new Set(list.map((p) => p.name)).size === list.length, 'a package is named once');
 export type BuildPackages = z.infer<typeof buildPackages>;
 
 /** What a screen shows for a version's build packages: `kernel 0.3.1 · vertical-host 0.3.1`, or `unknown` when none were recorded. */
@@ -479,13 +480,17 @@ export const versionOrigin = z.object({
     z.object({ status: z.literal('skipped'), reason: z.string().min(1).max(500) }),
   ]).optional(),
   /**
-   * The platform packages this version was built with, as RESOLVED at push (names and installed
-   * versions, never the range a package.json asks for). A deployed app keeps the code it was built
-   * with until it is pushed again, so this is the only record of which apps still run code from
-   * before a fix. Self-reported by the pushing client or written by the platform build, read as data:
-   * a name outside `BUILD_PACKAGE_NAMES` or a value that is not a version is dropped, and an empty
-   * result is absent. ABSENT = unknown (a client from before this, or a release that named none),
-   * never guessed.
+   * The platform packages this version was built with, as the build RESOLVED them (names and
+   * installed versions, never the range a package.json asks for). A deployed app keeps the code it was
+   * built with until it is pushed again, so this is the record staff read to find the apps that may
+   * still run code from before a fix.
+   *
+   * A HINT, not proof. It is self-reported: the pushing CLI reads the project's installed
+   * `node_modules`, and the platform build reads the one in the sandbox that ran the project's own
+   * install, so neither is a reading of what the bundle holds, and a package a project reaches only
+   * through another may be missing. ABSENT means unknown, which covers a CLI from before this, a
+   * package the build could not find and a read that failed: it is never read as "not affected" and
+   * never guessed. A bad value is dropped, whole, rather than failing the origin.
    */
   packages: buildPackages.optional().catch(undefined),
 });
