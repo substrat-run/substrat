@@ -64,6 +64,8 @@ declare namespace Cloudflare {
     PC_V1_SCOPE: DurableObjectNamespace;
     PC_V2_SCOPE: DurableObjectNamespace;
     PC_V3_SCOPE: DurableObjectNamespace;
+    /** #2450: a module whose erasure hook leaves a read open (capture-catchup.test.ts). */
+    EC_SCOPE: DurableObjectNamespace;
     PC_CONTROL_PLANE: DurableObjectNamespace;
     /** The preview directory's own scopes (#1899). */
     PC_SCOPE: DurableObjectNamespace;

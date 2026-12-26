@@ -1,6 +1,6 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { errorCodeOf, scopeId, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
+import { CAPTURE_REFUSALS, errorCodeOf, scopeId, type ScopeDumpPage, type ScopeDumpTable, type ScopeId } from '@substrat-run/contracts';
 import { SCOPE_COPY_LEASE_MS, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -37,10 +37,11 @@ type TestStub = {
 };
 
 describe('a copy catches up on the writes its source took while it was read (#2450)', () => {
+  let suiteHost: CloudflareScopeHost;
   let host: CloudflareScopeHost;
   beforeAll(async () => {
     await warmControlPlane(env.PC_CONTROL_PLANE);
-    host = new CloudflareScopeHost({ scope: env.PC_V1_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox });
+    host = suiteHost = new CloudflareScopeHost({ scope: env.PC_V1_SCOPE, controlPlane: env.PC_CONTROL_PLANE, secretBox });
   });
 
   const stub = (sid: ScopeId) => env.PC_V1_SCOPE.get(env.PC_V1_SCOPE.idFromName(sid)) as unknown as TestStub;
@@ -72,9 +73,14 @@ describe('a copy catches up on the writes its source took while it was read (#24
       onPaged?: () => Promise<unknown>;
       betweenBatches?: (batch: number) => Promise<unknown>;
       maxBytes?: number;
+      /** The host the scopes are reached through, when not the suite's. */
+      on?: CloudflareScopeHost;
+      /** A capture already opened for this copy: its first page is asked again, which renews it. */
+      copyId?: string;
     } = {},
   ) => {
-    const copyId = ulid();
+    const host = opts.on ?? suiteHost;
+    const copyId = opts.copyId ?? ulid();
     const dest = scopeId.parse(ulid());
     const stageId = ulid();
     let seq = 0;
@@ -385,6 +391,99 @@ describe('a copy catches up on the writes its source took while it was read (#24
     expect([bodies(cutA), bodies(restA), bodies(cutB), bodies(restB)]).toEqual([new Set('a'), new Set('a'), new Set('b'), new Set('b')]);
     expect([restA.final, restB.final]).toEqual([true, true]);
     expect([restA.revision, restB.revision]).toEqual([cutA.revision, cutB.revision]);
+    expect(await captureLeft(source)).toEqual([]);
+  });
+
+  // A scope whose module's erasure hook leaves a read open: the erasure still ends the copies.
+  it.each([
+    ['a scope', 'PC_V1_SCOPE'],
+    ['a scope whose erasure hook leaves a read open', 'EC_SCOPE'],
+  ] as const)('an erasure ends a cut copy on %s, and the copy started again holds the row as erased', async (_, binding) => {
+    const ns = env[binding];
+    const on = binding === 'PC_V1_SCOPE' ? host : new CloudflareScopeHost({ scope: ns, controlPlane: env.PC_CONTROL_PLANE, secretBox });
+    const at = (sid: ScopeId) => ns.get(ns.idFromName(sid)) as unknown as TestStub & {
+      testSubjectEvent(scopeId: string, tenantId: string, subjectId: string): Promise<string>;
+    };
+    const left = async (sid: ScopeId) =>
+      (await at(sid).testSql(`SELECT name FROM sqlite_master WHERE name GLOB '_substrat_capture*'`)).map((r) => r.name);
+    const source = scopeId.parse(ulid());
+    await on.restoreScopeLocal(source, [notes(12), tags(6), audit], { sourceScopeId: source });
+    if (binding === 'EC_SCOPE') {
+      // Rows for the hook's read to stop on, in the module's own table (an erasure first, for its migration).
+      await on.redactSubjectLocal(source, ulid());
+      await at(source).testSql(`INSERT INTO ec_notes (id, body) VALUES ('e1', 'a'), ('e2', 'b'), ('e3', 'c')`);
+    }
+    const [copyId, subject] = [ulid(), ulid()];
+    await on.exportScopePageLocal(source, null, { capture: copyId });
+    const eventId = await at(source).testSubjectEvent(source, ulid(), subject);
+    await at(source).testSql('UPDATE cc_notes SET body = ?', 'x'.repeat(200));
+    expect((await on.exportScopeChangesLocal(source, copyId, 10, { maxBytes: 600 })).final).toBe(false);
+    const cuts = async () => (await left(source)).filter((n) => String(n).startsWith('_substrat_capture_cut_'));
+    expect(await cuts()).not.toEqual([]);
+    const payloadIn = async (sid: ScopeId) =>
+      (await on.exportScopeLocal(sid)).find((t) => t.name === '_substrat_outbox')!.rows.find((r) => r.includes(eventId))!
+        .map(String).join('|');
+    expect(await payloadIn(source)).toContain('private');
+
+    await on.redactSubjectLocal(source, subject);
+    // At its commit nothing a cut kept is left; the emptied tables and the triggers go a turn later.
+    for (const name of await cuts()) expect(await at(source).testSql(`SELECT 1 FROM "${String(name)}"`)).toEqual([]);
+    const gone = await on.exportScopeChangesLocal(source, copyId, 11).catch((e: unknown) => e);
+    expect(errorCodeOf(gone)).toBe('precondition_failed');
+    expect(String((gone as Error).message)).toContain(CAPTURE_REFUSALS.gone);
+    if (binding === 'PC_V1_SCOPE') {
+      await vi.waitFor(async () => expect(await left(source)).toEqual([]));
+      const { dest } = await copy(source);
+      expect(await payloadIn(dest)).not.toContain('private');
+      expect(await payloadIn(dest)).toBe(await payloadIn(source));
+    } else {
+      // The hook's read still open, the later drop waits for the next capture call or wake (as an idle
+      // capture's does), which is also what a crash before it leaves: tables that hold nothing.
+      for (const table of ['_substrat_capture', '_substrat_capture_changes', '_substrat_capture_cut']) {
+        expect(await at(source).testSql(`SELECT 1 FROM ${table}`).catch(() => [])).toEqual([]);
+      }
+      expect(await left(source)).not.toEqual([]);
+      // What is left goes when the object next starts.
+      await runInDurableObject(ns.get(ns.idFromName(source)), (_i, state) => state.abort('restart')).catch(() => undefined);
+      expect(await left(source)).toEqual([]);
+    }
+  });
+
+  it('a copy opened after an erasure and before its drop runs to its end, with the triggers it needs', async () => {
+    const source = await seed();
+    await host.exportScopePageLocal(source, null, { capture: ulid() });
+    const copyId = ulid();
+    // In one turn of the object, so the erasure's drop, a turn later, has not run when the copy's first
+    // page is read; the pages after it are read once it has.
+    const { triggers, first } = await runInDurableObject(stub(source) as unknown as DurableObjectStub, async (instance) => {
+      const scope = instance as unknown as {
+        redactSubject(subjectId: string): Promise<unknown>;
+        exportDumpPage(cursor: string | null, opts: { capture: string; maxBytes: number }): Promise<{ value?: ScopeDumpPage }>;
+        sql: SqlStorage;
+      };
+      await scope.redactSubject(ulid());
+      const triggers = scope.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name GLOB '_substrat_capture*'`).toArray().length;
+      return { triggers, first: (await scope.exportDumpPage(null, { capture: copyId, maxBytes: 600 })).value! };
+    });
+    expect(triggers).toBeGreaterThan(0);
+    const dest = scopeId.parse(ulid());
+    const stageId = ulid();
+    let seq = 0;
+    expect(await host.stageScopePageLocal(dest, stageId, seq++, first.tables)).toEqual({ staged: true });
+    // Below the pages already read, so only the capture's triggers carry it.
+    await sql(source, `INSERT INTO cc_notes (rowid, id, body) VALUES (0, 'n-new', 'new')`);
+    for (let cursor = first.next; cursor !== null; ) {
+      const page = await host.exportScopePageLocal(source, cursor, { capture: copyId, maxBytes: 600 });
+      expect(await host.stageScopePageLocal(dest, stageId, seq++, page.tables)).toEqual({ staged: true });
+      cursor = page.next;
+    }
+    for (let batch = 0; ; batch++) {
+      const changes = await host.exportScopeChangesLocal(source, copyId, batch);
+      expect(await host.stageScopeChangesLocal(dest, stageId, seq++, changes.tables)).toEqual({ staged: true });
+      if (changes.final) break;
+    }
+    await host.restoreStagedScopeLocal(dest, stageId, { sourceScopeId: source });
+    expect(await vertical(dest)).toEqual(await vertical(source));
     expect(await captureLeft(source)).toEqual([]);
   });
 

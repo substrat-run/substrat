@@ -81,6 +81,7 @@ import { DirectoryRegistryDO } from '../src/directory-objects.js';
 import { createPeerCallResolver, createReadModelRouteResolver, RouteMemoryCache } from '../src/route-resolver.js';
 import { DurableObject } from 'cloudflare:workers';
 import { wipedCopyMod } from './wiped-copy-module.js';
+import { erasureCursorMod } from './erasure-cursor-module.js';
 
 // #2996: the surface carries the store keys, so `ctx.storeProof` in this object knows them.
 // K-63: `ctx.personProfile` reads the contract suite's fixture copy, from inside the object.
@@ -411,6 +412,9 @@ export const BoardScopeDO = onDirectory(defineScopeDO([boardImportMod], {}), 'VE
 export const PreviewV1ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 export const PreviewV2ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
 export const PreviewV3ScopeDO = withTestWrite(onDirectory(defineScopeDO([], {}), 'PC_CONTROL_PLANE'));
+
+/** #2450: a scope whose module's erasure hook leaves a read open (capture-catchup.test.ts). */
+export const ErasureCursorScopeDO = withTestWrite(onDirectory(defineScopeDO([erasureCursorMod], {}), 'PC_CONTROL_PLANE'));
 
 /**
  * #1898: a module whose migration declares a foreign key to the spine, and its twin whose
