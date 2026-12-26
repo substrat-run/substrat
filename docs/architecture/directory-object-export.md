@@ -122,9 +122,11 @@ audited in the directory's admin log before it acts (`directory-object-restore.t
      `backfill.owners`) filled in the current run and no failure;
    - the next comparison, `GET /api/directory-split/verify`, shows the tenant verified. The restore forgets
      the tenant's last comparison, so this is a fresh one.
-5. **What the comparison may still show.** A row the directory deleted after the export stays in the object,
-   which no backfill can see, and is reported as extra. Remove it by hand, or restore an export taken after
-   the delete.
+5. **What the comparison may still show.** A row the directory deleted after the export is removed by the
+   refill, whose pages name the key ranges they read whole, so the object drops a key the directory no
+   longer holds there. In a family the tenant writes first while cut over, it is not: there the object is
+   the truth, and such a row is reported as extra. Remove it by hand, or restore an export taken after the
+   delete.
 
 **If the directory stopped between the restore and the refill.** The restore loads the export in the
 tenant's object and only then asks the directory's backfill for the refill. The two are separate objects,

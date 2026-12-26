@@ -491,7 +491,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     return applyMirrorBatch(
       {
         sql: this.sql, transaction: (fn) => this.tx(fn), tables: this.placed, now: () => Date.now(),
-        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET } : {}),
+        ...(this.kind === 'tenant' ? { claims: { kernelSql: this.kernelSql, owner }, firstTables: CUTOVER_TABLE_SET, removesOutsideRanges: true } : {}),
       },
       batch,
     );

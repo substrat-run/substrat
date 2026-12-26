@@ -31,6 +31,7 @@
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import {
+  MIRROR_OBJECT_OWN_ROWS,
   MIRRORED_TABLES,
   mirrorKeyColumns,
   mirrorKeySql,
@@ -82,7 +83,7 @@ export interface MirrorCompareResult {
 export const MIRROR_COMPARE_MAX_ROWS = 1_000;
 
 /** Rows an object writes itself and the directory never sends: a restored object mints its own epoch (D-78). */
-const OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
+const OBJECT_OWN_ROWS = MIRROR_OBJECT_OWN_ROWS;
 
 /** The object's half: its rows of the request's range, digested and compared. */
 export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
@@ -194,6 +195,11 @@ export interface VerifyTally {
   truncated: number;
   /** The first differences, for staff: which table, which key, which kind. */
   sample: { table: string; key: string; kind: DifferenceKind }[];
+  /**
+   * Keys the object holds beyond the directory's, per table: what a refill's removal (3c's `ranges`) is read
+   * against, one run before and one after. Absent from a tally an older build wrote.
+   */
+  extraByTable?: Record<string, number>;
   /** The read model fed from the objects: entries compared, how many differ, which. Null until the rows verify. */
   entries: { checked: number; differ: number; inFlight: boolean; sample: string[]; truncated: boolean } | null;
   /** The backfill had filled this owner when its comparison started (null: the backfill is not on). */
@@ -287,7 +293,7 @@ const previousTenantOf = (sql: SqlStorage, tenantId: string): string =>
 const tenantPrefix = tenantOwnerOf('');
 
 const emptyTally = (filled: boolean | null): VerifyTally => ({
-  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], entries: null, filled, error: null,
+  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], extraByTable: {}, entries: null, filled, error: null,
 });
 
 const verified = (t: VerifyTally): boolean =>
@@ -440,6 +446,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
         continue;
       }
       tally[kind] += 1;
+      if (kind === 'extra') (tally.extraByTable ??= {})[table] = (tally.extraByTable[table] ?? 0) + 1;
       if (tally.sample.length < SAMPLE_MAX) tally.sample.push({ table, key, kind });
     }
     return { ord: page.ord, after: tableDone ? null : page.after, done: page.done };
