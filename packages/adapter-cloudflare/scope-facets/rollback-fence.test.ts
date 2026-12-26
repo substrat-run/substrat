@@ -209,21 +209,26 @@ it('(ii) ends routed and whole when the lapsed holder seals first and the next, 
   expect(await outcome(t, s)).toEqual(whole);
 });
 
-it('never routes back to a copy still loading or to another than the seal names, and says why', async () => {
-  // What the fence now prevents, forced by a holder that does not show its token to the facet: the lapsed
-  // holder seals the facet while the next is in the middle of its load.
-  const { t, s } = await moved();
-  const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, (p) => (p.loading ?? 0) >= 1 && !p.loaded, side(e.SCOPE, s), false));
-  expect(race.tombstone).toBe(true);
-  const sealedLoad = unwrapReply(await side(e.SCOPE, s).moveCheck()).carriedAwayLoaded;
-  expect(sealedLoad).toEqual({ loadStamp: null, revision: expect.any(String) });
-  // The object form's wake does not route there, and neither does the platform's next call.
-  const after = await outcome(t, s);
-  expect(after).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(loading\): the object form is in the middle of loading a copy/);
-  expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'loading' });
-  expect(await routed.scopeClassLocal(s)).toBe('supervised');
-});
+const NEEDS_A_PERSON = /Nothing was changed, and neither a rollback nor the scope's wake will change it: leave the scope as it is and report its id/;
+
+it.each([['names its load', false], ['names no load (an earlier release)', true]] as const)(
+  'never routes back to a copy still loading under a seal that %s, wipes nothing, and says what to do',
+  async (_shape, released) => {
+    // What the fence now prevents, forced by a holder that does not show its token to the facet: the lapsed
+    // holder seals the facet while the next is in the middle of its load.
+    const { t, s } = await moved();
+    const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, (p) => (p.loading ?? 0) >= 1 && !p.loaded, side(e.SCOPE, s), false), released);
+    expect(race.tombstone).toBe(true);
+    const sealedLoad = unwrapReply(await side(e.SCOPE, s).moveCheck()).carriedAwayLoaded;
+    expect(sealedLoad).toEqual(released ? undefined : { loadStamp: null, revision: expect.any(String) });
+    // The object form's wake does not route there, and neither does the platform's next call; the copy stays.
+    expect(await outcome(t, s)).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
+    await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(loading\): the facet is sealed toward the object form, which holds a copy part way through its load/);
+    await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(NEEDS_A_PERSON);
+    expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'loading' });
+    expect([await routed.scopeClassLocal(s), (await stageTables(s)) > 0]).toEqual(['supervised', true]);
+  },
+);
 
 it.each(['erased', 'deleted'] as const)('refuses a lapsed holder\'s tombstone after the scope was %s', async (how) => {
   const { t, s } = await moved();
@@ -250,22 +255,27 @@ it('refuses to route back to a whole load other than the one the seal names', as
   expect((await outcome(t, s)).class).toBe('supervised');
 });
 
-it.each(['wake', 'call'] as const)(
-  'finishes, by the object form\'s %s, a scope left sealed toward a whole load with a stage beside it under a tombstone that names no load',
-  async (by) => {
-    // State (2) as a release before the fence could leave it: the next holder, not showing its token, had
-    // only begun copying again when the lapsed holder sealed the facet toward the load it had checked.
+it.each([['names its load', false], ['names no load (an earlier release)', true]] as const)(
+  'with a whole load and a stage beside it under a seal that %s: finished when the seal names the load, otherwise refused, nothing wiped',
+  async (_shape, released) => {
+    // State (2): the next holder, not showing its token, had only begun copying again when the lapsed holder
+    // sealed the facet toward the load it had checked.
     const { t, s } = await moved();
-    const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, () => true, side(e.SCOPE, s), false), true);
+    const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, () => true, side(e.SCOPE, s), false), released);
     expect(race).toMatchObject({ tombstone: true, route: { refused: 'superseded' } });
     const sealed = unwrapReply(await side(e.SCOPE, s).moveCheck());
-    expect([sealed.carriedAwayTo, sealed.carriedAwayLoaded]).toEqual([classMoveTarget('object'), undefined]);
+    expect(sealed.carriedAwayLoaded === undefined).toBe(released);
     expect([await routed.scopeClassLocal(s), await objectNotes(s), (await stageTables(s)) > 0]).toEqual(['supervised', 20, true]);
-    if (by === 'call') {
-      await runInDurableObject(stub(s), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
-      expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object', alreadySealed: true });
-      expect([await count(routed, t, s), await objectNotes(s)]).toEqual([20, 20]);
-    } else expect(await outcome(t, s)).toEqual(whole);
-    expect(await stageTables(s)).toBe(0);
+    if (!released) {
+      expect(await outcome(t, s)).toEqual(whole);
+      expect(await stageTables(s)).toBe(0);
+      return;
+    }
+    // Never guessed: neither the wake nor the platform's call routes, and the load and the stage both stay.
+    expect(await outcome(t, s)).toMatchObject({ facetSealedToObject: true, class: 'supervised', objectNotes: 20 });
+    await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(unnamed-load\): .*a seal that names no load/);
+    await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(NEEDS_A_PERSON);
+    expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'unnamed-load' });
+    expect([await routed.scopeClassLocal(s), await objectNotes(s), (await stageTables(s)) > 0]).toEqual(['supervised', 20, true]);
   },
 );

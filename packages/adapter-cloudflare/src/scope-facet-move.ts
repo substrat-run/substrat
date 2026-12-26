@@ -127,14 +127,20 @@ export const FACET_ROLLBACK_KEY = 'substrat:facet-rollback';
 export type FacetRollbackFence = { sealed: true } | { fenced: true } | { refused: 'superseded' };
 
 /** Why the object form did not take the route (`setScopeClassHere`); `ROUTE_BACK_STATE` says it in words. */
-export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load';
-/** The state each refusal of the route leaves the scope in, for the caller's error. */
+export type RouteBackRefusal = 'not-sealed' | 'no-rows' | 'superseded' | 'loading' | 'other-load' | 'unnamed-load';
+const NEEDS_A_PERSON =
+  ' Nothing was changed, and neither a rollback nor the scope\'s wake will change it: leave the scope as it is ' +
+  'and report its id with this refusal, for a person to finish (scope-facets.md §6, "A route back refused").';
+/** The state each refusal of the route leaves the scope in, and for those no retry can finish, what to do. */
 export const ROUTE_BACK_STATE: Record<RouteBackRefusal, string> = {
   'not-sealed': 'the object form is not sealed toward the facet, and keeps serving the scope',
   'no-rows': 'the object form holds no copy of the scope; the facet keeps it',
   superseded: 'a later move or rollback of this scope was claimed, and this one writes nothing more',
-  loading: 'the object form is in the middle of loading a copy, which is not the scope until its last step; the route stays where it is',
-  'other-load': "the object form holds another load than the one the facet's seal names; the route stays where it is",
+  loading: 'the facet is sealed toward the object form, which holds a copy part way through its load, not the whole scope.' + NEEDS_A_PERSON,
+  'other-load': "the facet is sealed toward the object form, which holds a whole load other than the one the facet's seal names." + NEEDS_A_PERSON,
+  'unnamed-load':
+    "the facet is sealed toward the object form by a seal that names no load (an earlier release wrote it), and a stage another rollback left lies beside the object form's load, so which load the seal hands the scope to cannot be told." +
+    NEEDS_A_PERSON,
 };
 
 /** A rollback's copy so far (`FACET_ROLLBACK_KEY`), and the claim token it was recorded under. */
