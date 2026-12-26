@@ -100,7 +100,7 @@ export const DEFAULT_LIMITS: Limits = {
   newPerPrefixPerMinute: 480,
   preAuthShare: 0.25,
   preAuthGroupShare: 0.1,
-  pressureBurst: 10,
+  pressureBurst: 30, // a client opens up to ~10 connections for an account: three accounts at once
   pressureAbove: 0.5,
   pressureBelow: 0.35,
   pressureMinGroups: 5,

@@ -63,7 +63,7 @@ export function prefixKey(key: string): string | undefined {
   return `${key.slice(0, -'::/64'.length).split(':').slice(0, 3).join(':')}::/48`;
 }
 
-type Bucket = { tokens: number; at: number };
+type Bucket = { tokens: number; at: number; parked?: number };
 
 export class Admission {
   private active = 0;
@@ -125,7 +125,12 @@ export class Admission {
     }
     const bucket = this.refill(this.buckets, key, now, this.limits.perAddress, this.limits.newPerAddressPerMinute);
     // Under pressure a source's burst is cut: its steady rate is not, so a person is never starved by it.
-    if (this.underPressure()) bucket.tokens = Math.min(bucket.tokens, this.limits.pressureBurst);
+    if (this.underPressure() && bucket.tokens > this.limits.pressureBurst) {
+      // Parked, not lost: a source that was seen during a flood gets its burst back when the pressure ends, so a past flood never throttles the next drain.
+      bucket.parked = (bucket.parked ?? 0) + (bucket.tokens - this.limits.pressureBurst);
+      bucket.tokens = this.limits.pressureBurst;
+      this.parkedKeys.add(key);
+    }
     const pb = prefix
       ? this.refill(this.prefixBuckets, prefix, now, this.limits.perPrefix, this.limits.newPerPrefixPerMinute)
       : undefined;
@@ -203,6 +208,7 @@ export class Admission {
   }
 
   private pressure = false;
+  private parkedKeys = new Set<string>();
   private change: 'entered' | 'left' | undefined;
   /** Times pressure was entered since the node started. */
   pressureEntered = 0;
@@ -221,8 +227,21 @@ export class Admission {
     if (this.pressure !== was) {
       this.change = this.pressure ? 'entered' : 'left';
       if (this.pressure) this.pressureEntered++;
+      else this.giveBackBursts();
     }
     return this.pressure;
+  }
+
+  /** Pressure ended: every source's parked burst is returned (up to its burst), so the node is as before the flood. */
+  private giveBackBursts(): void {
+    for (const key of this.parkedKeys) {
+      const b = this.buckets.get(key);
+      if (b?.parked) {
+        b.tokens = Math.min(this.limits.perAddress, b.tokens + b.parked);
+        b.parked = 0;
+      }
+    }
+    this.parkedKeys.clear();
   }
 
   /** The last change of pressure since asked, once: for one log line on entering and on leaving. */

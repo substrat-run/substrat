@@ -288,17 +288,17 @@ So the node has one more rule:
 **Pressure.** While the share is more than half full (`pressureAbove`) **and** at least five
 source groups hold connections not yet signed in (`pressureMinGroups`), until it falls under 35 %
 (`pressureBelow`, a band so it does not flap) or the groups under five, a source's burst of new
-connections is cut from `perAddress` to `pressureBurst` (10); its steady rate (`newPerAddressPerMinute`,
+connections is cut from `perAddress` to `pressureBurst` (30, room for a client that opens ten connections for each of three accounts); its steady rate (`newPerAddressPerMinute`,
 2 a second) is not. From `N` sources the share is turned over by at most about `N × (burst + rate × t)` connections in
 `t` seconds, and by about `N × rate × t` once the bursts are spent, so a person who signs in within
 `t` seconds survives while that stays under the share: with the first values (a share of 250, a
-burst of 10, 2 a second, `t` = 2) that is between `250 ÷ (10 + 2 × 2)` and `250 ÷ (2 × 2)` sources,
-a few tens; the simulation (below) carries 50 and fails at 100. Beyond that the rule does not help,
+burst of 30, 2 a second, `t` = 2) that is between `250 ÷ (30 + 2 × 2)` and `250 ÷ (2 × 2)` sources,
+a few tens; the simulation carries 50 (bursts are rarely all spent at once) and fails at 100. A person opening 5 or 10 connections at once gets all of them in among 20 and 50 sources; with 30 at once, 25 (the crowd limit of one group). A burst of 100 or more already fails at 50 sources, which is why it is 30. Beyond that the rule does not help,
 and the answer is protection in front of the node (or more nodes), not a tighter rule here. The condition on five
 groups is what leaves **one office reconnecting after a restart** its full burst: it is one group.
 An office that reconnects **during** an attack is slow, since it shares the turnover with the
 strangers (simulated in `load/share-sim.ts`, opt-in: with twenty stranger sources, about a sixth of 200
-connections back in 3 seconds, against all of them on a calm node). `/health` shows
+connections back in 3 seconds, against all of them on a calm node). Pressure lifts by itself once the flood has stopped and its connections have timed out (the sign-in deadline, 15 s), and a drain well after it gets its full burst: a past flood does not throttle the next one. `/health` shows
 `underPressure` and `pressureEntered` (how many times), and the bridge logs one `pre-auth-pressure` line on
 entering and on leaving, so an attack is seen. A grace period (a fresh connection is never the one
 closed) was simulated and rejected: strangers retake each place the instant it ages out, so the

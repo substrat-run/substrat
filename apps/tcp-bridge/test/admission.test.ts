@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Admission, addressKey, prefixKey, type Ticket } from '../src/admission.js';
-import { office, person } from '../load/share-sim.js';
+import { drains, office, people, person } from '../load/share-sim.js';
 import { DEFAULT_LIMITS, type Limits } from '../src/config.js';
 
 const limits: Limits = {
@@ -274,6 +274,16 @@ describe('admission', () => {
       expect(person(10, { pressureBurst: 1_000_000 })).toBe('closed before signing in');
     });
 
+    it('lets a person who opens 5 or 10 connections at once get all of them in, among 20 and 50 sources', () => {
+      for (const n of [20, 50]) for (const k of [5, 10]) expect(people(n, {}, k), `${k} among ${n}`).toBe(k);
+    });
+
+    it('lifts the pressure by itself after a flood, and the next office drain is not throttled by the past one', () => {
+      const d = drains(20, {});
+      expect(d.liftedAfterStopMs).toBeLessThanOrEqual(15_100); // the sign-in deadline, no restart
+      expect(d.second).toBe(200);
+    });
+
     it('leaves an office of 50 x 4 connections right after a restart unchanged: all back within 3 s', () => {
       expect(office(0, {})).toMatch(/^200\/200 by 3 s/);
     });
@@ -299,7 +309,7 @@ describe('admission', () => {
       expect(a.pressureEntered).toBe(1);
     });
 
-    it('cuts the burst, not the steady rate: a source under pressure gets its 10, then 2 a second', () => {
+    it('cuts the burst, not the steady rate: a source under pressure gets its burst, then 2 a second', () => {
       const a = new Admission({ ...DEFAULT_LIMITS, total: 400, preAuthShare: 0.25, pressureBurst: 10, preAuthGroupShare: 1 });
       for (let i = 0; i < 60; i++) a.admit(`10.0.${i % 6}.${i}`, 0, 'imaps'); // pressure
       const got = Array.from({ length: 30 }, () => a.admit('198.51.100.9', 1, 'imaps')).filter((t) => typeof t !== 'string').length;
