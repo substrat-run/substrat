@@ -895,10 +895,14 @@ async function wipeApp(
     if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
   },
   /** The copy job's path: the forks are the app's own recovery copies, so they go only once the wipe has happened. */
-  forksAfter?: { copying: () => boolean },
+  forksAfter?: { copying: () => boolean; wiped?: () => Promise<void> },
 ): Promise<string | null> {
-  const deleteForks = async () => {
-    for (const fork of await cp.listSnapshots(input.appScopeId)) {
+  const deleteForks = async (wiped?: () => Promise<void>) => {
+    const left = await cp.listSnapshots(input.appScopeId);
+    // The data is gone: whatever happens to the copies, the app must not read as running. Marked before the
+    // first copy is deleted, on every branch that gets here.
+    if (left.length > 0) await wiped?.();
+    for (const fork of left) {
       await cp.deleteSnapshot(scopeIdSchema.parse(fork.id)).catch((e: unknown) => {
         console.error('dashboard: a snapshot copy of a deleted app was not deleted', { snapshotId: fork.id });
         throw e;
@@ -911,7 +915,7 @@ async function wipeApp(
     if (forksAfter && !forksAfter.copying()) {
       // The wipe happened: a fork that will not go is not "data kept", and the words must not say so.
       try {
-        await deleteForks();
+        await deleteForks(forksAfter.wiped);
       } catch (e) {
         if (!(e instanceof ControlPlaneError)) throw e;
         console.error('dashboard: a deleted app keeps a snapshot fork', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
@@ -945,7 +949,8 @@ async function deleteArchivedApp(
   const ask = async () => {
     copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
   };
-  const after = { copying: () => copying || namesBound };
+  const mark = () => markDeleteUnfinished(host, input);
+  const after = { copying: () => copying || namesBound, wiped: mark };
   let asked = await wipeApp(input, cp, async () => {
     try {
       await ask();
@@ -961,7 +966,7 @@ async function deleteArchivedApp(
     await markDeleteUnfinished(host, input);
     await deprovisionApp(host, { ...input, backupFirst: true, keepRecord: true });
     deprovisioned = true;
-    asked = await wipeApp(input, cp, ask, { copying: () => copying });
+    asked = await wipeApp(input, cp, ask, { copying: () => copying, wiped: mark });
   }
   if (copying) return COPYING_TEXT;
   if (asked !== null) return asked;

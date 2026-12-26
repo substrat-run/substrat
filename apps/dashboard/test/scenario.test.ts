@@ -1491,6 +1491,38 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(unbinds.every((u) => u === 'failed/delete_unfinished')).toBe(true);
   });
 
+  it('an offline app with no name left bound, whose copy fails to go after the wipe, is marked and finished by the next Delete', async () => {
+    const acme = await bootstrap('acme-no-names');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Bare',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    let status = 'archived';
+    let forks = true;
+    let forkFails = true;
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      unbindScopeHostnames: async () => {},
+      listSnapshots: async () => (forks ? [{ id: ulid() }] : []),
+      deleteSnapshot: async () => {
+        if (forkFails) throw new ControlPlaneError(503, 'down');
+        forks = false;
+      },
+      reapScopeAsJob: async () => { status = 'reaped'; return { copying: false }; },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+    const row = async () => (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).find((a) => a.app_scope_id === appScopeId);
+
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(/data are deleted.*snapshot copy.*Press Delete again/s);
+    expect([(await row())?.status, (await row())?.provision_result]).toEqual(['failed', 'delete_unfinished']);
+    forkFails = false;
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
+    expect([await row(), forks]).toEqual([undefined, false]);
+  });
+
   it('a mark that cannot be written stops the delete before anything is released, and the row is unchanged', async () => {
     const acme = await bootstrap('acme-mark-fails');
     const appScopeId = scopeId.parse(ulid());
