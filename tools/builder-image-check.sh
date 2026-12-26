@@ -13,7 +13,7 @@
 #    script, run as substrat-build, cannot change it.
 # 4. better-sqlite3 loads: the native module is built for the image's platform.
 # 5. What runs from the toolchain resolves with the members the image installs: every import of the
-#    entry points a session runs there (the four tools/*.mts gates, stage-source, the CLI and
+#    entry points a session runs there (the four tools/*.mts gates, stage-source, build-runner, the CLI and
 #    boundary-lint), and of the template, materialized as the gates materialize it, is bundled
 #    without running anything, so a member or a dependency left out of the install is named here;
 #    and from a studio project's directory, each workspace package the root lends through
@@ -47,7 +47,7 @@ docker run --rm --entrypoint sh -v "$work/index.json:/tmp/index.json:ro" "$image
   cd /workspace/substrat
   node tools/template-sync.mjs >/dev/null
   for entry in tools/model-diff.mts tools/migrations-emit.mts tools/permission-diff.mts tools/api-diff.mts \
-    apps/builder/src/stage-source.ts packages/cli/dist/cli.js packages/boundary-lint/dist/cli.js \
+    apps/builder/src/stage-source.ts apps/builder/src/build-runner.ts packages/cli/dist/cli.js packages/boundary-lint/dist/cli.js \
     packages/template-check/src/provision.ts packages/template-check/src/seed.ts \
     packages/template-check/src/entry-routes.ts packages/template-check/src/worker.generated.ts; do
     node_modules/.bin/esbuild "$entry" --bundle --platform=node --format=esm --outfile=/dev/null --log-level=error \
