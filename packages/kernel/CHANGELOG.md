@@ -1,5 +1,19 @@
 # @substrat-run/kernel
 
+## 0.298.0
+
+### Patch Changes
+
+- 4cc6657: The cost rollup no longer loses a whole day, or a row, when Cloudflare answers a name as an empty string (an R2 bucket or action, a script, namespace, object, or container application or instance): it is counted in the platform's own share under `(account)` or `(unnamed)`. An empty bucket, script, object or container name is the platform's own; an unnamed R2 action keeps its bucket's attribution, as class A. Every dataset's first page now has no lower bound, so an empty name is not left out.
+- 8437631: A prune keeps the retry material of a delivery that has not succeeded: the outbox row of an event whose journaled delivery is still pending or dead-lettered stays, whichever executors the caller names, until about 104 days after that delivery's last attempt: the delivery broker's 14-day dead-letter retention, counted back from the prune's `drainedBefore`, which is itself 90 days behind now. After that it is pruned like any other, so an executor an app removed does not hold rows for ever.
+- 2efcdae: adapter-cloudflare: with a due switch bound, a pass that takes back a first attempt the scope's alarm held and lost, once `SUBSTRAT_EXECUTOR_FIRST_DUE` is unbound, says so (`overdue`), once per delivery; a pass that finds the alarm stuck in the past sets it again, as it does an unset one; the net's row says the visit re-armed the alarm or made the work itself (K-69).
+  kernel: `ExecutorDrainReport.overdue` documents both.
+  control-plane-api: the platform entry carries the sweeper's new wording.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
 ## 0.297.0
 
 ### Minor Changes
