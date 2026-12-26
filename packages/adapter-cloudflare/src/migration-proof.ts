@@ -9,7 +9,7 @@
  * After a pass that found nothing pending and repaired nothing, the scope records a stamp in its own
  * `_substrat_meta`: a digest of what this script registers (every migration's key and SQL digest, the
  * derived plans, the version the script serves) and the journal's head (`max(rowid)`). A later wake
- * that finds the same stamp, the same head and a stamp under a day old skips the journal and the
+ * that finds the same stamp, the same head and a stamp under an hour old skips the journal and the
  * catalogue read. Anything that differs runs the whole pass, exactly as before:
  * - a changed, added or removed migration, or a different set of modules or plans, changes the digest;
  * - a migration journaled since (a half-applied pass, an older script that migrated) moves the head;
@@ -17,12 +17,12 @@
  *   and a retry delete the stamp;
  * - a script rolled back or forward serves another version, which is in the digest;
  * - anything this does not see (DDL outside a migration, a catalogue edited by hand) is found by the
- *   day's age limit, which runs the full pass once a day.
+ *   hour's age limit, which runs the full pass once an hour.
  */
 export const MIGRATION_PROOF_KEY = 'migration-proof';
 
 /** The stamp's longest life: past it the whole pass runs again, which is also what refreshes the stamp. */
-export const MIGRATION_PROOF_MAX_AGE_MS = 24 * 60 * 60_000;
+export const MIGRATION_PROOF_MAX_AGE_MS = 60 * 60_000;
 
 /** Bump when the pass checks something it did not: every stamp written before it is then refused. */
 const PROOF_FORMAT = 1;

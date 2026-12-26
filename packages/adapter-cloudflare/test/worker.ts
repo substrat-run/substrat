@@ -21,6 +21,7 @@ import {
 } from '@substrat-run/kernel';
 import {
   boardImportMod,
+  searchMod,
   brokenMod,
   causedByMod,
   contractTestModules,
@@ -542,6 +543,8 @@ export class PurgeDueScopeDO extends PurgeDueBase {
   }
 }
 /** The host purge-due.test.ts and the sweeper below share: CP-less, `trashMod` alone. */
+/** A scope whose module declares a searchable, so it owns a derived search index (migration-proof.test.ts). */
+export const SearchProofScopeDO = defineScopeDO([searchMod], {});
 export function purgeDueHost(scope: DurableObjectNamespace): CloudflareScopeHost {
   const host = new CloudflareScopeHost({ scope, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
   host.registerModule(trashMod);

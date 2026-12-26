@@ -842,7 +842,7 @@ import { scopePromptOf, type ScopePromptEnv } from './scope-prompt.js';
 import { SCOPE_SWEEPER_NAME, kickPlatformDrain, runScopeDueWork, type ScopePurgeAnswer, type ScopeSweepHost } from './scope-sweeper-do.js';
 import { freshnessNextDue } from './freshness-verdict.js';
 import { SCOPE_WAKE_KEY, keepRegisteredMeanwhile, kickControlPlane, runWake, wakeAfterCommit, wakeDueAt, type CommitWork, type ScopeWakeState, type WakeAnswer, type WakeKick, type WakeWork } from './scope-wake.js';
-import { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
+import { entityStateGuardVersion, CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, carriedAwayDump, isCopyMarkInsert, isWriteStatement, type CarriedAway, type KeptCopy, type LoadMarker, assertSpineTablesBuilt, clearCopyMarker, dumpRowsInsert, isSpineTable, markCopyOrigin, repointScopeGrants, settleCopiedWork, emittedHere, IS_COPY_SQL, CLEAN_ROOM_COPY_SQL, isCopyLoad, isLifecycleWrite, readLifecycle, settleLifecycleAfterLoad, writeLifecycle, spineColumnAdditions, type RepointSource } from '@substrat-run/kernel';
 import { GRANT_CHILDREN_INDEX_DDL, SHAPE_MARKER_INDEX_DDL, grantedEntitiesForContext, type ShapeCursor } from '@substrat-run/kernel';
 import {
   allRequirementsQuery,
@@ -11987,8 +11987,10 @@ function scopeClass(
       for (const mod of this.modulesRun()) for (const step of await mod.steps) steps.push(`${mod.id}@${step.migration.version}:${step.digest}`);
       const plans = this.derivedPlans();
       const byKey = (m: ReadonlyMap<string, unknown>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      // The guard triggers' versions are the kernel's own format: a kernel that builds them differently names them differently.
+      const guards = [...plans.state.values()].map((p) => entityStateGuardVersion(p)).sort();
       const fp = await migrationDigest(
-        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search)] }),
+        proofDigestInput({ versionId: this.env.SUBSTRAT_VERSION_ID ?? '', steps, plans: [byKey(plans.state), byKey(plans.lists), byKey(plans.search), guards.map((g) => [g, 0] as const)] }),
       );
       // No version id (a worker deployed by hand) names no script, so nothing can tell this one from
       // an older or newer one over the same journal: no stamp is trusted, and none is written.
@@ -12000,7 +12002,13 @@ function scopeClass(
       if (this.metaValue(RECONCILE_ASKED_KEY) !== version) return { holds: false, fp };
       const stamp = parseProofStamp(this.metaValue(MIGRATION_PROOF_KEY));
       if (!stamp) return { holds: false, fp };
-      return { holds: proofHolds(stamp, Date.now(), fp, this.journalHead()), fp };
+      if (!proofHolds(stamp, Date.now(), fp, this.journalHead())) return { holds: false, fp };
+      // A search index lost since the stamp is found by name at once (an empty answer reads no row),
+      // not at the stamp's age: it is the one derived table, and a search then answers from nothing.
+      for (const plan of this.derivedPlans().search.values()) {
+        if (this.sql.exec(`SELECT 1 FROM pragma_table_info(?, 'main') LIMIT 1`, plan.indexTable).toArray().length === 0) return { holds: false, fp };
+      }
+      return { holds: true, fp };
     }
 
     /** The journal's highest rowid (one row read), or null for an empty journal. */

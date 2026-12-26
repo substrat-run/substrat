@@ -5,15 +5,18 @@
  * runs the pass exactly as before, so these cases move one thing at a time and read what the wake read.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { permissionKey, principalId, scopeId, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { searchMod } from '@substrat-run/contract-tests';
+import { CloudflareScopeHost } from './test-host.js';
 import { purgeDueHost } from './worker.js';
 import { countRowsWritten, useStorage } from './rows-written.js';
 import { MIGRATION_PROOF_KEY, MIGRATION_PROOF_MAX_AGE_MS, type MigrationProofStamp } from '../src/migration-proof.js';
 
 const host = purgeDueHost(env.PURGE_DUE_SCOPE);
-const scopeDo = (s: ScopeId) => env.PURGE_DUE_SCOPE.get(env.PURGE_DUE_SCOPE.idFromName(s));
+let ns: DurableObjectNamespace = env.PURGE_DUE_SCOPE;
+const scopeDo = (s: ScopeId) => ns.get(ns.idFromName(s));
 const KEYS = ['box:read', 'box:write', 'box:archive', 'box:trash', 'box:delete', 'due:write', 'due:read'].map((k) => permissionKey.parse(k));
 
 interface Calls {
@@ -69,6 +72,10 @@ async function stamped(): Promise<ScopeId> {
 }
 
 describe('a wake with nothing to migrate reads neither the journal nor the catalogue', () => {
+  afterEach(() => {
+    ns = env.PURGE_DUE_SCOPE;
+  });
+
   it('a standing stamp skips both, and leaves it as it was', async () => {
     const s = await stamped();
     const before = await stampOf(s);
@@ -79,7 +86,7 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
   it.each([
     ['a different registered set (the digest)', (st: MigrationProofStamp) => ({ ...st, fp: 'another' })],
     ['a journal that moved (a row since the stamp)', (st: MigrationProofStamp) => ({ ...st, head: st.head - 1 })],
-    ['a stamp a day old', (st: MigrationProofStamp) => ({ ...st, at: st.at - MIGRATION_PROOF_MAX_AGE_MS - 1 })],
+    ['a stamp an hour old', (st: MigrationProofStamp) => ({ ...st, at: st.at - MIGRATION_PROOF_MAX_AGE_MS - 1 })],
     ['a stamp from another format', (st: MigrationProofStamp) => ({ ...st, v: 0 })],
     ['no stamp', () => null],
   ])('runs the whole pass over %s, and stamps again', async (_name, change) => {
@@ -127,6 +134,30 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     expect(await wake(s), 'and with its own footprint back the stamp holds').toEqual({ journalRows: 0, catalogueRead: false });
   });
 
+  it('a search index lost since the stamp is found by name on the next wake, inside the hour', async () => {
+    ns = env.SEARCH_PROOF_SCOPE;
+    const searchHost = new CloudflareScopeHost({ scope: ns, secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)) });
+    searchHost.registerModule(searchMod);
+    const s = scopeId.parse(ulid());
+    await searchHost.provisionScopeLocal({
+      tenantId: tenantId.parse(ulid()),
+      scopeId: s,
+      owner: principalId.parse(ulid()),
+      roles: [{ key: 'boxer', permissions: [permissionKey.parse('search:use')], source: 'vertical' }],
+      ownerRoleKey: 'boxer',
+    });
+    await wake(s);
+    expect(await stampOf(s)).not.toBeNull();
+    const exists = () =>
+      runInDurableObject(scopeDo(s), (_i, st) => st.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE name = '_substrat_search_test_search_searchcustomer'`).toArray().length > 0);
+    await runInDurableObject(scopeDo(s), (_i, st) => {
+      st.storage.sql.exec(`DROP TABLE _substrat_search_test_search_searchcustomer`);
+    });
+    expect(await exists()).toBe(false);
+    expect((await wake(s)).catalogueRead).toBe(true);
+    expect(await exists()).toBe(true);
+  });
+
   it('a script with no version id trusts no stamp and writes none', async () => {
     const s = await stamped();
     expect((await wake(s, null)).catalogueRead).toBe(true);
@@ -148,7 +179,7 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     expect((await stampOf(s))!.head, 'stamped again over the longer journal').toBe(before.head + 1);
   });
 
-  it('repairs a derived object lost since the stamp once the stamp is a day old, and not before', async () => {
+  it('repairs a derived object lost since the stamp once the stamp is an hour old, and not before', async () => {
     const s = await stamped();
     const trigger = await runInDurableObject(scopeDo(s), (_i, st) => {
       const t = st.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'trash_boxes' LIMIT 1`).toArray()[0] as { name: string };
@@ -158,7 +189,7 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     const has = () =>
       runInDurableObject(scopeDo(s), (_i, st) => st.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?`, trigger).toArray().length > 0);
     await wake(s);
-    expect(await has(), 'inside the day the stamp stands, which is the bound').toBe(false);
+    expect(await has(), 'inside the hour the stamp stands, which is the bound').toBe(false);
     await setStamp(s, (st) => ({ ...st, at: st.at - MIGRATION_PROOF_MAX_AGE_MS - 1 }));
     await wake(s);
     expect(await has()).toBe(true);
