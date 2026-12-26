@@ -1031,5 +1031,7 @@ export async function runScopeDueWork(
 
 /** The router's existing per-scope drain call, also used after an unattended pass and a scope's due alarm. */
 export async function kickPlatformDrain<Env>(env: Env, tenantId: TenantId, scopeId: ScopeId): Promise<void> {
-  await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
+  const res = await scopePromptOf(env as ScopePromptEnv)?.({ tenantId, scopeId, platformRequests: true, exports: false });
+  // The answer is not read: an unread body keeps the request open, and with it the object that made it.
+  await res?.body?.cancel().catch(() => undefined);
 }
