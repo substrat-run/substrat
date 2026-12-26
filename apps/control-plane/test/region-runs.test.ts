@@ -520,6 +520,9 @@ describe('calls the object admits while another awaits (B1, B2, the undo marker,
       w.cloud.plant({ kind: 'server', id: 'late', name: resourceName(runId, 'server-1'), labels: { [RUN_LABEL]: runId }, plan: '2xCPU-4GB' });
       w.cloud.plant({ kind: 'disk', id: 'late-disk', name: diskName(resourceName(runId, 'server-1')), labels: { [RUN_LABEL]: runId }, parent: 'late', sizeGb: 50 });
       expect(await plan()).toBe('26.208'); // what the accepted step made turned up: listed, so counted
+      w.cloud.plant({ kind: 'server', id: 'late-2', name: resourceName(runId, 'server-1'), labels: { [RUN_LABEL]: runId }, plan: '2xCPU-4GB' });
+      w.cloud.plant({ kind: 'disk', id: 'late-disk-2', name: diskName(resourceName(runId, 'server-1')), labels: { [RUN_LABEL]: runId }, parent: 'late-2', sizeGb: 50 });
+      expect(await plan()).toBe('52.416'); // a second copy under the same name: each listed copy counted, as for a stopped run
     });
   });
 
