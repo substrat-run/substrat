@@ -414,8 +414,27 @@ describe('limits before sign-in', () => {
     await handler.open(c);
     expect(deadlines).toEqual([DEFAULT_PRE_AUTH_MS]);
     expect(DEFAULT_PRE_AUTH_MS).toBe(15_000);
-    await handler.data(c, new TextEncoder().encode(`1 LOGIN ann@example.test "${PASSWORD}"\r\n2 NOOP\r\n`));
+    await handler.data(c, new TextEncoder().encode('1 LOGIN ann@example.test wrong\r\n'));
+    expect(signedIn).toBe(0); // never before a sign-in is accepted
+    await handler.data(c, new TextEncoder().encode(`2 LOGIN ann@example.test "${PASSWORD}"\r\n3 NOOP\r\n`));
     expect(signedIn).toBe(1);
+  });
+
+  it('gives the session claim back once when the host reports a signed-in connection closed, and only then', async () => {
+    const released: string[] = [];
+    const sessions: SessionRegistry = { claim: async () => true, release: async (a, id) => void released.push(`${a}/${id}`) };
+    const handler = new ImapHandler(deps({ sessions }));
+    const stranger = fake();
+    await handler.closed(stranger.c, 'peer'); // never signed in: nothing claimed
+    const dropped = fake();
+    await handler.data(dropped.c, signIn);
+    await handler.closed(dropped.c, 'peer');
+    expect(released).toEqual(['ann/c1']);
+    const leaving = fake();
+    await handler.data(leaving.c, signIn);
+    await handler.data(leaving.c, new TextEncoder().encode('2 LOGOUT\r\n'));
+    await handler.closed(leaving.c, 'logout'); // released when the handler closed it, not again
+    expect(released).toEqual(['ann/c1', 'ann/c1']);
   });
 
   it('caps the connections one account holds signed in, and frees a place when one ends', async () => {
