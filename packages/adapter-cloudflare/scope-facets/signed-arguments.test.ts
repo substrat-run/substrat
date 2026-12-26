@@ -45,6 +45,16 @@ function changeLeaf(args: Args, path: string[]): Args {
   return change(args, path) as Args;
 }
 
+/** The value at `path` (`2.switchOff.at`) of the arguments. */
+const valueAt = (args: Args, path: string): unknown => path.split('.').reduce<unknown>((v, key) => (v as Record<string, unknown> | undefined)?.[key], args);
+
+/** Every leaf value of what a call signs: its body's, and its query's. */
+const signedValues = (call: Call): string[] => {
+  const leaves = (v: unknown): unknown[] => (v !== null && typeof v === 'object' ? Object.values(v).flatMap(leaves) : [v]);
+  const url = new URL(call.target, 'https://door.invalid');
+  return [...leaves(call.body ? JSON.parse(call.body) : {}), ...url.searchParams.values()].map(String);
+};
+
 /** Where a call that does not reach a row's method is signed instead: any route but the ones that do. */
 const elsewhere = (row: Row): string => {
   const reaching = Object.entries(PLATFORM_SIGNED_SCOPE_CALLS).filter(([, methods]) => methods.includes(row.method)).map(([route]) => route);
@@ -87,6 +97,18 @@ describe("every argument of the control plane's signed calls, changed once", () 
       await refused('an extra argument', [...asked, 'extra']);
       for (const [i, a] of asked.entries()) {
         if (row.free?.[`${i}+`] === undefined && a !== null && typeof a === 'object' && !Array.isArray(a)) await refused(`an unlisted key in argument ${i}`, at(asked, i, { ...(a as object), unlisted: 1 }));
+      }
+      // A leaf left free is a leaf nothing signed holds (each admitted change spends its own proof): it names a leaf of the arguments (a), the supervisor admits it
+      // changed (b), and its value is no value the control plane signed (c). So a free entry cannot hide a field
+      // that is compared, or one the call signs.
+      for (const path of Object.keys(row.free ?? {}).filter((p) => !p.endsWith('+'))) {
+        expect(leafPaths(asked), `${row.method}: free '${path}' names no leaf of the arguments`).toContain(path);
+        const changed = await supervisor.serveSigned(row.method, changeLeaf(asked, path.split('.')), null, await signed(t, s, row.call(t, s))).then(
+          () => '',
+          (error: unknown) => String((error as Error).message),
+        );
+        expect(changed, `${row.method}: free '${path}' is refused when changed`).not.toMatch(FINALLY);
+        expect(signedValues(row.call(t, s)), `${row.method}: free '${path}' carries a signed value`).not.toContain(String(valueAt(asked, path)));
       }
       // Every leaf of every argument, nested ones too, changed once: the comparator holds it, or the row names why not.
       for (const path of leafPaths(asked)) {
