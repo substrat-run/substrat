@@ -115,7 +115,7 @@ export class Admission {
       // A signed-in connection is never the one closed: only the share's can be.
       // Only a newcomer that is itself in the share may close one of its members: a listener without the
       // signal is outside it, and neither closes nor is closed, so a mix of listeners cannot be played against itself.
-      victim = needsSignal ? this.whoMakesRoom() : undefined;
+      victim = needsSignal ? this.whoMakesRoom(pathKey(key)) : undefined;
       if (!victim) {
         if (this.share.size > 0) this.preAuthRefused++;
         return totalFull ? 'total' : 'pre-auth';
@@ -144,20 +144,25 @@ export class Admission {
   /**
    * Who is closed to make room, from the connections not yet signed in (never a signed-in one): the
    * oldest of the source holding most right now, chosen top down (an IPv6 /32, then its /48, then the
-   * /64; an IPv4 /24, then the address). A tie goes to the oldest. A newcomer from the source holding
-   * most closes one of its own. Nothing is remembered: what a source holds now is all that counts, so a
-   * person who retries is a newcomer holding one, and a source that closes and reopens gains nothing.
+   * /64; an IPv4 /24, then the address). A tie goes to the oldest. If the newcomer's own source already
+   * holds as many as that one, no one is closed and the newcomer is refused: closing its own oldest would
+   * only end the connections about to sign in. Nothing is remembered: what a source holds now is all
+   * that counts, so a person who retries is a newcomer holding what they hold, and a source that closes
+   * and reopens gains nothing.
    */
-  private whoMakesRoom(): Ticket | undefined {
+  private whoMakesRoom(path: readonly string[]): Ticket | undefined {
     let cand = [...this.share];
     if (cand.length === 0) return undefined;
-    for (let level = 0; level < 3 && cand.length > 1; level++) {
+    let verdict = 0; // below zero: the newcomer's source holds less than the one that pays
+    for (let level = 0; level < 3; level++) {
       const held = new Map<string, number>();
       for (const t of cand) held.set(t.path[level]!, (held.get(t.path[level]!) ?? 0) + 1);
       const most = Math.max(...held.values());
+      const mine = held.get(path[level]!) ?? 0;
+      if (verdict === 0 && mine !== most) verdict = mine < most ? -1 : 1;
       cand = cand.filter((t) => held.get(t.path[level]!) === most);
     }
-    return cand[0];
+    return verdict < 0 ? cand[0] : undefined;
   }
 
   private leaveShare(t: Ticket): void {

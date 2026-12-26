@@ -171,6 +171,17 @@ describe('admission', () => {
       expect(ev(wideSet[0]!)).toBe(true);
     });
 
+    it('refuses a newcomer whose own source holds as much as the one that would pay, and closes no one', () => {
+      const a = mk();
+      for (let i = 0; i < 10; i++) a.admit(`10.1.${i}.1`, i, 'imaps'); // ten sources, one each
+      const mine = Array.from({ length: 10 }, (_, i) => a.admit('192.0.2.1', 10 + i, 'imaps') as Ticket); // one address, ten: the most
+      expect(a.admit('192.0.2.1', 30, 'imaps')).toBe('pre-auth'); // its own retry: refused, not closing its own oldest
+      expect(mine.some((t) => t.evicted)).toBe(false);
+      expect(a.preAuthMadeRoom).toBe(0);
+      expect(a.admit('192.0.2.2', 31, 'imaps')).not.toBeTypeOf('string'); // another address in the /24 holds none: it closes the oldest of the biggest
+      expect(mine[0]!.evicted).toBe(true);
+    });
+
     it('among sources holding one each the oldest goes, so a person arriving last is closed last', () => {
       const a = mk();
       for (let i = 0; i < 20; i++) a.admit(`10.1.${i}.1`, i, 'imaps');
@@ -282,6 +293,11 @@ describe('admission', () => {
       const among100 = ok({ n: 100, k: 10 });
       expect(among100).toBeGreaterThan(0);
       expect(among100).toBeLessThan(10);
+    });
+
+    it('a person with ten connections whose client reconnects the closed ones is not closed by their own retries: all signed in within 15 s', () => {
+      const r = person({ at: 1000, n: 50, k: 10, retryMs: 1000 });
+      expect(r.times.filter((x) => x <= 15_000)).toHaveLength(10);
     });
 
     it('a retry fares no worse than the first try: a person who retries every 5 s is in as soon as they could be', () => {

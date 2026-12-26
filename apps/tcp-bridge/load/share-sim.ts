@@ -16,7 +16,14 @@ const STEP = 10;
 const DEADLINE = 15_000;
 const PERSON = '192.0.2.200';
 
+/** Oldest-first, as the bridge made room before: the control the rule is compared with. */
+class Fifo extends Admission {}
+(Fifo.prototype as unknown as { whoMakesRoom: () => Ticket | undefined }).whoMakesRoom = function (this: { share: Set<Ticket> }) {
+  return this.share.values().next().value as Ticket | undefined;
+};
+
 export interface Case {
+  fifo?: boolean;
   n: number;
   cycleMs?: number;
   fresh?: boolean;
@@ -39,10 +46,12 @@ export interface Outcome {
   signed: number;
   /** When the first of the person's connections signed in, ms after arriving; -1 if none did. */
   firstMs: number;
+  /** When each signed in, ms after arriving. */
+  times: number[];
 }
 
 export function person(o: Case): Outcome {
-  const a = new Admission({ ...DEFAULT_LIMITS, ...o.over });
+  const a = new (o.fifo ? Fifo : Admission)({ ...DEFAULT_LIMITS, ...o.over });
   const open = new Set<Ticket & { born: number }>();
   const reap = () => {
     for (const t of open) if (t.evicted) (open.delete(t), a.release(t));
@@ -58,7 +67,8 @@ export function person(o: Case): Outcome {
   let cycle = 0;
   let signed = 0;
   let firstMs = -1;
-  const end = at + signAfter + (o.retryMs ? 60_000 : 200);
+  const times: number[] = [];
+  const end = at + signAfter + (o.retryMs ? 20_000 : 200);
   for (let t = 0; t <= end; t += STEP) {
     if (o.cycleMs && t > 0 && t % o.cycleMs === 0) {
       for (const x of open) if (x.key.startsWith('10.')) (open.delete(x), a.release(x));
@@ -87,6 +97,7 @@ export function person(o: Case): Outcome {
           a.signIn(s.t);
           s.done = true;
           signed++;
+          times.push(t - at);
           if (firstMs < 0) firstMs = t - at;
         }
       } else if (t >= s.next) {
@@ -96,7 +107,7 @@ export function person(o: Case): Outcome {
       }
     }
   }
-  return { signed, firstMs };
+  return { signed, firstMs, times };
 }
 
 /** `rate` new groups a second, one connection each, `perAddress` shape given by `addr`; is the person at 8 s signed in? */
@@ -121,8 +132,8 @@ export function wide(rate: number, addr: (i: number) => string, over: Partial<Li
 }
 
 /** An office of 50 x 4 from one address reconnects at once; each signs in 500 ms after it is admitted, a closed one retries after 1 s. */
-export function office(o: { n: number; cycleMs?: number; fresh?: boolean; startAt?: number; over?: Partial<Limits> }): number {
-  const a = new Admission({ ...DEFAULT_LIMITS, ...o.over });
+export function office(o: { n: number; cycleMs?: number; fresh?: boolean; startAt?: number; signAfter?: number; fifo?: boolean; over?: Partial<Limits> }): number {
+  const a = new (o.fifo ? Fifo : Admission)({ ...DEFAULT_LIMITS, ...o.over });
   const open = new Set<Ticket & { born: number }>();
   const startAt = o.startAt ?? 0;
   const clients = Array.from({ length: 200 }, () => ({ at: startAt, t: undefined as (Ticket & { born: number }) | undefined, done: -1 }));
@@ -142,7 +153,7 @@ export function office(o: { n: number; cycleMs?: number; fresh?: boolean; startA
       if (c.done >= 0) continue;
       if (c.t) {
         if (c.t.evicted) (c.t = undefined, (c.at = t + 1000));
-        else if (t - c.t.born >= 500) (a.signIn(c.t), (c.done = t));
+        else if (t - c.t.born >= (o.signAfter ?? 500)) (a.signIn(c.t), (c.done = t));
       } else if (t >= c.at) {
         const x = a.admit('192.0.2.50', t, 'imaps');
         if (typeof x === 'string') c.at = t + 1000;
@@ -196,10 +207,27 @@ function main(): void {
     console.log('IPv4, a new /24 each'.padEnd(44) + R.map((r) => String(wide(r, a4) ? 1 : 0).padStart(7)).join(''));
     console.log('1000 /48s of one /32 at once, then person:', wide(100_000, v6));
   }
+  if (on('multi')) {
+    const N3 = [20, 50, 200];
+    console.log('\nperson with K connections, client reconnects a closed one after 1 s, sign-in 2 s: signed in by 3 s / by 15 s (max-min vs oldest-first)');
+    console.log(''.padEnd(34) + N3.map((n) => `N=${n}`.padStart(16)).join(''));
+    for (const k of [5, 10, 30])
+      for (const [cyc, fresh] of [[0, false], [500, true]] as const)
+        for (const fifo of [false, true]) {
+          const cell = (n: number) => {
+            const r = person({ n, k, retryMs: 1000, signAfter: 2000, cycleMs: cyc || undefined, fresh, fifo });
+            return `${r.times.filter((x) => x <= 3000).length}/${r.times.filter((x) => x <= 15_000).length}/${k}`;
+          };
+          console.log(`K=${k} ${cyc ? 'fresh cycling' : 'static'} ${fifo ? 'oldest-first' : 'max-min'}`.padEnd(34) + N3.map((n) => cell(n).padStart(16)).join(''));
+        }
+  }
   if (on('office')) {
     console.log('\noffice of 200 back within 3 s (a calm node, then strangers from N sources)');
     console.log(' calm', office({ n: 0 }));
-    for (const n of [20, 50, 200]) console.log(` ${n} static sources`, office({ n, startAt: 5000 }), `${n} cycling fresh`, office({ n, startAt: 5000, cycleMs: 500, fresh: true }));
+    for (const sa of [500, 2000])
+      for (const fifo of [false, true])
+        for (const n of [20, 50, 200])
+          console.log(` sign-in ${sa} ms ${fifo ? 'oldest-first' : 'max-min'} ${n} sources: static`, office({ n, startAt: 5000, signAfter: sa, fifo }), 'fresh cycling', office({ n, startAt: 5000, cycleMs: 500, fresh: true, signAfter: sa, fifo }));
   }
 }
 
