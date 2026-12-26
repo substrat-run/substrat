@@ -323,6 +323,8 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'exportDump',
       'exportDumpPage',
       'exportDumpChanges',
+      'exportDumpPagePlatform',
+      'exportDumpChangesPlatform',
       'exportDumpStamped',
       'estimateDump',
       'endDumpCapture',
@@ -354,6 +356,7 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       'migrationBookmarks',
       'migrationBookmarksIfHeld',
       'loadMarker',
+      'loadMarkerPlatform',
       // An attachment's links: a read, and a person's new upload, which is new work here, not older state.
       'downloadLinkResolveReply',
       'uploadLinkInspectReply',

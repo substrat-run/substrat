@@ -2922,6 +2922,14 @@ interface ScopeStubRpc {
   ): Promise<Awaited<ReturnType<ScopeStubRpc['importDumpChecked']>> & { tables?: number }>;
   /** #2450: drop the stage, if it is still this one. */
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
+  /** The older transfer routes' calls, under names of their own so a supervisor holds them to the control plane's signature. */
+  exportDumpPagePlatform(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpPage>>;
+  exportDumpChangesPlatform(copyId: string, seq: number, opts?: { maxBytes?: number; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpChanges>>;
+  stageDumpPagePlatform(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChangesPlatform(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
+  commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
+  loadMarkerPlatform(): Promise<LoadMarker>;
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
   exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
   /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
@@ -5880,7 +5888,7 @@ export class CloudflareScopeHost implements ScopeHost {
     opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample },
   ): Promise<ScopeDumpPage> {
     return unwrapReply(
-      await this.scopeStub(scopeId).exportDumpPage(cursor, {
+      await this.scopeStub(scopeId).exportDumpPagePlatform(cursor, {
         stamp: opts?.stamp === true,
         ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
         ...(opts?.capture !== undefined ? { capture: opts.capture } : {}),
@@ -5908,7 +5916,7 @@ export class CloudflareScopeHost implements ScopeHost {
     seq: number,
     opts?: { maxBytes?: number; sample?: ScopeDumpSample },
   ): Promise<ScopeDumpChanges> {
-    return unwrapReply(await this.scopeStub(scopeId).exportDumpChanges(copyId, seq, {
+    return unwrapReply(await this.scopeStub(scopeId).exportDumpChangesPlatform(copyId, seq, {
       ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
       ...(opts?.sample !== undefined ? { sample: opts.sample } : {}),
     }));
@@ -5922,12 +5930,12 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
   async stageScopePageLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<{ staged: boolean }> {
     if (seq === 0) await this.placeNewScope(scopeId);
-    return unwrapReply(await this.scopeStub(scopeId).stageDumpPage(stageId, seq, tables));
+    return unwrapReply(await this.scopeStub(scopeId).stageDumpPagePlatform(stageId, seq, tables));
   }
 
   /** Apply one batch of a capture's changes to the stage `stageId` (#2450), after its pages. */
   async stageScopeChangesLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<{ staged: boolean }> {
-    return unwrapReply(await this.scopeStub(scopeId).stageDumpChanges(stageId, seq, tables));
+    return unwrapReply(await this.scopeStub(scopeId).stageDumpChangesPlatform(stageId, seq, tables));
   }
 
   /** `restoreScopeLocal` from the dump staged under `stageId` (#2450), with the same fences and answers. */
@@ -5938,8 +5946,8 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }> {
     return this.loadLocal(scopeId, opts, (load, repair) =>
       repair
-        ? this.scopeStub(scopeId).commitStagedDumpJudged(stageId, scopeId, load, repair)
-        : this.scopeStub(scopeId).commitStagedDumpChecked(stageId, scopeId, load),
+        ? this.scopeStub(scopeId).commitStagedDumpJudgedPlatform(stageId, scopeId, load, repair)
+        : this.scopeStub(scopeId).commitStagedDumpCheckedPlatform(stageId, scopeId, load),
     );
   }
 
@@ -6082,7 +6090,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * restore then carries it as `expect`, and is refused if the store was loaded or written since.
    */
   async loadMarkerLocal(scopeId: ScopeId): Promise<LoadMarker> {
-    return this.scopeStub(scopeId).loadMarker();
+    return this.scopeStub(scopeId).loadMarkerPlatform();
   }
 
   /**

@@ -378,6 +378,9 @@ export interface SignedRelayEnv extends FixtureEnv {
   /** #3466, Track B row 25: the control plane's public key for this run, and its private one. */
   SIGNED_PLATFORM_PUBLIC: string;
   SIGNED_PLATFORM_PRIVATE: string;
+  /** A move under the signed relay: the supervisor class (`SignedMoveScopeDO`) and the object form (`SignedMoveObjectScopeDO`). */
+  SIGNED_MOVE_SCOPE: DurableObjectNamespace;
+  SIGNED_MOVE_OBJECT_SCOPE: DurableObjectNamespace;
 }
 
 /** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
@@ -395,6 +398,30 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);
+  }
+}
+
+/**
+ * A move under the signed relay: the supervisor class a scope moves into holds the control plane's calls
+ * to its signature (the three switches and the keys, as `SignedRelayScopeDO`), and the object form it
+ * moves out of names it. The move's own calls use the plain scope method names.
+ */
+export class SignedMoveScopeDO extends ScopeDO {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv & { SIGNED_MOVE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, {
+      ...env,
+      SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
+      SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
+      SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
+    } as FixtureEnv);
+  }
+}
+export class SignedMoveObjectScopeDO extends ObjectFormBase {
+  constructor(ctx: DurableObjectState, env: SignedRelayEnv & { SIGNED_MOVE_SCOPE: DurableObjectNamespace }) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SIGNED_MOVE_SCOPE } as ScopeDoEnv);
   }
 }
 

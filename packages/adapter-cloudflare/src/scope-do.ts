@@ -15160,6 +15160,52 @@ function scopeClass(
       });
     }
 
+    /*
+     * The older transfer routes' scope calls, each under a name of its own so a supervisor can hold
+     * them to the control plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding the
+     * facet move's calls, which use the plain names. Each does what its plain twin does.
+     */
+
+    exportDumpPagePlatform(
+      cursor: string | null,
+      opts: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample } = {},
+    ): Promise<DoReply<ScopeDumpPage>> {
+      return this.exportDumpPage(cursor, opts);
+    }
+
+    exportDumpChangesPlatform(
+      copyId: string,
+      seq: number,
+      opts: { maxBytes?: number; sample?: ScopeDumpSample } = {},
+    ): Promise<DoReply<ScopeDumpChanges>> {
+      return this.exportDumpChanges(copyId, seq, opts);
+    }
+
+    stageDumpPagePlatform(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>> {
+      return this.stageDumpPage(stageId, seq, tables);
+    }
+
+    stageDumpChangesPlatform(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>> {
+      return this.stageDumpChanges(stageId, seq, tables);
+    }
+
+    commitStagedDumpCheckedPlatform(stageId: string, destScopeId: ScopeId, opts: ImportDumpOptions): Promise<CheckedLoad & { tables?: number }> {
+      return this.commitStagedDumpChecked(stageId, destScopeId, opts);
+    }
+
+    commitStagedDumpJudgedPlatform(
+      stageId: string,
+      destScopeId: ScopeId,
+      opts: Omit<ImportDumpOptions, 'roleRepair' | 'onRolesProjected'>,
+      roleRepair: LoadRoleRepair,
+    ): Promise<CheckedLoad & { tables?: number }> {
+      return this.commitStagedDumpJudged(stageId, destScopeId, opts, roleRepair);
+    }
+
+    loadMarkerPlatform(): LoadMarker {
+      return this.loadMarker();
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {
