@@ -31,7 +31,6 @@ import {
 import { currentFenceOf, fencedRefsPredicate } from './entity-requirement.js';
 import { rowDecoder, UNDECODED_ACTOR, type RowDecoder } from './row-decode.js';
 import type { ScopedSql, SqlValue } from './scope-host.js';
-import { OPERATION_SERIES_ID_SLACK_MS } from './operation-series.js';
 import { ulidFloor } from './ulid.js';
 import { REFUSAL_JOURNAL_PREFIX } from './delivery-refusal.js';
 import { OUTBOX_PRUNED_THROUGH_SQL, walkCursorAt, walkCursorPastFloor } from './outbox-prune.js';
@@ -1066,12 +1065,14 @@ export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventF
     where.push('type = ?');
     params.push(input.type);
   }
-  // The window bounds the key as well as the time, as `operation-series.ts` does and for its reasons:
-  // an id never carries a time before its own `occurred_at`, so every event at or after `since` has an
-  // id at or above `ulidFloor(since)`, and one before `until` an id below a minute past it. The read
-  // then seeks `_substrat_outbox_type_id` (or the key alone) instead of walking every event of the
-  // type. `occurred_at` stays the exact filter. Only for a canonical instant, where comparing the text
-  // and comparing the time agree: any other string is read as before, by the text alone.
+  // `since` bounds the key as well as the time: an id never carries a time before its own `occurred_at`
+  // (every mint takes the later of the instant and its floor, `createUlid`), so every event at or after
+  // `since` has an id at or above `ulidFloor(since)`, and the read seeks `_substrat_outbox_type_id` (or
+  // the key alone) from there instead of walking every event of the type. `until` bounds the time only:
+  // a floor can run any distance ahead of the clock (a host clock stepped back, a scope loaded from
+  // one), so no key bound above a window is sound. `occurred_at` stays the exact filter. Only for a
+  // canonical instant, where comparing the text and comparing the time agree: any other string is read
+  // as before, by the text alone.
   if (input.since !== undefined) {
     const ms = canonicalInstantMs(input.since);
     if (ms !== null) {
@@ -1082,11 +1083,6 @@ export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventF
     params.push(input.since);
   }
   if (input.until !== undefined) {
-    const ms = canonicalInstantMs(input.until);
-    if (ms !== null && ms + OPERATION_SERIES_ID_SLACK_MS <= MAX_ID_TIME) {
-      where.push('id < ?');
-      params.push(ulidFloor(ms + OPERATION_SERIES_ID_SLACK_MS));
-    }
     where.push('occurred_at < ?');
     params.push(input.until);
   }

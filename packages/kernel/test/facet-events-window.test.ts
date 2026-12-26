@@ -1,14 +1,15 @@
 // `node:sqlite` needs Node >= 22.13, as facet-events.test.ts says.
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { facetEvents, ulid, ulidFloor, type ScopedSql } from '../src/index.js';
+import { createUlid, facetEvents, ulid, ulidFloor, ulidTime, type ScopedSql } from '../src/index.js';
 
 /**
  * The event explorer's window (`facetEvents` with `since`/`until`) bounds the outbox's key as well as
  * its time, so a type's window seeks `(type, id)` rather than walking every event of the type: the
- * index `(type, occurred_at)` it used to ride is then needed by nothing. An id is minted at its event's
- * time on a floor that only rises, never before it; an id lifted past its time (a clock stepped back)
- * stays inside a minute of slack past `until`.
+ * index `(type, occurred_at)` it used to ride is then needed by nothing. Only `since` bounds the key:
+ * an id is minted at its event's time on a floor that only rises, so it is never before its time, but
+ * the floor can run any distance ahead (a host clock stepped back, a scope loaded from one), so `until`
+ * bounds the time alone.
  */
 const T0 = Date.parse('2026-09-01T00:00:00.000Z');
 const HOUR = 3_600_000;
@@ -23,9 +24,9 @@ function outbox() {
   const ins = db.prepare(
     `INSERT INTO _substrat_outbox (id, type, occurred_at, actor, entity_type, entity_id, pii_class) VALUES (?, ?, ?, '"a"', 'lead', ?, 'none')`,
   );
-  /** One event at `atMs`, its id minted at `idMs` (its own time unless the floor lifted it). */
-  const put = (atMs: number, idMs = atMs, type = TYPE) => {
-    const id = ulidFloor(idMs).slice(0, 10) + ulid().slice(10);
+  /** One event at `atMs`, its id minted at `idMs` (its own time unless the floor lifted it), or by `mint`. */
+  const put = (atMs: number, idMs = atMs, type = TYPE, mint?: (ms: number) => string) => {
+    const id = mint ? mint(atMs) : ulidFloor(idMs).slice(0, 10) + ulid().slice(10);
     ins.run(id, type, new Date(atMs).toISOString(), id);
   };
   const reader: Pick<ScopedSql, 'query'> = {
@@ -43,19 +44,32 @@ function outbox() {
   return { put, reader, planned, plans };
 }
 
-it('a type window counts exactly its events, by a seek on (type, id), with ids lifted ahead of their time inside the slack', () => {
+const MINUTE = 60_000;
+
+it('no mint gives an id a time before the instant it is asked for: unseeded, seeded behind or far ahead (a load), or with the clock stepping back', () => {
+  for (const seedMs of [null, T0 - HOUR, T0 + 10 * MINUTE, T0 + 400 * 24 * HOUR]) {
+    const mint = createUlid();
+    // A load seeds the scope's mint from the highest id it brought (`afterLoad`), as here.
+    if (seedMs !== null) mint.seedFrom(ulidFloor(seedMs).slice(0, 10) + ulid().slice(10));
+    for (const ms of [T0, T0 - 2 * HOUR, T0 + 5 * MINUTE, T0 - 1, T0 + HOUR]) expect(ulidTime(mint(ms))).toBeGreaterThanOrEqual(ms);
+  }
+});
+
+it('a type window counts exactly its events by a seek from since on (type, id), however far the floor has run ahead of until', () => {
   const o = outbox();
   for (let h = 0; h < 48; h++) o.put(T0 + h * HOUR);
   o.put(T0 + 30 * HOUR, T0 + 30 * HOUR, 'other.type');
-  // In the window's last second, its id lifted 30 s past `until` by a floor ahead of the clock.
   const until = T0 + 40 * HOUR;
-  o.put(until - 1_000, until + 30_000);
+  // In the window's last second, minted by a mint whose floor a load put 10 minutes ahead.
+  const mint = createUlid();
+  mint.seedFrom(ulidFloor(until + 10 * MINUTE).slice(0, 10) + ulid().slice(10));
+  o.put(until - 1_000, undefined, TYPE, (ms) => mint(ms));
   const window = { type: TYPE, since: new Date(T0 + 24 * HOUR).toISOString(), until: new Date(until).toISOString() };
   const facet = facetEvents({ sql: o.planned }, { groupBy: { kind: 'type' }, ...window });
   // Hours 24 to 39, and the lifted one; `since` inclusive, `until` exclusive.
   expect(facet.total).toBe(17);
   expect(facet.buckets).toEqual([{ value: TYPE, count: 17, lastSeen: new Date(until - 1_000).toISOString() }]);
-  for (const plan of o.plans) expect(plan).toMatch(/USING (COVERING )?INDEX _substrat_outbox_type_id \(type=\? AND id>\? AND id<\?\)/);
+  for (const plan of o.plans) expect(plan).toMatch(/USING (COVERING )?INDEX _substrat_outbox_type_id \(type=\? AND id>\?\)/);
 });
 
 it('a window with no type bounds the key alone, and a since that is not a canonical instant reads by its text, as before', () => {
