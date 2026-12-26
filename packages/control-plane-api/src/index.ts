@@ -949,7 +949,7 @@ export type { DevPlatformBindTarget, DevPlatformConnector, DevPlatformConnectors
 export { CREDENTIAL_UNBOUND_REASON, unboundConnectorVersions, unboundCredentialRefusal, unboundSecretFields, type UnboundConnectorReads } from './credential-binding-reads.js';
 
 // Track D (#3476): the resolver credential injection in the fence asks, opening the caller's own connection.
-export { resolveInjectedCredential, type CredentialResolverDeps } from './credential-resolver.js';
+export { KEPT_VERSIONS_MAX, resolveInjectedCredential, versionsKeptIn, type CredentialResolverDeps } from './credential-resolver.js';
 export {
   completeConnectorOAuthRound,
   refreshConnectorOAuth,

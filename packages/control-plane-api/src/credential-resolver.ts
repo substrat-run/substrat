@@ -184,7 +184,10 @@ async function openStored(deps: CredentialResolverDeps, tenantId: TenantId, vert
 }
 
 /** Answer one reference for one caller. Never throws for a refusal; a read that fails throws, and the fence answers it as no answer. */
-export async function resolveInjectedCredential(deps: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
+export async function resolveInjectedCredential(given: CredentialResolverDeps, rawCaller: unknown, rawRef: unknown): Promise<CredentialResolution> {
+  // A scope caller's record is read once per resolve: the caller's check and the target's are of the
+  // same record, read for this fetch. Nothing is kept across resolves.
+  const deps: CredentialResolverDeps = { ...given, reads: scopeReadOnce(given.reads) };
   const caller = credentialResolutionCaller.safeParse(rawCaller);
   if (!caller.success) return refuse(400, 'the caller is not one the router sets on a dispatch: { vertical, tenantId } and a scopeId, a connectionId or a sealed candidate');
   const asking: CredentialResolutionCaller = caller.data;
@@ -310,4 +313,52 @@ async function resolveForOutsideConnector(
   const answer = credentialResolution.safeParse({ ok: true, value, binding: { hosts: declared.sentTo }, scheme: declared.injectAs });
   if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent in a header`);
   return answer.data;
+}
+
+/** `reads` with each scope's record read at most once: for one resolve, so a later fetch reads it again. */
+function scopeReadOnce(reads: VerticalConnectorReads): VerticalConnectorReads {
+  const read = new Map<string, ReturnType<VerticalConnectorReads['scope']>>();
+  return {
+    ...reads,
+    scope: (tenantId, scopeId) => {
+      const key = `${tenantId}/${scopeId}`;
+      let record = read.get(key);
+      if (!record) {
+        record = reads.scope(tenantId, scopeId);
+        read.set(key, record);
+      }
+      return record;
+    },
+  };
+}
+
+/** How many versions {@link versionsKeptIn} keeps; past it, the first kept is let go. */
+export const KEPT_VERSIONS_MAX = 256;
+
+/**
+ * `reads` with a version's registry row kept in `kept` once it has been read, keyed by app and version id.
+ * Only what a target takes from it is kept, `deploymentRef` and `outbound`, and neither changes for an id:
+ * a version is published once (its id is the key, never written again) and those columns are never
+ * updated. A version's rows go only with its app, which first needs no install, serving pointer or
+ * channel left to name it. What does change about a version (its admission, retirement, a pruned
+ * bundle) is not read here. A version not found is not kept. Everything else, the scope, the serving
+ * pointer, the connection and the credential, is read on every resolve.
+ */
+export function versionsKeptIn(
+  reads: VerticalConnectorReads,
+  kept: Map<string, { deploymentRef: string | null; outbound: string[] | null }>,
+): VerticalConnectorReads {
+  return {
+    ...reads,
+    version: async (vertical, versionId) => {
+      const key = `${vertical}/${versionId}`;
+      const hit = kept.get(key);
+      if (hit) return { deploymentRef: hit.deploymentRef, outbound: hit.outbound === null ? null : [...hit.outbound] };
+      const row = await reads.version(vertical, versionId);
+      if (!row) return row;
+      if (kept.size >= KEPT_VERSIONS_MAX) kept.delete(kept.keys().next().value!);
+      kept.set(key, { deploymentRef: row.deploymentRef, outbound: row.outbound ? [...row.outbound] : null });
+      return row;
+    },
+  };
 }

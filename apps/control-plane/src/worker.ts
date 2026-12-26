@@ -338,6 +338,7 @@ import {
   verticalConnectorSweeper,
   resolveVerticalConnectorTarget,
   verticalConnectorReadsOf,
+  versionsKeptIn,
   openCredentialCandidate,
   resolveInjectedCredential,
   completeConnectorOAuthRound,
@@ -6343,6 +6344,12 @@ export class ConnectorLandingCalls extends WorkerEntrypoint<Env> {
   }
 }
 
+/**
+ * The version rows the credential resolver has read, kept for this isolate (`versionsKeptIn`): what a
+ * target takes from one never changes for its id. Nothing else a resolve reads is kept.
+ */
+const RESOLVER_VERSIONS = new Map<string, { deploymentRef: string | null; outbound: string[] | null }>();
+
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
     if (this.env.CREDENTIAL_RESOLVER !== 'on') {
@@ -6353,7 +6360,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
     const outsideReleases = outsideConnectorReleasesFor(this.env);
     return resolveInjectedCredential(
       {
-        reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
+        reads: versionsKeptIn(verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR), RESOLVER_VERSIONS),
         open: (tenant, vertical, provider, account, owner) => host.admin.openConnection(tenant, vertical, provider, account, owner),
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
