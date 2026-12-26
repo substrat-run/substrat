@@ -90,8 +90,8 @@ export function useNotesPlugin(): boolean {
 
 /** Why the plugin refused, in its own words, else the status. */
 async function refusal(res: Response): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null;
-  return body?.detail ?? body?.error ?? `it answered ${res.status}`;
+  const body = (await res.json().catch(() => null)) as { detail?: string } | null;
+  return body?.detail ?? `it answered ${res.status}`;
 }
 
 /** One list's item notes, grouped by item. `null` until read, and when the plugin will not say. */

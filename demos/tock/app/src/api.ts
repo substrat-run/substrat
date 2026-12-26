@@ -53,8 +53,8 @@ export interface IngestResult {
  */
 async function bytesRoute(url: string, init: RequestInit): Promise<IngestResult> {
   const res = await fetch(url, { credentials: 'same-origin', ...init });
-  const body = (await res.json().catch(() => ({}))) as Partial<IngestResult> & { error?: string };
-  if (!res.ok) throw new ApiError(res.status, body.error ?? res.statusText ?? `${res.status}`, body);
+  const body = (await res.json().catch(() => ({}))) as Partial<IngestResult> & { detail?: string };
+  if (!res.ok) throw new ApiError(res.status, body.detail ?? res.statusText ?? `${res.status}`, body);
   return body as IngestResult;
 }
 
@@ -98,8 +98,8 @@ export async function countAll(runId: string, rules?: Parameters<TockClient['cou
     body: JSON.stringify(rules ? { rules } : {}),
   });
   // boundary-lint-end R14
-  const body = (await res.json().catch(() => ({}))) as Partial<CountResult> & { error?: string };
-  if (!res.ok) throw new ApiError(res.status, body.error ?? res.statusText ?? `${res.status}`, body);
+  const body = (await res.json().catch(() => ({}))) as Partial<CountResult> & { detail?: string };
+  if (!res.ok) throw new ApiError(res.status, body.detail ?? res.statusText ?? `${res.status}`, body);
   return body as CountResult;
 }
 

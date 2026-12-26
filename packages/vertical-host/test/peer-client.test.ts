@@ -115,12 +115,20 @@ describe('peerClient (#1706)', () => {
     ];
     for (const [status, error, code] of cases) {
       const client = peerClient('acme/crm', {
-        fetch: (async () => new Response(JSON.stringify({ error }), { status })) as unknown as typeof fetch,
+        fetch: (async () => new Response(JSON.stringify({ detail: error, error: 'only the twin' }), { status })) as unknown as typeof fetch,
       });
       const refusal = await client.invoke('customer/list').catch((e: unknown) => e);
       expect(errorCodeOf(refusal)).toBe(code);
       expect(String((refusal as Error).message)).toBe(error);
     }
+  });
+
+  it('a 500 that names no reason reads `internal error`, and the deprecated `error` twin alone is not read', async () => {
+    const client = (body: object) => peerClient('acme/crm', { fetch: (async () => Response.json(body, { status: 500 })) as unknown as typeof fetch });
+    const bare = await client({ title: 'Internal Server Error', status: 500, code: 'internal' }).invoke('x').catch((e: unknown) => e);
+    expect(String((bare as Error).message)).toBe('internal error');
+    const twin = await client({ error: 'only the twin' }).invoke('x').catch((e: unknown) => e);
+    expect(String((twin as Error).message)).not.toContain('only the twin');
   });
 
   it('a refusal with no readable body still names the vertical and the status', async () => {
