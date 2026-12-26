@@ -302,30 +302,30 @@ export const PINNED = {
   'packages/adapter-cloudflare#test:rest-3': 5,
 };
 
-// Seconds per unit that it adds to its shard, from main's run 51870386292 (2026-12-26). A shard runs
+// Seconds per unit that it adds to its shard, from main's run 51870386292 and, for the adapter-cloudflare parts, PR #5325's run 51877292780 (2026-12-26). A shard runs
 // its whole packages side by side (`pnpm -r`) and then each part alone, so a part weighs its vitest
-// Duration plus ~10 s for its process and workerd, and a whole package 0.6 of its Duration, the
-// overlap measured over the six shards. apps/control-plane is the exception: one package long enough
-// to set the length of that side-by-side phase, so it weighs its whole Duration.
+// Duration plus ~10 s for its process and workerd, and a whole package 0.5 of its Duration (`pnpm -r` runs two at a time), the
+// overlap measured over the six shards of #5325's run. apps/control-plane is the exception: one package long enough
+// to set the length of that side-by-side phase, so it weighs its whole Duration (435 s in #5325's run).
 export const WEIGHTS = {
-  'packages/adapter-cloudflare#test:contract-hosts': 474, 'packages/adapter-cloudflare#test:contract-switch': 397,
-  'packages/adapter-cloudflare#test:contract-data': 199, 'packages/adapter-cloudflare#test:rest-1': 580,
-  'packages/adapter-cloudflare#test:rest-2': 485, 'packages/adapter-cloudflare#test:rest-3': 470,
-  'packages/adapter-cloudflare#test:rest-4': 355, 'packages/adapter-cloudflare#test:extras': 255,
-  'apps/control-plane': 509, 'apps/dashboard': 136, 'packages/control-plane-api': 130, 'demos/auth-server': 168,
-  'demos/ticket0': 110, 'packages/adapter-sqlite': 109, 'apps/builder': 61, 'packages/cli': 61,
-  'demos/todo': 62, 'packages/kernel': 48, 'packages/attachment-extractors': 37, 'packages/builder-workspace': 35,
-  'packages/vertical-host': 32, 'apps/dashboard/web': 28, 'demos/manyfold': 25, 'packages/template-check': 25,
-  'packages/contracts': 24, 'apps/vertical-egress': 20, 'demos/tock': 20, 'connectors/microsoft365': 17,
-  'connectors/fortnox': 17, 'connectors/scrive': 17, 'engines/protocol': 15, 'connectors/woocommerce': 13,
-  'apps/console': 13, 'apps/router': 11, 'connectors/mail-in': 11, 'engines/notifications': 11,
-  'engines/invoicing': 11, 'connectors/stripe': 10, 'engines/metering': 10, 'engines/booking': 10,
-  'engines/absence': 9, 'demos/notes': 9, 'packages/vertical-auth': 8, 'packages/platform-host': 8,
-  'apps/tcp-bridge': 8, 'packages/elements': 7, 'connectors/bolagsverket': 7, 'engines/assistant': 7,
-  'connectors/planima': 6, 'packages/model-emit': 6, 'engines/workorder': 5, 'engines/invites': 5,
-  'connectors/ics': 4, 'connectors/shopify': 4, 'demos/start': 4, 'packages/builder-generator': 4,
-  'packages/app-client': 4, 'packages/dev-issuer': 4, 'apps/billing': 3, 'packages/contract-tests': 3,
-  'packages/control-plane-client': 3, 'packages/model-providers': 3, 'apps/social-relay': 2,
+  'packages/adapter-cloudflare#test:contract-hosts': 477, 'packages/adapter-cloudflare#test:contract-switch': 423,
+  'packages/adapter-cloudflare#test:contract-data': 303, 'packages/adapter-cloudflare#test:rest-1': 615,
+  'packages/adapter-cloudflare#test:rest-2': 437, 'packages/adapter-cloudflare#test:rest-3': 416,
+  'packages/adapter-cloudflare#test:rest-4': 349, 'packages/adapter-cloudflare#test:extras': 229,
+  'apps/control-plane': 435, 'apps/dashboard': 113, 'packages/control-plane-api': 108, 'demos/auth-server': 140,
+  'demos/ticket0': 92, 'packages/adapter-sqlite': 91, 'apps/builder': 51, 'packages/cli': 51,
+  'demos/todo': 52, 'packages/kernel': 40, 'packages/attachment-extractors': 31, 'packages/builder-workspace': 29,
+  'packages/vertical-host': 27, 'apps/dashboard/web': 23, 'demos/manyfold': 21, 'packages/template-check': 21,
+  'packages/contracts': 20, 'apps/vertical-egress': 17, 'demos/tock': 17, 'connectors/microsoft365': 14,
+  'connectors/fortnox': 14, 'connectors/scrive': 14, 'engines/protocol': 12, 'connectors/woocommerce': 11,
+  'apps/console': 11, 'apps/router': 9, 'connectors/mail-in': 9, 'engines/notifications': 9,
+  'engines/invoicing': 9, 'connectors/stripe': 8, 'engines/metering': 8, 'engines/booking': 8,
+  'engines/absence': 8, 'demos/notes': 8, 'packages/vertical-auth': 7, 'packages/platform-host': 7,
+  'apps/tcp-bridge': 7, 'packages/elements': 6, 'connectors/bolagsverket': 6, 'engines/assistant': 6,
+  'connectors/planima': 5, 'packages/model-emit': 5, 'engines/workorder': 4, 'engines/invites': 4,
+  'connectors/ics': 3, 'connectors/shopify': 3, 'demos/start': 3, 'packages/builder-generator': 3,
+  'packages/app-client': 3, 'packages/dev-issuer': 3, 'apps/billing': 2, 'packages/contract-tests': 2,
+  'packages/control-plane-client': 2, 'packages/model-providers': 2, 'apps/social-relay': 2,
   'packages/oidc-rp': 2, 'packages/console-data': 2, 'apps/docs': 1, 'packages/model-view': 1,
   'apps/builder/web': 1, 'packages/imap-server': 1,
 };
