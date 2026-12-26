@@ -27,6 +27,8 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@types/node": "catalog:",
+    "imapflow": "^1.0.0",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

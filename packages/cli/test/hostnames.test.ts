@@ -57,7 +57,7 @@ describe('bindScopeHostname — a custom domain on any owned scope (#509 (a))', 
 
   it('surfaces a control-plane refusal (e.g. a bare public suffix)', async () => {
     globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "'ahero.se' is a registrable suffix — bind a subdomain" }), {
+      new Response(JSON.stringify({ title: 'Unprocessable', status: 422, detail: "'ahero.se' is a registrable suffix — bind a subdomain" }), {
         status: 422,
       })) as unknown as typeof fetch;
 
@@ -65,6 +65,6 @@ describe('bindScopeHostname — a custom domain on any owned scope (#509 (a))', 
       bindScopeHostname({
         controlPlaneUrl: 'http://cp', header: {}, tenantId: 'acme', scopeId: 's-1', surface: 'app', domain: 'ahero.se',
       }),
-    ).rejects.toThrow(/registrable suffix/);
+    ).rejects.toThrow("422: 'ahero.se' is a registrable suffix — bind a subdomain");
   });
 });
