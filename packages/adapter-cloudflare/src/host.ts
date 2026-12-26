@@ -2023,7 +2023,7 @@ interface ScopeStubRpc {
     leaveRetries?: boolean,
     /** K-69, K-74: the scope's own alarm draining; first attempts past their grace only, where its switch gives them to it. */
     alarmDrain?: boolean,
-  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true; firstAttemptsOnAlarm?: true }>;
+  ): Promise<{ events: DomainEvent[]; undecodable: { eventId: string; error: string }[]; retriesOnAlarm?: true; firstAttemptsOnAlarm?: true; overdue?: true }>;
   recordExecutorAttempt(
     eventId: string,
     deliveryId: string,
@@ -2421,7 +2421,7 @@ interface ScopeStubRpc {
   freshnessByAlarm(
     windows: Record<string, number>,
   ): Promise<
-    | { byAlarm: true }
+    | { byAlarm: true; overdue?: true }
     | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
   >;
   /** Write one `_substrat_schedule_state` row (#383) — `unit` is either a schedule
@@ -4803,7 +4803,8 @@ export class CloudflareScopeHost implements ScopeHost {
       deadLettered: 0,
       routedToPlatform: 0,
     };
-    if (this.executors.size === 0) return report;
+    // K-69: a pass leaving the retries to the scope's alarm, on a host with no delivery: nothing of it is the pass's.
+    if (this.executors.size === 0) return alarmRunsRetries && !alarmDrain ? { ...report, alarmOwned: true } : report;
     // #1901: one line per attempt, capped per pass. Written on the coordinator, where the
     // attempt runs — the DO only journals it.
     const lines = asyncLinePass();
@@ -4844,15 +4845,23 @@ export class CloudflareScopeHost implements ScopeHost {
     // later connector delivery in this pass would meet the same answer, each a round trip that
     // records nothing, so routing stops for the pass and the drain the report asks for makes room.
     let roomFull = false;
+    // K-69: whether every delivery's retries and first attempts were the scope's alarm's (`alarmOwned`).
+    let alarmOwned = alarmRunsRetries && !alarmDrain;
     drain: for (const [id, executor] of this.executors) {
-      if (roomFull && executor.kind === 'connector' && this.cpLess) continue;
+      if (roomFull && executor.kind === 'connector' && this.cpLess) {
+        alarmOwned = false;
+        continue;
+      }
       const deliveryId = `executor:${id}`;
       // K-69: with `alarmRunsRetries`, the scope reads first attempts only where its alarm drains its
       // retries (`retriesOnAlarm` in the answer); the scope decides, so this drain asks no more of it.
       // K-69, K-74: the scope's own alarm says so, and the scope then reads first attempts past their grace only.
-      const { events, undecodable } = alarmDrain
+      const { events, undecodable, firstAttemptsOnAlarm, overdue } = alarmDrain
         ? await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries, true)
         : await stub.pendingExecutorDeliveries(deliveryId, executor.eventType, alarmRunsRetries);
+      if (firstAttemptsOnAlarm !== true) alarmOwned = false;
+      // K-69: an attempt that was due with no alarm for it, which this read re-armed.
+      if (overdue === true) report.overdue = (report.overdue ?? 0) + 1;
       // #1636: an event the DO could not decode is dead-lettered for this executor at once,
       // and its handler never sees it. Terminal on the FIRST failure, unlike a handler's:
       // the decode is pure, so a retry cannot succeed. The rows behind it are delivered
@@ -5008,6 +5017,8 @@ export class CloudflareScopeHost implements ScopeHost {
         }
       }
     }
+    // K-69: every delivery asked, and each answered that the scope's alarm holds it; a held scope proves nothing.
+    if (alarmOwned && !report.lifecycleHeld) report.alarmOwned = true;
   }
 
   /** The scope's claim on one executor attempt (`ScopeDO.claimExecutorAttempt`), null where it is held, `unclaimed` from an object that predates it. */
@@ -9309,13 +9320,14 @@ export class CloudflareScopeHost implements ScopeHost {
         if (prev === undefined || f.within.hours < prev) windows.set(f.eventType, f.within.hours);
       }
     }
-    if (windows.size === 0) return report;
+    // K-69: nothing this scope's type judges, so nothing of it is the pass's either.
+    if (windows.size === 0) return options?.alarmRunsFreshness ? { ...report, byAlarm: true } : report;
     // K-69: in the same one round trip, the scope may take the checks onto its alarm, with the
     // windows this host judges by; then the pass records nothing.
     let probe: Awaited<ReturnType<ScopeStubRpc['freshnessProbe']>>;
     if (options?.alarmRunsFreshness) {
       const taken = await stub.freshnessByAlarm(Object.fromEntries(windows));
-      if ('byAlarm' in taken) return report;
+      if ('byAlarm' in taken) return { ...report, byAlarm: true, ...(taken.overdue ? { overdue: true as const } : {}) };
       probe = taken.probe;
     } else {
       probe = await stub.freshnessProbe([...windows.keys()]);
@@ -9442,6 +9454,9 @@ export class CloudflareScopeHost implements ScopeHost {
         else if (gate.byAlarm || (tick.dueAlarm && (gate.dueAt === null || now < gate.dueAt))) {
           // Its alarm runs it, or it is not due by its date: nothing ran, no line, no cadence row.
           report.skipped += 1;
+          // K-69: a pass's skip the scope's alarm holds, which lets a sweeper visit the scope as a net.
+          if (gate.byAlarm) report.byAlarm = (report.byAlarm ?? 0) + 1;
+          if (gate.overdue) report.overdue = (report.overdue ?? 0) + 1;
           // Not due, or being run by another caller: nothing ran, and no row says so.
           continue;
         }
@@ -9505,6 +9520,8 @@ export class CloudflareScopeHost implements ScopeHost {
             if (pass.byAlarm) {
               // #3540: the scope's own alarm runs it. Nothing ran here: no line, no cadence row.
               report.skipped += 1;
+              report.byAlarm = (report.byAlarm ?? 0) + 1;
+              if (pass.overdue) report.overdue = (report.overdue ?? 0) + 1;
               // Not due, or being run by another caller: nothing ran, and no row says so.
               continue;
             }

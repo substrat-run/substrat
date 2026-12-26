@@ -88,7 +88,7 @@ interface RelayResponse {
   delivered?: string[];
   queued?: string[];
   bounced?: string[];
-  /** A refusal's sentence: RFC 9457's `detail`, and `error`, its duplicate an older control plane answers alone. */
+  /** A refusal's sentence: RFC 9457's `detail`, and `error`, which an older control plane answers alone. */
   detail?: unknown;
   error?: unknown;
   /** A refusal's taxonomy code (#113); absent on `about:blank` and from an older control plane. */
@@ -174,7 +174,7 @@ export class PlatformRelayEmailTransport implements EmailTransport {
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as RelayResponse;
       throw new EmailError(
-        `platform email relay refused (${res.status}): ${sentence(body.detail, body.error) ?? 'unknown error'}`,
+        `platform email relay refused (${res.status}): ${sentence(body.detail, body.error) ?? (res.status === 500 ? 'internal error' : 'unknown error')}`,
         sentence(body.code),
       );
     }

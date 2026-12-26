@@ -106,6 +106,19 @@ describe('mountSourceItemOpen (#4315, §4.12)', () => {
     expect(JSON.parse(text)).toMatchObject({ code: 'not_found', reason: 'source_item_gone' });
   });
 
+  it('answers a platform that could not be reached as 503 with fixed wording, never the raw error', async () => {
+    const { open } = harness({
+      relay: () => {
+        throw new TypeError('connect ECONNREFUSED 10.0.0.7:443 secret-host');
+      },
+    });
+    const res = await open();
+    expect(res.status).toBe(503);
+    const text = await res.text();
+    expect(text).not.toMatch(/ECONNREFUSED|secret-host|10\.0\.0\.7/);
+    expect(JSON.parse(text)).toMatchObject({ code: 'unavailable' });
+  });
+
   describe('the one-use token, for a browser that sends no Sec-Fetch-Site', () => {
     it('admits a live token once, for its session and entity', async () => {
       const { open } = harness();

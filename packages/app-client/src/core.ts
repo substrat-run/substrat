@@ -160,8 +160,8 @@ export function connect(client: ReadsClient, options: ConnectOptions = {}): Conn
         // One read the request could not carry refuses all of them; alone, only that one is.
         return void asked.map(byItself);
       } else {
-        const problem = body as { detail?: string; title?: string; error?: string } | undefined;
-        throw readError(res.status, problem?.detail ?? problem?.title ?? problem?.error ?? `the app answered ${res.status}`, body);
+        const problem = body as { detail?: string; title?: string } | undefined;
+        throw readError(res.status, problem?.detail ?? problem?.title ?? `the app answered ${res.status}`, body);
       }
     } catch (err) {
       for (const { reject } of asked) reject(err);

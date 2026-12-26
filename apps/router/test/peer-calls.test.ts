@@ -786,17 +786,25 @@ describe('the router’s peer entrypoint (#1706)', () => {
   it('passes the target door’s own refusal back with its status', async () => {
     const outcome = await entrypoint({
       CONTROL_PLANE: directory(),
-      DISPATCH: dispatch(403, { error: "vertical 'acme/board-room' may not invoke 'customer/delete'" }) as never,
+      DISPATCH: dispatch(403, { detail: "vertical 'acme/board-room' may not invoke 'customer/delete'" }) as never,
     }).invoke(caller(), request({ operation: 'customer/delete' }));
     expect(outcome).toMatchObject({ ok: false, status: 403, code: 'unavailable' });
-    expect((outcome as { message: string }).message).toMatch(/may not invoke/);
+    expect((outcome as { message: string }).message).toBe("vertical 'acme/board-room' may not invoke 'customer/delete'");
   });
 
   it.each([
-    [403, { error: 'no', code: 'permission_denied' }, 'permission_denied'],
-    [403, { error: 'bare' }, 'unavailable'],
-    [401, { error: 'stale' }, 'unavailable'],
-    [422, { error: 'bad input' }, 'refused'],
+    [500, { code: 'internal' }, 'internal error'],
+    [422, { error: 'only the twin' }, 'the call was refused (422)'],
+  ])('says a door’s %i with no detail without reading the deprecated twin', async (status, body, message) => {
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: dispatch(status, body) as never }).invoke(caller(), request());
+    expect(outcome).toMatchObject({ ok: false, status, message });
+  });
+
+  it.each([
+    [403, { detail: 'no', code: 'permission_denied' }, 'permission_denied'],
+    [403, { detail: 'bare' }, 'unavailable'],
+    [401, { detail: 'stale' }, 'unavailable'],
+    [422, { detail: 'bad input' }, 'refused'],
   ])('answers a target door’s %i with the code the caller can act on', async (status, body, code) => {
     const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: dispatch(status, body) as never }).invoke(
       caller(),
