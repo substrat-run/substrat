@@ -41,6 +41,7 @@ import { BROKER_GUARD_CLEARED_BY, localServeStandalone, type ScopeSupervisorEnv 
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import type { WakeKick } from '../src/scope-wake.js';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
+import type { Walked } from './fixture/walk.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import {
   PLATFORM_APP,
@@ -62,6 +63,7 @@ interface Reach {
 }
 interface PlatformStub {
   reach(): Promise<Reach>;
+  walk(): Promise<{ walked: Walked; handleNames: string[]; handleCalls: Record<string, string> }>;
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   wakeNow(): Promise<boolean>;
   backdate(binId: string, days: number): Promise<boolean>;
@@ -212,6 +214,32 @@ describe('a supervised scope reaches the platform through its supervisor (#3466)
       switches: { broker: true, deliveryHandoff: 'always', purgeDue: 'event', sweeper: true, wake: true },
       handle: true,
     });
+  });
+
+  it("an app's facet holds no binding of the platform", async () => {
+    const { s } = await pinnedScope();
+    const { walked, handleNames, handleCalls } = await stub(s).walk();
+    expect(walked.scanned).toBeGreaterThan(100);
+    // Besides the facet's own class, which serves its own scope and no other, nothing reached is a scope
+    // namespace, carries a scope's call methods or is an export of the isolate.
+    expect({ namespaces: walked.namespaces, calls: walked.calls, exportHits: walked.exportHits }).toEqual({
+      namespaces: [],
+      calls: ['self', 'self.constructor.prototype'],
+      exportHits: [],
+    });
+    expect(walked.fetched).toEqual({
+      'https://example.com/': expect.stringMatching(/not permitted to access the internet/),
+      'http://localhost/': expect.stringMatching(/not permitted to access the internet/),
+      'http://127.0.0.1:8787/': expect.stringMatching(/not permitted to access the internet/),
+      'https://control-plane.facets.test/': expect.stringMatching(/not permitted to access the internet/),
+    });
+    for (const [name, answer] of Object.entries(handleCalls)) expect(answer, name).not.toBe('answered');
+    // Of everything reached, only the facet's own class and state, and the handle the call carries: no namespace,
+    // fetcher, loader or storage binding of any kind, and the isolate exports its own class alone.
+    expect(walked.kinds.filter((k) => /Namespace|Fetcher|WorkerLoader|Binding|Bucket|Queue|D1Database/.test(k))).toEqual([]);
+    expect(walked.kinds).toEqual(expect.arrayContaining(['RpcStub', 'DurableObjectState']));
+    expect(walked.exportKeys).toEqual(['ScopeFacet']);
+    expect(handleNames).toEqual(['constructor', 'dup']);
   });
 
   it('the K-69 kick leaves from the supervisor, for this scope, with the secret the facet never saw', async () => {

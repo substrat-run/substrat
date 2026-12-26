@@ -217,4 +217,21 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     expect(body.reached).toMatch(/not permitted to access the internet/);
     expect(body.envKeys.sort()).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
   });
+
+  it("an app's facet holds no binding of the platform", async () => {
+    const t = tenantId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/walk`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
+    const body = (await response.json()) as {
+      walked: { scanned: number; namespaces: string[]; calls: string[]; kinds: string[]; exportKeys: string[]; exportHits: string[]; fetched: Record<string, string> };
+      handleCalls: Record<string, string>;
+      envKeys: string[];
+    };
+    expect(body.walked.scanned).toBeGreaterThan(100);
+    // The two handles are the whole env; the tenant they are pinned to is the router's, never the routes'.
+    expect(body.envKeys).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
+    expect({ namespaces: body.walked.namespaces, calls: body.walked.calls, exportHits: body.walked.exportHits }).toEqual({ namespaces: [], calls: [], exportHits: [] });
+    expect(body.walked.kinds.filter((k) => /Namespace|WorkerLoader|Binding|Bucket|Queue|D1Database/.test(k))).toEqual([]);
+    expect(Object.values(body.walked.fetched).filter((r) => !/not permitted to access the internet/.test(r))).toEqual([]);
+    for (const [call, answer] of Object.entries(body.handleCalls)) expect(answer, call).not.toBe('answered');
+  });
 });

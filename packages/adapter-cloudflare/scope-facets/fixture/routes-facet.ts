@@ -6,6 +6,7 @@
  * The tenant it names is ignored: the handle's props carry the one the router asserted.
  */
 import { PROBLEM_CONTENT_TYPE, problemForStatus, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { walkFrom } from './walk.js';
 import { defineRoutesHooks, liveReadsThrough, type RoutesLiveHandle } from '../../src/routes-live.js';
 
 interface RoutesEnv {
@@ -40,7 +41,7 @@ export const RoutesHooks = defineRoutesHooks({
 });
 
 export default {
-  async fetch(request: Request, env: RoutesEnv): Promise<Response> {
+  async fetch(request: Request, env: RoutesEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const who = {
       tenantId: (url.searchParams.get('tenant') ?? '') as TenantId,
@@ -62,6 +63,18 @@ export default {
     if (url.pathname === '/api/reach') {
       const reached = await fetch('https://example.com/').then((r) => `status ${r.status}`, (e: unknown) => String(e));
       return Response.json({ reached, envKeys: Object.keys(env) });
+    }
+    if (url.pathname === '/api/walk') {
+      // What this isolate can reach from everything it holds, and what each handle answers to a scope's call methods.
+      const handleCalls: Record<string, string> = {};
+      for (const [handle, h] of [['door', env.SUBSTRAT_DOOR], ['live', env.SUBSTRAT_LIVE]] as const) {
+        for (const name of ['serveCall', 'serveSigned', 'holdCalls', 'releaseCalls']) {
+          handleCalls[`${handle}.${name}`] = await Promise.resolve()
+            .then(() => (h as unknown as Record<string, (...a: unknown[]) => unknown>)[name]!('x', []))
+            .then(() => 'answered', (e: unknown) => (e instanceof Error ? e.message : String(e)));
+        }
+      }
+      return Response.json({ walked: await walkFrom({ env, ctx, globalThis }), handleCalls, envKeys: Object.keys(env).sort() });
     }
     return Response.json(problemForStatus(404, 'no such route'), { status: 404, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
   },
