@@ -25,6 +25,8 @@ export interface Resource {
   /** The resource it belongs to: a bucket's storage, a user's storage, a key's user, a firewall's server. */
   readonly parent?: string;
   readonly billing: readonly BillingLine[];
+  /** Object storage's `https://` endpoint, where the region's bucket is reached. */
+  readonly endpoint?: string;
 }
 
 export interface ResourceSpec {
@@ -50,6 +52,8 @@ export interface PriceList {
 }
 
 export interface CloudProvider {
+  /** The provider's name as the fleet registry records it: a label. */
+  readonly id: string;
   prices(zone: string): Promise<PriceList>;
   list(kind: ResourceKind): Promise<readonly Resource[]>;
   /** An access key's secret is in the answer to its create and nowhere else, ever. */
@@ -93,6 +97,7 @@ export function guardedProvider(provider: CloudProvider, token: string): CloudPr
     return redactDeep(out, secrets);
   };
   return {
+    id: provider.id,
     prices: (zone) => guard(() => provider.prices(zone)),
     list: (kind) => guard(() => provider.list(kind)),
     create: (spec) => guard(() => provider.create(spec)),

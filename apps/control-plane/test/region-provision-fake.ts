@@ -8,29 +8,37 @@ import { RUN_LABEL, type CloudProvider, type PriceList, type Resource, type Reso
  * of the same name and run label already existed, visible or not: the tests hold it empty.
  */
 export class FakeCloud implements CloudProvider {
+  readonly id = 'example';
   readonly resources: (Resource & { visibleAfter: number })[] = [];
   readonly duplicates: string[] = [];
   readonly failOnce = new Set<string>();
+  /** Operations that fail every time: a provider that answers nothing. */
+  readonly failAlways = new Set<string>();
   readonly loseAnswer = new Set<string>();
   listLag = 0;
   revoked = false;
   private lists = 0;
   private seq = 0;
 
-  constructor(private readonly options: { prices: PriceList; token: string; echoToken?: boolean }) {}
+  /** The token the client is made with: what an echoing provider repeats. A new client may be made with another. */
+  token: string;
+
+  constructor(private readonly options: { prices: PriceList; token: string; echoToken?: boolean }) {
+    this.token = options.token;
+  }
 
   private echo(): string {
-    return this.options.echoToken ? ` (request made with ${this.options.token})` : '';
+    return this.options.echoToken ? ` (request made with ${this.token})` : '';
   }
 
   private trip(operation: string): void {
-    if (this.failOnce.delete(operation)) throw new Error(`refused ${operation}${this.echo()}`);
+    if (this.failOnce.delete(operation) || this.failAlways.has(operation)) throw new Error(`refused ${operation}${this.echo()}`);
   }
 
   private view(r: Resource): Resource {
-    const { kind, id, name, labels, parent, billing } = r;
-    const echoed = this.options.echoToken ? { ...labels, 'requested-by': this.options.token } : labels;
-    return { kind, id, name, labels: echoed, ...(parent ? { parent } : {}), billing };
+    const { kind, id, name, labels, parent, billing, endpoint } = r;
+    const echoed = this.options.echoToken ? { ...labels, 'requested-by': this.token } : labels;
+    return { kind, id, name, labels: echoed, ...(parent ? { parent } : {}), billing, ...(endpoint ? { endpoint } : {}) };
   }
 
   /** Put a resource in the account directly, as another run or a person would have. */
@@ -59,7 +67,10 @@ export class FakeCloud implements CloudProvider {
       this.duplicates.push(spec.name);
     }
     const id = `${spec.kind}-${++this.seq}`;
-    const made = { kind: spec.kind, id, name: spec.name, labels: spec.labels, ...(spec.parent ? { parent: spec.parent } : {}), billing: spec.billing };
+    const made = {
+      kind: spec.kind, id, name: spec.name, labels: spec.labels, ...(spec.parent ? { parent: spec.parent } : {}), billing: spec.billing,
+      ...(spec.kind === 'storage' ? { endpoint: `https://${spec.name}.storage.example.test` } : {}),
+    };
     this.resources.push({ ...made, visibleAfter: this.lists + this.listLag });
     if (this.loseAnswer.delete(spec.name)) throw new Error(`timed out waiting for the answer${this.echo()}`);
     return { ...this.view(made), ...(spec.kind === 'access-key' ? { secret: `key-secret-${id}` } : {}) };
@@ -107,3 +118,6 @@ export const PRICES: PriceList = {
     'object-storage': { per: 'month', amount: '5' },
   },
 };
+
+/** A deployment's public key in the shape the registry takes (an Ed25519 JWK's `x`); no private half exists. */
+export const DEPLOY_PUBLIC_KEY = 'A'.repeat(42) + 'E';

@@ -1,0 +1,428 @@
+import { DurableObject } from 'cloudflare:workers';
+import { addDecimal, fleetRegionSubmission, type PlatformActorId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { base64url } from 'jose';
+import { insertRegion } from '../fleet-regions.js';
+import { openRunSecret, sealRunSecret } from '../region-credentials.js';
+import { plan, resourceName, stillCosting, type Plan, type ProvisionForm } from './plan.js';
+import { guardedProvider, ProviderError, type CloudProvider } from './provider.js';
+import { advance, runState, undo, UndoRefused, startRun, type KeyVault, type RegisterInput, type RunDeps, type RunRecord } from './run.js';
+
+/**
+ * A region's provisioning runs (#4646), one Durable Object per region id, stepped by its alarm. The
+ * object holds the current run and the region's earlier ones: the form, the confirmed plan, every step's
+ * state, who asked and when. While a run needs them it also holds the cloud token and the access keys'
+ * secrets, sealed under the region credential ring (`sealRunSecret`), and nothing else ever does:
+ *
+ * - The token is wiped at the end of the run (after its revoke step), at a cancel, when the plan is not
+ *   confirmed within `CONFIRM_WITHIN_MS`, at the run's deadline, and on any stop. An undo is handed a
+ *   new token, uses it for that call and stores it nowhere.
+ * - A key's secret is wiped once the register step has written it into the region's credential record,
+ *   or with the token on any stop: a stopped run keeps no secret without an end, and the keys themselves
+ *   are removed by an undo (found by the run's label, so by id).
+ *
+ * One more object of the class, `INDEX`, holds the ids of every region a run was ever submitted for,
+ * written before the run is: no run that costs money can be one nobody can find.
+ */
+
+/** A stored run's shape. A record of another version stops the run: a person looks, then undoes it. */
+export const RUN_RECORD_VERSION = 1;
+/** A plan not confirmed within this is cancelled and its token wiped. */
+export const CONFIRM_WITHIN_MS = 15 * 60_000;
+/** A run's deadline: the token's stated expiry, and never later than this after the submit. */
+export const RUN_DEADLINE_MAX_MS = 60 * 60_000;
+/** One step per alarm: this often, or `UNCERTAIN_EVERY_MS` while a step waits for a name to settle. */
+export const STEP_EVERY_MS = 5_000;
+export const UNCERTAIN_EVERY_MS = 30_000;
+/** The index object's name. A region id is a label, so it cannot be this. */
+export const INDEX = '_index';
+
+export type RunStatus = 'planned' | 'running' | 'done' | 'stopped' | 'cancelled' | 'undone';
+type Priced = Extract<Plan, { steps: unknown }>;
+
+export interface StoredRun {
+  readonly version: number;
+  readonly runId: string;
+  readonly regionId: string;
+  readonly actor: PlatformActorId;
+  readonly status: RunStatus;
+  readonly plan: Priced;
+  readonly record: RunRecord;
+  readonly submittedAt: string;
+  readonly confirmBy: string;
+  readonly deadline: string;
+  readonly confirmedAt?: string;
+  readonly endedAt?: string;
+  /** Why the run stopped or was cancelled, where, and what it costs until undone. */
+  readonly reason?: string;
+  /** Resources an undo kept (the bucket and its storage, unless their removal was confirmed). */
+  readonly kept?: number;
+}
+
+export interface RegionRunsDeps {
+  /** The worker's bindings: the region credential ring is read from them. */
+  readonly bindings: object;
+  readonly db: D1Database | undefined;
+  /** The provider's client, made with a token. Throws `NoProviderClient` while none is built. */
+  provider(token: string): CloudProvider;
+  now(): Date;
+  log(line: Record<string, unknown>): void;
+  setAlarm(at: number): Promise<void>;
+  /** Record the region id in the index object. */
+  index(regionId: string): Promise<void>;
+  readonly settle?: RunDeps['settle'];
+}
+
+export class NoProviderClient extends Error {
+  override name = 'NoProviderClient';
+}
+
+export type Refusal = { readonly ok: false; readonly status: 400 | 404 | 409 | 501 | 502 | 503; readonly detail: string };
+export type Answer<T> = ({ readonly ok: true } & T) | Refusal;
+const no = (status: Refusal['status'], detail: string): Refusal => ({ ok: false, status, detail });
+
+const runKey = (runId: string) => `run:${runId}`;
+const tokenKey = (runId: string) => `token:${runId}`;
+const keyPrefix = (runId: string) => `key:${runId}:`;
+const CURRENT = 'current';
+
+interface HeldKey { readonly keyId: string; readonly sealed?: string }
+
+const messageOf = (error: unknown): string =>
+  error instanceof ProviderError || error instanceof UndoRefused || error instanceof NoProviderClient
+    ? error.message
+    : 'the provider could not be reached';
+
+/** A run as staff see it: everything but the form's own figures repeated, and never a sealed value. */
+export function viewOf(run: StoredRun) {
+  return {
+    runId: run.runId, regionId: run.regionId, status: run.status, actor: run.actor,
+    submittedAt: run.submittedAt, confirmBy: run.confirmBy, deadline: run.deadline,
+    ...(run.confirmedAt ? { confirmedAt: run.confirmedAt } : {}),
+    ...(run.endedAt ? { endedAt: run.endedAt } : {}),
+    ...(run.reason ? { reason: run.reason } : {}),
+    ...(run.kept !== undefined ? { kept: run.kept } : {}),
+    form: run.record.form,
+    plan: { currency: run.plan.currency, taxIncluded: run.plan.taxIncluded, hourly: run.plan.hourly, monthly: run.plan.monthly, earlierMonthly: run.plan.earlierMonthly, totalMonthly: run.plan.totalMonthly, ceilingMonthly: run.plan.ceilingMonthly, lines: run.plan.lines },
+    steps: run.record.steps.map(({ key, status, attempts, error, failedCreates }) => ({ key, status, attempts, ...(failedCreates ? { failedCreates } : {}), ...(error ? { error } : {}) })),
+  };
+}
+export type RunView = ReturnType<typeof viewOf>;
+
+async function allRuns(storage: DurableObjectStorage): Promise<StoredRun[]> {
+  return [...(await storage.list<StoredRun>({ prefix: 'run:' })).values()];
+}
+
+/** What a run made and still holds a month, from its plan: the steps done or uncertain. */
+function holdingMonthly(run: StoredRun): string {
+  const made = new Set(run.record.steps.filter((s) => s.status === 'done' || s.status === 'uncertain').map((s) => s.key));
+  return run.plan.lines.filter((l) => made.has(l.step)).reduce((sum, l) => addDecimal(sum, l.monthly), '0');
+}
+
+/** Wipe the token and every key secret of a run; the key ids stay, an undo needs no secret. */
+async function wipe(storage: DurableObjectStorage, runId: string): Promise<void> {
+  await storage.delete(tokenKey(runId));
+  await wipeKeys(storage, runId);
+}
+
+async function end(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, status: RunStatus, reason?: string): Promise<StoredRun> {
+  await wipe(storage, run.runId);
+  const ended: StoredRun = { ...run, status, endedAt: deps.now().toISOString(), ...(reason ? { reason } : {}) };
+  await storage.put(runKey(run.runId), ended);
+  if ((await storage.get<string>(CURRENT)) === run.runId) await storage.delete(CURRENT);
+  deps.log({ operation: 'regionRun', runId: run.runId, regionId: run.regionId, status, ...(reason ? { reason } : {}) });
+  return ended;
+}
+
+/** Stop a run where it is, saying where and what it costs until an undo. */
+function stop(storage: DurableObjectStorage, deps: RegionRunsDeps, run: StoredRun, why: string): Promise<StoredRun> {
+  const at = run.record.steps.find((s) => s.status !== 'done')?.key ?? 'the end';
+  const monthly = holdingMonthly(run);
+  return end(storage, deps, run, 'stopped', `stopped at ${at}: ${why}; costs ${monthly} ${run.plan.currency} a month until undone`);
+}
+
+export interface SubmitInput {
+  readonly form: ProvisionForm;
+  readonly token: string;
+  readonly tokenExpiresAt: string;
+  readonly actor: PlatformActorId;
+}
+
+/** Price the form and keep it as a plan awaiting Confirm. Nothing is created; the token is kept only for a plan within the ceiling. */
+export async function submit(storage: DurableObjectStorage, deps: RegionRunsDeps, input: SubmitInput): Promise<Answer<{ run: RunView }>> {
+  const { form, token, actor } = input;
+  if (!deps.db) return no(501, 'no fleet registry bound');
+  const current = await storage.get<string>(CURRENT);
+  if (current) return no(409, `run ${current} of region ${form.regionId} is not finished: confirm, cancel or wait for it`);
+  if (await deps.db.prepare('SELECT 1 FROM fleet_regions WHERE id = ?').bind(form.regionId).first()) {
+    return no(409, `region ${form.regionId} is already registered`);
+  }
+  const now = deps.now().getTime();
+  const expires = Date.parse(input.tokenExpiresAt);
+  const deadline = Math.min(expires, now + RUN_DEADLINE_MAX_MS);
+  if (!(deadline > now + CONFIRM_WITHIN_MS)) return no(400, 'the token expires within the time a plan waits for Confirm: make one that lives longer');
+  await deps.index(form.regionId);
+
+  const earlier = (await allRuns(storage)).filter((r) => r.status === 'stopped' || (r.status === 'undone' && (r.kept ?? 0) > 0));
+  let priced: Plan;
+  try {
+    const provider = guardedProvider(deps.provider(token), token);
+    const prices = await provider.prices(form.zone);
+    const still = await stillCosting(provider, prices, earlier.map((r) => r.runId));
+    if ('unpriced' in still) return no(409, `earlier runs of this region hold items the price list does not price: ${still.unpriced.join(', ')}`);
+    priced = plan(form, prices, still.monthly);
+  } catch (error) {
+    return no(error instanceof NoProviderClient ? 501 : 502, messageOf(error));
+  }
+  if ('items' in priced) return no(409, `the price list does not price ${priced.items.join(', ')}`);
+  if (!priced.ok) return no(409, `${priced.totalMonthly} ${priced.currency} a month, earlier runs included, is above the ceiling of ${priced.ceilingMonthly}`);
+
+  const runId = ulid();
+  const run: StoredRun = {
+    version: RUN_RECORD_VERSION, runId, regionId: form.regionId, actor, status: 'planned', plan: priced,
+    record: startRun(runId, form, earlier.map((r) => r.runId)),
+    submittedAt: new Date(now).toISOString(), confirmBy: new Date(now + CONFIRM_WITHIN_MS).toISOString(), deadline: new Date(deadline).toISOString(),
+  };
+  await storage.put(tokenKey(runId), await sealRunSecret(deps.bindings, runId, 'token', token));
+  await storage.put(runKey(runId), run);
+  await storage.put(CURRENT, runId);
+  await deps.setAlarm(now + CONFIRM_WITHIN_MS);
+  deps.log({ operation: 'regionRun', runId, regionId: form.regionId, status: 'planned', actor, totalMonthly: priced.totalMonthly });
+  return { ok: true, run: viewOf(run) };
+}
+
+/**
+ * Start a planned run. Confirming it again, or twice at once, answers the same run: the object takes
+ * one call at a time, and this one touches only its own storage. A plan past its Confirm window, or one
+ * the alarm already cancelled, is refused.
+ */
+export async function confirm(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>> {
+  const run = await storage.get<StoredRun>(runKey(runId));
+  if (!run) return no(404, `no run ${runId}`);
+  if (run.status === 'running' || run.status === 'done') return { ok: true, run: viewOf(run) };
+  if (run.status !== 'planned') return no(409, `run ${runId} is ${run.status}${run.reason ? `: ${run.reason}` : ''}`);
+  const now = deps.now();
+  if (now.toISOString() >= run.confirmBy || now.toISOString() >= run.deadline) {
+    const ended = await end(storage, deps, run, 'cancelled', 'not confirmed in time');
+    return no(409, `run ${runId} is ${ended.status}: ${ended.reason}`);
+  }
+  const running: StoredRun = { ...run, status: 'running', confirmedAt: now.toISOString() };
+  await storage.put(runKey(runId), running);
+  await deps.setAlarm(now.getTime());
+  deps.log({ operation: 'regionRun', runId, regionId: run.regionId, status: 'running', actor });
+  return { ok: true, run: viewOf(running) };
+}
+
+/** Cancel a plan, or stop a running run where it is. Either way its token and secrets are wiped. */
+export async function cancel(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>> {
+  const run = await storage.get<StoredRun>(runKey(runId));
+  if (!run) return no(404, `no run ${runId}`);
+  if (run.status === 'planned') return { ok: true, run: viewOf(await end(storage, deps, run, 'cancelled', `cancelled by ${actor}`)) };
+  if (run.status === 'running') return { ok: true, run: viewOf(await stop(storage, deps, run, `cancelled by ${actor}`)) };
+  return { ok: true, run: viewOf(run) };
+}
+
+/** The access keys' secrets, sealed in the object under the run, until the register step or a stop. */
+function vaultOf(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string): KeyVault & { secret(name: string): Promise<HeldKey & { secret?: string }> } {
+  return {
+    async put(name, keyId, secret) {
+      await storage.put(keyPrefix(runId) + name, { keyId, sealed: await sealRunSecret(deps.bindings, runId, `key:${name}`, secret) } satisfies HeldKey);
+    },
+    async held(name) {
+      const held = await storage.get<HeldKey>(keyPrefix(runId) + name);
+      return held?.sealed ? held.keyId : undefined;
+    },
+    async secret(name) {
+      const held = await storage.get<HeldKey>(keyPrefix(runId) + name);
+      if (!held?.sealed) return { keyId: held?.keyId ?? '' };
+      return { keyId: held.keyId, secret: await openRunSecret(deps.bindings, runId, `key:${name}`, held.sealed) };
+    },
+  };
+}
+
+/** Write the region, its nodes and its credential record. A repeat finds its own row and changes nothing. */
+async function register(deps: RegionRunsDeps, run: StoredRun, provider: CloudProvider, vault: ReturnType<typeof vaultOf>, input: RegisterInput): Promise<string | void> {
+  if (!deps.db) throw new Error('no fleet registry bound');
+  const deploy = await vault.secret(resourceName(run.runId, 'key-deploy'));
+  if (!deploy.secret) return "the deploy key's secret is not held";
+  const submission = fleetRegionSubmission.safeParse({
+    id: input.regionId, provider: provider.id, zone: input.zone, bucket: input.bucket, bucketRegion: input.zone,
+    endpoint: input.endpoint, baseDomain: input.baseDomain, nodes: input.nodes,
+    credentials: {
+      keyId: deploy.keyId, secret: deploy.secret, publicKey: run.record.form.deployPublicKey,
+      platformSecret: base64url.encode(crypto.getRandomValues(new Uint8Array(32))),
+    },
+  });
+  // The issues' paths only: a message could carry a value, and a value could be the secret.
+  if (!submission.success) return `the region's registration does not parse at ${submission.error.issues.map((i) => i.path.join('.')).join(', ')}`;
+  const inserted = await insertRegion(deps.db, deps.bindings, submission.data, run.actor);
+  if (inserted === 'unsealable') throw new Error('regional credential encryption unavailable');
+  if (inserted === 'conflict') {
+    const row = await deps.db.prepare('SELECT bucket FROM fleet_regions WHERE id = ?').bind(input.regionId).first<{ bucket: string }>();
+    if (row?.bucket !== input.bucket) return 'the registry holds another region under this id, domain or bucket';
+  }
+}
+
+/** One step of the current run, or the end of a plan nobody confirmed. Then the next alarm. */
+export async function alarm(storage: DurableObjectStorage, deps: RegionRunsDeps): Promise<void> {
+  const runId = await storage.get<string>(CURRENT);
+  if (!runId) return;
+  const run = await storage.get<StoredRun>(runKey(runId));
+  if (!run) return void (await storage.delete(CURRENT));
+  if (run.version !== RUN_RECORD_VERSION) {
+    await stop(storage, deps, run, `its record is version ${run.version}, which this worker does not read: undo it`);
+    return;
+  }
+  const now = deps.now();
+  if (run.status === 'planned') {
+    if (now.toISOString() >= run.confirmBy) await end(storage, deps, run, 'cancelled', 'not confirmed in time');
+    else await deps.setAlarm(Date.parse(run.confirmBy));
+    return;
+  }
+  if (run.status !== 'running') return void (await storage.delete(CURRENT));
+  if (now.toISOString() >= run.deadline) {
+    await stop(storage, deps, run, 'the deadline passed (the token expires, or an hour since the submit)');
+    return;
+  }
+  const sealed = await storage.get<string>(tokenKey(runId));
+  if (!sealed) {
+    await stop(storage, deps, run, 'its token is gone');
+    return;
+  }
+  const token = await openRunSecret(deps.bindings, runId, 'token', sealed);
+  const vault = vaultOf(storage, deps, runId);
+  let provider: CloudProvider;
+  try {
+    provider = guardedProvider(deps.provider(token), token);
+  } catch (error) {
+    await stop(storage, deps, run, messageOf(error));
+    return;
+  }
+  // Whatever happened meanwhile (a cancel answered while this step waited on the provider) wins over this step.
+  const save = async (record: RunRecord): Promise<StoredRun | undefined> => {
+    const latest = await storage.get<StoredRun>(runKey(runId));
+    if (!latest) return undefined;
+    const saved = { ...latest, record };
+    await storage.put(runKey(runId), saved);
+    return saved.status === 'running' ? saved : undefined;
+  };
+  let record = run.record;
+  const next = await advance(record, {
+    provider, vault, now: deps.now, log: deps.log,
+    ...(deps.settle ? { settle: deps.settle } : {}),
+    register: (input) => register(deps, run, provider, vault, input),
+    beforeCreate: async (step) => {
+      record = { ...record, steps: record.steps.map((s) => (s.key === step.key ? step : s)) };
+      await save(record);
+    },
+  });
+  const saved = await save(next);
+  if (!saved) return;
+  const state = runState(next);
+  if (state === 'done') {
+    await end(storage, deps, saved, 'done');
+    return;
+  }
+  if (state === 'refused') {
+    const step = next.steps.find((s) => s.status === 'refused')!;
+    await stop(storage, deps, saved, step.error ?? 'a step refused');
+    return;
+  }
+  // The keys' secrets are in the region's credential record once it is registered: none stays here.
+  if (next.steps.find((s) => s.key === 'register')?.status === 'done') await wipeKeys(storage, runId);
+  const waiting = next.steps.some((s) => s.status === 'uncertain');
+  await deps.setAlarm(deps.now().getTime() + (waiting ? UNCERTAIN_EVERY_MS : STEP_EVERY_MS));
+}
+
+async function wipeKeys(storage: DurableObjectStorage, runId: string): Promise<void> {
+  const keys = await storage.list<HeldKey>({ prefix: keyPrefix(runId) });
+  for (const [name, held] of keys) if (held.sealed) await storage.put(name, { keyId: held.keyId });
+}
+
+export interface UndoInput {
+  readonly token: string;
+  readonly deleteBucket?: boolean;
+  readonly actor: PlatformActorId;
+}
+
+/**
+ * Remove what a stopped run made, with a token typed for this call and kept nowhere. A run that finished
+ * is registered: taking a region out of the registry is not built, so its undo is refused.
+ */
+export async function undoRun(storage: DurableObjectStorage, deps: RegionRunsDeps, runId: string, input: UndoInput): Promise<Answer<{ run: RunView; removed: number; kept: number; token: string }>> {
+  const run = await storage.get<StoredRun>(runKey(runId));
+  if (!run) return no(404, `no run ${runId}`);
+  if (run.status === 'planned' || run.status === 'running') return no(409, `run ${runId} is ${run.status}: cancel it first`);
+  if (run.status === 'cancelled') return no(409, `run ${runId} was cancelled before it made anything`);
+  if (run.status === 'done') return no(409, `run ${runId} registered region ${run.regionId}: taking a region out of the registry is not built`);
+  const db = deps.db;
+  if (!db) return no(501, 'no fleet registry bound');
+  let result: Awaited<ReturnType<typeof undo>>;
+  try {
+    const provider = guardedProvider(deps.provider(input.token), input.token);
+    result = await undo(
+      { runId, regionId: run.regionId },
+      {
+        provider, log: deps.log,
+        serves: async (regionId) => !!(await db.prepare('SELECT 1 FROM fleet_tenant_regions WHERE region_id = ?').bind(regionId).first()),
+      },
+      { deleteBucket: input.deleteBucket ?? false },
+    );
+  } catch (error) {
+    return no(error instanceof UndoRefused ? 409 : error instanceof NoProviderClient ? 501 : 502, messageOf(error));
+  }
+  const undone = await end(storage, deps, { ...run, kept: result.kept.length }, 'undone', `undone by ${input.actor}`);
+  return { ok: true, run: viewOf(undone), removed: result.removed.length, kept: result.kept.length, token: result.token };
+}
+
+export async function runsOf(storage: DurableObjectStorage): Promise<RunView[]> {
+  return (await allRuns(storage)).sort((a, b) => a.runId.localeCompare(b.runId)).map(viewOf);
+}
+
+export async function indexRegion(storage: DurableObjectStorage, regionId: string, at: string): Promise<void> {
+  if (!(await storage.get(`region:${regionId}`))) await storage.put(`region:${regionId}`, { firstAt: at });
+}
+
+export async function indexedRegions(storage: DurableObjectStorage): Promise<string[]> {
+  return [...(await storage.list({ prefix: 'region:' })).keys()].map((k) => k.slice('region:'.length));
+}
+
+export interface RegionRunsEnv {
+  readonly AUTH_DB?: D1Database;
+  readonly REGION_RUNS?: DurableObjectNamespace<RegionRunsDO>;
+}
+
+/** No provider client is built yet: every call that would reach one answers 501 until one is. */
+const noProviderClient = (): CloudProvider => {
+  throw new NoProviderClient('no provider client is built yet');
+};
+
+export class RegionRunsDO extends DurableObject<RegionRunsEnv> {
+  private deps(): RegionRunsDeps {
+    const ns = this.env.REGION_RUNS;
+    return {
+      bindings: this.env,
+      db: this.env.AUTH_DB,
+      provider: noProviderClient,
+      now: () => new Date(),
+      log: (line) => console.log(JSON.stringify(line)),
+      setAlarm: (at) => this.ctx.storage.setAlarm(at),
+      index: async (regionId) => {
+        if (!ns) throw new Error('no region runs namespace bound');
+        await ns.get(ns.idFromName(INDEX)).indexRegion(regionId);
+      },
+    };
+  }
+
+  submit(input: SubmitInput) { return submit(this.ctx.storage, this.deps(), input); }
+  confirm(runId: string, actor: PlatformActorId) { return confirm(this.ctx.storage, this.deps(), runId, actor); }
+  cancel(runId: string, actor: PlatformActorId) { return cancel(this.ctx.storage, this.deps(), runId, actor); }
+  undo(runId: string, input: UndoInput) { return undoRun(this.ctx.storage, this.deps(), runId, input); }
+  runs() { return runsOf(this.ctx.storage); }
+  indexRegion(regionId: string) { return indexRegion(this.ctx.storage, regionId, new Date().toISOString()); }
+  regions() { return indexedRegions(this.ctx.storage); }
+
+  override async alarm(): Promise<void> {
+    await alarm(this.ctx.storage, this.deps());
+  }
+}

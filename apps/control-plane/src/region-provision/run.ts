@@ -1,9 +1,9 @@
 import { plan, resourceName, stepsOf, stillCosting, type PlannedStep, type ProvisionForm } from './plan.js';
-import { ProviderError, RUN_LABEL, type CloudProvider, type Resource, type ResourceKind } from './provider.js';
+import { ProviderError, RUN_LABEL, type CloudProvider, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
 
 /**
  * A region's provisioning run (#4646), one step at a time, over the provider interface. Whatever calls
- * `advance` (a Durable Object's alarm, in a later PR) stores the record between steps; the record holds
+ * `advance` (`RegionRunsDO`'s alarm, `region-runs.ts`) stores the record between steps; the record holds
  * no token and no secret, only names, ids and states.
  *
  * Repeating a step is safe: a step first looks for its resource by its deterministic name AND the run's
@@ -22,6 +22,8 @@ export interface StepRecord {
   readonly outcome?: string;
   readonly uncertainSince?: string;
   readonly absentLists?: number;
+  /** Creates of this step that failed or were cut off: at `UNCERTAIN_CAP` the step refuses and a person looks. */
+  readonly failedCreates?: number;
   readonly error?: string;
 }
 
@@ -40,19 +42,47 @@ export interface KeyVault {
   held(name: string): Promise<string | undefined>;
 }
 
+export interface RegisterInput {
+  readonly regionId: string;
+  readonly zone: string;
+  readonly baseDomain: string;
+  readonly runId: string;
+  /** Object storage's endpoint, as its step found it. */
+  readonly endpoint: string;
+  readonly bucket: string;
+  /** The servers, by the names the run gave them: the region's node ids. */
+  readonly nodes: readonly string[];
+  readonly servers: readonly string[];
+}
+
 export interface RunDeps {
   /** The guarded provider (`guardedProvider`): the run never sees the token. */
   readonly provider: CloudProvider;
   readonly vault: KeyVault;
-  /** Record the region in the fleet registry; repeating it changes nothing. */
-  register(input: { regionId: string; zone: string; baseDomain: string; runId: string; servers: readonly string[] }): Promise<void>;
+  /**
+   * Record the region in the fleet registry; repeating it changes nothing. Answers a reason to refuse
+   * when the registry holds something else under the region's id, domain or bucket.
+   */
+  register(input: RegisterInput): Promise<string | void>;
   now(): Date;
   log(line: Record<string, unknown>): void;
   readonly settle?: { readonly ms: number; readonly lists: number };
+  /**
+   * Called with the step as `uncertain` just before each create, and awaited: whatever stores the record
+   * writes it then, so a run cut off in the middle of a create (a deploy, an evicted object) finds the step
+   * uncertain and waits for the name to settle rather than creating a second one.
+   */
+  beforeCreate?(step: StepRecord): Promise<void>;
 }
 
 /** How long a failed create's name must stay absent before the step creates again. */
 export const UNCERTAIN_SETTLE = { ms: 120_000, lists: 3 } as const;
+
+/**
+ * How many creates of one step may fail, or be cut off, before the step refuses: the run stops and asks a
+ * person, rather than paying for a provider that answers nothing.
+ */
+export const UNCERTAIN_CAP = 3;
 
 export function startRun(runId: string, form: ProvisionForm, earlierRunIds: readonly string[] = []): RunRecord {
   return { runId, form, earlierRunIds, steps: stepsOf(form).map((s) => ({ key: s.key, status: 'waiting', attempts: 0 })) };
@@ -109,10 +139,17 @@ async function stepOnce(record: RunRecord, planned: PlannedStep, current: StepRe
     }
     case 'register': {
       await removeUnheldKeys(record, deps);
-      const servers = record.steps.filter((s) => s.key.startsWith('server-')).map((s) => s.id!);
+      const serverSteps = record.steps.filter((s) => s.key.startsWith('server-'));
+      const endpoint = record.steps.find((s) => s.key === 'storage')?.outcome;
+      if (!endpoint) return refused(current, 'the object storage answered no endpoint');
       const { regionId, zone, baseDomain } = record.form;
-      await deps.register({ regionId, zone, baseDomain, runId: record.runId, servers });
-      return done(current);
+      const refusal = await deps.register({
+        regionId, zone, baseDomain, runId: record.runId, endpoint,
+        bucket: resourceName(record.runId, 'bucket'),
+        nodes: serverSteps.map((s) => resourceName(record.runId, s.key)),
+        servers: serverSteps.map((s) => s.id!),
+      });
+      return refusal ? refused(current, refusal) : done(current);
     }
     case 'revoke':
       return done(current, undefined, await provider.revokeToken());
@@ -141,9 +178,25 @@ function settled(current: StepRecord, deps: RunDeps): boolean {
 }
 
 const waitAbsent = (current: StepRecord): StepRecord => ({ ...current, absentLists: (current.absentLists ?? 0) + 1 });
-const uncertain = (current: StepRecord, deps: RunDeps, error: unknown): StepRecord => ({
-  key: current.key, status: 'uncertain', attempts: current.attempts, uncertainSince: deps.now().toISOString(), absentLists: 0, error: messageOf(error),
+const uncertainAfter = (current: StepRecord, deps: RunDeps, error: string): StepRecord => ({
+  key: current.key, status: 'uncertain', attempts: current.attempts, uncertainSince: deps.now().toISOString(), absentLists: 0,
+  failedCreates: (current.failedCreates ?? 0) + 1, error,
 });
+const capRefusal = (current: StepRecord): StepRecord | undefined =>
+  (current.failedCreates ?? 0) >= UNCERTAIN_CAP
+    ? { ...refused(current, `${current.failedCreates} creates of ${current.key} failed or were cut off: a person looks before anything more is made`), failedCreates: current.failedCreates }
+    : undefined;
+/** A failed create: uncertain, or refused once the cap is reached. */
+const uncertain = (current: StepRecord, deps: RunDeps, error: unknown): StepRecord => {
+  const next = uncertainAfter(current, deps, messageOf(error));
+  return capRefusal(next) ?? next;
+};
+
+/** Store the step as uncertain, then create: a create cut off counts as a failed one. */
+async function create(current: StepRecord, spec: ResourceSpec, deps: RunDeps): Promise<Resource & { readonly secret?: string }> {
+  await deps.beforeCreate?.(uncertainAfter(current, deps, 'a create was in flight'));
+  return deps.provider.create(spec);
+}
 
 function specOf(record: RunRecord, planned: PlannedStep, kind: ResourceKind) {
   const parentKey = planned.parentKey;
@@ -162,13 +215,16 @@ function specOf(record: RunRecord, planned: PlannedStep, kind: ResourceKind) {
 async function ensure(record: RunRecord, planned: PlannedStep, kind: ResourceKind, current: StepRecord, deps: RunDeps): Promise<StepRecord> {
   const spec = specOf(record, planned, kind);
   const [found] = await mine(record, kind, spec.name, deps);
-  if (found) return done(current, found.id);
+  if (found) return done(current, found.id, found.endpoint);
   if (current.status === 'uncertain') {
+    const capped = capRefusal(current);
+    if (capped) return capped;
     const waited = waitAbsent(current);
     if (!settled(waited, deps)) return waited;
   }
   try {
-    return done(current, (await deps.provider.create(spec)).id);
+    const made = await create(current, spec, deps);
+    return done(current, made.id, made.endpoint);
   } catch (error) {
     return uncertain(current, deps, error);
   }
@@ -190,13 +246,17 @@ async function ensureKey(record: RunRecord, planned: PlannedStep, current: StepR
     removed++;
   }
   if (held && keys.some((k) => k.id === held)) return done(current, held);
+  if (current.status === 'uncertain') {
+    const capped = capRefusal(current);
+    if (capped) return capped;
+  }
   if (current.status === 'uncertain' && removed === 0) {
     const waited = waitAbsent(current);
     if (!settled(waited, deps)) return waited;
   }
   let made: Resource & { secret?: string };
   try {
-    made = await deps.provider.create(spec);
+    made = await create(current, spec, deps);
   } catch (error) {
     return uncertain(current, deps, error);
   }

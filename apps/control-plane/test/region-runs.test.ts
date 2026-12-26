@@ -1,0 +1,286 @@
+import { env, runInDurableObject } from 'cloudflare:test';
+import { base64url } from 'jose';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { platformActorId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { masterBinding, regionCredential } from '../src/region-credentials.js';
+import { provisionForm, resourceName } from '../src/region-provision/plan.js';
+import type { CloudProvider } from '../src/region-provision/provider.js';
+import { UNCERTAIN_CAP } from '../src/region-provision/run.js';
+import { regionRunRoutes } from '../src/region-provision/routes.js';
+import {
+  alarm, cancel, confirm, CONFIRM_WITHIN_MS, INDEX, RUN_RECORD_VERSION, runsOf, submit, undoRun,
+  type RegionRunsDeps, type RegionRunsDO, type RunView, type StoredRun,
+} from '../src/region-provision/runs.js';
+import { DEPLOY_PUBLIC_KEY, FakeCloud, PRICES } from './region-provision-fake.js';
+
+/**
+ * #4646: a region's runs on real Durable Object storage and the registry's D1, over the fake provider.
+ * Each test takes its own region id, so its own object; the index object is shared.
+ */
+declare const __REGION_DDL__: string;
+const TOKEN = 'cloud-token-run-7c1e94d2b8';
+const UNDO_TOKEN = 'cloud-token-undo-3f6a20c9e1';
+const actor = platformActorId.parse(ulid());
+const bindings = { [masterBinding]: JSON.stringify({ version: 1, key: base64url.encode(crypto.getRandomValues(new Uint8Array(32))) }) };
+const START = Date.parse('2026-12-26T10:00:00Z');
+const formFor = (regionId: string, ceilingMonthly = '60') =>
+  provisionForm.parse({ regionId, zone: 'zone-1', baseDomain: `${regionId}.example.test`, ceilingMonthly, deployPublicKey: DEPLOY_PUBLIC_KEY });
+
+const written: string[] = [];
+const consoleSpies = (['log', 'warn', 'error', 'info', 'debug'] as const).map((m) =>
+  vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void written.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '))),
+);
+afterAll(() => consoleSpies.forEach((s) => s.mockRestore()));
+
+beforeAll(async () => {
+  const db = env.AUTH_DB;
+  await db.batch(__REGION_DDL__.split(';').filter((sql) => sql.trim()).map((sql) => db.prepare(sql)));
+});
+
+type Storage = DurableObjectStorage;
+const ns = () => (env as unknown as { REGION_RUNS: DurableObjectNamespace<RegionRunsDO> }).REGION_RUNS;
+const inObject = <T>(name: string, fn: (storage: Storage) => Promise<T>): Promise<T> =>
+  runInDurableObject(ns().get(ns().idFromName(name)), async (_o, state) => fn(state.storage));
+
+function world(options: { echoToken?: boolean } = {}) {
+  const cloud = new FakeCloud({ prices: PRICES, token: TOKEN, ...(options.echoToken ? { echoToken: true } : {}) });
+  const secrets: string[] = [];
+  const clock = { t: START };
+  const logs: Record<string, unknown>[] = [];
+  const alarms: number[] = [];
+  const answers: unknown[] = [];
+  const deps: RegionRunsDeps = {
+    bindings,
+    db: env.AUTH_DB,
+    provider: (token) => {
+      cloud.token = token;
+      const client: CloudProvider = {
+        id: cloud.id,
+        prices: () => cloud.prices(),
+        list: (kind) => cloud.list(kind),
+        remove: (kind, id) => cloud.remove(kind, id),
+        revokeToken: () => cloud.revokeToken(),
+        create: async (spec) => {
+          const made = await cloud.create(spec);
+          if (made.secret) secrets.push(made.secret);
+          return made;
+        },
+      };
+      return client;
+    },
+    now: () => new Date(clock.t),
+    log: (line) => void logs.push(line),
+    setAlarm: async (at) => void alarms.push(at),
+    index: async (regionId) => ns().get(ns().idFromName(INDEX)).indexRegion(regionId),
+    settle: { ms: 60_000, lists: 3 },
+  };
+  /** Keep every answer: the token search reads them too. */
+  const kept = <T>(a: T): T => (answers.push(a), a);
+  return { cloud, secrets, clock, logs, alarms, answers, deps, kept };
+}
+type World = ReturnType<typeof world>;
+
+const submitted = async (storage: Storage, w: World, regionId: string, tokenExpiresAt = new Date(START + 2 * 3600_000).toISOString()) => {
+  const answer = w.kept(await submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt, actor }));
+  if (!answer.ok) throw new Error(`submit refused: ${answer.detail}`);
+  return answer.run;
+};
+
+const runOf = async (storage: Storage, runId: string): Promise<RunView> => (await runsOf(storage)).find((r) => r.runId === runId)!;
+
+/** One alarm per 30 s of clock until the run is no longer running. */
+async function drive(storage: Storage, w: World, runId: string, until?: (run: RunView) => boolean): Promise<RunView> {
+  for (let i = 0; i < 200; i++) {
+    const run = await runOf(storage, runId);
+    if (run.status !== 'running' || until?.(run)) return run;
+    await alarm(storage, w.deps);
+    w.clock.t += 30_000;
+  }
+  throw new Error('the run did not finish');
+}
+
+const entries = async (storage: Storage) => Object.fromEntries(await storage.list());
+const sealedLeft = async (storage: Storage, runId: string) => {
+  const all = await entries(storage);
+  return {
+    token: `token:${runId}` in all,
+    secrets: Object.entries(all).filter(([k, v]) => k.startsWith(`key:${runId}:`) && (v as { sealed?: string }).sealed).length,
+  };
+};
+
+describe('a run, from submit to the registry', () => {
+  it('records the region in the index before anything, registers it with the deploy key, and keeps no token or secret at the end', async () => {
+    const w = world();
+    const regionId = 'run-full';
+    await inObject(regionId, async (storage) => {
+      const planned = await submitted(storage, w, regionId);
+      expect(await ns().get(ns().idFromName(INDEX)).regions()).toContain(regionId);
+      expect(planned).toMatchObject({ status: 'planned', plan: { totalMonthly: '57.416', currency: 'EUR', taxIncluded: false } });
+      expect(w.kept(await confirm(storage, w.deps, planned.runId, actor))).toMatchObject({ ok: true, run: { status: 'running' } });
+      const run = await drive(storage, w, planned.runId);
+      expect(run.status).toBe('done');
+      expect(w.cloud.revoked).toBe(true);
+      expect(w.cloud.duplicates).toEqual([]);
+      expect(await sealedLeft(storage, planned.runId)).toEqual({ token: false, secrets: 0 });
+      const credential = JSON.parse((await regionCredential(env.AUTH_DB, bindings, regionId, 'bucket', 'UNUSED'))!);
+      const deployKey = w.cloud.resources.find((r) => r.name === resourceName(planned.runId, 'key-deploy'))!;
+      expect(credential).toMatchObject({ keyId: deployKey.id, publicKey: DEPLOY_PUBLIC_KEY, bucket: resourceName(planned.runId, 'bucket') });
+      expect(w.secrets).toContain(credential.secret);
+      const nodes = await env.AUTH_DB.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ? ORDER BY node_id').bind(regionId).all<{ node_id: string }>();
+      expect(nodes.results.map((n) => n.node_id)).toEqual([resourceName(planned.runId, 'server-1'), resourceName(planned.runId, 'server-2')]);
+      // A region that is registered is not provisioned again.
+      expect(await submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt: new Date(START + 2 * 3600_000).toISOString(), actor })).toMatchObject({ ok: false, status: 409 });
+    });
+  });
+});
+
+describe('Confirm', () => {
+  it('twice at once gives one run', async () => {
+    const w = world();
+    const regionId = 'run-confirm-twice';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      const [a, b] = await Promise.all([confirm(storage, w.deps, runId, actor), confirm(storage, w.deps, runId, actor)]);
+      expect([a, b].map((x) => x.ok && x.run.runId)).toEqual([runId, runId]);
+      expect((await runsOf(storage)).map((r) => r.status)).toEqual(['running']);
+      expect((await drive(storage, w, runId)).status).toBe('done');
+      expect(w.cloud.duplicates).toEqual([]);
+      expect(w.cloud.count('server', runId)).toBe(2);
+    });
+  });
+
+  it('against the Confirm deadline firing gives one run before it, and none after it, in either order', async () => {
+    for (const late of [false, true]) {
+      for (const order of ['confirm-first', 'alarm-first'] as const) {
+        const w = world();
+        const regionId = `run-race-${late ? 'late' : 'early'}-${order === 'confirm-first' ? 'c' : 'a'}`;
+        await inObject(regionId, async (storage) => {
+          const { runId } = await submitted(storage, w, regionId);
+          w.clock.t = START + CONFIRM_WITHIN_MS + (late ? 0 : -1);
+          const calls = [() => confirm(storage, w.deps, runId, actor), () => alarm(storage, w.deps)];
+          await Promise.all((order === 'confirm-first' ? calls : calls.reverse()).map((f) => f()));
+          const run = await runOf(storage, runId);
+          expect([regionId, run.status]).toEqual([regionId, late ? 'cancelled' : 'running']);
+          expect((await sealedLeft(storage, runId)).token).toBe(!late);
+        });
+      }
+    }
+  });
+});
+
+describe('a run that stops keeps no token and no secret, and its undo removes the keys', () => {
+  it('a cancelled plan, a run cancelled after its keys were made, and a run past its deadline', async () => {
+    const w = world();
+    // A plan cancelled before Confirm.
+    await inObject('run-stop-plan', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-stop-plan');
+      expect(await cancel(storage, w.deps, runId, actor)).toMatchObject({ ok: true, run: { status: 'cancelled' } });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    });
+    // Cancelled once both keys exist, before the register step.
+    await inObject('run-stop-cancel', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-stop-cancel');
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-deploy')?.status === 'done');
+      expect(await sealedLeft(storage, runId)).toEqual({ token: true, secrets: 2 });
+      const stopped = await cancel(storage, w.deps, runId, actor);
+      expect(stopped).toMatchObject({ ok: true, run: { status: 'stopped', reason: expect.stringMatching(/^stopped at network: cancelled by .*; costs 5 EUR a month until undone$/) } });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+      expect(w.cloud.count('access-key', runId)).toBe(2);
+      const undone = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }));
+      expect(undone).toMatchObject({ ok: true, kept: 2, run: { status: 'undone' } });
+      expect(w.cloud.count('access-key', runId) + w.cloud.count('user', runId)).toBe(0);
+      expect(w.cloud.count('bucket', runId)).toBe(1);
+    });
+    // Past the deadline: the token's expiry, here 40 minutes after the submit.
+    await inObject('run-stop-deadline', async (storage) => {
+      const { runId, deadline } = await submitted(storage, w, 'run-stop-deadline', new Date(START + 40 * 60_000).toISOString());
+      expect(deadline).toBe(new Date(START + 40 * 60_000).toISOString());
+      await confirm(storage, w.deps, runId, actor);
+      w.cloud.failAlways.add('list:storage'); // the provider never answers the step: it waits, and the deadline stops it
+      const run = await drive(storage, w, runId);
+      expect(run).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/^stopped at storage: the deadline passed/) });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+      w.cloud.failAlways.delete('list:storage');
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true })).toMatchObject({ ok: true, removed: 0, kept: 0 });
+    });
+  });
+
+  it(`stops after ${UNCERTAIN_CAP} failed creates of one step and asks a person; a record of another version stops too`, async () => {
+    const w = world();
+    await inObject('run-stop-cap', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-stop-cap');
+      await confirm(storage, w.deps, runId, actor);
+      w.cloud.failAlways.add(`create:${resourceName(runId, 'storage')}`);
+      expect(await drive(storage, w, runId)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/a person looks/) });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    });
+    await inObject('run-stop-version', async (storage) => {
+      const { runId } = await submitted(storage, w, 'run-stop-version');
+      await confirm(storage, w.deps, runId, actor);
+      const stored = (await storage.get<StoredRun>(`run:${runId}`))!;
+      await storage.put(`run:${runId}`, { ...stored, version: RUN_RECORD_VERSION + 1 });
+      await alarm(storage, w.deps);
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/does not read: undo it/) });
+      expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
+    });
+  });
+});
+
+it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token', async () => {
+  const w = world({ echoToken: true });
+  const snapshots: unknown[] = [];
+  await inObject('run-secrets', async (storage) => {
+    const { runId } = await submitted(storage, w, 'run-secrets');
+    await confirm(storage, w.deps, runId, actor);
+    w.cloud.failOnce.add(`create:${resourceName(runId, 'network')}`);
+    w.cloud.loseAnswer.add(resourceName(runId, 'key-nodes'));
+    w.cloud.failOnce.add('list:server');
+    for (let i = 0; i < 200 && (await runOf(storage, runId)).status === 'running'; i++) {
+      await alarm(storage, w.deps);
+      snapshots.push(await entries(storage));
+      w.clock.t += 30_000;
+    }
+    expect((await runOf(storage, runId)).status).toBe('done');
+    w.kept(await runsOf(storage));
+  });
+  // A second run, stopped with its keys made, then undone with another token.
+  await inObject('run-secrets-undo', async (storage) => {
+    const { runId } = await submitted(storage, w, 'run-secrets-undo');
+    await confirm(storage, w.deps, runId, actor);
+    await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-deploy')?.status === 'done');
+    snapshots.push(await entries(storage));
+    w.kept(await cancel(storage, w.deps, runId, actor));
+    w.cloud.failOnce.add(`remove:${w.cloud.resources.find((r) => r.labels['substrat-run'] === runId && r.kind === 'user')!.id}`);
+    w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor })); // refused by the provider, echoing the token
+    w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }));
+    snapshots.push(await entries(storage));
+  });
+  // The routes: what an issue says about a token typed in the wrong shape.
+  const routes = regionRunRoutes({ enabled: true, staff: async () => actor, runs: () => ns().get(ns().idFromName('run-secrets-route')), regions: async () => [] });
+  const refused = await routes.request('/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ form: formFor('run-secrets-route'), token: `${TOKEN} two`, tokenExpiresAt: 'soon' }) });
+  w.answers.push(await refused.text());
+
+  const tables = ['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials', 'fleet_tenant_regions', 'fleet_app_placements'];
+  const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM ${t}`).all()));
+  const everything = JSON.stringify({ snapshots, logs: w.logs, written, answers: w.answers, rows: rows.map((r) => r.results) });
+  expect(everything).toContain('[redacted]'); // the provider did echo it
+  expect(w.secrets.length).toBeGreaterThanOrEqual(4);
+  for (const secret of [TOKEN, UNDO_TOKEN, ...w.secrets]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
+});
+
+describe('the routes', () => {
+  it('answer 404 while REGION_PROVISIONING is off, and 501 from a real object while no provider client is built', async () => {
+    const runs = () => ns().get(ns().idFromName('run-route'));
+    const body = JSON.stringify({ form: formFor('run-route'), token: TOKEN, tokenExpiresAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
+    const post = (enabled: boolean) => regionRunRoutes({ enabled, staff: async () => actor, runs, regions: async () => [] })
+      .request('/', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    expect((await post(false)).status).toBe(404);
+    const answered = await post(true);
+    expect(answered.status).toBe(501);
+    expect(await answered.text()).toMatch(/no provider client is built yet/);
+    expect(await ns().get(ns().idFromName(INDEX)).regions()).toContain('run-route');
+    expect(await runs().runs()).toEqual([]);
+  });
+});

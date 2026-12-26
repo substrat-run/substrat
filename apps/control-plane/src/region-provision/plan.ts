@@ -1,4 +1,4 @@
-import { addDecimal, compareDecimal, fleetRegionRegistration, mulDecimal, mulDivDecimal, z } from '@substrat-run/contracts';
+import { addDecimal, compareDecimal, fleetRegionCredentials, fleetRegionRegistration, mulDecimal, mulDivDecimal, z } from '@substrat-run/contracts';
 import { RUN_LABEL, type BillingLine, type CloudProvider, type PriceList, type ResourceKind } from './provider.js';
 
 /** Two workerd nodes in one zone: the cluster needs no vote, so two are enough (#4642). */
@@ -23,6 +23,8 @@ export const provisionForm = z
     diskGb: z.number().int().min(10).max(2048).default(REGION_DISK_GB_DEFAULT),
     /** The most the region may cost a month, in the price list's currency, as the list states tax. */
     ceilingMonthly: z.string().regex(/^\d{1,9}(\.\d{1,2})?$/),
+    /** The public half of the key the platform signs a region's releases with: the region's deployment. */
+    deployPublicKey: fleetRegionCredentials.shape.publicKey,
   })
   .strict();
 export type ProvisionForm = z.infer<typeof provisionForm>;

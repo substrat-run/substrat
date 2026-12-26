@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { plan, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting } from '../src/region-provision/plan.js';
 import { guardedProvider, RUN_LABEL, type CloudProvider, type ResourceKind } from '../src/region-provision/provider.js';
-import { advance, attempt, runState, startRun, undo, UndoRefused, type RunDeps, type RunRecord } from '../src/region-provision/run.js';
-import { FakeCloud, FakeVault, PRICES } from './region-provision-fake.js';
+import { advance, attempt, runState, startRun, undo, UndoRefused, UNCERTAIN_CAP, type RunDeps, type RunRecord, type StepRecord } from '../src/region-provision/run.js';
+import { FakeCloud, FakeVault, PRICES, DEPLOY_PUBLIC_KEY } from './region-provision-fake.js';
 
 const TOKEN = 'cloud-token-1d4b7f0e9a';
 const RUN = '01JZRUN000000000000000000A';
 const NEIGHBOUR = '01JZRUN000000000000000000AB'; // the same prefix: only the exact label may match
-const form = provisionForm.parse({ regionId: 'eu-test', zone: 'zone-1', baseDomain: 'eu-test.example.test', ceilingMonthly: '60' });
+const form = provisionForm.parse({ regionId: 'eu-test', zone: 'zone-1', baseDomain: 'eu-test.example.test', ceilingMonthly: '60', deployPublicKey: DEPLOY_PUBLIC_KEY });
 const KINDS: ResourceKind[] = ['storage', 'bucket', 'user', 'access-key', 'network', 'server', 'firewall'];
 const EXPECTED: Record<ResourceKind, number> = { storage: 1, bucket: 1, user: 2, 'access-key': 2, network: 1, server: 2, firewall: 2 };
 
@@ -194,4 +194,39 @@ it('keeps the token out of every log line, error, plan and run record, also when
   expect(seen).toContain('[redacted]'); // the provider did echo it
   expect(seen).not.toContain(TOKEN);
   for (const { secret } of w.vault.keys.values()) expect(JSON.stringify({ logs: w.logs, record })).not.toContain(secret);
+});
+
+describe('a create that fails or is cut off', () => {
+  it(`stops the run and asks a person after ${UNCERTAIN_CAP} failed creates of one step, making nothing more`, async () => {
+    const w = world();
+    w.cloud.failAlways.add(`create:${resourceName(RUN, 'network')}`);
+    const record = await drive(startRun(RUN, form), w);
+    expect(runState(record)).toBe('refused');
+    expect(record.steps.find((s) => s.key === 'network')).toMatchObject({ status: 'refused', failedCreates: UNCERTAIN_CAP, error: expect.stringMatching(/a person looks/) });
+    expect(w.cloud.count('network', RUN) + w.cloud.count('server', RUN)).toBe(0);
+  });
+
+  it('is stored as uncertain before the create, so a run cut off mid-create waits and never makes a second one', async () => {
+    const w = world();
+    w.cloud.listLag = 2;
+    const stored: StepRecord[] = [];
+    w.deps.beforeCreate = async (step) => void stored.push(step);
+    // Cut off in the network create: the create happened, and its answer never arrived.
+    let record = startRun(RUN, form);
+    for (;;) {
+      const next = record.steps.find((s) => s.status !== 'done')!;
+      if (next.key === 'network') break;
+      record = await advance(record, w.deps);
+    }
+    stored.length = 0;
+    w.cloud.loseAnswer.add(resourceName(RUN, 'network'));
+    await advance(record, w.deps); // the answer is lost; only what was stored before the create survives
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ key: 'network', status: 'uncertain', failedCreates: 1 });
+    record = { ...record, steps: record.steps.map((s) => (s.key === 'network' ? stored[0]! : s)) };
+    record = await drive(record, w);
+    expect(runState(record)).toBe('done');
+    expect(w.cloud.duplicates).toEqual([]);
+    expect(w.cloud.count('network', RUN)).toBe(1);
+  });
 });
