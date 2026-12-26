@@ -2400,13 +2400,14 @@ export const connectionCheckoutLine = z
     name: z.string().trim().min(1).max(250),
     quantity: z.number().int().positive().max(10_000),
     /** The price of one, as a decimal string in the checkout's currency. Never negative. */
-    unitAmount: moneyAmount.refine((v) => !v.startsWith('-'), 'a unit amount is never negative'),
+    unitAmount: moneyAmount.refine((v) => !v.startsWith('-') && v.length <= 32, 'a unit amount is never negative, and at most 32 characters'),
   })
   .strict();
 export type ConnectionCheckoutLine = z.infer<typeof connectionCheckoutLine>;
 
 const checkoutReturnUrl = z
   .string()
+  .max(2048)
   .url()
   .refine((u) => /^https?:\/\//i.test(u), 'an http(s) URL');
 

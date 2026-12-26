@@ -114,9 +114,15 @@ describe('the platform reads through the door handle (25d A)', () => {
     expect(sent).toEqual([]);
   });
 
-  it('arguments past the bound are refused, and a host with no platform address says so', async () => {
+  it('arguments past the bound are refused as too large before they are read, and a host with no platform address says so', async () => {
     sent = [];
-    expect((await ask('listConnectLinks', { linkIds: ['x'.repeat(70_000)] })).code).toBe('validation_failed');
+    // A free string every schema leaves long (here a return url) is bounded by the schema too; the size is judged first,
+    // so the refusal says "too large", which is what is red if the bound goes (the schema's own refusal reads otherwise).
+    const huge = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(70_000)}` });
+    expect(huge).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('too large') });
+    // Under the bound, the schema's own limit refuses it.
+    const long = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(3_000)}` });
+    expect(long).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('not what it takes') });
     expect(sent).toEqual([]);
     const none = await ask('mailInAddress', undefined, handle({}));
     expect(none).toMatchObject({ code: 'unavailable', refused: expect.stringContaining('no address for the platform') });
