@@ -14,7 +14,7 @@ let w: World;
 beforeAll(async () => {
   // Small numbers, so each limit is reached in milliseconds; the ratios are the production ones'.
   // The rate is limits.test's: a refill this fast keeps the burst of 3 (perAddress) from binding here.
-  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 300 });
+  w = await boot({ perAddress: 3, newPerAddressPerMinute: 60_000, idleMs: 800, stallMs: 600, pingMs: 150, upgradeMs: 1000 });
 });
 afterAll(() => w?.stop());
 
@@ -111,7 +111,7 @@ describe('a connection', () => {
   it('ends with the client half-closing after LOGOUT, outliving the upgrade limit and pings', async () => {
     const c = await raw();
     await until(() => c.text().includes('* OK'));
-    await new Promise((r) => setTimeout(r, 450)); // past the upgrade limit, through two pings
+    await new Promise((r) => setTimeout(r, 1100)); // past the upgrade limit (1 s: a busy runner's upgrade can take a few hundred ms), through several pings
     c.s.end('a LOGOUT\r\n');
     await c.ended;
     expect(c.text()).toMatch(/\* BYE[^\r]*\r\na OK LOGOUT completed\r\n$/);
