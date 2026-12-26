@@ -435,7 +435,7 @@ the gate no longer needs a sweeper to answer. A facet is not gated here: its sup
 
 **The sweeper's net (K-69).** With every kind of a scope's work on its own alarm, the pass's visit only
 re-arms that alarm, and it still wakes the scope every `intervalMs` (two minutes in the supplied sweeper)
-to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default, bound by nothing yet), a visit that
+to do it. Behind `SUBSTRAT_SWEEP_NET` on the script (off by default; the uploader binds it only on the apps the control plane's `VERTICAL_SWEEP_NET` names), a visit that
 proves the alarm holds it all marks the scope in the sweeper's own storage (`net:<scope>`: the time, the
 version, and the values of the three switches that decide what the alarm takes, `SUBSTRAT_EXECUTOR_FIRST_DUE`,
 `SUBSTRAT_CADENCE_DUE` and `SUBSTRAT_PURGE_DUE`, so turning one back without a push drops every mark at the
@@ -483,7 +483,7 @@ one summary row with their number in the first one's record (`rowsHeld` on the l
 writes about one row per scope, at most 21 a pass, and none more while it lasts; a healthy fleet writes none. The pure host has no
 sweeper and no counterpart.
 
-**Binding the net.** The order, and what must hold at each step. Nothing here is bound yet.
+**Binding the net.** The order, and what must hold at each step. The uploader binds both switches per app from two control-plane settings, set in no environment yet: `VERTICAL_EXECUTOR_FIRST_DUE` (`all`, or app IDs) and `VERTICAL_SWEEP_NET` (`compare:` or `on:`, then `all` or app IDs). A setting takes effect on an app's scripts at its next upload or in-place serve, never on a script already deployed.
 
 1. *Before `compare`*: `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm` is bound on the scripts, since without it no drain
    answers `alarmOwned` and the net proves nothing; the scopes provisioned before the roster note are reconciled.

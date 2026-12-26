@@ -1829,7 +1829,11 @@ export { SCHEDULE_CLAIM_MS, SCHEDULE_STATE_DDL, SCHEDULE_STATE_REBUILD, Schedule
 export {
   CADENCE_DUE_BINDING,
   CADENCE_DUE_BY_ALARM,
+  EXECUTOR_FIRST_DUE_BINDING,
+  EXECUTOR_FIRST_DUE_BY_ALARM,
   SCHEDULE_DUE_NONE,
+  SWEEP_NET_BINDING,
+  SWEEP_NET_MODES,
   cadenceDueAt,
   cadenceSlackMs,
   consumeScheduleDue,
@@ -1838,6 +1842,7 @@ export {
   readScheduleDue,
   scheduleDueAt,
 } from './schedule-due.js';
+export type { SweepNetMode } from './schedule-due.js';
 export type { DueSchedule, ScheduleDueRow } from './schedule-due.js';
 export type { ScheduleSweepReport, ScheduleStateKind } from './schedule-state.js';
 export type {

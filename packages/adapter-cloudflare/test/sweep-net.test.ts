@@ -1,8 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
-import { SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid } from '@substrat-run/kernel';
+import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
+import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, sweepNetOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
 /**
@@ -49,6 +50,11 @@ beforeEach(() => {
 });
 
 describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
+  it('reads the names and values the uploader binds, as the kernel names them', () => {
+    expect([SWEEP_NET_BINDING, EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM]).toEqual([KERNEL_SWEEP_NET_BINDING, KERNEL_FIRST_DUE_BINDING, KERNEL_FIRST_DUE_BY_ALARM]);
+    for (const mode of SWEEP_NET_MODES) expect(sweepNetOf({ [KERNEL_SWEEP_NET_BINDING]: mode })).toBe(mode);
+  });
+
   it('off by default: every pass visits every scope, and nothing is marked', async () => {
     sweepNetTest().mode = undefined;
     const sweeper = sweeperOf();

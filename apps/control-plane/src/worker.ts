@@ -261,6 +261,8 @@ import {
   storeCallPersonApps,
   intentCapsBrokerApps,
   readSignalsApps,
+  executorFirstDueApps,
+  sweepNetApps,
   scopeFacetMoveApps,
   facetEgressApps,
   snapshotStoreJobStarts,
@@ -2327,6 +2329,20 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve. Only TEST's wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
+  /**
+   * K-69, K-74: `all`, or exact registry app IDs, comma-separated, whose pushed scripts get
+   * `SUBSTRAT_EXECUTOR_FIRST_DUE=alarm`, so a first attempt an operation's tail missed is made by the
+   * scope's alarm. Unset ⇒ none: the pass makes them. Takes effect at the app's next upload or serve; a
+   * script deployed before keeps what it was bound with. No wrangler config sets it.
+   */
+  VERTICAL_EXECUTOR_FIRST_DUE?: string;
+  /**
+   * K-69: `compare:` or `on:` followed by `all` or exact registry app IDs, whose pushed scripts get
+   * `SUBSTRAT_SWEEP_NET` with that mode, so their sweeper becomes the net under the alarms. It proves a
+   * scope only where `VERTICAL_EXECUTOR_FIRST_DUE` names the app too. Unset ⇒ none: every pass visits
+   * every scope. Takes effect at the app's next upload or serve. No wrangler config sets it.
+   */
+  VERTICAL_SWEEP_NET?: string;
   /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
   SCOPE_FACET_MOVE_APPS?: string;
   /**
@@ -2633,6 +2649,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
+    // K-69: no app unless named; no wrangler config sets either.
+    ...alarmNetUploadOptions(env),
     // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
     ...scopeFacetMoveUploadOptions(env),
     // §8 (D-91): no app unless named; no wrangler config sets it.
@@ -2777,6 +2795,33 @@ function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<str
     console.warn(`No pushed app runs read signals. VERTICAL_READ_SIGNALS: ${selection.reason}`);
   }
   return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
+}
+
+let executorFirstDueRefusalLogged = false;
+let sweepNetRefusalLogged = false;
+
+/**
+ * K-69: the apps whose scripts get `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET`; a refused
+ * setting names none, once logged. Both unset give exactly the upload these settings did not exist for.
+ */
+function alarmNetUploadOptions(env: Env): {
+  executorFirstDueApps?: ReadonlySet<string> | 'all';
+  sweepNet?: { mode: 'compare' | 'on'; apps: ReadonlySet<string> | 'all' };
+} {
+  const first = executorFirstDueApps(env.VERTICAL_EXECUTOR_FIRST_DUE);
+  if (first.state === 'refused' && !executorFirstDueRefusalLogged) {
+    executorFirstDueRefusalLogged = true;
+    console.warn(`No pushed app's first attempts run from its alarm. VERTICAL_EXECUTOR_FIRST_DUE: ${first.reason}`);
+  }
+  const net = sweepNetApps(env.VERTICAL_SWEEP_NET);
+  if (net.state === 'refused' && !sweepNetRefusalLogged) {
+    sweepNetRefusalLogged = true;
+    console.warn(`No pushed app's sweeper runs as the net. VERTICAL_SWEEP_NET: ${net.reason}`);
+  }
+  return {
+    ...(first.state === 'selected' ? { executorFirstDueApps: first.apps } : {}),
+    ...(net.state === 'selected' ? { sweepNet: { mode: net.mode, apps: net.apps } } : {}),
+  };
 }
 
 let scopeFacetMoveRefusalLogged = false;

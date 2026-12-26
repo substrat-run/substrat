@@ -217,6 +217,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
+  'EXECUTOR_FIRST_DUE_BINDING',
+  'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
@@ -537,6 +540,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-92 Q3: support grants, one store both adapters' directories run.
   'SUPPORT_GRANTS_DDL',
   'SUPPORT_GRANT_LIVE_MAX',
+  'SWEEP_NET_BINDING',
+  'SWEEP_NET_MODES',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',

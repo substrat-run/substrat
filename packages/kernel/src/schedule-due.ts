@@ -153,6 +153,27 @@ export const CADENCE_DUE_BINDING = 'SUBSTRAT_CADENCE_DUE';
 export const CADENCE_DUE_BY_ALARM = 'alarm';
 
 /**
+ * K-69, K-74: the plain-text binding that puts a pushed vertical's executor first attempts on its scopes'
+ * own alarms, a grace after their event, where an operation's own tail did not make them, and its one
+ * value. It acts only where the alarm takes the retries already, which a due switch bound beside it gives.
+ * Unbound again, the next pass takes back the first attempts the alarm held. Named here for the same
+ * reason as `CADENCE_DUE_BINDING`; the scope host keeps its own copy, which a test holds to this one.
+ */
+export const EXECUTOR_FIRST_DUE_BINDING = 'SUBSTRAT_EXECUTOR_FIRST_DUE';
+export const EXECUTOR_FIRST_DUE_BY_ALARM = 'alarm';
+
+/**
+ * K-69: the plain-text binding that makes a pushed vertical's sweeper the net under its scopes' alarms,
+ * and its two values: `compare` visits every scope and counts what leaving the proven ones would have
+ * missed, `on` leaves a proven scope between net visits. A scope is proven only where its alarm makes
+ * its executor first attempts (`EXECUTOR_FIRST_DUE_BINDING`), so bound alone it leaves nothing. Unbound,
+ * the next pass visits every scope. The sweeper keeps its own copy, which a test holds to this one.
+ */
+export const SWEEP_NET_BINDING = 'SUBSTRAT_SWEEP_NET';
+export const SWEEP_NET_MODES = ['compare', 'on'] as const;
+export type SweepNetMode = (typeof SWEEP_NET_MODES)[number];
+
+/**
  * When a schedule timed by its cadence is next due, in epoch milliseconds: `now` if it has never run,
  * otherwise its last run, failed or not, plus the cadence.
  */

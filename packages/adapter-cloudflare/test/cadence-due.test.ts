@@ -912,6 +912,63 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
         await state.storage.put(`${SWEEP_NET_PREFIX}${s}`, { ...mark, at: Date.now() - 1 } satisfies SweepNetMark);
       });
 
+    /**
+     * Every write one object makes from here on, per table, into a tally the test reads back: each SQL
+     * statement's `rowsWritten` (index entries included) under the table it names, and each key a storage
+     * `put` or `delete` touches, and each `setAlarm`, under `kv` and `alarm`. Installed on the object's own
+     * storage, so the writes an RPC into it makes later are counted too.
+     */
+    const TALLY = Symbol.for('substrat.test.write-tally');
+    const tallied = (stub: DurableObjectStub, name: string) =>
+      runInDurableObject(stub, (_i, state) => {
+        const tallies = ((globalThis as Record<symbol, Record<string, Record<string, number>>>)[TALLY] ??= {});
+        const tally = (tallies[name] = {} as Record<string, number>);
+        const add = (table: string, n: number) => {
+          if (n > 0) tally[table] = (tally[table] ?? 0) + n;
+        };
+        const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+        const sql = state.storage.sql as unknown as { exec: (q: string, ...b: unknown[]) => { rowsWritten: number } };
+        const exec = sql.exec.bind(sql);
+        sql.exec = (q, ...b) => {
+          const cursor = exec(q, ...b);
+          const table = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(q)?.[1];
+          // Read once the statement has run: a cursor counts its rows as they are stepped.
+          if (table) queueMicrotask(() => add(table, cursor.rowsWritten));
+          return cursor;
+        };
+        for (const method of ['put', 'delete'] as const) {
+          const original = storage[method]!.bind(state.storage);
+          storage[method] = (key: unknown, ...rest: unknown[]) => {
+            add('kv', typeof key === 'string' ? 1 : Array.isArray(key) ? key.length : Object.keys(key as object).length);
+            return original(key, ...rest);
+          };
+        }
+        const setAlarm = storage['setAlarm']!.bind(state.storage);
+        storage['setAlarm'] = (...a: unknown[]) => {
+          add('alarm', 1);
+          return setAlarm(...a);
+        };
+      });
+    const tallyOf = (name: string) => ({ ...(globalThis as Record<symbol, Record<string, Record<string, number>>>)[TALLY]?.[name] });
+
+    /**
+     * The budget: what one idle pass over a proven scope writes, per table. `compare` visits the scope as a
+     * pass with the net unbound does, and in the pulse window (pinned on here) that visit reports its pulse:
+     * 3 rows of `_substrat_platform_requests` (the queued report, index entries included) and 1 of
+     * `_substrat_meta`. `on` leaves the scope: it writes nothing, and the sweeper writes no row, only arming
+     * its next pass. A failure names the table that moved.
+     */
+    it.each([
+      ['compare', { _substrat_platform_requests: 3, _substrat_meta: 1 }],
+      ['on', {}],
+    ] as const)('budget: one idle pass over a proven scope in %s writes, per table, what it did', async (mode, scopeRows) => {
+      const { s, net, netPass } = await provenIn(mode);
+      await tallied(fdDo(s), `scope-${mode}`);
+      await tallied(net, `net-${mode}`);
+      expect(await netPass()).toMatchObject(mode === 'on' ? { skipped: 1 } : { wouldSkip: 1, missed: 0 });
+      expect({ scope: tallyOf(`scope-${mode}`), net: tallyOf(`net-${mode}`) }).toEqual({ scope: scopeRows, net: { alarm: 1 } });
+    });
+
     it.each(['compare', 'on'] as const)('%s: a promote moves the version, so the next pass visits the scope, and work its alarm holds is not lost', async (mode) => {
       const { s, netPass } = await provenIn(mode);
       firstDueScript().version = `v-${ulid().toLowerCase()}`;
@@ -1053,6 +1110,44 @@ describe('executor first attempts run from the scope’s own alarm (K-69, K-74)'
     // The stray did land in the list during the set-up, and the set-up still passed.
     expect(deliveredTimes(strayId)).toBe(1);
   });
+
+  it.each(['off while the alarm holds it', 'on after the pass made it'] as const)(
+    'SUBSTRAT_EXECUTOR_FIRST_DUE turned %s, with no push: the first attempt is made once, by one side',
+    async (order) => {
+      const s = await handedOver();
+      const lost = await lose(fdDo(s), 2 * FIRST_DUE_GRACE_MS);
+      try {
+        if (order === 'off while the alarm holds it') {
+          // The alarm took it (as a pass hands it over) and has not run: its record holds it, its run far off.
+          await runInDurableObject(fdDo(s), async (_i, state) => {
+            const held = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))!;
+            await state.storage.put(PURGE_ALARM_KEY, { ...held, retries: true, firstAttempts: { 'executor:ticked-out': 'sched.ticked' } } satisfies PurgeAlarmState);
+            await state.storage.setAlarm(Date.now() + 365 * DAY);
+          });
+          firstDueScript().firstDue = null;
+          // The next pass takes it back from the record and makes it, late, so it says so.
+          const taken = await fdHost.drainDue(tenant, s, { alarmRunsRetries: true });
+          expect(taken, JSON.stringify(await passState(s))).toMatchObject({ attempted: 1, delivered: 1 });
+          expect((await fdState(s))?.firstAttempts).toBeUndefined();
+        } else {
+          firstDueScript().firstDue = null;
+          expect(await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).toMatchObject({ attempted: 1, delivered: 1 });
+          firstDueScript().firstDue = undefined;
+        }
+        expect(deliveredTimes(lost)).toBe(1);
+        // Neither the alarm's next run nor a pass makes it again, under either setting.
+        await fireFd(s);
+        expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+        firstDueScript().firstDue = order === 'off while the alarm holds it' ? undefined : null;
+        await fireFd(s);
+        expect((await fdHost.drainDue(tenant, s, { alarmRunsRetries: true })).attempted).toBe(0);
+        expect(deliveredTimes(lost)).toBe(1);
+        expect(await attempts(fdSql, s, lost)).toMatchObject({ attempts: 1, error: null });
+      } finally {
+        firstDueScript().firstDue = undefined;
+      }
+    },
+  );
 
   it('a copy takes nothing on its alarm, and its lost first attempt starts nothing', async () => {
     const s = await handedOver();
