@@ -5696,7 +5696,7 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
         if (!(e instanceof RetentionNeedsCopy)) throw e;
         // Staff see it as one failure class, and it is asked again tomorrow: no copy is taken here, so a
         // scope waiting for one costs a listing a day.
-        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: 'no-copy', tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch(() => undefined);
+        await admin.recordOpsFailure({ actor: SWEEP_ACTOR, operation: 'scope.retention-reap', stage: e.reason === 'no_store' ? 'no-store' : 'no-copy', tenantId: t, scopeId: s, code: 'internal', message: e.message }).catch(() => undefined);
         return { at: nowMs + 24 * 3_600_000 };
       }
     }
@@ -5754,10 +5754,18 @@ export async function reapExpiredSnapshot(
   await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
 
-/** A scope past its retention that no whole copy taken since its archive holds: left archived, with its data, until one is. */
+/**
+ * A scope past its retention that no whole copy taken since its archive holds, or that this platform has no store
+ * to hold one in: left archived, with its data. A window is not an approval to skip the copy; a person's reap
+ * with `backup: false` is.
+ */
 export class RetentionNeedsCopy extends Error {
-  constructor(readonly scopeId: ScopeId) {
-    super(`scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`);
+  constructor(readonly scopeId: ScopeId, readonly reason: 'no_copy' | 'no_store' = 'no_copy') {
+    super(
+      reason === 'no_store'
+        ? `scope ${scopeId} is past its retention but this platform has no backup store to hold a copy, so it was NOT reaped; bind one, or reap it by hand with backup=false`
+        : `scope ${scopeId} is past its retention but no whole copy has been taken since it was archived, so it was NOT reaped; take one from its Backups card`,
+    );
     this.name = 'RetentionNeedsCopy';
   }
 }
@@ -5809,10 +5817,11 @@ export async function reapRetainedScope(
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
   // A retention reap wipes only what a whole copy holds, taken since the archive. It takes none itself: a pass that
   // took one for every archived scope, every time, would be the cost this refusal avoids, and a copy that failed or
-  // is still running is listed by no store, so it is not a copy. Where the platform has no store there is no copy
-  // to wait for, and a fork or preview is not an app's data. A tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
-  if (rec && deps.backups && !opts.whileTenantDeleting && isPrimaryScope(rec) && !(await wholeCopySinceArchive(deps.backups, tenantId, rec))) {
-    throw new RetentionNeedsCopy(scopeId);
+  // is still running is listed by no store, so it is not a copy. A platform with no store refuses too: a window is not the approval
+  // a skipped copy needs. A fork or preview is not an app's data. A tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
+  if (rec?.status === 'archived' && !opts.whileTenantDeleting && isPrimaryScope(rec)) {
+    if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
+    if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec))) throw new RetentionNeedsCopy(scopeId);
   }
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;

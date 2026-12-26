@@ -140,6 +140,11 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
     expect(taken).toEqual([]);
 
+    // No store at all is a refusal of its own: a window is not the approval a skipped copy needs.
+    const unstored = reapRetainedScope({ ...deps, backups: undefined }, t, app);
+    await expect(unstored).rejects.toMatchObject({ reason: 'no_store', message: expect.stringMatching(/no backup store.*NOT reaped.*backup=false/) });
+    expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('archived');
+
     copies = [{ capturedAt: new Date(Date.parse(archivedAt) + 1000).toISOString() }];
     await reapRetainedScope(deps, t, app);
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
@@ -211,6 +216,8 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     let building = false;
     const deps = {
       host, stores: unreachablePlatformScopeStores(), drivers: [],
+      // A whole copy since the archive stands (nothing ever ran in it, so an empty one is the whole).
+      backups: { endAll: async () => undefined, list: async () => [{ capturedAt: '9999-01-01T00:00:00.000Z' }] as never, get: async () => ({ entries: 0 }) as never },
       sourceBuilds: {
         scopeWorkspace: {
           assertIdle: async () => { if (building) throw new Error('a build is running'); },
