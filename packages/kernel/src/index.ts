@@ -55,6 +55,7 @@ export type {
   OperationEntitlement,
   ScheduleRegistration,
   ScheduleRunReport,
+  ScheduleSkipReason,
   ScheduleTick,
   ScopeAttachments,
   ScopedSql,
@@ -812,12 +813,15 @@ export {
 } from './platform-request-query.js';
 export type { PendingPlatformRequestRawPage, PlatformRequestRawRow } from './platform-request-query.js';
 export {
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   INTENT_CAPS_BINDING,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   MAX_PENDING_CONNECTOR_DISPATCHES,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
 } from './platform-request-cap.js';
 export type { IntentCapsFacts } from './platform-request-cap.js';
 export {
