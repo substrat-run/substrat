@@ -1,5 +1,26 @@
 # @substrat-run/control-plane
 
+## 0.22.40
+
+### Patch Changes
+
+- ef00fd1: The control plane no longer builds a client for a `VERTICAL_*` service binding: no config binds one, and every call to an app goes through the dispatch namespace's signed client. It says outright that its scopes live in the apps' deployments (`delegatesToVerticals`), so a storage reading for a scope no deployment resolves still fails for that scope.
+- 75589fc: The relay's caller requirement can be turned on per route: `RELAY_REQUIRE_CALLER` also takes a comma-separated list of relay route paths, as the up-call line writes them; an unknown name is warned about and the names beside it still hold.
+- d5989a4: The wire readiness report's first page shows what the relay's caller requirement covers (route names only) and, per relay route, the calls that arrived with no proven caller, by app.
+- Updated dependencies [9855f17]
+- Updated dependencies [ef00fd1]
+- Updated dependencies [f6c8d5e]
+- Updated dependencies [cefef8f]
+- Updated dependencies [7db3541]
+- Updated dependencies [d5989a4]
+- Updated dependencies [dd6af8f]
+- Updated dependencies [f934e95]
+- Updated dependencies [93ffb1b]
+  - @substrat-run/vertical-host@0.299.0
+  - @substrat-run/control-plane-api@0.299.0
+  - @substrat-run/adapter-cloudflare@0.299.0
+  - @substrat-run/kernel@0.299.0
+
 ## 0.22.39
 
 ### Patch Changes
