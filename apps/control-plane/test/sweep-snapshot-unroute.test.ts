@@ -150,6 +150,36 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.getScopeRecord(staff, t, app))?.status).toBe('reaped');
   });
 
+  it('a retention reap of an app and its child checks every copy first, so the child is not reaped while the parent waits', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const t = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: `fam-${t.slice(-8).toLowerCase()}`, name: 'Family Co' });
+    const parent = scopeId.parse(ulid());
+    const child = scopeId.parse(ulid());
+    for (const s of [parent, child]) {
+      await host.provisionScope(staff, { tenantId: t, scopeId: s });
+      await host.admin.activateScope(staff, t, s);
+    }
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE scopes SET parent_scope_id = ?, scope_type = 'child' WHERE scope_id = ?", parent, child);
+    });
+    await host.admin.archiveScope(staff, t, parent);
+    const held = new Set<string>([child]);
+    const backups = {
+      endAll: async () => undefined,
+      list: async (at: { scopeId: string }) => (held.has(at.scopeId) ? [{ capturedAt: '9999-01-01T00:00:00.000Z' }] : []),
+      get: async () => ({ entries: 0 }) as never,
+    };
+    const deps = { host, stores: unreachablePlatformScopeStores(), drivers: [graph], backups } as unknown as Parameters<typeof reapRetainedScope>[0];
+    await expect(reapRetainedScope(deps, t, parent)).rejects.toBeInstanceOf(RetentionNeedsCopy);
+    expect((await host.admin.getScopeRecord(staff, t, child))?.status).toBe('archived');
+    held.add(parent);
+    await reapRetainedScope(deps, t, parent);
+    expect((await host.admin.getScopeRecord(staff, t, child))?.status).toBe('reaped');
+    expect((await host.admin.getScopeRecord(staff, t, parent))?.status).toBe('reaped');
+  });
+
   it('a retention reap marks the scope before its fence, and one whose fence fails cannot be unarchived (D-71)', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const { t, fork: scope } = await routedFork(host);

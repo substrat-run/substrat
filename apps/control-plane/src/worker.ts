@@ -5771,6 +5771,29 @@ export class RetentionNeedsCopy extends Error {
 }
 
 /**
+ * A retention reap wipes only what a whole copy holds, taken since the archive, for an archived app and each archived
+ * app under it. It takes none itself: a pass that took one for every archived scope, every time, would be the cost this
+ * refusal avoids, and a copy that failed or is still running is listed by no store, so it is not a copy. A platform with
+ * no store refuses too: a window is not the approval a skipped copy needs. A fork or preview is not an app's data, and a
+ * tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
+ */
+async function requireRetentionCopies(
+  deps: { host: Pick<ScopeHost, 'admin'>; backups?: Pick<ScopeBackupStore, 'list' | 'get'> },
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  opts: { whileTenantDeleting?: boolean },
+): Promise<void> {
+  if (opts.whileTenantDeleting) return;
+  for (const child of await unreapedChildrenOf(deps.host.admin, SWEEP_ACTOR, tenantId, scopeId)) {
+    await requireRetentionCopies(deps, tenantId, child.id, opts);
+  }
+  const rec = await deps.host.admin.getScopeRecord(SWEEP_ACTOR, tenantId, scopeId);
+  if (rec?.status !== 'archived' || !isPrimaryScope(rec)) return;
+  if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
+  if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec))) throw new RetentionNeedsCopy(scopeId);
+}
+
+/**
  * The sweep's reap of a scope past its retention (control-plane.md §4.4), which the tenant reap
  * composes (§4.8): every refusal that can be decided up front, as `reapExpiredSnapshot` takes them, the
  * stores' fence, the delete through every script that holds it, then the in-process reap for the
@@ -5803,7 +5826,7 @@ export async function reapRetainedScope(
   tenantId: TenantId,
   scopeId: ScopeId,
   /** The tenant sweep's reap: the mark holds the tenant to `deleting`, so an un-delete that got in first stops it (D-71). */
-  opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string } = {},
+  opts: { whileTenantDeleting?: boolean; archivedBy?: string; deletingBy?: string; copiesChecked?: boolean } = {},
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
@@ -5811,18 +5834,12 @@ export async function reapRetainedScope(
   // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
   // the pass records it.
+  // The copies come first, for the whole family: an app is never half gone while its parent waits for a copy.
+  if (!opts.copiesChecked) await requireRetentionCopies(deps, tenantId, scopeId, opts);
   for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
-    await reapRetainedScope(deps, tenantId, child.id, opts);
+    await reapRetainedScope(deps, tenantId, child.id, { ...opts, copiesChecked: true });
   }
   const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
-  // A retention reap wipes only what a whole copy holds, taken since the archive. It takes none itself: a pass that
-  // took one for every archived scope, every time, would be the cost this refusal avoids, and a copy that failed or
-  // is still running is listed by no store, so it is not a copy. A platform with no store refuses too: a window is not the approval
-  // a skipped copy needs. A fork or preview is not an app's data. A tenant's teardown (`whileTenantDeleting`) is the tenant reap's own rule.
-  if (rec?.status === 'archived' && !opts.whileTenantDeleting && isPrimaryScope(rec)) {
-    if (!deps.backups) throw new RetentionNeedsCopy(scopeId, 'no_store');
-    if (!(await wholeCopySinceArchive(deps.backups, tenantId, rec))) throw new RetentionNeedsCopy(scopeId);
-  }
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);
