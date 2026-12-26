@@ -274,6 +274,12 @@ export interface EntrySignUp {
    * (`closed`) sign-up on one install. Absent, sign-up is open on every install.
    */
   readonly setting?: string;
+  /**
+   * A `kind: 'count'` setting the provision module's `envSpec` declares: how many new people one install
+   * admits per minute (#2773). No value is no limit; `0`, and any value that is not a whole number, admits
+   * nobody. Absent, nobody limits it.
+   */
+  readonly rateSetting?: string;
 }
 
 /** A dependent's people, as `renderEntry` writes them into the door (#3161). */
@@ -380,6 +386,8 @@ export function renderEntry(config: EntryConfig): string {
     if (signUp.admits !== undefined && !OPERATION.test(signUp.admits)) fail(`signUp: "${signUp.admits}" is not an operation name (<namespace>/<name>)`);
     if (people !== undefined) fail('signUp: an app that takes its people from another app owns none, so it opens no sign-up');
     if (signUp.setting !== undefined && !SETTING.test(signUp.setting)) fail(`signUp: "${signUp.setting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.rateSetting !== undefined && !SETTING.test(signUp.rateSetting)) fail(`signUp: "${signUp.rateSetting}" is not a setting key (A_KEY_LIKE_THIS)`);
+    if (signUp.rateSetting !== undefined && !config.envSpec) fail(`signUp: the rate setting '${signUp.rateSetting}' is one the provision module's envSpec declares, and it exports none`);
     if (signUp.setting !== undefined && !config.envSpec) fail(`signUp: the setting '${signUp.setting}' is one the provision module's envSpec declares, and it exports none`);
   }
   if (config.storeCalls && config.routes === undefined) fail('storeCalls: a store call is made from a route of the app\'s own, and it declares no routes');
@@ -860,10 +868,12 @@ export function renderEntry(config: EntryConfig): string {
     line(`  // holding this role${signUp.record !== undefined ? ', and given the declared shapes on the record this operation makes for them' : ''}.`);
     if (signUp.admits !== undefined) line(`  // Open only to whom ${signUp.admits} admits: its refusal lets nobody in (#4578).`);
     if (signUp.setting !== undefined) line(`  // Each install opens or closes it with its ${signUp.setting} setting: \`open\` (or no value) or \`closed\`.`);
+    if (signUp.rateSetting !== undefined) line(`  // Each install limits its newcomers per minute with its ${signUp.rateSetting} setting: no value is no limit, 0 admits nobody (#2773).`);
+    const rate = signUp.rateSetting !== undefined ? `, rateSetting: ${lit(signUp.rateSetting)}` : '';
     const admits = signUp.admits !== undefined ? `, admits: (scope) => scope.invoke(${lit(signUp.admits)})` : '';
     const record = signUp.record !== undefined ? `, record: (scope) => scope.invoke(${lit(signUp.record)})` : '';
     const setting = signUp.setting !== undefined ? `, setting: ${lit(signUp.setting)}` : '';
-    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting} },`);
+    line(`  signUp: { role: ${lit(signUp.role)}${admits}${record}${setting}${rate} },`);
   }
   if (config.refreshTokens) {
     line('  // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).');

@@ -250,6 +250,7 @@ export function definePlatformHost(raw: unknown, options: PlatformHostOptions = 
             ...(signUp.admits !== undefined ? { admits: (scope: ScopeStub) => scope.invoke(signUp.admits!) } : {}),
             ...(signUp.record !== undefined ? { record: (scope: ScopeStub) => scope.invoke(signUp.record!) } : {}),
             ...(signUp.setting !== undefined ? { setting: signUp.setting } : {}),
+            ...(signUp.rateSetting !== undefined ? { rateSetting: signUp.rateSetting } : {}),
           },
         }
       : {}),

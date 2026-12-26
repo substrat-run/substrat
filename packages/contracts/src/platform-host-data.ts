@@ -30,6 +30,7 @@ export const platformHostSignUp = z
     record: operation.optional(),
     admits: operation.optional(),
     setting: z.string().regex(SETTING, 'a setting key').optional(),
+    rateSetting: z.string().regex(SETTING, 'a setting key').optional(),
   })
   .strict();
 

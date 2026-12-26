@@ -4,6 +4,7 @@ export { oidcRpAuthProvider, verifiedEmailOf, type OidcRpConfig } from './oidc-r
 export { IdentityDO, type IdentityDoEnv, type IdentityStub } from './identity-do.js';
 export { resolveSignedIn } from './signed-in.js';
 export { resolveCookieDomain } from './cookie-domain.js';
+export { SignUpRate, SIGN_UP_WINDOW_MS } from './sign-up-rate.js';
 export { FIRST_SIGN_IN_WINDOW_MS, OWNER_CLAIM_TTL_MS, type OwnerSeat, type OwnerTransfer } from './owner-seat.js';
 export {
   OWNER_CLAIM_LABEL,

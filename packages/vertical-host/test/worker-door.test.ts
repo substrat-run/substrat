@@ -1179,7 +1179,7 @@ describe('open sign-up (#3378)', () => {
   const customer = { entityType: 'customer', entityId: ulid() };
 
   /** A door over a directory that knows nobody and holds no invite, opening sign-up as `shopper`. */
-  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean; setting?: boolean; admits?: 'yes' | 'no' | 'broken' } = {}) {
+  function signingUp(over: { held?: boolean; winner?: string; invite?: boolean; record?: boolean; setting?: boolean; rate?: boolean; takes?: boolean; admits?: 'yes' | 'no' | 'broken' } = {}) {
     const calls: string[] = [];
     const stub = { tenantId: node.tenantId, scopeId: node.scopeId, invoke: vi.fn() };
     const directory = {
@@ -1187,6 +1187,7 @@ describe('open sign-up (#3378)', () => {
       claimOwnerByAddress: vi.fn(async () => null),
       openInviteFor: vi.fn(async () => (over.invite ? { principal: ann, capabilityId: capabilityId.parse(ulid()) } : null)),
       admitInvite: vi.fn(async (_scope: string, _sub: string, _id: string, principal: string) => principal),
+      takeSignUp: vi.fn(async (_scope: string, _limit: number) => { calls.push('take'); return over.takes !== false; }),
       bindNewcomer: vi.fn(async (_scope: string, _sub: string, principal: string) => {
         calls.push('bind');
         return over.winner ?? principal;
@@ -1211,12 +1212,16 @@ describe('open sign-up (#3378)', () => {
       directory: () => directory as never,
       nodeFor: () => node,
       hostFor: () => host as never,
-      envSpec: over.setting ? [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open', required: false, secret: false }] : [],
+      envSpec: [
+        ...(over.setting ? [{ key: 'SIGN_UP', description: 'Open sign-up', default: 'open', required: false, secret: false }] : []),
+        ...(over.rate ? [{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count' as const, description: 'New people a minute', required: false, secret: false }] : []),
+      ],
       signUp: {
         role: 'shopper',
         ...(over.admits ? { admits } : {}),
         ...(over.record === false ? {} : { record }),
         ...(over.setting ? { setting: 'SIGN_UP' } : {}),
+        ...(over.rate ? { rateSetting: 'SIGN_UPS_PER_MINUTE' } : {}),
       },
     });
     const app = new Hono<{ Bindings: object }>();
@@ -1309,6 +1314,71 @@ describe('open sign-up (#3378)', () => {
     } finally {
       settings = { SHOP_NAME: 'delivered' };
     }
+  });
+
+  it.each([
+    // #2773: the install's own limit. 0 and anything that is not a whole number admit nobody; only no value is no limit.
+    ['unset', undefined, null, ['seat shopper as person', 'record', 'shapes', 'bind']],
+    ['empty', '', null, ['seat shopper as person', 'record', 'shapes', 'bind']],
+    ['5', ' 5 ', 5, ['take', 'seat shopper as person', 'record', 'shapes', 'bind']],
+    ['0', '0', 0, []],
+    ['mistyped', 'many', 0, []],
+    ['negative', '-1', 0, []],
+    ['fractional', '2.5', 0, []],
+    ['blanks only', '   ', 0, []],
+  ] as const)('signs up on an install whose rate setting is %s', async (_label, value, asked, steps) => {
+    subject = signedIn({ sub: 'nykund' });
+    settings = { SIGN_UPS_PER_MINUTE: value };
+    try {
+      const { app, calls, directory } = signingUp({ rate: true });
+      const logs = quiet();
+      expect((await app.request('/')).status).toBe(steps.length ? 200 : 401);
+      for (const l of logs) l.mockRestore();
+      expect(calls).toEqual(steps);
+      // A limit of 0 never reaches the directory or the scope; any other is handed to the directory as written.
+      if (asked !== null && asked > 0) expect(directory.takeSignUp).toHaveBeenCalledWith(node.scopeId, asked);
+      else expect(directory.takeSignUp).not.toHaveBeenCalled();
+    } finally {
+      settings = { SHOP_NAME: 'delivered' };
+    }
+  });
+
+  it('answers a newcomer past the limit as sign-up closed is, with nothing written and nothing said of a limit', async () => {
+    subject = signedIn({ sub: 'nykund' });
+    settings = { SIGN_UPS_PER_MINUTE: '1' };
+    try {
+      const { app, calls } = signingUp({ rate: true, takes: false });
+      const logs = quiet();
+      const answer = await app.request('/');
+      for (const l of logs) l.mockRestore();
+      expect(answer.status).toBe(401);
+      expect(await answer.text()).not.toMatch(/limit|rate|minute|later/i);
+      expect(calls).toEqual(['take']);
+    } finally {
+      settings = { SHOP_NAME: 'delivered' };
+    }
+  });
+
+  it('spends none of the limit on a stranger its admits operation refuses', async () => {
+    subject = signedIn({ sub: 'nykund' });
+    settings = { SIGN_UPS_PER_MINUTE: '1' };
+    try {
+      const { app, calls } = signingUp({ rate: true, admits: 'no' });
+      const logs = quiet();
+      expect((await app.request('/')).status).toBe(401);
+      for (const l of logs) l.mockRestore();
+      expect(calls).toEqual(['admits']);
+    } finally {
+      settings = { SHOP_NAME: 'delivered' };
+    }
+  });
+
+  it.each([
+    ['a rate setting that is not declared', { envSpec: [], signUp: { role: 'shopper', rateSetting: 'N' } }],
+    ['a rate setting that is not a count', { envSpec: [{ key: 'N', description: 'x', required: false, secret: false }], signUp: { role: 'shopper', rateSetting: 'N' } }],
+    ['a rate setting that is a secret', { envSpec: [{ key: 'N', kind: 'count', description: 'x', required: false, secret: true }], signUp: { role: 'shopper', rateSetting: 'N' } }],
+  ])('refuses to open sign-up with %s', (_label, extra) => {
+    expect(() => workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, ...extra } as never)).toThrow(/rateSetting/);
   });
 
   it.each([

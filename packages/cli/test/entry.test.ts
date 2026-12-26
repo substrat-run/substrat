@@ -413,6 +413,34 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.setting/);
   });
 
+  const withEnvSpec = (spec: string) => write(root, 'src/provision.ts', `${readFileSync(join(root, 'src/provision.ts'), 'utf8')}export const envSpec = ${spec};\n`);
+
+  it('passes the setting each install limits its sign-ups with, a count (#2773)', async () => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(`[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', description: 'New people a minute' }]`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).signUp).toEqual({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+  });
+
+  it.each([
+    ['undeclared', `[]`, /no envSpec in .* declares/s],
+    ['not a count', `[{ key: 'SIGN_UPS_PER_MINUTE', description: 'x' }]`, /not `kind: 'count'`/],
+    ['a secret', `[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', secret: true, description: 'x' }]`, /a secret/],
+  ])('refuses a sign-up rate setting that is %s (#2773)', async (_label, spec, why) => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(spec);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(why);
+  });
+
+  it('refuses a pinned emitter that drops the sign-up rate setting (#2773)', async () => {
+    declareSignUp({ role: 'member', rateSetting: 'SIGN_UPS_PER_MINUTE' });
+    withEnvSpec(`[{ key: 'SIGN_UPS_PER_MINUTE', kind: 'count', description: 'x' }]`);
+    pinEmitter(root, '9.9.8', `export function renderEntry(config) {\n  const { rateSetting, ...signUp } = config.signUp;\n  return '// SIGN_UPS_PER_MINUTE\\n' + JSON.stringify({ ...config, signUp }) + "\\n'" + rateSetting + "'\\n";\n}\n`);
+    await expect(emitEntry(root)).rejects.toThrow(/does not render substrat\.entry\.signUp\.rateSetting/);
+  });
+
   it('passes the operation sign-up asks whom it is open to (#4578)', async () => {
     declareSignUp({ role: 'member', admits: 'desk/sign-up' });
     pinEmitter(root, '9.9.9', RENDER_CONFIG);

@@ -22,7 +22,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { pricedModelCatalog } from '@substrat-run/model-providers';
-import { refuseUnlistedModels } from './model-setting.js';
+import { refuseMalformedCounts, refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
@@ -3567,6 +3567,7 @@ function validateModelEntries(
 ): void {
   const modelKeys = new Set(spec.filter((s) => s.kind === 'model').map((s) => s.key));
   refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
+  refuseMalformedCounts(entries, new Set(spec.filter((s) => s.kind === 'count').map((s) => s.key)));
 }
 
 async function installerRecovery(dash: Pick<ScopeStub, 'invoke'>, creator: string, caller: string) {
