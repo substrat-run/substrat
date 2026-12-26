@@ -42,13 +42,13 @@ const recordingRunner = (log: string[]): ScopeStoreRunner => ({
 });
 
 describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
-  it("runs the control plane's signed read, and refuses the same method unsigned (a replayed read changes nothing, so keeps no nonce)", async () => {
+  it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
     const { t, s } = await freshScope();
     await expect(host.exportScopeLocal(s)).rejects.toThrow(FOR_NOW);
     const proof = await signed(t, s, exportCall(s));
     const tables = await host.withPlatformProof(proof).exportScopeLocal(s);
     expect(tables.map((table) => table.name)).toContain('fixture_notes');
-    await expect(host.withPlatformProof(proof).exportScopeLocal(s)).resolves.toBeDefined();
+    await expect(host.withPlatformProof(proof).exportScopeLocal(s)).rejects.toThrow(FINALLY);
   });
 
   it('refuses a call signed for another instance, route, issuer or body, finally', async () => {
@@ -121,7 +121,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     }
   });
 
-  it('keeps no nonce for a held read, and spends one for a held write', async () => {
+  it('keeps no nonce for a read twin, and spends one for every other call, a GET that stamps or opens something included', async () => {
     const { t, s } = await freshScope();
     const nonces = () =>
       runInDurableObject(e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)), async (_i, state) => {
@@ -130,16 +130,37 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
         return (sql.exec('SELECT COUNT(*) AS c FROM _substrat_wire_nonces').toArray()[0] as { c: number }).c;
       });
     const before = await nonces();
-    // A read: admitted again with the same proof, and nothing written either time.
-    const read = await signed(t, s, exportCall(s));
-    await host.withPlatformProof(read).exportScopeLocal(s);
-    await host.withPlatformProof(read).exportScopeLocal(s);
+    // A read twin: admitted again with the same proof, and nothing written either time.
+    const read = await signed(t, s, { method: 'GET', target: `/internal/tables?scopeId=${s}` });
+    await host.withPlatformProof(read).introspectScopeTables(s);
+    await host.withPlatformProof(read).introspectScopeTables(s);
     expect(await nonces()).toBe(before);
+    // A page that stamps the load, or opens a capture, answers a GET and is not a read twin: its proof is spent once.
+    const page = await signed(t, s, { method: 'GET', target: `/internal/export-page?scopeId=${s}&stamp=1&capture=cp1` });
+    await host.withPlatformProof(page).exportScopePageLocal(s, null, { stamp: true, capture: 'cp1' });
+    await expect(host.withPlatformProof(page).exportScopePageLocal(s, null, { stamp: true, capture: 'cp1' })).rejects.toThrow(FINALLY);
+    expect(await nonces()).toBe(before + 1);
     // A write: its nonce is spent, so the proof is admitted once.
     const redact = await signed(t, s, post('/internal/redact-subject', { scopeId: s, subjectId: 'person-a' }));
     await host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a');
-    expect(await nonces()).toBe(before + 1);
+    expect(await nonces()).toBe(before + 2);
     await expect(host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a')).rejects.toThrow(FINALLY);
+  });
+
+  it('refuses a GET that names no scope, for each held route', async () => {
+    const { t, s } = await freshScope();
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+    };
+    const gets = ROWS.filter((row) => row.call(t, s).method === 'GET');
+    expect(gets.length).toBeGreaterThan(10);
+    for (const row of gets) {
+      const call = row.call(t, s);
+      const url = new URL(call.target, 'https://door.invalid');
+      url.searchParams.delete('scopeId');
+      const proof = await signed(t, s, { method: 'GET', target: `${url.pathname}${url.search}` });
+      await expect(() => supervisor.serveSigned(row.method, row.args(t, s), null, proof), row.method).rejects.toThrow(FINALLY);
+    }
   });
 
   it('spends the nonce of a settle: the same signed settle is refused when made again, after a re-drive as before it', async () => {
@@ -526,6 +547,29 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     for (const odd of ['constructor', '__proto__', 'toString']) {
       expect(Object.hasOwn(PLATFORM_READ_TWINS, odd), odd).toBe(false);
     }
+  });
+
+  it("holds a staff read's statements to the control plane's call of that route, on a supervised scope with the switch on, and leaves them as they were with it off", async () => {
+    const { t, s } = await freshScope();
+    const statement = 'SELECT COUNT(*) AS n FROM fixture_notes';
+    const route = `/internal/staff-read/probe?tenantId=${t}&scopeId=${s}`;
+    // On: no proof, a proof for another route, or another scope is refused; the call of this route runs any number of statements.
+    await expect(host.introspectScopeQuery(s, { sql: statement })).rejects.toThrow(/answered only through the control plane's signed call/);
+    const other = await signed(t, s, { method: 'GET', target: `/internal/tables?scopeId=${s}` });
+    await expect(host.withPlatformProof(other).introspectScopeQuery(s, { sql: statement })).rejects.toThrow(FINALLY);
+    const elsewhere = await signed(t, s, { method: 'GET', target: route }, { scopeId: ulid() });
+    await expect(host.withPlatformProof(elsewhere).introspectScopeQuery(s, { sql: statement })).rejects.toThrow(FINALLY);
+    const proof = await signed(t, s, { method: 'GET', target: route });
+    const run = host.withPlatformProof(proof);
+    expect((await run.introspectScopeQuery(s, { sql: statement })).rows).toHaveLength(1);
+    expect((await run.introspectScopeQuery(s, { sql: statement, params: [] })).rows).toHaveLength(1);
+    // Off: the same statement is answered with no proof, as before.
+    const off = platformHost(e.PLATFORM_SCOPE);
+    const t2 = tenantId.parse(ulid());
+    const s2 = scopeId.parse(ulid());
+    await off.provisionScopeLocal({ tenantId: t2, scopeId: s2, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await (await off.getScope(owner, t2, s2)).invoke('facets/touch', { noteId: 'first' });
+    expect((await off.introspectScopeQuery(s2, { sql: statement })).rows).toHaveLength(1);
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

@@ -2306,7 +2306,7 @@ export function mountPlatformSurface<Env extends object>(
     const { tenantId, scopeId, ...query } = c.req.query();
     const node = z.object({ tenantId: tenantIdOf, scopeId: scopeIdOf }).safeParse({ tenantId, scopeId });
     if (!node.success) return refuse(c, 'validation_failed', 'a staff read names its tenantId and scopeId');
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     const sql = async (statement: string, params?: ScopeQueryParams) => {
       const hidden = hiddenQueryRefusal(statement);
       if (hidden) throw substratError('validation_failed', hidden);

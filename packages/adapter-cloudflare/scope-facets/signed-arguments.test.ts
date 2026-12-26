@@ -223,6 +223,7 @@ describe("every argument of the control plane's signed calls, changed once", () 
       '/internal/lifecycle-flow': () => none.lifecycleFlowLocal(s, {} as never),
       '/internal/operation-series': () => none.operationSeriesLocal(s, {} as never),
       '/internal/query': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
+      '/internal/staff-read/:name': () => none.introspectScopeQuery(s, { sql: 'SELECT 1' } as never),
     };
     for (const [route, call] of Object.entries(doors)) await expect(call(), route).rejects.toThrow(FOR_NOW);
     // A door added to the table without a line here is not tested as held.

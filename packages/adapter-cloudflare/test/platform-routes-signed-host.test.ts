@@ -20,7 +20,7 @@ const page = { name: 'notes', ddl: 'CREATE TABLE notes (id TEXT)', columns: ['id
 const load = { tenantId, scopeId, sourceScopeId: scopeId, exact: true, loadStamp: 'l1' };
 
 /** One request per held route and method: the smallest one the route accepts. */
-const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?: unknown; /** The route answers by more than the host (the directory, the app's roles): only which host it made is asked. */ onlyHost?: true }>> = {
+const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?: unknown; /** The route answers by more than the host (the directory, the app's roles): only which host it made is asked. */ onlyHost?: true; /** The request path where the route's own is a pattern. */ path?: string }>> = {
   'GET /internal/export': { query: { scopeId } },
   'POST /internal/restore': { body: { ...load, tables: [] } },
   'POST /internal/rewind': { body: { scopeId, bookmark: 'b1' } },
@@ -75,13 +75,15 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'POST /internal/lifecycle-flow': { body: { scopeId, entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 }, onlyHost: true },
   'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
   'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
+  // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
+  'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },
 };
 
 /** The route table with every optional dependency supplied as a stub, so a route registered only behind one is reached. */
 function mountEverything(app: Hono<{ Bindings: any }>, hostFor: () => VerticalScopeHost): void {
   const required = { platformSecret: (env: Record<string, string>) => env.PLATFORM_SECRET ?? SECRET, hostFor, roles: [], ownerRoleKey: 'admin' };
   const everything = new Proxy(required, {
-    get: (target, key) => (key in target ? target[key as keyof typeof target] : key === 'connectors' ? undefined : () => undefined),
+    get: (target, key) => (key in target ? target[key as keyof typeof target] : key === 'connectors' ? undefined : key === 'staffReads' ? { probe: (read: { sql: (s: string) => Promise<unknown> }) => read.sql('SELECT 1') } : () => undefined),
     has: () => true,
   });
   mountPlatformSurface(app, everything as never);
@@ -125,7 +127,7 @@ describe('every held route reaches its scope through the host made for the contr
       const recorded = recordingHost();
       const app = new Hono<{ Bindings: Record<string, string> }>();
       mountEverything(app, () => recorded.host);
-      const url = `https://vertical.test${route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
+      const url = `https://vertical.test${request.path ?? route}${request.query ? `?${new URLSearchParams(request.query)}` : ''}`;
       const response = await app.fetch(
         new Request(url, {
           method,

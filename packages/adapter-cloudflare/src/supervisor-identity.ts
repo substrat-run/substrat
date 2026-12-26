@@ -369,6 +369,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/tables': ['introspectTablesIfHeldPlatform'],
   '/internal/tables/:table': ['introspectTableIfHeldPlatform'],
   '/internal/query': ['introspectQueryIfHeldPlatform'],
+  // A staff read the app declares: its own read-only statements, each asked of this scope under the one call.
+  '/internal/staff-read/:name': ['introspectQueryIfHeldPlatform'],
   '/internal/history': ['entityHistoryIfHeldPlatform'],
   '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
   '/internal/database-size': ['databaseSizeIfHeldPlatform'],
@@ -431,6 +433,9 @@ export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.free
   deadLettersIfHeld: 'deadLettersIfHeldPlatform',
   undrainedEventsReadIfHeld: 'undrainedEventsReadIfHeldPlatform',
 });
+
+/** The twins' own names: the methods whose replay keeps no nonce. */
+const READ_TWIN_METHODS: ReadonlySet<string> = new Set(Object.values(PLATFORM_READ_TWINS));
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
 export const PLATFORM_HELD_SCOPE_METHODS: ReadonlySet<string> = new Set(Object.values(PLATFORM_SIGNED_SCOPE_CALLS).flat());
@@ -846,6 +851,11 @@ export function signedArguments(
       );
     }
     case 'introspectQueryIfHeldPlatform':
+      // A staff read is the app's own code asking its read-only statements of this scope, so the call signs the
+      // route, the scope and the tenant, not a statement: each is one string, with bound values only when there are some.
+      if (path.startsWith('/internal/staff-read/')) {
+        return held(typeof args[0] === 'string' && (args.length === 1 || (args.length === 2 && Array.isArray(args[1]))));
+      }
       return held(args.length === 1 && typeof body.sql === 'string' && args[0] === body.sql);
     case 'entityHistoryIfHeldPlatform': {
       const asked = entityHistoryInput.safeParse({
@@ -1031,7 +1041,11 @@ export async function admitSignedPlatform(input: {
   } catch {
     return refuse('route');
   }
-  const route = path.startsWith('/internal/tables/') ? '/internal/tables/:table' : path;
+  const route = path.startsWith('/internal/tables/')
+    ? '/internal/tables/:table'
+    : path.startsWith('/internal/staff-read/')
+      ? '/internal/staff-read/:name'
+      : path;
   const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, route) ? PLATFORM_SIGNED_SCOPE_CALLS[route]! : [];
   if (!reaches.includes(input.method)) return refuse('route');
   // The arguments, against the body the verifier below holds to the envelope's digest. A body that is
@@ -1050,6 +1064,8 @@ export async function admitSignedPlatform(input: {
   if (body.scopeId !== undefined && body.scopeId !== serves.scopeId) return refuse('call');
   // A call whose signed target names another scope is not this scope's, whatever the method then compares.
   if (query.has('scopeId') && query.get('scopeId') !== serves.scopeId) return refuse('call');
+  // A GET carries its scope in its target (its body is empty), so one that names none is not this scope's call.
+  if (proof.method === 'GET' && !query.has('scopeId')) return refuse('call');
   const skew: ClockSkew = { refused: false };
   const args = signedArguments(input.method, input.args, body, serves.scopeId, query, path, input.nowSeconds * 1000, skew);
   if (args === null) return refuse('call');
@@ -1067,9 +1083,11 @@ export async function admitSignedPlatform(input: {
       body: proof.body,
       tenantId: lines.tenantId,
       scopeId: serves.scopeId,
-      // A call the wire gate keeps no nonce for (a safe method) keeps none here: it changes nothing, and a replay inside its
-      // window returns what the scope's own code reads anyway. Every other call spends one, settle and mark-drained included.
-      replay: wireReplayOf(proof.method, path) === 'none' ? 'none' : input.nonces,
+      // A read the platform's door makes by its `…Platform` twin (`PLATFORM_READ_TWINS`) keeps no nonce here: it changes
+      // nothing, and a replay inside its window returns what the scope's own code reads anyway. Every other call spends
+      // one, a GET included: a method that stamps or opens something answers a GET, and a new one is held to a nonce
+      // until it is named as a twin.
+      replay: wireReplayOf(proof.method, path) === 'none' && READ_TWIN_METHODS.has(input.method) ? 'none' : input.nonces,
     },
     nowSeconds: input.nowSeconds,
     clockSeconds: input.clockSeconds,
