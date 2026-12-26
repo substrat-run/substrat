@@ -114,3 +114,33 @@ describe('buffered output', () => {
     for (const c of [healthy, ...readers]) c.s.destroy();
   });
 });
+
+describe('a clean close', () => {
+  // The app ends the connection after LOGOUT while a slow client has not read what was queued:
+  // every byte, and the reply, must reach it before the FIN.
+  it('delivers everything queued to a slow reader, then the LOGOUT reply', { timeout: 30_000 }, async () => {
+    const size = 4 * 1024 * 1024;
+    const im = new ImapFlow({
+      host: '127.0.0.1', port: w.bridgePort, secure: true, tls: { ca: w.ca, servername: 'localhost' },
+      auth: { user: w.user, pass: w.password }, logger: false, disableAutoIdle: true,
+    });
+    await im.connect();
+    const { uid } = (await im.append('INBOX', Buffer.alloc(size, 'y'))) as { uid: number };
+    await im.logout();
+
+    for (let run = 0; run < 2; run++) {
+      const c = await raw();
+      let got = 0;
+      // A reader slower than the app: one read, a pause, the next, so what the app finishes sending is still queued when it closes.
+      c.s.on('data', (d: Buffer) => {
+        got += d.length;
+        c.s.pause();
+        setTimeout(() => c.s.resume(), 4);
+      });
+      c.s.write(`a LOGIN "${w.user}" "${w.password}"\r\nb SELECT INBOX\r\nc UID FETCH ${uid} BODY[]\r\nd LOGOUT\r\n`);
+      await c.ended;
+      expect(c.text().includes('d OK LOGOUT completed')).toBe(true);
+      expect(got).toBeGreaterThan(size);
+    }
+  });
+});

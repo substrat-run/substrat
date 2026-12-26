@@ -206,7 +206,8 @@ function pump(
     const queue: Uint8Array[] = [];
     let sending: Promise<void> | undefined;
     const send = async () => {
-      while (queue.length && !done && !evicted) {
+      // Not `!done`: a clean end flushes what is queued before the FIN (`finish`); an abrupt one aborts the writer, which fails this write and ends the loop.
+      while (queue.length && !evicted) {
         const chunk = queue.shift()!;
         writeStarted = Date.now();
         await writer.write(chunk);
