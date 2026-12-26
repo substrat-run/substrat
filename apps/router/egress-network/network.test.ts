@@ -103,3 +103,22 @@ describe('a wrong binding cannot open the egress', () => {
     await response.text();
   });
 });
+
+describe('what `trustBrowserCas` trusts (the setting the generator writes for https)', () => {
+  const secure = (net: Fetcher, port: number, host = '127.0.0.1') =>
+    net.fetch(`https://${host}:${port}/`, { redirect: 'manual', signal: AbortSignal.timeout(5000) }).then(
+      async (r) => `answered ${r.status} ${await r.text()}`,
+      (e: unknown) => String(e),
+    );
+
+  it('refuses a self-signed certificate: the browsers\' authorities and no more', async () => {
+    const answer = await secure(env.NET_TLS_BROWSER_CAS, env.TLS_GOOD_PORT);
+    expect(answer).toMatch(/TLS handshake failed.*not trusted/); // the address was allowed: it is the certificate that is refused
+  });
+
+  it('refuses a certificate for another name even when it is trusted, and serves one for this name when trusted: the refusal is the name', async () => {
+    expect(await secure(env.NET_TLS_TRUSTS_GOOD, env.TLS_GOOD_PORT)).toBe('answered 200 secure hello');
+    const wrong = await secure(env.NET_TLS_TRUSTS_WRONG, env.TLS_WRONG_PORT);
+    expect(wrong).toMatch(/TLS handshake failed.*not valid for name/);
+  });
+});
