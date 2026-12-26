@@ -323,6 +323,13 @@ describe('the five calls, made and signed by the platform', () => {
     ['no UploadId', '<InitiateMultipartUpload><Bucket>archive</Bucket></InitiateMultipartUpload>', 'unreachable'],
     ['an empty UploadId', '<InitiateMultipartUpload><UploadId></UploadId></InitiateMultipartUpload>', 'unreachable'],
     ['an UploadId past 1024 characters', `<InitiateMultipartUpload><UploadId>${'a'.repeat(1025)}</UploadId></InitiateMultipartUpload>`, 'unreachable'],
+    ['a page of parts, which carries an UploadId', '<ListPartsResult><UploadId>a</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>', 'unreachable'],
+    ['a list of uploads, which carries an UploadId', '<ListMultipartUploadsResult><UploadId>a</UploadId><Upload><UploadId>b</UploadId></Upload></ListMultipartUploadsResult>', 'unreachable'],
+    ['a Part beside the UploadId', '<InitiateMultipartUpload><UploadId>a</UploadId><Part><PartNumber>1</PartNumber></Part></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space', '<InitiateMultipartUpload><UploadId>a b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a space around it, which is not trimmed', '<InitiateMultipartUpload><UploadId> a </UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a control character (numeric reference)', '<InitiateMultipartUpload><UploadId>a&#10;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
+    ['an UploadId with a non-ASCII character', '<InitiateMultipartUpload><UploadId>a&#x202e;b</UploadId></InitiateMultipartUpload>', 'unreachable'],
     ['an UploadId that is not a direct child', '<InitiateMultipartUpload><Upload><UploadId>a</UploadId></Upload></InitiateMultipartUpload>', 'unreachable'],
     ['HTML, which the reader does not take', '<html><body><h1>Welcome</h1><br></body></html>', 'unreachable'],
   ])('refuses a start answered 200 with %s', async (_name, body, refused) => {

@@ -208,9 +208,12 @@ export function platformS3UploadCalls(target: PlatformS3Target, options: Platfor
         const parsed = parseS3Xml(r.text);
         if (parsed === null) return notS3();
         if (parsed.name === 'Error') return { ok: false, refused: refusalOf(xmlChild(parsed, 'Code')?.text ?? null) ?? notS3() };
+        // Another S3 document (a page of parts, a list of uploads) carries an UploadId too: it is not this answer.
+        if (parsed.children.some((child) => child.name === 'Part' || child.name === 'Upload' || child.name === 'IsTruncated')) return notS3();
         const ids = xmlChildren(parsed, 'UploadId');
         const uploadId = ids.length === 1 ? ids[0]!.text : '';
-        if (uploadId === '' || uploadId.length > 1024) notS3();
+        // Printable ASCII without a space, as the storage wrote it: the id goes into every part's link and our records.
+        if (!/^[\x21-\x7e]{1,1024}$/.test(uploadId)) notS3();
         return { ok: true, uploadId };
       }
       case 'parts': {
