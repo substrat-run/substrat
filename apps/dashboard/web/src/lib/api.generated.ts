@@ -1689,7 +1689,7 @@ export interface DashboardClient {
    *
    * `POST /deployments/{slug}/scopes/retire` — `dashboard/retire-scopes`
    */
-  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null }>;
+  retireScopes(input: { slug: string; scopeIds: string[]; confirm: string; exportOffered?: boolean }): Promise<{ retired: string[]; failure: { scopeId: string; message: string } | null }>;
 
   /**
    * Re-provision a failed app under a fresh scope (409 unless it failed)

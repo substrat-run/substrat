@@ -659,6 +659,19 @@ describe('the installs a vertical still backs', () => {
     expect((await host.admin.getScopeRecord(staff, b.tenant, theirs))?.status).toBe('active');
   });
 
+  it('a retire that includes a plugin asks that its export was offered, before anything is taken down (D-84)', async () => {
+    const { a } = await teams();
+    const mine = await install(a, a.vertical, 'hr');
+    planeAnswers = (method, path) => (method === 'GET' && path === `/tenants/${a.tenant}/plugin-hosts` ? Response.json({ plugins: [{ scopeId: mine, hostScopeId: ulid() }] }) : undefined);
+    const refused = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body: { scopeIds: [mine], confirm: '1' } });
+    expect(refused.status).toBe(412);
+    expect(await refused.json()).toMatchObject({ reason: 'plugin_export_not_offered' });
+    expect((await host.admin.getScopeRecord(staff, a.tenant, mine))?.status).toBe('active');
+    expect(effects).toEqual([]);
+    const done = await req('POST', inTeam(a, `${slugPath(a.vertical)}/scopes/retire`), { body: { scopeIds: [mine], confirm: '1', exportOffered: true } });
+    expect(done.status).not.toBe(412);
+  });
+
   it('moves the team’s own install onto another of the team’s verticals, and answers 200 { moved, refusal }', async () => {
     const { a, b } = await teams();
     const mine = await install(a, a.vertical, 'hr');

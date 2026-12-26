@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Button, Checkbox, Dialog, Input, Select, Table, type TableColumn } from '@substrat-run/ui/wa';
-import { teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
+import { isApiError, teamApi, type BoundScopeRow, type BoundScopesView, type Deployment, type MoveReviewRow } from '../lib/api';
 import {
   boundScopesSummary,
   hasBoundScopes,
@@ -84,6 +84,9 @@ export function BoundScopes({
   const [review, setReview] = useState<MoveReviewRow[] | null>(null);
   const [reviewChanged, setReviewChanged] = useState(false);
   const [typed, setTyped] = useState('');
+  // Set once the worker says a plugin is among the chosen installs: its data goes with it (D-84).
+  const [pluginAmong, setPluginAmong] = useState(false);
+  const [withoutExport, setWithoutExport] = useState(false);
   const [showForks, setShowForks] = useState(false);
 
   // The caller keys this component by vertical, so a request still in flight when the person
@@ -122,6 +125,8 @@ export function BoundScopes({
     setRefusal(null);
     forgetReview();
     setTyped('');
+    setPluginAmong(false);
+    setWithoutExport(false);
   };
 
   const openMove = () => {
@@ -185,6 +190,7 @@ export function BoundScopes({
         closeDialog();
       }
     } catch (e) {
+      if (isApiError(e) && e.status === 412 && JSON.stringify(e.body ?? '').includes('plugin_export_not_offered')) setPluginAmong(true);
       setRefusal(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -198,7 +204,7 @@ export function BoundScopes({
       const ids = chosen.map((s) => s.id);
       const result = DEV_MOCK
         ? { retired: ids, failure: null }
-        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed });
+        : await teamApi(teamId).retireScopes({ slug: d.slug, scopeIds: ids, confirm: typed, ...(withoutExport ? { exportOffered: true } : {}) });
       if (DEV_MOCK) setView((v) => dropScopes(v, result.retired));
       else await load();
       if (result.retired.length > 0) onChanged();
@@ -460,6 +466,13 @@ export function BoundScopes({
             value={typed}
             onChange={(e) => setTyped(e.target.value)}
           />
+          {pluginAmong && (
+            <Checkbox
+              checked={withoutExport}
+              onChange={setWithoutExport}
+              label="A plugin is among them and its data is deleted with it. Retire without exporting it."
+            />
+          )}
           {refusal && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{refusal}</div>}
         </div>
       </Dialog>

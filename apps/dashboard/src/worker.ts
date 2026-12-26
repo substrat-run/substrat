@@ -7115,10 +7115,21 @@ async function moveScopesIn(
   return asHttp(() => moveBoundScopes(cp, { vertical: slug, ...body }));
 }
 
-async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string }) {
+async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
+  // D-84, as `removeAppIn` asks of a single delete: a plugin's data goes with it, so retiring one carries the
+  // confirmation that its export was offered. Judged before the first install is taken down, so a refusal
+  // changes nothing; the plane is the one that knows which installs are plugins.
+  const { exportOffered, ...retire } = body;
+  if (!exportOffered) {
+    const hosts = await cp.pluginHosts();
+    const plugins = [...new Set(retire.scopeIds)].filter((id) => hosts.has(id));
+    if (plugins.length > 0) {
+      throw substratError('precondition_failed', `${plugins.length === 1 ? 'One of these installs is a plugin' : `${plugins.length} of these installs are plugins`} and its data is deleted with it: offer its export first (GET /apps/<id>/export), then retire again with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+    }
+  }
   return asHttp(() =>
-    retireBoundScopes(cp, { vertical: slug, ...body }, async (id) => {
+    retireBoundScopes(cp, { vertical: slug, ...retire }, async (id) => {
       // An app this dashboard installed has a row of its own; close it, or the Apps list
       // keeps showing an app whose storage is gone. A scope with no row (a fork, or an
       // install from before the dashboard tracked them) answers "no app" — nothing to close.
