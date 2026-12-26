@@ -335,8 +335,15 @@ scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers 
 `requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one not yet run
 (`withdrawFacetMove`, refused `in-flight` while a move or a rollback holds the scope's transition claim,
 since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
-request waits. Registering and rolling back are refused for an app the setting does not name, before the
-app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
+request waits. Only registering is refused for an app the setting does not name, before the app is asked;
+reading, withdrawing and rolling back are not, so what was registered or moved can always be seen, stopped
+and undone, also after the app is taken out of the setting, the natural way to stop. A rollback needs only
+the supervisor class on the script, which the bundle declares and a version serving scopes in facets keeps
+(a version without it is refused while they live there), never `SUBSTRAT_SCOPE_FACET_MOVE`: neither the
+rollback nor the wakes that finish one read the switch, so one still runs after the app was served or
+re-pushed without it. A registration left on a scope is inert once the switch is gone, and a withdrawal
+clears it. A rollback first reads the scope's class: one its object still serves is not asked and leaves no
+admin-log row, and answers 409 `not-moved`, or `move-registered` while a registration is held.
 Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
 `rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
 the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
