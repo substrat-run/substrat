@@ -24,7 +24,7 @@ export interface NonceStorage {
 
 /**
  * `true` once per nonce; `false` for one already spent or claimed after `until`. Throws at the cap.
- * `memo` is what the issuer object, the store's only writer, keeps between claims (#NONCEPR).
+ * `memo` is what the issuer object, the store's only writer, keeps between claims (#5385).
  */
 export function claimIssuerNonce(storage: NonceStorage, nonce: string, until: number, nowSeconds: number, memo: WireNonceMemo = {}): boolean {
   const { sql } = storage;

@@ -1289,7 +1289,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return exportDump(this.ctx.storage.sql);
   }
 
-  /** What this object, its nonce store's only writer, remembers between claims (#NONCEPR). */
+  /** What this object, its nonce store's only writer, remembers between claims (#5385). */
   private readonly wireNonceMemo: WireNonceMemo = {};
 
   /** Spend a signed platform call's nonce in this issuer's own store (K-58, `wire-nonces.ts`). */

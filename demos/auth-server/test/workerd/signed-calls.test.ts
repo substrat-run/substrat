@@ -137,7 +137,7 @@ describe('a signed platform call to the issuer (K-58)', () => {
     expect(await issuer.claimWireNonce(nonce, until)).toBe(false);
   });
 
-  it('carries a store from before the ledger into it on the first claim, with no gap (#NONCEPR)', async () => {
+  it('carries a store from before the ledger into it on the first claim, with no gap (#5385)', async () => {
     const issuer = issuerOf(ulid());
     const until = Math.floor(Date.now() / 1000) + 60;
     const old = `${'C'.repeat(21)}A`;
@@ -157,7 +157,7 @@ describe('a signed platform call to the issuer (K-58)', () => {
     expect(tables).toEqual([WIRE_NONCE_LEDGER]);
   });
 
-  /** The budget (#NONCEPR): one claim writes one row, to the ledger, counted by the cursor's `rowsWritten`. */
+  /** The budget (#5385): one claim writes one row, to the ledger, counted by the cursor's `rowsWritten`. */
   it('budget: one claim writes one row, to the ledger, and a replay writes none', async () => {
     const issuer = issuerOf(ulid());
     const until = Math.floor(Date.now() / 1000) + 60;

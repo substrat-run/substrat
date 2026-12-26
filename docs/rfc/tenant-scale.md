@@ -208,7 +208,7 @@ They are listed because a placement decision for the directory must not move any
 | `_substrat_outbox`, `_substrat_outbox_pruned` | 90 days after shipping to the lake (`OUTBOX_RETENTION_DAYS`) | the event log; the lake holds it for good |
 | `_substrat_tuples`, `_substrat_roles`, `_substrat_entitlements`, `_substrat_tenant_tuples` | per scope | the projections D-41 and scope-local permissions read |
 | `_substrat_platform_requests`, `_substrat_deliveries`, `_substrat_job_runs`, `_substrat_job_steps`, `_substrat_schedule_state` | per scope, pending work | the work a scope's alarm drains under K-69 (no scheduled walk over tenants) |
-| `_substrat_idempotency`, `_substrat_wire_nonce_ledger` | time-bounded | the nonce ledger reuses expired rows, so it holds at most its peak of live nonces (#NONCEPR) |
+| `_substrat_idempotency`, `_substrat_wire_nonce_ledger` | time-bounded | the nonce ledger reuses expired rows, so it holds at most its peak of live nonces (#5385) |
 | `_substrat_attachments` and the attachment sweep tables | per scope | bytes in R2 |
 | `_substrat_migrations`, `_substrat_migration_bookmarks` | per scope | K-33's PITR bookmark per upgrade |
 | `_substrat_meter_days`, `_substrat_request_days`, `_substrat_cost_days` copies | none | the same kernel DDL is created in a scope; the directory's rows are the ones that grow |

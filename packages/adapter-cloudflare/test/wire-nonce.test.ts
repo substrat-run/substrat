@@ -2,7 +2,7 @@
  * RFC wire-signing §4 on the scope's own object: the nonce store is in storage, so it survives an
  * eviction; a claim is bookkeeping, so it advances no write revision a carry fences on; a store
  * at its cap fails the claim across the RPC; a store from before the ledger is carried into it when
- * the object starts (#NONCEPR); and one claim writes one row (the budget test). The behaviour both
+ * the object starts (#5385); and one claim writes one row (the budget test). The behaviour both
  * adapters share is `wireNonceContractSuite`, in contract-data.test.ts.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
@@ -144,7 +144,7 @@ describe('the wire nonce store in the scope object (RFC wire-signing §4)', () =
   });
 
   /**
-   * The budget (#NONCEPR): the rows one claim writes, per table, counted by the SQL cursor's
+   * The budget (#5385): the rows one claim writes, per table, counted by the SQL cursor's
    * `rowsWritten` (index entries included). Before the ledger a claim wrote 3 (the row and its
    * `until_s` index entry, and a purged row), and 4 whenever the count row moved. Now: one row, in
    * the ledger, whether the claim adds a row or reuses an expired one; and a replay writes none.

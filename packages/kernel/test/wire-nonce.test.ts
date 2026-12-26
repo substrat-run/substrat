@@ -13,7 +13,7 @@ import {
   type WireNonceMemo,
 } from '../src/wire-nonce.js';
 
-/** The store as it was before the ledger (#NONCEPR): what an existing scope still holds. */
+/** The store as it was before the ledger (#5385): what an existing scope still holds. */
 const LEGACY_DDL = `
   CREATE TABLE _substrat_wire_nonces (nonce TEXT PRIMARY KEY, until_s INTEGER NOT NULL) WITHOUT ROWID;
   CREATE INDEX _substrat_wire_nonces_until ON _substrat_wire_nonces (until_s);

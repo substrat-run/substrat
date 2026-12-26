@@ -3195,7 +3195,7 @@ function scopeClass(
      */
     private revisionSuspended = true;
     /**
-     * RFC wire-signing §4 (#NONCEPR): what this object remembers about its nonce store between claims, so a
+     * RFC wire-signing §4 (#5385): what this object remembers about its nonce store between claims, so a
      * claim pays no count. This object is the store's only writer, which is what makes the memo safe.
      */
     private wireNonceMemo: WireNonceMemo = {};
@@ -3349,7 +3349,7 @@ function scopeClass(
         this.sql.exec(stmt);
       }
       this.applySpineColumnAdditions();
-      // #NONCEPR: a store from before the nonce ledger has its live rows carried into it and its old
+      // #5385: a store from before the nonce ledger has its live rows carried into it and its old
       // tables dropped, in one transaction, before any claim can run.
       this.revision.transactionSync(() => carryWireNoncesIn(this.switchSql(), Math.floor(Date.now() / 1000), this.wireNonceMemo));
       this.revisionSuspended = false;

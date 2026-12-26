@@ -188,7 +188,7 @@ export function wireEntryOf(
 const DEFINES_THE_CLAIM = /\bclaimWireNonceLocal\s*\([^()]*\)\s*\{/;
 /**
  * The statement that builds the table it spends a nonce in, which the table's name alone is not: the
- * ledger, or the table a kernel from before it builds (#NONCEPR), which a live bundle still carries.
+ * ledger, or the table a kernel from before it builds (#5385), which a live bundle still carries.
  */
 const BUILDS_THE_TABLE = new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?(?:${WIRE_NONCE_LEDGER}|${WIRE_NONCE_LEGACY_TABLE_NAMES[0]})\\b`);
 

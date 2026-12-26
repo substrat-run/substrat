@@ -1,5 +1,5 @@
 /**
- * #NONCEPR on the SQLite host: a scope whose nonce store predates the ledger has its live rows carried
+ * #5385 on the SQLite host: a scope whose nonce store predates the ledger has its live rows carried
  * into it when the host opens the scope, so a nonce spent under the old store is refused under the
  * new one, and the old tables are gone.
  */

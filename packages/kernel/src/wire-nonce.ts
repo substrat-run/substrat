@@ -26,7 +26,7 @@ import type { SwitchSql } from './system-switch.js';
  * Why the key leads with `until_s`. A replay is the same signed bytes, so it carries the same `exp`
  * and reaches the same `until`: the replay check is one primary-key lookup, as it was when the key
  * was the nonce alone. And with `until_s` first, the oldest row is the first one in key order, so a
- * claim finds a row it may reuse without a second index. One claim writes one row (#NONCEPR): it
+ * claim finds a row it may reuse without a second index. One claim writes one row (#5385): it
  * rewrites the oldest row once that row's window has passed, and inserts only when every row is
  * still live. Before, a claim wrote about 3.3 rows: the row, its `until_s` index entry, a purge, and
  * a count row.
@@ -93,7 +93,7 @@ export const isWireNonceTable = (name: string): boolean => NONCE_TABLES.has(name
 export const WIRE_NONCE_CAP = 180_000;
 
 /**
- * @deprecated No claim purges any more: a claim reuses the oldest expired row instead (#NONCEPR).
+ * @deprecated No claim purges any more: a claim reuses the oldest expired row instead (#5385).
  * Kept so an importer of the old name still compiles.
  */
 export const WIRE_NONCE_PURGE_BATCH = 64;

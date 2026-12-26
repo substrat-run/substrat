@@ -979,7 +979,7 @@ or on a kernel from before it, asks on the shared credential as it did.
      same `exp` and reaches the same `until`, and the replay check stays one primary-key lookup. And
      the oldest row is the first in key order, so no second index is needed to find a row to reuse.
      The store first landed as two tables, the nonces keyed by the nonce with an index on `until_s`
-     and a one-row count. A claim cost about 3.3 rows written, and #NONCEPR replaced them: a scope that
+     and a one-row count. A claim cost about 3.3 rows written, and #5385 replaced them: a scope that
      has them has its live rows carried into the ledger, and the two dropped, in one transaction when
      its object starts, before any claim (`carryWireNoncesIn`).
    - **One claim, both adapters** (`claimWireNonceIn`, through each host's `claimWireNonceLocal`):

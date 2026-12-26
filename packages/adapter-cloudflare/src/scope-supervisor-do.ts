@@ -1381,7 +1381,7 @@ export function defineScopeSupervisorDO(
       return relayAnswer.parse(await broker.acceptRelayed(verdict.envelope));
     }
 
-    /** What this object, the store's only writer, remembers about its nonce store between claims (#NONCEPR). */
+    /** What this object, the store's only writer, remembers about its nonce store between claims (#5385). */
     #nonceMemo: WireNonceMemo = {};
 
     /**
@@ -1392,7 +1392,7 @@ export function defineScopeSupervisorDO(
       return {
         claim: (nonce, until) => {
           const storage = this.ctx.storage;
-          // #NONCEPR: a store from before the ledger is carried into it by the first claim this object makes.
+          // #5385: a store from before the ledger is carried into it by the first claim this object makes.
           const answer = claimCarryingWireNonceIn(
             switchSqlOver(storage.sql),
             (fn) => storage.transactionSync(fn),
