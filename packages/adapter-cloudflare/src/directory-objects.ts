@@ -18,6 +18,7 @@
  *   jurisdiction is another object, so the jurisdiction is part of the address. It is recorded on the
  *   registry's `tenant-id` claim, which is where host code will read it from (steps 3b on).
  */
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { DurableObject } from 'cloudflare:workers';
 import type { Jurisdiction } from '@substrat-run/contracts';
 import {
@@ -200,6 +201,8 @@ function addColumn(sql: SqlStorage, table: string, column: string): void {
 
 abstract class DirectoryObjectBase extends DurableObject {
   protected readonly sql: SqlStorage;
+  /** The rows each RPC method reads and writes, as points in the scope-work dataset; none where the environment binds no dataset (`platform-object-work.ts`). */
+  protected readonly objectWork: PlatformObjectWork | undefined;
   protected readonly kernelSql: SwitchSql;
   /** The directory tables placed in this object: the only ones the dual-write may write (step 3b). */
   protected readonly placed: ReadonlySet<string>;
@@ -214,7 +217,8 @@ abstract class DirectoryObjectBase extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
-    this.sql = ctx.storage.sql;
+    this.objectWork = platformObjectWork(ctx, env, kind === 'tenant' ? 'TenantDirectoryDO' : 'DirectoryRegistryDO');
+    this.sql = this.objectWork?.sql ?? ctx.storage.sql;
     this.exportConfig = directoryObjectExportConfigOf(env);
     this.summaryConfig = kind === 'tenant' ? directorySummaryConfigOf(env, registrySummarySender(env)) : null;
     this.installConfig = kind === 'tenant' ? installProjectionConfigOf(env) : null;
@@ -660,6 +664,8 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 }
 
+meterPlatformEntries(DirectoryRegistryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
+
 /** One per tenant (rfc §7.1): everything that is the tenant's. */
 export class TenantDirectoryDO extends DirectoryObjectBase {
   constructor(ctx: DurableObjectState, env: unknown) {
@@ -819,6 +825,8 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     });
   }
 }
+
+meterPlatformEntries(TenantDirectoryDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
 
 /**
  * What a tenant object answers when asked for its summary (`requestSummary`): the projection is off in
