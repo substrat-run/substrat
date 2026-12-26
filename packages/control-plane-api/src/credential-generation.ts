@@ -11,6 +11,10 @@ import type { ScopeHost } from '@substrat-run/kernel';
 /** How many times a rotation tries to raise the generation while another writer raises it too. */
 const GENERATION_ATTEMPTS = 5;
 
+/** The refusal of a rotation whose connection holds a generation that cannot be read. */
+export const GENERATION_UNREADABLE =
+  "the connection's key generation cannot be read, so no new key was written; disconnect the connection and connect it again";
+
 /**
  * #4315 (B3, C1): raise a connection's credential generation, before its new credential is written, and answer
  * the value written. Called by every rotation a person or an app makes, never by a token refresh. A choice of
@@ -26,6 +30,10 @@ export async function raiseCredentialGeneration(
   for (let attempt = 0; attempt < GENERATION_ATTEMPTS; attempt++) {
     const held = await host.admin.getConnectorState(connectionId, SOURCE_CREDENTIAL_GENERATION_KEY, of);
     const current = storedCredentialGeneration.safeParse(held);
+    // A value that does not read as a generation is never started again at 1: a choice recorded for an earlier
+    // generation 1 would then count for the new key. Nothing is written; disconnecting the connection and
+    // connecting again gives a new connection, with no state.
+    if (held !== null && held !== undefined && !current.success) throw substratError('conflict', GENERATION_UNREADABLE);
     const next = storedCredentialGeneration.parse({ generation: (current.success ? current.data.generation : 0) + 1, rotatedAt: new Date(now()).toISOString() });
     if (await host.admin.swapConnectorState(connectionId, SOURCE_CREDENTIAL_GENERATION_KEY, held, next, of)) return next;
   }

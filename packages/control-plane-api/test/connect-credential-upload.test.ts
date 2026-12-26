@@ -32,6 +32,7 @@ import {
 import { assertAllowed, requestConnectCredential, ulid, undeclaredOperations, webCryptoSecretBox, type OperationHandler } from '@substrat-run/kernel';
 import {
   openConnectCredentialForm,
+  GENERATION_UNREADABLE,
   raiseCredentialGeneration,
   refreshConnectorOAuth,
   relayConnectionUpsert,
@@ -582,6 +583,28 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
       expect(await host.admin.getConnectorState(round.id, SOURCE_CREDENTIAL_GENERATION_KEY, of)).toEqual(before);
       expect(await roundMode()).toBe('read-write');
     });
+  });
+
+  // Last in this block: it revokes the connection the tests above share.
+  it('refuses a rotation over a generation that cannot be read, and a new connection puts it right', async () => {
+    const of = { tenantId: t1 };
+    const live = () => host.admin.listConnections(actor, { tenantId: t1, vertical: SLUG, provider: PROVIDER, ownerScopeId: space });
+    // The consent round's connection above is another account's; it is done with.
+    for (const other of (await live()).filter((c) => c.id !== conn.id)) await host.admin.revokeConnection(staff, other.id);
+    await appRelay('before');
+    await host.admin.putConnectorState(conn.id, SOURCE_CREDENTIAL_GENERATION_KEY, { generation: 'two' }, of);
+    await expect(appRelay('refused')).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(GENERATION_UNREADABLE) });
+    expect((await host.admin.openConnection(t1, SLUG, PROVIDER, undefined, space))?.secret.read).toBe('r-before');
+    expect(await host.admin.getConnectorState(conn.id, SOURCE_CREDENTIAL_GENERATION_KEY, of)).toEqual({ generation: 'two' });
+    // Disconnected and connected again: another connection, with no state; its first rotation raises it to 1.
+    await host.admin.revokeConnection(staff, conn.id);
+    await appRelay('again');
+    const fresh = (await live())[0]!;
+    expect(fresh.id).not.toBe(conn.id);
+    expect((await host.admin.openConnection(t1, SLUG, PROVIDER, undefined, space))?.secret.read).toBe('r-again');
+    expect(await host.admin.getConnectorState(fresh.id, SOURCE_CREDENTIAL_GENERATION_KEY, of)).toBeFalsy();
+    await appRelay('rotated');
+    expect(storedCredentialGeneration.parse(await host.admin.getConnectorState(fresh.id, SOURCE_CREDENTIAL_GENERATION_KEY, of)).generation).toBe(1);
   });
 });
 
