@@ -280,8 +280,10 @@ describe('the platform email relay transport (#303)', () => {
     await expect(mail.send(relayInvite())).rejects.toThrow(/relay refused \(403\).*email-sender capability/);
     const bare = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 500, body: { code: 'internal', error: 'internal error' } }).fetchImpl));
     await expect(bare.send(relayInvite())).rejects.toThrow('platform email relay refused (500): internal error');
-    const twin = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 502, body: { error: 'only the twin' } }).fetchImpl));
-    await expect(twin.send(relayInvite())).rejects.toThrow('platform email relay refused (502): unknown error');
+    const older = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 502, body: { error: 'only the twin' } }).fetchImpl));
+    await expect(older.send(relayInvite())).rejects.toThrow('platform email relay refused (502): only the twin');
+    const empty = new PlatformRelayEmailTransport(opts(fakeFetch({ ok: false, status: 502, body: {} }).fetchImpl));
+    await expect(empty.send(relayInvite())).rejects.toThrow('platform email relay refused (502): unknown error');
   });
 
   it("exposes a problem refusal's code as problemCode, and its detail as the sentence, with no error duplicate (#113)", async () => {

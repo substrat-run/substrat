@@ -292,10 +292,12 @@ export async function restoreScope(opts: {
         ...(stores === undefined ? {} : { stores }),
       }),
     (e) => {
-      // A problem document: `detail` is the sentence (#971). It used to read `error` beside it, and
-      // joined the two, which a problem's duplicate turned into the same sentence twice.
-      const body = refusalBody(e) as { detail?: string } | null;
-      return new Error(body?.detail ?? `restore refused: ${e.status} ${e.statusText}`);
+      // The control plane's 422 for a dump it could not load is `{ detail: <the loader's complaint>,
+      // error: <the headline> }`: the headline lives only in `error`, so both are read, and printed
+      // when they differ. A plane that answers only `error`, or only `detail`, reads as that one.
+      const body = refusalBody(e) as { error?: string; detail?: string } | null;
+      const head = body?.error ?? body?.detail ?? `restore refused: ${e.status} ${e.statusText}`;
+      return new Error(body?.detail && body.detail !== head ? `${head} — ${body.detail}` : head);
     },
   );
   console.log(`✓ restored ${tables.length} tables (${rows} rows) into scope ${opts.scopeId}`);

@@ -213,6 +213,9 @@ describe('hostnames', () => {
   it('reads a refusal as "<status>: <detail>", else the raw body', async () => {
     plane(json({ title: 'Bad Request', status: 400, detail: 'a bare public suffix' }, 400));
     await expect(verifyHostname(CP, HEADER, 'x')).rejects.toThrow('400: a bare public suffix');
+    // An older plane answers `error` alone.
+    plane(json({ error: 'a bare public suffix' }, 400));
+    await expect(verifyHostname(CP, HEADER, 'x')).rejects.toThrow('400: a bare public suffix');
     plane(new Response('upstream sad', { status: 502 }));
     await expect(verifyHostname(CP, HEADER, 'x')).rejects.toThrow('502: upstream sad');
   });
@@ -413,12 +416,12 @@ describe('scope tools', () => {
     await expect(adoptScopeServing(base)).rejects.toThrow('adopt-serving refused: 500 Server Error');
   });
 
-  it('restore prints the refusal’s detail', async () => {
+  it('restore prints the headline and the loader’s complaint, as the control plane sends them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wire-restore-'));
     const file = join(dir, 'backup.dump.json');
     writeFileSync(file, JSON.stringify({ tables: [] }));
-    plane(json({ title: 'Unprocessable', status: 422, detail: 'unloadable dump — table x has no DDL' }, 422));
-    await expect(restoreScope({ ...base, file })).rejects.toThrow('unloadable dump — table x has no DDL');
+    plane(json({ title: 'Unprocessable', status: 422, detail: 'table x has no DDL', error: 'restore failed — the backup could not be loaded' }, 422));
+    await expect(restoreScope({ ...base, file })).rejects.toThrow('restore failed — the backup could not be loaded — table x has no DDL');
     plane(new Response('nope', { status: 500, statusText: 'Server Error' }));
     await expect(restoreScope({ ...base, file })).rejects.toThrow('restore refused: 500 Server Error');
     plane(new Response(null, { status: 200 }));
