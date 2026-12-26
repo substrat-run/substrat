@@ -32,12 +32,20 @@ const SECRET = crypto.randomUUID() + crypto.randomUUID();
 const HOST = 'app.region.example.test';
 const TENANT = '01JZ0000000000000000000001';
 const SCOPE = '01JZ0000000000000000000002';
+/** A neutral public name (IANA's), and names whose public DNS answer is an address that must stay shut. */
+const PUBLIC = 'example.com';
+const NAMED_PRIVATE = ['localtest.me', '169.254.169.254.nip.io', '10.0.0.1.nip.io'];
 const haveMinio = existsSync(join(homedir(), '.substrat-local', 'bin', 'minio')) || Boolean(process.env.LOCAL_ENV_MINIO);
 
 const appSource = `
 import { DurableObject } from 'cloudflare:workers';
 export class AppFacet extends DurableObject {
-  async fetch() {
+  async fetch(request) {
+    const u = new URL(request.url).searchParams.get('egress');
+    if (u) {
+      try { const r = await fetch(u, { redirect: 'manual' }); return Response.json({ status: r.status, text: (await r.text()).slice(0, 80) }); }
+      catch (e) { return Response.json({ error: String(e) }); }
+    }
     const sql = this.ctx.storage.sql;
     sql.exec('create table if not exists hits (n integer)');
     sql.exec('insert into hits values (1)');
@@ -94,7 +102,7 @@ const stop = async (n: Node, signal: 'SIGTERM' | 'SIGKILL') => {
 
 const publish = async (n: Node, startedAt: number) => {
   const directory = { regionId: REGION, startedAt, entries: [{ hostname: HOST, release: 'r1',
-    target: { tenantId: TENANT, scopeId: SCOPE, verticalSlug: 'todo', deploymentRef: 'stable', region: null, surface: 'app', primary: true } }] };
+    target: { tenantId: TENANT, scopeId: SCOPE, verticalSlug: 'todo', deploymentRef: 'stable', region: null, surface: 'app', primary: true, outboundHosts: [PUBLIC, ...NAMED_PRIVATE] } }] };
   const body = await new EncryptJWT({ directory }).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
     .setAudience(REGION).setIssuedAt().setExpirationTime('90s').encrypt(await fleetDirectoryKey(REGION, SECRET));
   return call(n, '/internal/region-directory', { method: 'PUT', body, host: 'control.example.test' });
@@ -105,6 +113,8 @@ const hits = async (n: Node) => (JSON.parse((await call(n, '/')).text) as { hits
 async function stream(via: Node, during: () => Promise<unknown>) {
   const acked: number[] = [];
   let failed = 0;
+  const kinds: Record<string, number> = {};
+  const note = (k: string) => { kinds[k] = (kinds[k] ?? 0) + 1; };
   let last = Date.now();
   let longest = 0;
   let live = true;
@@ -113,8 +123,8 @@ async function stream(via: Node, during: () => Promise<unknown>) {
       try {
         const r = await call(via, '/', {}, 2500);
         if (r.status === 200) { acked.push((JSON.parse(r.text) as { hits: number }).hits); longest = Math.max(longest, Date.now() - last); last = Date.now(); }
-        else failed++;
-      } catch { failed++; }
+        else { failed++; note(`status ${r.status}: ${r.text.replace(/\s+/g, ' ').slice(0, 90)}`); }
+      } catch (e) { failed++; note((e as Error).message); }
       await sleep(100);
     }
   })();
@@ -122,7 +132,7 @@ async function stream(via: Node, during: () => Promise<unknown>) {
   await sleep(500);
   live = false;
   await loop;
-  return { acked, failed, longestGapMs: longest };
+  return { acked, failed, kinds, longestGapMs: longest };
 }
 
 describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', () => {
@@ -136,13 +146,13 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     })).outputFiles[0]!.contents;
     config = await writeCapnp({
       compatibility_date: '2026-01-01',
-      vars: { REGION_ID: REGION, RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
+      vars: { REGION_ID: REGION, REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: [PUBLIC, ...NAMED_PRIVATE].join(','), REGION_CLUSTER_ADDRESSES: '127.0.0.1', RATE_LIMITS: JSON.stringify({ credential: { limit: 1200, period: 60 }, ip: { limit: 6000, period: 60 } }) },
       durable_objects: { bindings: [
         { name: 'APPS', class_name: 'AppSupervisor' }, { name: 'DIRECTORY', class_name: 'DirectoryPublisher' }, { name: 'RATE_LIMIT_DO', class_name: 'RateLimitDO' },
       ] },
       worker_loaders: [{ binding: 'LOADER' }],
       migrations: [{ new_sqlite_classes: ['AppSupervisor', 'DirectoryPublisher', 'RateLimitDO'] }],
-    }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true });
+    }, join(dir, 'config'), { workerJs: bundle, secrets: ['REGION_PLATFORM_SECRET'], cluster: true, networks: [{ name: 'EGRESS_NET', allow: ['public'], trustBrowserCas: true }] });
     envFile = join(dir, 'region.env');
     writeFileSync(envFile, `REGION_PLATFORM_SECRET=${SECRET}\n`, { mode: 0o600 });
     const s3 = await freePort();
@@ -179,9 +189,26 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       expect(new Set(run.acked).size).toBe(run.acked.length);
       expect(stored - before - 1).toBeGreaterThanOrEqual(run.acked.length);
       expect(stored - before - 1).toBeLessThanOrEqual(run.acked.length + run.failed);
-      console.log(`planned stop of ${leaving.name}: ${run.acked.length} acknowledged, ${run.failed} failed, longest gap ${run.longestGapMs} ms`);
+      console.log(`planned stop of ${leaving.name}: ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms`);
       await start(leaving);
       expect((await call(leaving, '/')).status).toBe(200);
+    }
+  });
+
+  it('an app reaches a declared public host through the region, and a declared name answering a shut address is refused', async () => {
+    const egress = async (u: string) => JSON.parse((await call(a, `/?egress=${encodeURIComponent(u)}`, {}, 15_000)).text) as { status?: number; text?: string; error?: string };
+    const open = await egress(`https://${PUBLIC}/`);
+    expect(open.status, JSON.stringify(open)).toBe(200);
+    expect(open.text).toMatch(/<html/i);
+    for (const name of NAMED_PRIVATE) {
+      const refused = await egress(`https://${name}/`);
+      expect(refused.status, name).not.toBe(200);
+      console.log(`${name}: ${JSON.stringify(refused)}`);
+    }
+    // Undeclared, an address, and a port other than 443: refused before any connect.
+    for (const u of ['https://example.org/', 'https://93.184.216.34/', `https://${PUBLIC}:8443/`, `http://${PUBLIC}/`]) {
+      const r = await egress(u);
+      expect(r.status === 200 ? 'reached' : 'refused', u).toBe('refused');
     }
   });
 
@@ -193,7 +220,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     expect(stored - before - 1).toBeGreaterThanOrEqual(run.acked.length);
     expect(stored - before - 1).toBeLessThanOrEqual(run.acked.length + run.failed);
     expect(run.longestGapMs).toBeLessThan(40_000);
-    console.log(`kill -9 of a: ${run.acked.length} acknowledged, ${run.failed} failed, longest gap ${run.longestGapMs} ms`);
+    console.log(`kill -9 of a: ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms`);
     await start(a);
   });
 });

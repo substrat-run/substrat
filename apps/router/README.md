@@ -106,7 +106,9 @@ Loader for the apps, no KV. Without a `ROUTES` binding the region is a workerd o
 - Two nodes: `pnpm --filter @substrat-run/router test:region-cluster` (opt-in, in no CI gate, needs the pinned local MinIO
   of `tools/local-env`) runs the bundle on two nodes in cluster mode. On one Mac: a publish through one node is seen by
   the other's next request, both count into one app database, a planned stop of either node under a steady stream loses no
-  acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap.
+  acknowledged write (longest gap 0.2–0.8 s), and kill -9 is survived after the ~20 s lease gap. The same proof has an app reach a declared public host through the
+  region's egress (a real call, so it needs this machine's internet), and a declared, allowed name whose public DNS answer is
+  loopback, link-local or a private address is refused at connect.
 - Not built there: the operator-staged adoption row (it lived in KV). App egress is the `REGION_EGRESS` rule below.
 
 A release is a rolling restart, one instance at a time: wait for its `/ready` on the cluster port, and keep calls
