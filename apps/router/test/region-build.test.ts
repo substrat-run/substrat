@@ -80,6 +80,10 @@ it('a node that lacks one name but has another of equal count still holds the re
   const out = clipped(claim);
   expect(JSON.stringify(out).length).toBeLessThanOrEqual(2500);
   expect(out.runsBy).toEqual({});
+  // Registered is never dropped while runsBy is kept.
+  const wide = { ...claim, runsBy: { schedules: claim.registered.slice(0, 20) }, registered: claim.registered.slice(0, 20), held: [] };
+  const cut = clipped({ ...wide, held: Array.from({ length: 3 }, () => ({ node: 'n'.repeat(64), version: 'v'.repeat(64), runs: Array.from({ length: 16 }, (_, i) => `name-${i}`.padEnd(60, 'x')) })) });
+  expect(cut.registered.length > 0 || Object.keys(cut.runsBy).length === 0).toBe(true);
   // A claim that fits is passed on as it is.
   const small = { version: '1', runs: ['schedules'], runsBy: { schedules: ['a'] }, nodes: 1, registered: ['a'], held: [] };
   expect(clipped(small)).toEqual(small);

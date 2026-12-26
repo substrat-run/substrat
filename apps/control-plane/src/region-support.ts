@@ -37,7 +37,11 @@ export async function regionRunsOf(db: D1Database, regionId: string, now: number
   if (!build || !answeredAt || now - Date.parse(answeredAt) > REGION_BUILD_FRESH_MS) return [];
   const expected = (await db.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ?').bind(regionId).all<{ node_id: string }>()).results.map((r) => r.node_id);
   if (expected.length === 0) return [];
-  return Object.entries(build.runsBy).filter(([, nodes]) => expected.every((node) => nodes.includes(node))).map(([name]) => name).sort();
+  // A claim naming who runs what but not who is registered cannot be judged (a clipped one claims nothing).
+  if (build.registered.length === 0 && Object.keys(build.runsBy).length > 0) return [];
+  // Every expected node must run a name, and so must every recorded node that is not expected yet (or any longer): one that lacks it takes it away, one that has it never helps.
+  const unexpected = build.registered.filter((node) => !expected.includes(node));
+  return Object.entries(build.runsBy).filter(([, nodes]) => [...expected, ...unexpected].every((node) => nodes.includes(node))).map(([name]) => name).sort();
 }
 
 /** The platform's own read of a version's stored manifest, the way `versionImports` is: unaudited, since it is code metadata read every pass. */

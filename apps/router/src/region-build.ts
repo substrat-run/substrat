@@ -76,7 +76,7 @@ const CLAIM_MAX_CHARS = 2500;
  */
 export function clipped(claim: FleetRegionBuild): FleetRegionBuild {
   const none: FleetRegionBuild = { version: claim.version.slice(0, 64), runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
-  for (const attempt of [claim, { ...claim, held: [] }, { ...claim, held: [], registered: [] }, none]) {
+  for (const attempt of [claim, { ...claim, held: [] }, none]) {
     const parsed = fleetRegionBuild.safeParse(attempt);
     if (parsed.success && JSON.stringify(parsed.data).length <= CLAIM_MAX_CHARS) return parsed.data;
   }

@@ -369,13 +369,18 @@ it('credits a region with a name only when every node expected for it says it ru
   await say({ schedules: ['a', 'c'] });
   expect(await regionRunsOf(db, 'west')).toEqual([]);
   expect(regionNodeDifference(['a', 'b'], ['a', 'c'])).toEqual({ missing: ['b'], unexpected: ['c'] });
-  // A node recorded but not expected (a removed one's stale record) neither helps nor holds back.
-  await say({ schedules: ['a', 'b', 'gone'], events: ['a', 'gone'] });
+  // A node recorded but not expected that runs the name never helps; one that lacks it takes it away (a live older server not listed yet could host a release that needs it).
+  await say({ schedules: ['a', 'b', 'c'] }, ['a', 'b', 'c']);
   expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
-  // A stale record of a node that is not expected, running nothing: the region is still credited, and the difference is what the console shows.
   await say({ schedules: ['a', 'b'] }, ['a', 'b', 'c']);
-  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
   expect(regionNodeDifference(['a', 'b'], ['a', 'b', 'c'])).toEqual({ missing: [], unexpected: ['c'] });
+  // Forgotten, it holds nothing back.
+  await say({ schedules: ['a', 'b'] }, ['a', 'b']);
+  expect(await regionRunsOf(db, 'west')).toEqual(['schedules']);
+  // Who runs what, but nobody registered: a clipped claim cannot be judged.
+  await say({ schedules: ['a', 'b'] }, []);
+  expect(await regionRunsOf(db, 'west')).toEqual([]);
   // A region that expects no nodes cannot be checked.
   await db.prepare("DELETE FROM fleet_region_nodes WHERE region_id = 'west'").run();
   await say({ schedules: ['a', 'b'] });
