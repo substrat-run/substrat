@@ -284,6 +284,11 @@ describe('the credential form’s question before the folder is connected', () =
     expect(await said('allowed')).toContain('The app may upload to the folder.');
     expect(await said('failed')).toContain('could not be read or changed just now');
     // "Not allowed" only for a mode read back or written as read.
-    for (const w of ['allowed', 'nothing', 'failed'] as const) expect(await said(w)).not.toMatch(/not allowed|not be allowed|read only now/i);
+    for (const w of ['allowed', 'nothing', 'busy', 'failed'] as const) expect(await said(w)).not.toMatch(/not allowed|not be allowed|read only now/i);
+    // Busy changed nothing and offers the same paired button again; the others offer none.
+    const busy = connectCredentialResponse({ kind: 'stored', location: null, withdrawn: 'busy' }, { requestId, token });
+    expect(busy.headers.get('referrer-policy')).toBe('strict-origin');
+    expect(await busy.text()).toMatch(new RegExp(`name="_token" value="${token}"[\\s\\S]*name="_action" value="withdraw-upload"`));
+    expect(await said('failed')).not.toContain('withdraw-upload');
   });
 });

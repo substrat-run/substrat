@@ -15,6 +15,7 @@ import {
   sourceBindingModeKey,
   sourceBindingModeOf,
   sourceUploadPendingKey,
+  storedSourceUploadConsumed,
   storedSourceUploadPending,
   tenantId,
   verticalConnectorBinding,
@@ -42,6 +43,7 @@ import {
   type SourceUploadPrepared,
   type VerticalConnectorDeps,
 } from '../src/index.js';
+import { claimStateLease, releaseStateLease } from '../src/vertical-connectors.js';
 import { heldVersion } from './held-manifest.js';
 
 /**
@@ -330,6 +332,34 @@ describe('allowing uploads before the app has connected its folder (#4315 A2)', 
     await setSourceBindingMode(host, staff, { ...target, mode: 'read-write' }, modes);
     const back = new Map([[CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_WITHDRAW_UPLOAD]]);
     expect(await submitConnectCredentialForm(deps(), ids(requestId), back)).toEqual({ kind: 'stored', location: null, withdrawn: 'allowed' });
+    expect(await mode()).toBe('read-write');
+  });
+
+  it('207: changes nothing while the bind holds the scope lease, says so, and lets the person press again', async () => {
+    const requestId = await ask(FOLDER);
+    await submitConnectCredentialForm(deps(), ids(requestId), new Map([...key('one'), ['_upload_first', 'read-write']]));
+    await bind(FOLDER);
+    const c = await connection();
+    const leaseDeps = { host, now: () => new Date(clock).toISOString() };
+    const held = (await claimStateLease(leaseDeps, c, space))!;
+    const back = new Map([[CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_WITHDRAW_UPLOAD]]);
+    expect(await submitConnectCredentialForm(deps(), ids(requestId), back)).toEqual({ kind: 'stored', location: null, withdrawn: 'busy' });
+    expect(await mode()).toBe('read-write');
+    await releaseStateLease(leaseDeps, c, space, held);
+    expect(await submitConnectCredentialForm(deps(), ids(requestId), back)).toMatchObject({ withdrawn: 'stopped' });
+    expect(await mode()).toBe('read');
+  });
+
+  it('207: says nothing could be changed when the bind adopted the choice and did not record opening the folder', async () => {
+    const requestId = await ask(FOLDER);
+    await submitConnectCredentialForm(deps(), ids(requestId), new Map([...key('one'), ['_upload_first', 'read-write']]));
+    await bind(FOLDER);
+    const c = await connection();
+    const { opened: _, ...unrecorded } = storedSourceUploadConsumed.parse(await pending());
+    expect(unrecorded.adopted).toBe(true);
+    await host.admin.putConnectorState(c.id, sourceUploadPendingKey(space), unrecorded, of);
+    const back = new Map([[CONNECT_CREDENTIAL_ACTION_FIELD, CONNECT_CREDENTIAL_WITHDRAW_UPLOAD]]);
+    expect(await submitConnectCredentialForm(deps(), ids(requestId), back)).toEqual({ kind: 'stored', location: null, withdrawn: 'failed' });
     expect(await mode()).toBe('read-write');
   });
 

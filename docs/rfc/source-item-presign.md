@@ -1906,8 +1906,10 @@ app that sends `bindOptions`. **Built:**
   (`storedSourceUploadConsumed`: the request, whether the bind opened the folder, and `opened`, the mode row's
   `boundAt` and `setAt` as the adoption wrote them). While the folder's mode row is still exactly that, it is set back
   to read through the mode door; once anything has written the row since, the folder is somebody's later choice and
-  is left as it is, and the page says uploads are allowed. It only narrows, and says "not allowed" only for a mode
-  it read back or wrote as read.
+  is left as it is, and the page says uploads are allowed. It reads, decides and writes under the scope's state
+  lease, the one the bind holds through its adoption, so it never falls between the adoption's steps; a lease
+  another holds answers busy, and the person presses again. A marker adopted with no `opened` answers failed. It
+  only narrows, and says "not allowed" only for a mode it read back or wrote as read.
 - **Adoption** in `bindScope`, under the scope's state lease, which now covers whether the scope was bound, the
   connector's `bind`, the binding's write and the consumption: replaced by compare-and-set with that marker (A2-4), adopted
   through the mode door for the binding just written only when the bind is within the window, the binding is new,

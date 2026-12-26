@@ -17,6 +17,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
 import { setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
+import { claimStateLease, releaseStateLease } from './vertical-connectors.js';
 
 /**
  * #4315 (A2): a person's choice on the platform's credential form for a folder not bound yet in the scope.
@@ -42,13 +43,16 @@ export async function writeSourceUploadPending(host: ScopeHost, of: Of, value: S
  * - `cleared`: the choice was still waiting for the bind, and is gone; the folder will be connected read only.
  * - `stopped`: the bind had opened the folder with this request's choice and nothing has changed it since; it was set
  *   back to read through the mode door.
- * - `allowed`: the app may upload, but because of a later choice (a later submit, or the connection's page), so nothing
+ * - `allowed`: the app may upload, and not because of this request's choice (or no choice of it was found), so nothing
  *   was changed here.
  * - `read`: the folder is connected and read only.
  * - `nothing`: no choice of this request is waiting and the folder is not connected; nothing to say about uploads.
- * - `failed`: the folder's mode could not be read or set just now.
+ * - `busy`: the scope's state lease is taken (the app is connecting the folder, or a sweep is running); nothing was
+ *   read or changed, and the person may press again.
+ * - `failed`: the folder's mode could not be read or set just now, or the bind adopted the choice and did not record
+ *   that it opened the folder.
  */
-export type SourceUploadWithdrawal = 'cleared' | 'stopped' | 'allowed' | 'read' | 'nothing' | 'failed';
+export type SourceUploadWithdrawal = 'cleared' | 'stopped' | 'allowed' | 'read' | 'nothing' | 'busy' | 'failed';
 
 /**
  * Take back the choice the request `requestId` made in `scopeId`, on whichever of the app's connections holds it. Only
@@ -70,36 +74,56 @@ export async function withdrawSourceUploadPending(
     const prepared = await modes.uploader(connection, of.scopeId);
     return prepared.ok ? { mode: prepared.mode, boundAt: prepared.binding.boundAt } : null;
   };
-  try {
-    const connections = await host.admin.listConnections(actor, { tenantId: of.tenantId, vertical: of.vertical });
-    for (const connection of connections) {
-      let held = await host.admin.getConnectorState(connection.id, key, at);
-      const waiting = storedSourceUploadPending.safeParse(held);
-      if (waiting.success && waiting.data.requestId === of.requestId) {
+  /** This request's row on `connection`: its waiting choice, or what the scope's first bind made of it. */
+  const ofThisRequest = (held: unknown) => {
+    const waiting = storedSourceUploadPending.safeParse(held);
+    if (waiting.success) return waiting.data.requestId === of.requestId ? { waiting: true as const } : null;
+    const consumed = storedSourceUploadConsumed.safeParse(held);
+    return consumed.success && consumed.data.requestId === of.requestId ? { waiting: false as const, consumed: consumed.data } : null;
+  };
+  /**
+   * Read, decide and write under the scope's state lease, the one the bind holds from before it reads whether the scope
+   * was bound until its adoption has written the mode and `opened` (207). So the take-back is never between those
+   * steps: a page that says `read` is not followed by the folder opening, and one that says `allowed` is not this
+   * request's opening. Taken by the bind, a sweep or a sync, it answers `busy`, and the person presses again.
+   */
+  const decide = async (connection: Connection): Promise<SourceUploadWithdrawal> => {
+    const leaseDeps = { host, now: () => new Date(modes.now()).toISOString() };
+    const lease = await claimStateLease(leaseDeps, connection, of.scopeId);
+    if (lease === null) return 'busy';
+    try {
+      const held = await host.admin.getConnectorState(connection.id, key, at);
+      const mine = ofThisRequest(held);
+      if (mine === null) return 'nothing';
+      if (mine.waiting) {
         if (await host.admin.swapConnectorState(connection.id, key, held, null, at)) return 'cleared';
-        // A bind consumed it in between: read what it made of it.
-        held = await host.admin.getConnectorState(connection.id, key, at);
+        // A later submit replaced it in between (a bind cannot, while the lease is this call's).
+        return ofThisRequest(await host.admin.getConnectorState(connection.id, key, at)) === null ? 'nothing' : 'failed';
       }
-      const consumed = storedSourceUploadConsumed.safeParse(held);
-      if (!consumed.success || consumed.data.requestId !== of.requestId) continue;
       const now = await modeOf(connection);
+      const { adopted, opened } = mine.consumed;
+      // Adopted with no record of the opening: the adoption did not finish under its lease. Nothing true to say.
+      if (adopted && !opened) return 'failed';
       if (now === null) return 'nothing';
       if (now.mode === 'read') return 'read';
-      const opened = consumed.data.opened;
       if (!opened || opened.boundAt !== now.boundAt) return 'allowed';
       const row = storedSourceBindingMode.safeParse(await host.admin.getConnectorState(connection.id, sourceBindingModeKey(of.scopeId), at));
       if (!row.success || row.data.mode !== 'read-write' || row.data.boundAt !== opened.boundAt || row.data.setAt !== opened.setAt) return 'allowed';
-      try {
-        await setSourceBindingMode(
-          host,
-          actor,
-          { tenantId: of.tenantId, scopeId: of.scopeId, connectionId: connection.id, mode: 'read', changedBy: consumed.data.chosenBy, boundAt: opened.boundAt },
-          modes,
-        );
-        return 'stopped';
-      } catch {
-        return 'failed';
-      }
+      await setSourceBindingMode(
+        host,
+        actor,
+        { tenantId: of.tenantId, scopeId: of.scopeId, connectionId: connection.id, mode: 'read', changedBy: mine.consumed.chosenBy, boundAt: opened.boundAt },
+        modes,
+      );
+      return 'stopped';
+    } finally {
+      await releaseStateLease(leaseDeps, connection, of.scopeId, lease);
+    }
+  };
+  try {
+    const connections = await host.admin.listConnections(actor, { tenantId: of.tenantId, vertical: of.vertical });
+    for (const connection of connections) {
+      if (ofThisRequest(await host.admin.getConnectorState(connection.id, key, at)) !== null) return await decide(connection);
     }
     // No choice of this request anywhere (taken back already, or replaced by a later submit): say what the folder is.
     let read = false;

@@ -181,20 +181,23 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
   // Back to the app only on a return URL the hostname map vouched for, and only as a link (see above).
   const back = (location: string | null) =>
     location ? `<p><a href="${escapeHtml(location)}" rel="noreferrer">Back to the app</a></p>` : '';
+  // #4315 (A2): the take-back button, paired with this browser as the form was, so its page is the form's document.
+  const withdrawForm = () =>
+    `<form method="post"><input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
+    `<p><button type="submit" name="${CONNECT_CREDENTIAL_ACTION_FIELD}" value="${CONNECT_CREDENTIAL_WITHDRAW_UPLOAD}" style="padding:.25rem .75rem;font:inherit">Do not allow uploads</button></p></form>`;
   if (answer.kind === 'stored' && answer.withdrawn !== undefined) {
     const [title, said] = WITHDRAWN[answer.withdrawn];
-    return page(200, title, `<h1 style="font-size:1.25rem">${title}</h1><p>${said}</p>`);
+    const body = `<h1 style="font-size:1.25rem">${title}</h1><p>${said}</p>`;
+    // Busy changed nothing: the person may press again, from the same paired form.
+    if (answer.withdrawn === 'busy') return page(200, title, body + withdrawForm(), { 'set-cookie': pairingCookie(pairing) }, 'strict-origin');
+    return page(200, title, body);
   }
   if (answer.kind === 'stored' && answer.uploadPending) {
     // #4315 (A2): the choice waits for the app's first connection of the folder; this page can take it back, paired
     // with this browser as the form was, so it is the form's document (its POST must carry this origin).
     const next = (answer.location ? 'The key was stored.' : 'The key was stored. You can close this page and go back to the app.') +
       ' Uploads open only if the app connects exactly the folder you were shown within 10 minutes; otherwise it stays read only.';
-    const body =
-      `<h1 style="font-size:1.25rem">Connected</h1><p>${next}</p>` +
-      `<form method="post"><input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
-      `<p><button type="submit" name="${CONNECT_CREDENTIAL_ACTION_FIELD}" value="${CONNECT_CREDENTIAL_WITHDRAW_UPLOAD}" style="padding:.25rem .75rem;font:inherit">Do not allow uploads</button></p></form>` +
-      back(answer.location);
+    const body = `<h1 style="font-size:1.25rem">Connected</h1><p>${next}</p>` + withdrawForm() + back(answer.location);
     return page(200, 'Connected', body, { 'set-cookie': pairingCookie(pairing) }, 'strict-origin');
   }
   if (answer.kind === 'stored') {
@@ -255,8 +258,9 @@ const WITHDRAWN: Record<NonNullable<Extract<ConnectCredentialAnswer, { kind: 'st
   stopped: ['Uploads not allowed', 'The app had already connected the folder and could upload to it. It is read only now.'],
   allowed: [
     'Uploads are allowed',
-    'The app may upload to the folder. That was chosen after this page’s answer, so nothing was changed here. To stop uploads, set the folder to read only on the connection’s page in the dashboard.',
+    'The app may upload to the folder. This page did not change that. To stop uploads, set the folder to read only on the connection’s page in the dashboard.',
   ],
+  busy: ['Not changed yet', 'The folder is busy just now, so nothing was changed. Press the button again in a moment.'],
   read: ['Uploads not allowed', 'The app has connected the folder read only: it may only read it.'],
   nothing: [
     'Nothing to take back',
