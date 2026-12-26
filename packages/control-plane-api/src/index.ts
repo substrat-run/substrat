@@ -224,6 +224,26 @@ export {
   STALE_INTENT_MARGIN_MS,
   type StaleIntentsFiled,
 } from './stale-intents.js';
+// K-69 (#3540): the intent drain's net, noted in the tenant due index, and the pass's comparison with it.
+export {
+  INTENT_DRAIN_NET_NAMED,
+  INTENT_DRAIN_NET_SETTING,
+  intentDrainNetCompare,
+  intentDrainNetOf,
+  intentDrainNetSelects,
+  noteScopeDue,
+  SCOPE_DUE_NOTED_KEY,
+  scopeDueOf,
+  scopeScriptKey,
+  type IntentDrainNet,
+  type IntentDrainNetComparison,
+  type ScopeDue,
+  type ScopeDueIndex,
+  type ScopeDueRef,
+  type ScopeDueRow,
+  type ScopeDueStore,
+  type ScopeDueWalked,
+} from './intent-drain-net.js';
 export {
   drainScopePlatformRequests,
   // D-88: the platform requests a team's allowance pause holds, and the pause one drain reads.

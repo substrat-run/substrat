@@ -120,6 +120,45 @@ export const CONNECTION_DUE_DDL = [
 ] as const;
 
 const isRefPart = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
+/**
+ * K-69 (#3540): the scopes with an intent pending, beside the tenants and the connections and apart from
+ * them. One row per scope whose drain object last left an intent pending, holding when the oldest of them
+ * was requested and which script served the scope then; none when every scope drained to empty. A clear
+ * removes the row: one drain object per scope writes it, one note at a time, so no tombstone has to hold a
+ * stamp against a late note.
+ */
+export const SCOPE_DUE_DDL = [
+  `CREATE TABLE IF NOT EXISTS scope_due (
+     scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, script TEXT NOT NULL, oldest_at INTEGER NOT NULL, stamp INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS scope_due_oldest ON scope_due (oldest_at, scope_id)`,
+] as const;
+
+/** The most scopes one `overdueScopes` read returns. */
+export const SCOPE_DUE_READ_CAP = 200;
+
+/** The scope a due note is about, as its drain object names it. */
+export interface ScopeDueNoteRef {
+  tenantId: string;
+  scopeId: string;
+  /** Which script served the scope at the drain (`scopeScriptKey`). */
+  script: string;
+}
+
+export interface ScopeDueOverdue {
+  scopeId: string;
+  tenantId: string;
+  script: string;
+  /** Epoch ms the oldest pending intent was requested. */
+  oldestAt: number;
+}
+
+export interface ScopeDueOverduePage {
+  /** Oldest first. */
+  scopes: ScopeDueOverdue[];
+  /** More rows were overdue than the read took. */
+  capped: boolean;
+}
+
 
 /** One tenant's row as the index holds it. */
 export interface TenantDueIndexRow {
@@ -159,6 +198,13 @@ export interface TenantDueIndexDo {
   noteConnection(connection: ConnectionSweepRef, stamp: number, nextAt: number | null): Promise<TenantDueNote>;
   /** #3376: the connections whose alarm was noted due more than the overdue bound ago, a page at a time. */
   overdueConnections(query: TenantDueOverdueQuery): Promise<ConnectionDueOverduePage>;
+  /**
+   * #3540: a scope's drain object noting when the oldest intent its drain left pending was requested, or
+   * `null` once none is, which removes the row. The newer stamp wins.
+   */
+  noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'>;
+  /** #3540: the scopes whose oldest pending intent was requested more than the overdue bound ago, oldest first, at most `limit`. */
+  overdueScopes(query: { now: number; overdueAfterMs?: number; limit?: number }): Promise<ScopeDueOverduePage>;
 }
 
 const cursorOf = (earliestAt: number, tenantId: string) => `${earliestAt}:${tenantId}`;
@@ -182,6 +228,41 @@ export function defineTenantDueIndexDO<Env>(): new (ctx: DurableObjectState, env
       );
       for (const ddl of TENANT_DUE_EVIDENCE_DDL) ctx.storage.sql.exec(ddl);
       for (const ddl of CONNECTION_DUE_DDL) ctx.storage.sql.exec(ddl);
+      for (const ddl of SCOPE_DUE_DDL) ctx.storage.sql.exec(ddl);
+    }
+
+    async noteScope(ref: ScopeDueNoteRef, stamp: number, oldestAt: number | null): Promise<'kept' | 'cleared' | 'stale'> {
+      const { tenantId, scopeId, script } = ref ?? ({} as ScopeDueNoteRef);
+      if (![tenantId, scopeId].every(isRefPart) || typeof script !== 'string' || script.length > 400 ||
+        !Number.isSafeInteger(stamp) || (oldestAt !== null && !Number.isSafeInteger(oldestAt))) {
+        throw new Error(`not a scope due note: ${JSON.stringify({ ref, stamp, oldestAt })}`.slice(0, 500));
+      }
+      if (oldestAt === null) {
+        const gone = this.ctx.storage.sql.exec(`DELETE FROM scope_due WHERE scope_id = ? AND stamp <= ?`, scopeId, stamp).rowsWritten;
+        return gone > 0 ? 'cleared' : 'stale';
+      }
+      const changed = this.ctx.storage.sql.exec(
+        `INSERT INTO scope_due (scope_id, tenant_id, script, oldest_at, stamp) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, script = excluded.script,
+           oldest_at = excluded.oldest_at, stamp = excluded.stamp
+         WHERE excluded.stamp >= scope_due.stamp`,
+        scopeId, tenantId, script, oldestAt, stamp,
+      ).rowsWritten;
+      return changed > 0 ? 'kept' : 'stale';
+    }
+
+    async overdueScopes(query: { now: number; overdueAfterMs?: number; limit?: number }): Promise<ScopeDueOverduePage> {
+      const cutoff = query.now - (query.overdueAfterMs ?? TENANT_DUE_INDEX_OVERDUE_MS);
+      const limit = Math.max(1, Math.min(query.limit ?? SCOPE_DUE_READ_CAP, SCOPE_DUE_READ_CAP));
+      // The index range, oldest first; one more than the cap says whether the read stopped at it.
+      const rows = this.ctx.storage.sql.exec<{ scope_id: string; tenant_id: string; script: string; oldest_at: number }>(
+        `SELECT scope_id, tenant_id, script, oldest_at FROM scope_due WHERE oldest_at <= ? ORDER BY oldest_at, scope_id LIMIT ?`,
+        cutoff, limit + 1,
+      ).toArray();
+      return {
+        scopes: rows.slice(0, limit).map((r) => ({ scopeId: r.scope_id, tenantId: r.tenant_id, script: r.script, oldestAt: r.oldest_at })),
+        capped: rows.length > limit,
+      };
     }
 
     async noteConnection(connection: ConnectionSweepRef, stamp: number, nextAt: number | null): Promise<TenantDueNote> {
