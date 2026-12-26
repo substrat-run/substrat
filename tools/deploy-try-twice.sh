@@ -57,8 +57,9 @@ try_once() {
     # shellcheck disable=SC2086 # one word per process id
     kill -TERM $procs 2>/dev/null
     sleep "$grace"
-    # Listed again before the kill: a process started after the first list (under one that was
-    # listed, or under the try itself) is killed with the rest.
+    # Listed again before the kill: a process started after the first list is killed with the
+    # rest while its parent still lives. One whose parent has exited is re-parented away from the
+    # tree and is not found here; the runner's own cleanup ends it with the job.
     again=""
     for p in $procs; do again="$again $(tree "$p")"; done
     # shellcheck disable=SC2086
@@ -67,16 +68,18 @@ try_once() {
   watchdog=$!
   wait "$pid"
   status=$?
-  if [ "$status" -ne 0 ] && [ -e "$marker" ]; then
-    # Stopped by the limit: the watchdog finishes, killing whatever ignored the first signal,
-    # before the next try starts.
+  if [ -e "$marker" ]; then
+    # Stopped by the limit, whatever the status: a command may answer the signal by exiting 0
+    # (pnpm passes on its child's 0), and a deploy that ends exactly at the limit is simply run
+    # once more. The watchdog finishes, killing whatever ignored the first signal, before the
+    # next try starts.
     wait "$watchdog" 2>/dev/null
     rm -f "$marker"
     stopped=1
     return "$status"
   fi
-  # Ended on its own (or succeeded at the limit): the watchdog and its sleep go, so nothing of
-  # the try outlives it. The shell first, so it cannot go on to signal anything; then its sleep.
+  # Ended on its own before the limit: the watchdog and its sleep go, so nothing of the try
+  # outlives it. The shell first, so it cannot go on to signal anything; then its sleep.
   sleeper="$(pgrep -P "$watchdog" 2>/dev/null)"
   kill "$watchdog" 2>/dev/null
   wait "$watchdog" 2>/dev/null
