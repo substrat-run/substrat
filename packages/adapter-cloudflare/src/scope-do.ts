@@ -3696,6 +3696,10 @@ function scopeClass(
       if (runtime === 'facet') return;
       const registration = this.ctx.storage.kv.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       if (!registration || registration.stopped) return;
+      // The wake's own gate: with the switch off (the kill switch) or no tenant, its wake gives up at once,
+      // and arming it on every call would cost an alarm write and an empty run per call. The registration
+      // stays, so the first call after the switch is on again arms it.
+      if (!this.facetMoveRunnable()) return;
       await this.armAlarmBy(Math.max(facetMoveDueAt(registration), Date.now()));
     }
 
@@ -16275,6 +16279,17 @@ function scopeClass(
     }
 
     /**
+     * Whether a registered move can run here: the switch on, the supervisor class bound, and the tenant this
+     * object was provisioned for. The one gate for the wake that runs a move and the call that arms one
+     * (`armDueFacetMove`), so the two cannot part: an arm the wake would refuse is an alarm run for nothing.
+     */
+    private facetMoveRunnable(): { target: DurableObjectNamespace; tenant: string } | null {
+      const target = this.facetMoveTarget();
+      const tenant = this.provisionedFor();
+      return target && tenant ? { target, tenant } : null;
+    }
+
+    /**
      * The alarm's first step on the object form. True when this object has nothing of its own to do:
      * a facet serves the scope (moved, or a rollback still running), or this wake just moved it. A
      * move that did not finish leaves the scope here, whole, records why, and retries after a backoff.
@@ -16288,9 +16303,9 @@ function scopeClass(
       const registration = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       // A move that stopped by itself waits for a person: nothing is armed for it.
       if (!registration || registration.stopped) return false;
-      const target = this.facetMoveTarget();
-      const tenant = this.provisionedFor();
-      if (!target || !tenant) return false;
+      const runnable = this.facetMoveRunnable();
+      if (!runnable) return false;
+      const { target, tenant } = runnable;
       // The alarm is shared: a wake the live reaper, the scope's wake or a handoff armed earlier is not
       // this move's retry. Not due yet, it re-arms for its own time and the ordinary work runs.
       const dueAt = facetMoveDueAt(registration);

@@ -359,7 +359,8 @@ backoff. A record from before the clock starts it at the first wake that reads i
 move (`tries`, its detail saying so). Each stop writes one `facet-move-stopped` error line with the reason, the
 scope's size, the tries and the last error, never a row. A wake after the stop writes nothing. And a registered move
 that no alarm covers is armed by the next call into the object (`migrate`), so a lost alarm delays a move but does
-not strand it. Shown in local workerd (`move-stall.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+not strand it. With the switch off a call arms nothing, as the wake would run nothing; the registration stays, and the
+first call after the switch is on again arms it. Shown in local workerd (`move-stall.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move

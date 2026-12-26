@@ -100,4 +100,28 @@ describe('a registered move no alarm covers', () => {
     await eventually(async () => expect(await routed.scopeClassLocal(s)).toBe('supervised'));
     expect(await count(routed, t as never, s as never)).toBe(2);
   });
+
+  it('is not armed while the move switch is off (the kill switch), and is armed by the first call once it is on', async () => {
+    const { s } = await existingScope();
+    // In its back-off: a call that armed it leaves an alarm set seconds out, which nothing runs in between.
+    const record: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 1, lastError: 'an earlier try failed', lastTriedAt: new Date().toISOString() };
+    await runInDurableObject(stub(s), (_i, state) => Promise.all([state.storage.put(FACET_MOVE_KEY, record), state.storage.deleteAlarm()]));
+    const migrate = () => (stub(s) as unknown as { migrate(): Promise<unknown> }).migrate();
+    const alarm = () => runInDurableObject(stub(s), (_i, state) => state.storage.getAlarm());
+    // The switch, as the deployed object reads it: off, then on again, on this same instance.
+    let on: unknown;
+    const switchTo = (value: 'on' | 'off') =>
+      runInDurableObject(stub(s), (instance) => {
+        const held = instance as unknown as { env: Record<string, unknown> };
+        on ??= held.env;
+        held.env = value === 'on' ? (on as Record<string, unknown>) : new Proxy(on as object, { get: (t, k) => (k === 'SUBSTRAT_SCOPE_FACET_MOVE' ? 'off' : Reflect.get(t, k)) }) as Record<string, unknown>;
+      });
+    await switchTo('off');
+    await migrate();
+    expect(await alarm()).toBeNull();
+    await switchTo('on');
+    await migrate();
+    expect(await alarm()).toBeGreaterThan(Date.now());
+    expect((await registrationOf(s))?.attempts).toBe(1);
+  });
 });
