@@ -536,7 +536,11 @@ wipes what is still marked); a wake whose try fails wipes it once its claim is r
 platform's own move when it throws. An erasure and a deletion end a paused copy's capture and stage (the
 copy then starts again) and wipe a marked copy first, and are refused, with nothing changed, while a move
 or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
-finish with a copy they never reached. A scope that was never moved is not asked: nothing is marked, and
+finish with a copy they never reached. An erasure and a move take turns: the erasure (and a deletion) holds the
+scope's transition claim from before the wipe until its own work is done (the redaction and the broker's, or the
+deletion), and lets it go when it fails too, so a registered move's wake that runs meanwhile is refused, copies
+nothing, and moves the scope after, erased. One that dies holding it frees it when the claim's lease lapses
+(15 minutes). A deletion also drops the scope's alarm. A scope that was never moved is not asked: nothing is marked, and
 its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
 platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
 

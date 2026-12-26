@@ -55,6 +55,7 @@ import { retentionMod, retentionPurgeMod } from './system-remove-module.js';
 import { manyMigrationsMod } from './many-migrations.js';
 import { commentedDdlMod } from './migration-comments.js';
 import { moduleObjectsMod } from './module-objects.js';
+import { generatedColumnsMod } from './generated-columns.js';
 import { fenceDeclaredMod, fenceReusedRightMod, fenceReusedWrongMod, fenceUndeclaredMod, fenceWideMod } from './migration-fence.js';
 import {
   assertAllowed,
@@ -3326,6 +3327,9 @@ export const contractTestModules: ModuleRegistration[] = [
   // #2820: a module's own index and triggers across a restore. Inert for every other suite — only
   // `moduleObjectsContractSuite` grants its entitlement.
   moduleObjectsMod,
+  // A table with generated columns across a restore. Inert for every other suite — only
+  // `generatedColumnsContractSuite` grants its entitlement or reads `gen_items`.
+  generatedColumnsMod,
   // #2553: a module with more migrations than the applied-migrations read once capped at. Every
   // scope in the kit carries it, so the #1236 case reads back over 100 rows on every adapter.
   manyMigrationsMod,
