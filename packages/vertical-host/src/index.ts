@@ -685,6 +685,13 @@ export interface VerticalScopeHost {
    * reason: a host built before it answers 501 here, and the platform skips the scope.
    */
   pruneDrainedEventsLocal?(scopeId: ScopeId, drainedBefore: string, limit: number, due?: boolean): Promise<number>;
+  /** #3540: the same prune, with the scope's own alarm prune judged beside it (`alarmCompare`). */
+  pruneDrainedEventsComparedLocal?(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: unknown }>;
   /**
    * The scope database's size in bytes (#1524), for an on-demand storage reading. OPTIONAL
    * for the reason `redrainCountLocal` is: a host built before it satisfies this interface
@@ -2771,6 +2778,12 @@ export function mountPlatformSurface<Env extends object>(
     const host = deps.hostFor(c.env);
     if (!host.pruneDrainedEventsLocal) {
       return refuseStatus(c, 501, 'this deployment cannot prune its outbox (#1334) — redeploy it');
+    }
+    // #3540: a pass that compares asks for the scope's alarm prune beside its own (`alarmCompare`). The
+    // kernel's parse drops the field, so it is read here; a deployment older than it prunes plainly.
+    if ((raw as { alarmCompare?: unknown }).alarmCompare === true && host.pruneDrainedEventsComparedLocal) {
+      const { pruned, alarm } = await host.pruneDrainedEventsComparedLocal(scope, body.drainedBefore, body.limit, body.due);
+      return c.json({ pruned, alarm });
     }
     return c.json({ pruned: await host.pruneDrainedEventsLocal(scope, body.drainedBefore, body.limit, body.due) });
   });
