@@ -662,6 +662,7 @@ import {
   assertRowOffset,
   type TelemetryPruneReport,
   OPS_FAILURE_RETENTION_DAYS,
+  SWEEP_REPEAT,
   SWEEP_RUN_RETENTION_DAYS,
   SWEEP_RUNS_INTENT_INDEX,
   sweepRunsIntentHasKind,
@@ -1112,6 +1113,8 @@ import {
   ATTACHMENT_SWEEP_LICENCE_DDL,
   ATTACHMENT_SWEEP_LICENCE_TABLE,
   clearOrphanSweepLicence,
+  readDueExecutorRows,
+  type ExecutorWalkStamps,
   condemnLicensedOrphanAttachments,
   consumeOrphanSweepLicence,
   licensedOrphanIds,
@@ -1343,6 +1346,7 @@ import {
   type ScopeStoreRunner,
   type StoreErasureReplay,
   versionRetirementJudgement,
+  CONNECTION_USE_WINDOW,
 } from '@substrat-run/kernel';
 import {
   declaredEntitlementHeld,
@@ -1675,9 +1679,20 @@ const switchSqlOf = (db: Database.Database): SwitchSql => ({
  */
 const READER_CAP = 32;
 
+/** K-69: a scope runtime's walk stamps, kept on it (`ScopeRuntime.walkStamps`). */
+function walkStampsOf(rt: ScopeRuntime): ExecutorWalkStamps {
+  const held = (rt.walkStamps ??= new Map());
+  return { get: (key) => held.get(key) ?? null, set: (key, at) => void held.set(key, at), drop: (key) => void held.delete(key) };
+}
+
 interface ScopeRuntime {
   tenantId: TenantId;
   scopeId: ScopeId;
+  /**
+   * K-69: the executor walk stamps (`readDueExecutorRows`), in memory: this scope has no `_substrat_meta`.
+   * A runtime opened again starts with none, so its first drains walk everything; a load drops them.
+   */
+  walkStamps?: Map<string, string>;
   /** #4591: this scope's signal sockets and write notes, with signals on; absent otherwise. */
   signals?: ScopeSignals;
   /** The scope's file — what `db` opened, and what `reader` opens beside it. */
@@ -2300,6 +2315,10 @@ const KERNEL_DDL = `
     invocation_id TEXT,
     PRIMARY KEY (event_id, consumer_module)
   );
+  -- K-69: the executor retries still to make, by when they are due. Partial, so it holds those rows alone
+  -- and a delivered or dead row pays nothing: a drain finds the due retries without walking the journal or
+  -- the outbox. IF NOT EXISTS in the spine DDL, so existing scopes get it on open.
+  CREATE INDEX IF NOT EXISTS _substrat_deliveries_retry_due ON _substrat_deliveries (next_attempt_at) WHERE next_attempt_at IS NOT NULL;
   -- Attachment metadata facts (#473): one row per object in the per-tenant blob store,
   -- keyed to the owning entity a module manifest declared as an attachmentTarget. Lives
   -- INSIDE the scope database on purpose — scope pull / restore / PITR carry the rows
@@ -3982,7 +4001,6 @@ export class SqliteScopeHost implements ScopeHost {
         drained_at   TEXT,
         at           TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS _substrat_access_log_actor ON _substrat_access_log (actor, id);
       CREATE INDEX IF NOT EXISTS _substrat_access_log_tenant ON _substrat_access_log (tenant_id, id);
       -- Per-subject encryption keys (#37). In the DIRECTORY on purpose: these keys seal
       -- PII inside platform-retained copies of SCOPE databases, so keeping them in the
@@ -6050,6 +6068,9 @@ export class SqliteScopeHost implements ScopeHost {
       // A dump does not carry it; a hand-made one that does is dropped here all the same, so a
       // loaded store's next pass is a dry run.
       clearOrphanSweepLicence(spineSql(db));
+      // K-69: a walk stamp says every event here had its journal row when it was written. A dump's events
+      // arrive with their old ids beside whatever journal it carries, so the next drain walks them all.
+      rt.walkStamps?.clear();
       // #2820: a module's own indexes and triggers went with the dropped tables, and its journal
       // says the migrations that made them ran. Put back from the dump, after the rows they judge
       // and before the kernel derives its own. One statement each, as `prepare` compiles one.
@@ -9996,19 +10017,15 @@ export class SqliteScopeHost implements ScopeHost {
     const isInert = (): boolean => (inert ??= !this.isPrimaryInDirectory(rt.scopeId));
     for (const [id, executor] of this.executors) {
       const deliveryId = `executor:${id}`;
-      // Due = never attempted, or retrying and past its next attempt time.
-      // Terminal rows (next_attempt_at IS NULL) are excluded by the join.
-      const rows = rt.db
-        .prepare(
-          `SELECT o.* FROM _substrat_outbox o
-           LEFT JOIN _substrat_deliveries d
-             ON d.event_id = o.id AND d.consumer_module = ?
-           WHERE o.type = ? AND ${emittedHere('o.')}
-             AND (d.event_id IS NULL
-                  OR (d.next_attempt_at IS NOT NULL AND d.next_attempt_at <= ?))
-           ORDER BY o.id`,
-        )
-        .all(deliveryId, executor.eventType, now) as OutboxRow[];
+      // Due = never attempted, or retrying and past its next attempt time. Never attempted is read
+      // over the last day's events, all of them once a day (`readDueExecutorRows`); the retries from
+      // the journal's due ones. Event ids are minted by this host's clock, retry times by the wall's.
+      const rows = readDueExecutorRows<OutboxRow>(spineSql(rt.db), walkStampsOf(rt), deliveryId, executor.eventType, {
+        now: Date.parse(this.clock()),
+        retryNow: Date.parse(now),
+        firstOnly: false,
+        firstBefore: null,
+      });
 
       for (const row of rows) {
         if (this.scopeWorkRefusal(rt.tenantId, rt.scopeId)) {
@@ -17600,25 +17617,28 @@ export class SqliteScopeHost implements ScopeHost {
       },
 
       recordConnectionUse: async (id: ConnectionId, outcome: ConnectionUseOutcome) => {
-        const now = new Date().toISOString();
+        // The host's clock, so the window the line is written on is judged as the rest of this host's time.
+        const now = this.clock();
         if (outcome.ok) {
+          // Written on change (the kernel's CONNECTION_USE_WINDOW), as the Durable-Object host does.
           this.directory
             .prepare(
               `UPDATE _substrat_connections
                SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
                    status = CASE WHEN status = 'error' THEN 'active' ELSE status END
-               WHERE id = ?`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.okChanges}`,
             )
-            .run(now, id);
+            .run(now, id, CONNECTION_USE_WINDOW.restampBefore(now));
         } else {
+          const message = outcome.error.slice(0, 2000);
           this.directory
             .prepare(
               `UPDATE _substrat_connections
                SET last_error = ?, last_error_at = ?,
                    status = CASE WHEN status = 'revoked' THEN status ELSE 'error' END
-               WHERE id = ?`,
+               WHERE id = ? AND ${CONNECTION_USE_WINDOW.errorChanges}`,
             )
-            .run(outcome.error.slice(0, 2000), now, id);
+            .run(message, now, id, message, CONNECTION_USE_WINDOW.restampBefore(now));
         }
         // #1691: the line is settled — now the data point, off the row's own identity
         // (never the caller's input), fire-and-forget. With the no-op default there is
@@ -17645,7 +17665,8 @@ export class SqliteScopeHost implements ScopeHost {
             `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
              VALUES (?, ?, ?, ?)
              ON CONFLICT (connection_id, state_key)
-             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+             DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+             WHERE _substrat_connector_state.value IS NOT excluded.value`,
           )
           .run(id, key, JSON.stringify(value ?? null), new Date().toISOString());
       },
@@ -17684,7 +17705,8 @@ export class SqliteScopeHost implements ScopeHost {
           `INSERT INTO _substrat_connector_state (connection_id, state_key, value, updated_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT (connection_id, state_key)
-           DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+           DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+           WHERE _substrat_connector_state.value IS NOT excluded.value`,
         );
         // One directory transaction: the fence read and every write commit together, and a write
         // that throws rolls back the ones before it.
@@ -18273,7 +18295,27 @@ export class SqliteScopeHost implements ScopeHost {
         // #1748: the row and its finding in ONE transaction. A replayed drain the unique index
         // ignores observes nothing, which is right only because the first arrival's observation
         // committed with it, or did not commit at all.
+        // Bounded here, not trusted from the sweep: one runaway provider body
+        // must not become a runaway directory row (the #559 rule).
+        const error = entry.error == null ? null : entry.error.slice(0, 2000);
         this.directory.transaction(() => {
+          // The repeat rule both hosts hold an entry to (`SWEEP_REPEAT`): one that says what its unit's
+          // newest row says, inside its rule's window, writes nothing.
+          const repeat = {
+            kind: entry.kind,
+            outcome: entry.outcome,
+            error,
+            scopeId: entry.scopeId ?? null,
+            version: entry.version ?? null,
+            ...(entry.mayRepeat === true ? { mayRepeat: true } : {}),
+            at,
+          };
+          if (SWEEP_REPEAT.ruleOf(repeat)) {
+            const newest = this.directory
+              .prepare('SELECT outcome, error, version, at FROM _substrat_sweep_runs WHERE kind = ? AND unit = ? ORDER BY id DESC LIMIT 1')
+              .get(entry.kind, entry.unit) as { outcome: string; error: string | null; version: string | null; at: string } | undefined;
+            if (SWEEP_REPEAT.held(repeat, newest)) return;
+          }
           const { changes } = this.directory
             .prepare(
               `INSERT OR IGNORE INTO _substrat_sweep_runs
@@ -18292,9 +18334,7 @@ export class SqliteScopeHost implements ScopeHost {
               entry.version ?? null,
               entry.operation ?? null,
               entry.connectionId ?? null,
-              // Bounded here, not trusted from the sweep: one runaway provider body
-              // must not become a runaway directory row (the #559 rule).
-              entry.error == null ? null : entry.error.slice(0, 2000),
+              error,
               entry.elapsedMs ?? null,
               entry.requestId ?? null,
               entry.eventType ?? null,
@@ -19031,6 +19071,8 @@ export class SqliteScopeHost implements ScopeHost {
     // adds the external-account leg so one tenant can hold the same provider
     // under several accounts. Existing data always satisfies the wider key.
     this.directory.exec('DROP INDEX IF EXISTS _substrat_connections_live');
+    // K-73: as the Durable Object host drops it (`ensureDirectoryColumns`): no read but a test's filtered on actor.
+    this.directory.exec('DROP INDEX IF EXISTS _substrat_access_log_actor');
     this.ensureColumn(this.directory, '_substrat_admin_log', 'caused_by', 'caused_by TEXT');
     // #977: after the rebuild above, like `caused_by`.
     this.ensureColumn(this.directory, '_substrat_admin_log', 'on_behalf_of', 'on_behalf_of TEXT');
