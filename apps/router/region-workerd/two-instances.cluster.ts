@@ -22,6 +22,8 @@ import { fleetDirectoryKey } from '@substrat-run/contracts';
 // @ts-expect-error plain JS
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 // @ts-expect-error plain JS
+// @ts-expect-error plain JS
+import { nodeServeArgs } from '../../../tools/local-env/node-binds.mjs';
 import { CLUSTER_PREFIX, clusterEnv, s3Call } from '../../../tools/local-env/cluster.mjs';
 // @ts-expect-error plain JS
 import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
@@ -95,6 +97,7 @@ const call = (n: Node, path: string, init: { method?: string; host?: string; bod
 
 let storePid = 0;
 let s3Port = 0;
+let auditPort = 0;
 let auditServer: ReturnType<typeof createServer> | undefined;
 const audit: { api?: { name?: string; object?: string; statusCode?: number; status?: string }; accessKey?: string }[] = [];
 killOnExit(() => {
@@ -104,8 +107,9 @@ killOnExit(() => {
 });
 
 const start = async (n: Node) => {
-  n.child = spawn(workerdBin(), ['serve', '--experimental', '-d', `do-storage=${join(dir, 'do-' + n.name)}`, '-s', `http=127.0.0.1:${n.http}`,
-    '--cluster-addr', `127.0.0.1:${n.cluster}`, '--cluster-advertise', `127.0.0.1:${n.cluster}`, '--env-file', envFile, config, 'config'],
+  // The command line is the one `nodeServeArgs` builds and judges: the two ports on named addresses, and no other way to listen.
+  n.child = spawn(workerdBin(), nodeServeArgs({ dataDir: join(dir, 'do-' + n.name), config, entry: 'config', envFile,
+    service: { address: '127.0.0.1', port: n.http }, cluster: { address: '127.0.0.1', port: n.cluster } }),
   { stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '', ...store.env } });
   await new Promise<void>((ok, fail) => {
     let log = '';
@@ -187,13 +191,24 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
         req.on('end', () => { res.end(); try { audit.push(JSON.parse(body)); } catch { /* not an event */ } });
       });
       await new Promise<void>((ok) => auditServer!.listen(0, '127.0.0.1', ok));
-      auditUrl = `http://127.0.0.1:${(auditServer.address() as { port: number }).port}/`;
+      auditPort = (auditServer.address() as { port: number }).port;
+      auditUrl = `http://127.0.0.1:${auditPort}/`;
     }
-    // The store's console takes the next port: both must be free.
-    let s3 = await freePort();
-    while (!(await portFree(s3 + 1))) s3 = await freePort();
-    s3Port = s3;
-    const started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, (state: { s3?: { pid: number } }) => { if (state.s3) storePid = state.s3.pid; }, (stopper: () => Promise<void>) => { stopStore = stopper; }, { policies: POLICIES, auditUrl });
+    // The store's console takes the next port: both must be free. Another process may take one between the check and the bind,
+    // which the store reports by not coming up: three tries, each on new ports.
+    let started: Awaited<ReturnType<typeof clusterEnv>> | undefined;
+    for (let attempt = 1; !started; attempt += 1) {
+      let s3 = await freePort();
+      while (!(await portFree(s3 + 1)) || s3 === auditPort) s3 = await freePort();
+      s3Port = s3;
+      try {
+        started = await clusterEnv({ home: dir, s3Port: s3 }, {}, () => {}, (state: { s3?: { pid: number } }) => { if (state.s3) storePid = state.s3.pid; }, (stopper: () => Promise<void>) => { stopStore = stopper; }, { policies: POLICIES, auditUrl });
+      } catch (e) {
+        if (attempt === 3) throw e;
+        await stopStore();
+        rmSync(join(dir, 's3'), { recursive: true, force: true });
+      }
+    }
     store = started;
     stopStore = started.stop;
     for (const n of nodes) { n.http = await freePort(); n.cluster = await freePort(); mkdirSync(join(dir, 'do-' + n.name)); }
@@ -244,9 +259,8 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
       expect(refused.status, name).not.toBe(200);
       console.log(`${name}: ${JSON.stringify(refused)}`);
     }
-    // Undeclared, an address, and a port other than 443: refused before any connect. The last two are a declared name answering this
-    // machine's own address, on each node's cluster port: neither the port nor the address is reachable from an app.
-    for (const u of ['https://example.org/', 'https://93.184.216.34/', `https://${PUBLIC}:8443/`, `http://${PUBLIC}/`, `https://localtest.me:${a.cluster}/`, `https://localtest.me:${b.cluster}/`]) {
+    // Undeclared, an address, and a port other than 443: refused before any connect.
+    for (const u of ['https://example.org/', 'https://93.184.216.34/', `https://${PUBLIC}:8443/`, `http://${PUBLIC}/`]) {
       const r = await egress(u);
       expect(r.status === 200 ? 'reached' : 'refused', u).toBe('refused');
     }

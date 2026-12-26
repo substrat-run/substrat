@@ -7,12 +7,16 @@
  *     public address (workerd also refuses a public cluster address without `unsafePublicAddress`, which is never passed);
  *   - the service port is a specific address, or all addresses only when the caller says it is the public service port.
  * `capnp.mjs` writes both sockets as `127.0.0.1:0` and these flags override them, so the config never carries a wildcard.
+ * Only the local proof starts a node through it today: no deploy path does, so it protects nothing deployed yet.
  */
 import { isIP } from 'node:net';
 
 const WILDCARD = new Set(['0.0.0.0', '::', '[::]', '*', '']);
 
-/** `a.b.c.d` in 10/8, 172.16/12, 192.168/16, or loopback (the local environment); an IPv6 address is not accepted here. */
+/**
+ * The one test of "a private address of this node". Provisioning's own check of the region's private range should be this function (or this
+ * one's range), not a second copy: two lists of the range are two places to get it wrong.
+ * `a.b.c.d` in 10/8, 172.16/12, 192.168/16, or loopback (the local environment); an IPv6 address is not accepted here. */
 export function privateIPv4(address) {
   if (isIP(address) !== 4) return false;
   const [a, b] = address.split('.').map(Number);
@@ -35,6 +39,7 @@ export function nodeServeArgs(o) {
   }
   if (o.envFile) args.push('--env-file', o.envFile);
   args.push(o.config, o.entry);
+  listenersOf(args);
   return args;
 }
 
@@ -43,14 +48,34 @@ export function configBinds(text) {
   return [...text.matchAll(/\baddress\s*=\s*"([^"]*)"/g)].map((m) => m[1]);
 }
 
-/** What a started node listens on, as workerd reports it is not read here: the arguments and the config are the whole of it. */
-export function listenersOf(args, configText) {
-  const flagged = [];
+/**
+ * The command line, judged against an allowlist: exactly the flags `nodeServeArgs` writes, each in its separate form and with a
+ * value that holds the rule, and no other. A flag this does not name (`-i`, `-S`, `--inspector-addr`, `--socket-fd`, the joined
+ * `--flag=value` forms of any of them) throws, so a new way to listen has to be added here on purpose. Answers the addresses the
+ * node will listen on.
+ */
+export function listenersOf(args) {
+  const listens = [];
+  const positional = [];
+  const takes = new Set(['-d', '-s', '--cluster-addr', '--cluster-advertise', '--env-file']);
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '-s' || args[i] === '--socket-addr') flagged.push(args[i + 1].replace(/^[^=]*=/, ''));
-    if (args[i] === '--cluster-addr') flagged.push(args[i + 1]);
-    if (/inspector|--control-fd|--socket-fd/.test(args[i])) throw new Error(`${args[i]} opens another way in`);
+    const a = args[i];
+    if (a === 'serve' && i === 0) continue;
+    if (a === '--experimental') continue;
+    if (takes.has(a)) {
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith('-')) throw new Error(`${a} has no value`);
+      i += 1;
+      if (a === '-s') {
+        if (!/^http=[^=]+:\d+$/.test(value)) throw new Error(`-s ${value}: only the http service socket is allowed`);
+        listens.push(value.slice('http='.length));
+      }
+      if (a === '--cluster-addr') listens.push(value);
+      continue;
+    }
+    if (a.startsWith('-')) throw new Error(`${a} is not a flag a node is started with`);
+    positional.push(a);
   }
-  // A flag replaces the config's address of the same socket, so the config's own are only those no flag names.
-  return { flagged, config: configBinds(configText) };
+  if (positional.length !== 2) throw new Error('a node is started with its config file and its entry name, and nothing else');
+  return listens;
 }
