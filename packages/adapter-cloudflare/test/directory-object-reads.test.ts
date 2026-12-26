@@ -103,6 +103,45 @@ describe('a directory reads its schema once per installer when it starts', () =>
   });
 });
 
+describe('a directory start still holds its triggers to the switch', () => {
+  it('a missing or altered mirror or cut-over trigger is put back on the next start, and no other trigger is touched', async () => {
+    const name = `repair-${ulid()}`;
+    const directory = () => env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(name));
+    await directory().directoryBackfillStatus();
+    const held = (sql: SqlStorage) =>
+      Object.fromEntries((sql.exec(`SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND (name GLOB 'dmirror_*' OR name GLOB 'dcutover_*') ORDER BY name`).toArray() as { name: string; sql: string }[]).map((t) => [t.name, t.sql]));
+    const before = await runInDurableObject(directory(), (_i, state) => {
+      const sql = state.storage.sql;
+      const triggers = held(sql);
+      const mirror = Object.keys(triggers).filter((n) => n.startsWith('dmirror_'));
+      const cutover = Object.keys(triggers).filter((n) => n.startsWith('dcutover_'));
+      // One missing, one altered of each kind, and one whose name only looks like the mirror's ('_' is literal in GLOB).
+      sql.exec(`DROP TRIGGER ${mirror[0]}`);
+      for (const n of [mirror[1]!, cutover[0]!]) {
+        sql.exec(`DROP TRIGGER ${n}`);
+        sql.exec(`CREATE TRIGGER ${n} AFTER INSERT ON tenants BEGIN SELECT 1; END`);
+      }
+      sql.exec(`CREATE TRIGGER dmirrorx_probe AFTER INSERT ON tenants BEGIN SELECT 1; END`);
+      return { triggers, changed: [mirror[0], mirror[1], cutover[0]] };
+    });
+    expect(before.changed.every(Boolean)).toBe(true);
+    await runInDurableObject(directory(), (_i, state) => {
+      try {
+        state.abort('a cold start');
+      } catch {
+        // The abort ends this call: the next one constructs the object again.
+      }
+    }).catch(() => undefined);
+    await directory().directoryBackfillStatus();
+    const after = await runInDurableObject(directory(), (_i, state) => ({
+      triggers: held(state.storage.sql),
+      probe: state.storage.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'dmirrorx_probe'`).toArray().length,
+    }));
+    expect(after.triggers).toEqual(before.triggers);
+    expect(after.probe).toBe(1);
+  });
+});
+
 /** The most times one sqlite_master statement may run in a start (the table and index DDL checks run twice). */
 const SCHEMA_LOOKUPS_PER_STATEMENT = 3;
 /** Rows a cold start may read: 9,382 measured (309,075 before each installer read its triggers once), with room for a few tables more. */
