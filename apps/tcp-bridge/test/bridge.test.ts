@@ -125,7 +125,7 @@ describe('a connection', () => {
     await until(() => closes('idle') === before + 1);
   });
 
-  // About 1.2 s: 16 MiB has to be appended first, enough to fill the kernel's buffers on loopback.
+  // About 1.2 s: 16 MiB has to be appended first, and asked for four times over: loopback buffers can take a lot.
   it('is closed when the client stops reading', { timeout: 15_000 }, async () => {
     const before = closes('stall');
     const im = new ImapFlow({
@@ -136,7 +136,7 @@ describe('a connection', () => {
     const { uid } = (await im.append('INBOX', Buffer.alloc(16 * 1024 * 1024, 'x'))) as { uid: number };
     await im.logout();
     const c = await raw();
-    c.s.write(`a LOGIN "${w.user}" "${w.password}"\r\nb SELECT INBOX\r\nc UID FETCH ${uid} BODY[]\r\n`);
+    c.s.write(`a LOGIN "${w.user}" "${w.password}"\r\nb SELECT INBOX\r\n${[1, 2, 3, 4].map((i) => `f${i} UID FETCH ${uid} BODY[]\r\n`).join('')}`);  // four, so the kernel's buffers cannot hold it all
     await until(() => c.text().includes('BODY[] {'));
     c.s.pause(); // never read again: the kernel buffers fill, the bridge's write stalls
     await until(() => closes('stall') > before, 10_000);

@@ -9,6 +9,7 @@
  *   tsx load/run.ts takeover [--n 1000] [--mode planned|hard]
  *   tsx load/run.ts limits
  *   tsx load/run.ts cycles   [--n 1000] [--rounds 4]
+ *   tsx load/run.ts readers  [--n 1000] [--budget 32] [--msg 1024] [--hold 30]   (signed-in clients that never read; --budget 0 = off)
  *
  * Every scenario also takes --max (4000), --min-free (25) and --churn-cap (12000). An unknown or
  * malformed option, or a reading the guards cannot take, stops the run: a brake never reads as off.
@@ -40,6 +41,13 @@ const SPECS: Record<string, Record<string, OptionSpec>> = {
   rate: { ...common, burst: { kind: 'int', min: 1, max: 2000, def: 1500 }, concurrency: { kind: 'int', min: 1, max: 500, def: 50 } },
   takeover: { ...common, n: { kind: 'int', min: 1, max: 1000, def: 1000 }, mode: { kind: 'enum', values: ['planned', 'hard'], def: 'planned' } },
   limits: { ...common },
+  readers: {
+    ...common,
+    n: { kind: 'int', min: 10, max: 3900, def: 1000 },
+    budget: { kind: 'int', min: 0, max: 4096, def: 32 },
+    msg: { kind: 'int', min: 256, max: 4096, def: 1024 },
+    hold: { kind: 'int', min: 1, max: 600, def: 30 },
+  },
   cycles: { ...common, n: { kind: 'int', min: 1, max: 2000, def: 1000 }, rounds: { kind: 'int', min: 1, max: 50, def: 4 } },
 };
 if (!SPECS[scenario]) {
@@ -542,7 +550,119 @@ async function cycles(): Promise<void> {
   }
 }
 
-const scenarios: Record<string, () => Promise<void>> = { idle, active, rate, takeover, limits, cycles };
+/**
+ * Signed-in clients that ask for a message and never read it, beside a few that do their work. Each
+ * stuck reader fills its kernel buffers and then the bridge's window of 256 KiB; the node-wide budget
+ * for buffered output (`--budget` MB, 0 = off) is what keeps a thousand of them under the unit's cap.
+ */
+async function readers(): Promise<void> {
+  const n = opt.n as number;
+  const budgetMB = opt.budget as number;
+  const msgKiB = opt.msg as number;
+  const hold = (opt.hold as number) * 1000;
+  if (n + 40 > MAX) throw new Error(`more than ${MAX} connections`);
+  world = await bootWorld(1, {
+    total: MAX,
+    perAddress: 100_000,
+    newPerAddressPerMinute: 100_000_000,
+    bufferBudget: budgetMB === 0 ? 1e12 : budgetMB * 1024 * 1024,
+  });
+  const node = world.nodes[0]!;
+  const w = world;
+  const wide = async () =>
+    (await (await fetch(`http://127.0.0.1:${node.adminPort}/health`)).json()) as { open: number; buffered: number; bufferEvicted: number; notSignedIn: number };
+
+  const seed = await Client.open(node.port, w.ca);
+  clients.add(seed);
+  await seed.login(w.user, w.password);
+  const uid = await seed.append(msgKiB * 1024);
+  seed.close();
+  clients.delete(seed);
+
+  // The ones that do their work: a NOOP each second, timed.
+  const healthy: Client[] = [];
+  for (let i = 0; i < 20; i++) {
+    await gate();
+    const c = await Client.open(node.port, w.ca);
+    clients.add(c);
+    await c.login(w.user, w.password);
+    healthy.push(c);
+  }
+  const base = sample(node.pid, true);
+  record({ step: 0, bridgeRssMB: r1(base.rssMB), backendRssMB: r1(sample(world.backend.pid).rssMB) });
+
+  const stuck: Client[] = [];
+  let failed = 0;
+  let next = 0;
+  const peak = new Peak(node.pid);
+  await Promise.all(
+    Array.from({ length: 50 }, async () => {
+      while (next++ < n) {
+        guard();
+        await gate();
+        try {
+          const c = await Client.open(node.port, w.ca);
+          clients.add(c);
+          await c.login(w.user, w.password);
+          c.send(`f1 UID FETCH ${uid} (BODY.PEEK[])\r\n`);
+          c.sock.pause(); // never read again
+          stuck.push(c);
+        } catch {
+          failed++;
+        }
+      }
+    }),
+  );
+
+  const lat: number[] = [];
+  let noopFailed = 0;
+  const t0 = performance.now();
+  let tick = 0;
+  while (performance.now() - t0 < hold) {
+    guard();
+    await Promise.all(
+      healthy.map(async (c, i) => {
+        const t = performance.now();
+        try {
+          await c.cmd(`n${tick}x${i}`, 'NOOP', 10_000);
+          lat.push(performance.now() - t);
+        } catch {
+          noopFailed++;
+        }
+      }),
+    );
+    tick++;
+    await sleep(1000);
+  }
+  const h = await wide();
+  const s = sample(node.pid, true);
+  record({
+    readers: n,
+    budgetMB,
+    messageKiB: msgKiB,
+    openFailed: failed,
+    stuckStillOpen: stuck.filter((c) => !c.closed).length,
+    bridgeOpen: h.open,
+    bufferedMB: r1(h.buffered / 1048576),
+    closedForBudget: h.bufferEvicted,
+    bridgeRssMB: r1(s.rssMB),
+    bridgePeakMB: peak.stop(),
+    backendRssMB: r1(sample(world.backend.pid).rssMB),
+    healthyClients: healthy.length,
+    healthyStillOpen: healthy.filter((c) => !c.closed).length,
+    noopOk: lat.length,
+    noopFailed,
+    noopP50ms: Math.round(pct(lat, 50)),
+    noopP95ms: Math.round(pct(lat, 95)),
+  });
+  await closeAll(healthy);
+  await closeAll(stuck, 1000);
+  await sleep(20_000);
+  // What stays after everything is closed: memory the process keeps, not memory in use.
+  record({ afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide()).open } });
+}
+
+const scenarios: Record<string, () => Promise<void>> = { idle, active, rate, takeover, limits, cycles, readers };
 if (!scenarios[scenario]) {
   console.error('usage: tsx load/run.ts idle|active|rate|takeover|limits [--flag value]');
   process.exit(2);

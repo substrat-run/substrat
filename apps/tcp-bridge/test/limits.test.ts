@@ -8,7 +8,7 @@ import { boot, type World } from './harness.js';
 
 let w: World;
 beforeAll(async () => {
-  w = await boot({ total: 2, perAddress: 5, newPerAddressPerMinute: 1 });
+  w = await boot({ total: 2, perAddress: 5, newPerAddressPerMinute: 1, preAuthShare: 1 }, { signInSignal: 'none' });
 });
 afterAll(() => w?.stop());
 
