@@ -1,3 +1,4 @@
+import { getPath } from 'hono/utils/url';
 import { TENANT_HEADER } from '@substrat-run/control-plane-api';
 import type { BuilderAuth, BuilderIdentity } from '@substrat-run/control-plane-api';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, substratError, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
@@ -146,6 +147,9 @@ export async function resolveWhoami(
   return { user: identity, tenants: await builderTenantsFor(host, user) };
 }
 
+/** The install and update routes, as the path the router matches them on reads. */
+const INSTALL_ROUTE = /\/tenants\/[^/]+\/installs(?:\/[^/]+\/update)?$/;
+
 export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): BuilderAuth {
   return async (request): Promise<BuilderIdentity | null> => {
     const user = await sessionUser(env, request);
@@ -153,7 +157,8 @@ export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): Buil
 
     // Install writes must not register an identity pool during authentication.
     // A verified login with no matching membership is forbidden, even after removal.
-    const install = request.method === 'POST' && /\/tenants\/[^/]+\/installs(?:\/[^/]+\/update)?$/.test(new URL(request.url).pathname);
+    // Judged on the path the routes are matched on (Hono's own `getPath`), in that one normal form.
+    const install = request.method === 'POST' && INSTALL_ROUTE.test(getPath(request));
     const tenants = install
       ? await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id)
       : await builderTenantsFor(host, user);

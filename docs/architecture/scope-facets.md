@@ -1441,6 +1441,23 @@ dynamic import of the whole package does, passes) (`routes-facet-calls.ts` in th
 helpers say so themselves where they find no platform address. A call leaves that list when it has a way in the
 facet.
 
+The reads have one: `door.platform`, a group of calls on the door handle, answered in the script, which holds
+`CONTROL_PLANE_URL` and makes the one `fetch` the app's own worker would (`routes-platform.ts` in `vertical-host`,
+the only place the call is made). They are `listBindings`, `listOwnConnections`, `syncConnections`,
+`requestCheckout`, `listConnectLinks` and `mailInAddress`: a fixed list, each with a strict schema, no path or URL
+to name, and arguments bounded to 64 KiB. The tenant is the handle's, pinned when the platform made it, and the
+scope is the routed one; a call that names either is refused, not overridden. The handle sends no credential. The
+platform takes the call from the caller the dispatch proves, as for an app's own worker, and an unproven one is
+refused: the bindings relay, the connect-link list, the checkout and the sync each refuse a call with neither a
+proven caller nor a credential, and the mail-in address reads only on a proven one. A host older than the verb
+answers that the call is not available, so the group is additive. The source calls (the upload steps, the open,
+the presign and the process) and the call that redeems a proof are not in it yet.
+What is shown, and what is not: local workerd shows a call from the handle, with the script's outbound set as an
+upload sets it and the real egress worker and relay caller check, arriving proven for the asserted tenant, scope
+and app, and refused for another (`apps/vertical-egress/test/relay-from-handle.workerd.test.ts`). It does not show
+Cloudflare applying a dispatch's parameters to a fetch made inside a loopback entrypoint a facet called, which is
+held in local workerd and not yet on a deployed dispatch; the same holds for `peerAs`.
+
 The trusted table holds the builds published as 0.287.0 and 0.288.0. Before a TEST trial, these are still
 needed:
 

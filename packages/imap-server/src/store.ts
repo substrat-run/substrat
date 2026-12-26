@@ -49,13 +49,19 @@ export interface MailStore {
 
 export type LoginResult =
   | { ok: true; /** The account the store is made for; kept in the connection's saved state, so short. */ account: string }
-  | { ok: false; reason: 'invalid' | 'throttled' };
+  /**
+   * `throttled`: too many failures from this place for this account. `paused`: sign-in from this
+   * place is paused for anyone it does not know, whatever this attempt did. `unavailable`: the check
+   * could not be made (its store failed, or it threw); refused, never admitted.
+   */
+  | { ok: false; reason: 'invalid' | 'throttled' | 'paused' | 'unavailable' };
 
 /** What the app supplies to check a password. The protocol knows no hash, no table and no account directory. */
 export interface Authenticator {
   /**
    * Checks an app-specific password for the user name the client gave. Counts attempts across every
-   * connection and node, since only the app sees them all: a `throttled` answer ends the connection.
+   * connection and node, since only the app sees them all: a `throttled` or `paused` answer ends the connection.
+   * One that throws, or answers `unavailable`, refuses the attempt with a tagged NO [UNAVAILABLE].
    */
   login(user: string, password: string, from: { address: string; connection: string }): Promise<LoginResult>;
 }

@@ -76,7 +76,8 @@ persisted by nobody (the app keeps only its hash).
 The control plane's operator reads and acts have their shapes here too: `deliveryRedriveInput` /
 `deliveryRedriveAudit` (a dead-lettered delivery sent again, and its audit row), `ACCESS_LOG_METHODS`
 (every read the access log records), `connectionBindingHealth` / `connectionBindingIssue` and the
-connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`), the cost rollups
+connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`: a line's `unitAmount` is at most
+32 characters, and the return URLs at most 5000, the length the payment provider holds them to), the cost rollups
 (`costDay`, `costAttribution`, `costRollupReading`, the Cloudflare usage and container readings,
 `OBSERVABILITY_RETENTION_DAYS`), and `staleScopesReading` (scopes left behind, by `staleScopeFindingKind`).
 
@@ -478,7 +479,10 @@ into the app's worker (`connectorCallRequest`) and the app's answer
 (`connectorCallResponse`), each parsed on both ends. The platform keeps the sealed credential,
 the bindings and the connector state, and hands the app one connection's worth per call. A field
 declared with `injectAs` is never part of it (D-91, `credentialForCode`): the code names the field by
-reference and the platform adds the value as the request leaves. `credentialsTheAppSees` lists the
+reference and the platform adds the value as the request leaves, only to a request its binding admits
+(`credentialBindingAdmits`, `credential-binding.ts`: hosts, methods and paths). A bound path admits a
+request path only inside it in every reading of the path's one normal form (`path-normal-form`), so a
+spelling the provider's server would read as another path is refused. `credentialsTheAppSees` lists the
 secret fields that are handed over, which is what an install review shows.
 `connectorCallTarget` (`connector-call-target.ts`) is where the router dispatches one such call.
 A connector deployed as its own platform script (`firstPartyConnectorProvider`, a
@@ -682,6 +686,28 @@ own names; a second lands on the same words.
 The event type a write travels under stays the provider's, because it is what routes the delivery.
 See [connections §6.3](https://github.com/substrat-run/substrat/blob/main/docs/architecture/connections.md#63-file-bearing-sources-the-reference-shape).
 
+## Files kept at the customer's storage (`source-item.ts`, `source-upload.ts`)
+
+An item of a customer's own storage can land without its bytes (`fileSourceChange` with `content: 'at-source'`),
+and a person then reads or writes it at the customer's server directly, through a link valid for one object and a
+few minutes (#4315). Both halves are behind switches that are off.
+
+- **Reads** (`source-item.ts`): `sourceItemIdRefusal` holds an item id to the grammar before any provider is asked,
+  `resolvedInsideRoot` judges the fence on what the connector resolved, `judgeSourceReadLink` parses the signed link
+  so it names the resolved object and nothing wider, and `sourceReadResponseHeaders` binds the type and disposition
+  it serves. A link lives `SOURCE_LINK_DEFAULT_TTL_SECONDS` (60), at most `SOURCE_LINK_MAX_TTL_SECONDS` (300). The
+  single-use proof an operation mints carries the `sbsr_` prefix, and the relay paths and their bodies
+  (`SOURCE_ITEM_PRESIGN_PATH`, `SOURCE_ITEM_PROCESS_PATH`, the redeem and settle bodies) are here too, as are the
+  per-install caps (`SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR` and the others).
+- **Uploads** (`source-upload.ts`): `planSourceUpload` sends one `PUT` up to `SOURCE_UPLOAD_PART_BYTES` (16 MiB),
+  else parts; `sourceUploadKey` builds the key from grammar segments, never from the app; `judgeSourceUploadLink`
+  judges each signed upload link, a whole `PUT` or a part, by the same core as reads (`judgeSigV4Link`). A folder is bound `read` by default
+  (`sourceBindingMode`, `SOURCE_BINDING_MODE_DEFAULT`), and a write needs `read-write`. Proofs carry the `sbsu_`
+  prefix; the per-person and per-install limits (`SOURCE_UPLOADS_OPEN_PER_PERSON`,
+  `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR` and the others) and the relay's steps (`sourceUploadStep`) are here.
+
+See [Files at the source](/concepts/files-at-source).
+
 ## Calendar sources (`calendar-source.ts`)
 
 The vocabulary an app sees of a provider that holds calendars and task lists, whichever
@@ -735,6 +761,8 @@ the two assistant subpaths, which take zod and the id schemas and nothing else o
 | `@substrat-run/contracts/invocation-record` | the invocation record the router meters a request by, and `invocationLevelOf`, also exported from the root |
 | `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside an app. Its callers are apps (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
 | `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to an app, so that a deployment holds public keys only. Proposed in RFC wire-signing. There is one version, `substrat-wire/2`, which names the caller app, caller scope and actor (K-66); an envelope in any other form is refused. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the router headers listed as carrying no authority (the field-coverage sample, a peer call's parent request id, and the three client geo headers), and `wireUnsignedHeadersOf` the ones a request of a kind hands on (each only in the form its reader checks: one ULID, or a geo code as the router writes it); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
+| `@substrat-run/contracts/path-forms` | `pathForms` and `collapsedPath`: a request path in every form a router could read it (Hono's decoding, `%25` kept, and fully decoded; empty and dot segments collapsed), so a check on the path and the route the router then matches read the same path. The routes dispatcher and `wireEndpoint` judge paths by it |
+| `@substrat-run/contracts/path-normal-form` | `normalPath`, `decodedPath` and `PATH_DECODE_BOUND`: a path in one normal form for a check whose reader is not the one that serves the path, each segment decoded until it settles (up to the bound), then read as a lenient server could (a backslash as a slash, `;` parameters stripped, dot segments resolved, empty segments kept and then merged). A path that does not settle is cut, and has no readings. Credential bindings and the invocation log in the platform's entry module judge paths by it |
 | `@substrat-run/contracts/wire-up-calls` | `WIRE_UP_CALLS`: the route paths that tell which up-calls a bundle makes with the shared credential, by family (the families themselves, `WIRE_UP_CALL_FAMILIES`, are in the root). The control plane reads a pushed bundle's text for these paths. It is never exported from the root, because the root is in every app's bundle and the table would be found there |
 | `@substrat-run/contracts/path-forms` | `pathForms(path)`: a request path in every form a router could read it (as sent, decoded as Hono decodes it with `%25` kept escaped, decoded fully, each with empty and dot segments collapsed by `collapsedPath`), so a check made on a path and the route then matched read the same path. The wire signing endpoint table and the routes dispatcher judge paths through it |
 | `@substrat-run/contracts/routes-dispatch` | the routes-facet dispatcher's core (scope-facets.md §9), shared by the platform's own routes module and vertical-host's middleware: `dispatchToRoutesFacet`, the headers it strips and keeps (`withoutPlatformHeaders`, `withoutPlatformResponseHeaders`, `ROUTES_KEPT_PLATFORM_HEADERS`), `ROUTES_NODE_HEADER`, `ROUTES_UNMATCHED_HEADER`, and `isPlatformPath` / `isDoorPath`, which judge a path in one normal form through `./path-forms` |
