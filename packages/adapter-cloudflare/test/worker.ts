@@ -5,7 +5,7 @@
  * handler so the Worker is valid. The contract tests drive everything through
  * the exported bindings via `CloudflareScopeHost` — see the contract-*.test.ts files.
  */
-import { platformActorId } from '@substrat-run/contracts';
+import { platformActorId, type SweepRunsPayload } from '@substrat-run/contracts';
 import {
   runCrossVerticalFrom,
   runPlatformSweep,
@@ -620,6 +620,18 @@ export class CadenceDueSweeperDO extends CadenceDueSweeperBase {
  * host the suite registers (`cadenceDueHost(e.CADENCE_DUE_SCOPE)`) reaches this class.
  */
 export const FIRST_DUE_GRACE_MS = 60_000;
+/**
+ * K-69: the first-due script's own settings that a test changes without a push, read on every call by
+ * the scope and by its net sweeper alike: `firstDue` (`SUBSTRAT_EXECUTOR_FIRST_DUE`, `alarm` unless a test
+ * sets `null` to unbind it) and `version` (`SUBSTRAT_VERSION_ID`, as a promote moves it).
+ */
+export const FIRST_DUE_SCRIPT = Symbol.for('substrat.test.first-due-script');
+export const firstDueScript = (): { firstDue?: string | null; version?: string | null } =>
+  ((globalThis as Record<symbol, { firstDue?: string | null; version?: string | null }>)[FIRST_DUE_SCRIPT] ??= {});
+const firstDueSwitch = (): string | undefined => {
+  const value = firstDueScript().firstDue;
+  return value === null ? undefined : (value ?? 'alarm');
+};
 const FirstDueBase = defineScopeDO([scheduleMod, dueMod], {}, { executorFirstAttemptGraceMs: FIRST_DUE_GRACE_MS });
 export class FirstDueScopeDO extends FirstDueBase {
   constructor(ctx: DurableObjectState, env: ScopeDoEnv & CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }) {
@@ -628,7 +640,12 @@ export class FirstDueScopeDO extends FirstDueBase {
       CADENCE_DUE_SCOPE: env.FIRST_DUE_SCOPE,
       SUBSTRAT_PURGE_DUE: 'event',
       SUBSTRAT_CADENCE_DUE: 'alarm',
-      SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return firstDueSwitch();
+      },
+      get SUBSTRAT_VERSION_ID() {
+        return firstDueScript().version ?? undefined;
+      },
       SWEEPER: env.CADENCE_DUE_SWEEPER,
       SUBSTRAT_SCOPE_WORK: scopeWorkRecorder,
       SUBSTRAT_VERTICAL: 'acme',
@@ -1396,6 +1413,10 @@ export interface SweepNetTestState {
   version: string | null;
   answers: Record<string, SweepNetAnswer>;
   visits: Record<string, number>;
+  /** Whether a pass falls in the pulse window (`schedulePulseDue`); in it unless a test says not. */
+  pulse?: boolean;
+  /** The sweep-run entries each scope's visits reported, in order. */
+  reported?: Record<string, SweepRunsPayload['entries']>;
 }
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
@@ -1403,7 +1424,7 @@ export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
 const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
   intervalMs: 3_600_000,
   netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
-  schedulePulse: () => false,
+  schedulePulse: () => sweepNetTest().pulse !== false,
   versionId: () => sweepNetTest().version,
   host: () => {
     const state = sweepNetTest();
@@ -1427,6 +1448,9 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
       checkFreshness: async (_m, _t, s) => {
         if (answer(s).throws === 'freshness') throw new Error('the scope did not answer');
         return answer(s).freshness ?? { checks: [], byAlarm: true };
+      },
+      enqueueSweepRuns: async (s, payload) => {
+        ((state.reported ??= {})[s] ??= []).push(...payload.entries);
       },
     };
   },
@@ -1459,6 +1483,9 @@ export class NetSweeperDO extends NetSweeperBase {
 export const FIRST_DUE_NET_MODE = Symbol.for('substrat.test.first-due-net-mode');
 const FirstDueNetSweeperBase = defineScopeSweeperDO<CadenceDueEnv & { FIRST_DUE_SCOPE: DurableObjectNamespace }>({
   intervalMs: 3_600_000,
+  // Every pass in the pulse window, so whether a visit may start a net does not depend on the wall clock.
+  schedulePulse: () => true,
+  versionId: () => firstDueScript().version ?? null,
   host: (env) => cadenceDueHost(env.FIRST_DUE_SCOPE),
 });
 export class FirstDueNetSweeperDO extends FirstDueNetSweeperBase {
@@ -1467,7 +1494,9 @@ export class FirstDueNetSweeperDO extends FirstDueNetSweeperBase {
       ...env,
       SUBSTRAT_PURGE_DUE: 'event',
       SUBSTRAT_CADENCE_DUE: 'alarm',
-      SUBSTRAT_EXECUTOR_FIRST_DUE: 'alarm',
+      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+        return firstDueSwitch();
+      },
       get SUBSTRAT_SWEEP_NET() {
         return ((globalThis as Record<symbol, unknown>)[FIRST_DUE_NET_MODE] as string | undefined) ?? 'on';
       },
