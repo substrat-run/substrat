@@ -12,7 +12,7 @@
  *   starts the next. It adds no row and no point per read. A window not yet written when the object is
  *   evicted is lost: at most one window's counts.
  * - **Bounded by what one invocation may write.** Analytics Engine takes at most 250 data points per
- *   invocation and drops the rest without a word, and one window is written in one invocation, beside the
+ *   invocation, and points past that may be lost; one window is written in one invocation, beside the
  *   method meter's own point. So a window writes at most {@link ACCESS_PAIRS_MAX} points (200): the first
  *   199 pairs it sees, each its own point, and every row of any further pair counted under `over`/`over`, so
  *   the window's counts still sum to its access rows. Every possible pair (14 whos × 147 methods) is far

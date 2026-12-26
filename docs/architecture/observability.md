@@ -1099,8 +1099,8 @@ and the rows the object writes itself inside another method (`identityTenantPage
   `CD` landing, `WR` lake sealer, `MN` mail-in, `reconcile` for both reconciles), `other` for any other platform
   actor, and `person` for everyone else, staff included. No tenant, scope, principal or parameter is written.
 - **The method** is the access log's own (`AccessLogMethod`), or `other`.
-- **Bounded by one invocation's points:** Analytics Engine takes at most 250 data points per invocation and
-  drops the rest without a word, and a minute is written in one invocation beside the method meter's point. So
+- **Bounded by one invocation's points:** Analytics Engine takes at most 250 data points per invocation, and
+  points past that may be lost; a minute is written in one invocation beside the method meter's point. So
   a minute writes at most 200 points: the first 199 pairs it sees, and `over`/`over` for every row of any
   further pair, so a minute's counts always sum to its access rows. A method outside the access log's list is
   counted as `other`. The minute the object has not written when it is evicted is lost.
