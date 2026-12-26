@@ -31,6 +31,8 @@ import {
 import { currentFenceOf, fencedRefsPredicate } from './entity-requirement.js';
 import { rowDecoder, UNDECODED_ACTOR, type RowDecoder } from './row-decode.js';
 import type { ScopedSql, SqlValue } from './scope-host.js';
+import { OPERATION_SERIES_ID_SLACK_MS } from './operation-series.js';
+import { ulidFloor } from './ulid.js';
 import { REFUSAL_JOURNAL_PREFIX } from './delivery-refusal.js';
 import { OUTBOX_PRUNED_THROUGH_SQL, walkCursorAt, walkCursorPastFloor } from './outbox-prune.js';
 
@@ -1047,6 +1049,15 @@ export function readExecutorDelivery(
  * selects a known column, and a payload grouping binds `'$.<field>'` as a
  * parameter, with the field's own pattern enforced by `eventFacetGroupBy`.
  */
+/** The last millisecond a ULID's time encodes (48 bits). */
+const MAX_ID_TIME = 2 ** 48 - 1;
+
+/** The instant `text` names, when it is written as `toISOString` writes it; otherwise null. */
+function canonicalInstantMs(text: string): number | null {
+  const ms = Date.parse(text);
+  return Number.isSafeInteger(ms) && ms >= 0 && ms <= MAX_ID_TIME && new Date(ms).toISOString() === text ? ms : null;
+}
+
 export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventFacetResult {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
   const where: string[] = [];
@@ -1055,11 +1066,27 @@ export function facetEvents(ctx: TimelineReader, input: EventFacetInput): EventF
     where.push('type = ?');
     params.push(input.type);
   }
+  // The window bounds the key as well as the time, as `operation-series.ts` does and for its reasons:
+  // an id never carries a time before its own `occurred_at`, so every event at or after `since` has an
+  // id at or above `ulidFloor(since)`, and one before `until` an id below a minute past it. The read
+  // then seeks `_substrat_outbox_type_id` (or the key alone) instead of walking every event of the
+  // type. `occurred_at` stays the exact filter. Only for a canonical instant, where comparing the text
+  // and comparing the time agree: any other string is read as before, by the text alone.
   if (input.since !== undefined) {
+    const ms = canonicalInstantMs(input.since);
+    if (ms !== null) {
+      where.push('id >= ?');
+      params.push(ulidFloor(ms));
+    }
     where.push('occurred_at >= ?');
     params.push(input.since);
   }
   if (input.until !== undefined) {
+    const ms = canonicalInstantMs(input.until);
+    if (ms !== null && ms + OPERATION_SERIES_ID_SLACK_MS <= MAX_ID_TIME) {
+      where.push('id < ?');
+      params.push(ulidFloor(ms + OPERATION_SERIES_ID_SLACK_MS));
+    }
     where.push('occurred_at < ?');
     params.push(input.until);
   }
