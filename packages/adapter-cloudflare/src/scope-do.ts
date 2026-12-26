@@ -15339,6 +15339,28 @@ function scopeClass(
       return this.revokeCapabilityAsPlatform(id, actor);
     }
 
+    /** `switchSystemSchedules` as the platform's schedule switch asks for it (`/internal/system-switch`). */
+    switchSystemSchedulesPlatform(
+      moduleId: string,
+      scopeId: string,
+      to: 'on' | 'off',
+      at: string,
+      tenantHeld = false,
+      fence?: string,
+    ): Promise<SwitchOutcome & { instance: string }> {
+      return this.switchSystemSchedules(moduleId, scopeId, to, at, tenantHeld, fence);
+    }
+
+    /** `systemGrantsStatus` as the platform's status read asks for it (`/internal/system-grants`). */
+    systemGrantsStatusPlatform(): Promise<SystemGrantsEntry[]> {
+      return this.systemGrantsStatus();
+    }
+
+    /** `peerGrantsStatus` as the platform's status read asks for it (`/internal/peer-grants`). */
+    peerGrantsStatusPlatform(): Promise<PeerGrantsRow[]> {
+      return this.peerGrantsStatus();
+    }
+
     /** The record of the class is the object form's: a facet's storage holds no other class. */
     private assertObjectForm(door: string): void {
       if (runtime !== 'object') {

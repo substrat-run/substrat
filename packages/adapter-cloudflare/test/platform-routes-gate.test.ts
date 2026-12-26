@@ -7,6 +7,8 @@
  */
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
+import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 // The route table's source, as text: which host a route serves with is not visible from outside it.
 import source from '../../vertical-host/src/index.ts?raw';
@@ -17,24 +19,34 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
   '/internal/configure': "the control plane's instance configuration; the app's own hook answers it",
   '/internal/preview-config': "the control plane's read of a preview's configuration; the app's own hook answers it",
   '/internal/owner-seat': "the control plane's read of an owner's seat; the app's own hook answers it",
+  '/internal/people/erase': "the control plane's erasure of a person; the app's own hook answers it",
+  '/internal/people/logins': "the control plane's read of a person's logins; the app's own hook answers it",
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 94;
+const UNHELD = 89;
 
-function internalRoutes(): string[] {
+/** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
+function internalRoutes(supplied = false): string[] {
   const app = new Hono<{ Bindings: { PLATFORM_SECRET: string } }>();
-  mountPlatformSurface(app, {
-    platformSecret: (env) => env.PLATFORM_SECRET,
+  const required = {
+    platformSecret: (env: { PLATFORM_SECRET: string }) => env.PLATFORM_SECRET,
     hostFor: () => ({}) as unknown as VerticalScopeHost,
     roles: [],
     ownerRoleKey: 'admin',
+  };
+  // Every other dependency answers with a stub, so a registration made conditional on one is reached.
+  // `connectors` stays unset: it must be what `defineConnectors` returns, and its routes register unconditionally.
+  const everything = new Proxy(required, {
+    get: (target, key) => (key in target ? target[key as keyof typeof target] : key === 'connectors' ? undefined : () => undefined),
+    has: () => true,
   });
+  mountPlatformSurface(app, (supplied ? everything : required) as never);
   return [...new Set(app.routes.map((r) => r.path).filter((p) => p.startsWith('/internal/') && !p.endsWith('*')))].sort();
 }
 
 describe('the control plane routes the supervisor holds', () => {
-  const routes = internalRoutes();
+  const routes = internalRoutes(true);
   const held = new Set(Object.keys(PLATFORM_SIGNED_SCOPE_CALLS));
   const named = new Set(Object.keys(ANSWERED_BY_THE_APP));
 
@@ -43,6 +55,11 @@ describe('the control plane routes the supervisor holds', () => {
     if (process.env.SHOW_UNHELD_ROUTES === '1') console.log(rest.join('\n'));
     const how = rest.length > UNHELD ? 'a route is new: hold it, or name it above with its caller' : `lower UNHELD to ${rest.length}`;
     expect(rest.length, `${rest.length} routes are neither held nor named, the count says ${UNHELD}: ${how} (SHOW_UNHELD_ROUTES=1 lists them)`).toBe(UNHELD);
+  });
+
+  it('registers every route whether or not an optional dependency is supplied', () => {
+    // A route registered only when a dependency is present would be counted by neither run alone.
+    expect(internalRoutes(false)).toEqual(routes);
   });
 
   it('names only routes that are registered, and holds none of those it names', () => {
@@ -57,5 +74,40 @@ describe('the control plane routes the supervisor holds', () => {
       expect(at.length, r).toBeGreaterThan(0);
       for (const m of at) expect(m[0], r).toContain('signedHostFor(c)');
     }
+  });
+
+  it("reaches no host from a route it names as the app's own", async () => {
+    // The named routes are answered by hooks the app supplies. Mounted over a host that throws when
+    // touched, each still answers: nothing in the route's own code reaches a scope.
+    const touched: string[] = [];
+    const host = new Proxy({}, { get: (_t, key) => { touched.push(String(key)); throw new Error(`host touched: ${String(key)}`); } });
+    const app = new Hono<{ Bindings: { PLATFORM_SECRET: string } }>();
+    mountPlatformSurface(app, {
+      platformSecret: (env) => env.PLATFORM_SECRET,
+      hostFor: () => host as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'admin',
+      onConfigure: async () => undefined,
+      onReadPreviewConfig: async () => ({}),
+      ownerSeat: async () => ({ state: 'unknown', owner: null, firstSignIn: null, claimLink: null }),
+      erasePerson: async () => ({ logins: 0, seats: 0 }),
+      loginsOf: async () => [],
+    });
+    const ref = { tenantId: ulid(), scopeId: ulid() };
+    const call = (path: string, body?: unknown) =>
+      app.request(path + (body === undefined ? `?tenantId=${ref.tenantId}&scopeId=${ref.scopeId}` : ''), {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { [PLATFORM_SECRET_HEADER]: 's', 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }, { PLATFORM_SECRET: 's' });
+    const answers = await Promise.all([
+      call('/internal/configure', { ...ref, entries: [{ key: 'k', value: 'v' }] }),
+      call('/internal/preview-config', { ...ref, keys: ['k'] }),
+      call('/internal/owner-seat'),
+      call('/internal/people/erase', { ...ref, principal: ulid() }),
+      call('/internal/people/logins', { ...ref, principal: ulid() }),
+    ]);
+    expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200, 200]);
+    expect(touched).toEqual([]);
   });
 });

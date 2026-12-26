@@ -2942,6 +2942,9 @@ interface ScopeStubRpc {
   endDumpCapturePlatform(copyId: string): Promise<{ ended: boolean }>;
   revokeEntityGrantPlatform: ScopeStubRpc['revokeTuple'];
   revokeCapabilityPlatform: ScopeStubRpc['revokeCapabilityAsPlatform'];
+  switchSystemSchedulesPlatform: ScopeStubRpc['switchSystemSchedules'];
+  systemGrantsStatusPlatform: ScopeStubRpc['systemGrantsStatus'];
+  peerGrantsStatusPlatform: ScopeStubRpc['peerGrantsStatus'];
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
   exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
   /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
@@ -16068,6 +16071,8 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantHeld = false,
     /** #2045: the switch call's fence; see `SWITCH_FENCES_DDL`. */
     fence?: string,
+    /** The platform's own route reaches the scope by the name its supervisor holds to a signature. */
+    platformCall = false,
   ): Promise<SwitchOutcome> {
     // #2029: a peer's claims live beside the modules', under its own hold key.
     const holdKey = holdKeyOf(kind, key);
@@ -16080,7 +16085,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const stub = this.scopeStub(scopeId);
     const { instance, ...outcome } = await (kind === 'system'
-      ? stub.switchSystemSchedules(key, scopeId, to, at, tenantHeld, fence)
+      ? (platformCall ? stub.switchSystemSchedulesPlatform(key, scopeId, to, at, tenantHeld, fence) : stub.switchSystemSchedules(key, scopeId, to, at, tenantHeld, fence))
       : stub.switchPeer(key, scopeId, to, at, tenantHeld, fence));
     if (!scopeClaims) throw readError;
     // #2045: a move the fence refused wrote nothing, so it is known to survive nothing and to
@@ -16180,7 +16185,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * its modules, and (#2029) its peers, each by its hold key (`holdKeyOf`).
    */
   private async offInStorage(scopeId: ScopeId): Promise<string[]> {
-    const [modules, peers] = await Promise.all([this.systemGrantsStatusLocal(scopeId), this.peerGrantsStatusLocal(scopeId)]);
+    const [modules, peers] = await Promise.all([
+      this.scopeStub(scopeId).systemGrantsStatus().then((rows) => systemScheduleEntry.array().parse(rows)),
+      this.scopeStub(scopeId).peerGrantsStatus().then((rows) => peerGrantsEntry.array().parse(rows)),
+    ]);
     return [
       ...modules.filter((e) => e.schedules === 'off').map((e) => holdKeyOf('system', e.moduleId)),
       ...peers.filter((e) => e.calls === 'off').map((e) => holdKeyOf('peer', e.vertical)),
@@ -17847,7 +17855,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // plain strings become the published shape here rather than on trust.
     // #1819: `switchInScope` releases a rewind's hold on the module once the switch lands.
     return systemSwitchOutcome.parse(
-      await this.switchInScope('system', scopeId, moduleId, to, new Date().toISOString(), opts?.tenantHeld ?? false, opts?.fence),
+      await this.switchInScope('system', scopeId, moduleId, to, new Date().toISOString(), opts?.tenantHeld ?? false, opts?.fence, true),
     );
   }
 
@@ -17859,7 +17867,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * own admin log onto this by moduleId once it returns.
    */
   async systemGrantsStatusLocal(scopeId: ScopeId): Promise<SystemScheduleEntry[]> {
-    return systemScheduleEntry.array().parse(await this.scopeStub(scopeId).systemGrantsStatus());
+    return systemScheduleEntry.array().parse(await this.scopeStub(scopeId).systemGrantsStatusPlatform());
   }
 
   /**
@@ -17869,7 +17877,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * none — so the platform joins its own log onto this by slug once it returns.
    */
   async peerGrantsStatusLocal(scopeId: ScopeId): Promise<PeerGrantsEntry[]> {
-    return peerGrantsEntry.array().parse(await this.scopeStub(scopeId).peerGrantsStatus());
+    return peerGrantsEntry.array().parse(await this.scopeStub(scopeId).peerGrantsStatusPlatform());
   }
 
   // -- the peer door's far end (#1706) ----------------------------------------

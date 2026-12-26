@@ -354,6 +354,9 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/lifecycle': ['setLifecycle'],
   '/internal/entity-grants/revoke': ['revokeEntityGrantPlatform'],
   '/internal/capabilities/revoke': ['revokeCapabilityPlatform'],
+  '/internal/system-switch': ['switchSystemSchedulesPlatform'],
+  '/internal/system-grants': ['systemGrantsStatusPlatform'],
+  '/internal/peer-grants': ['peerGrantsStatusPlatform'],
 });
 
 /**
@@ -629,6 +632,19 @@ function signedArguments(
       const asked = scopeLifecycle.safeParse(body.lifecycle);
       return held(args.length === 2 && asked.success && same(args[0], asked.data) && (args[1] ?? null) === (body.tenantId ?? null));
     }
+    case 'switchSystemSchedulesPlatform':
+      return held(
+        args.length === 6 &&
+        args[0] === body.moduleId &&
+        args[1] === scopeId &&
+        args[2] === body.to &&
+        typeof args[3] === 'string' &&
+        args[4] === (body.tenantHeld ?? false) &&
+        (args[5] ?? null) === (body.fence ?? null),
+      );
+    case 'systemGrantsStatusPlatform':
+    case 'peerGrantsStatusPlatform':
+      return held(args.length === 0 && query.get('scopeId') === scopeId);
     case 'revokeCapabilityPlatform':
       return held(args.length === 2 && args[0] === body.capabilityId && args[1] === body.actor);
     case 'revokeEntityGrantPlatform': {

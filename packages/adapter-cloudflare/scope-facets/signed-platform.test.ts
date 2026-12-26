@@ -237,6 +237,24 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, ulid() as never, staff, t)).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, platformActorId.parse(ulid()), t)).rejects.toThrow(FINALLY);
     expect(await host.withPlatformProof(gone).revokeCapabilityLocal(s, capability, staff, t)).toBeNull();
+
+    // The schedule switch: module, direction, tenant-held flag and fence are the signed ones; its status reads are held too.
+    const mod = MODULES[0]!.id as never;
+    const fence = 'f-1';
+    const flip = await signed(t, s, post('/internal/system-switch', { scopeId: s, moduleId: mod, to: 'off', tenantHeld: false, fence, tenantId: t }));
+    await expect(host.withPlatformProof(null).systemSwitchLocal(s, mod, 'off', { tenantHeld: false, fence, tenantId: t })).rejects.toThrow(FOR_NOW);
+    await expect(host.withPlatformProof(flip).systemSwitchLocal(s, mod, 'on', { tenantHeld: false, fence, tenantId: t })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(flip).systemSwitchLocal(s, mod, 'off', { tenantHeld: true, fence, tenantId: t })).rejects.toThrow(FINALLY);
+    const ok = await signed(t, s, post('/internal/system-switch', { scopeId: s, moduleId: mod, to: 'off', tenantHeld: false, fence, tenantId: t }));
+    expect((await host.withPlatformProof(ok).systemSwitchLocal(s, mod, 'off', { tenantHeld: false, fence, tenantId: t })).held).toBeDefined();
+    const status = (path: string) => ({ method: 'GET' as const, target: `${path}?scopeId=${s}` });
+    await expect(host.withPlatformProof(null).systemGrantsStatusLocal(s)).rejects.toThrow(FOR_NOW);
+    const read = await signed(t, s, status('/internal/system-grants'));
+    expect(Array.isArray(await host.withPlatformProof(read).systemGrantsStatusLocal(s))).toBe(true);
+    await expect(host.withPlatformProof(read).peerGrantsStatusLocal(s)).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(null).peerGrantsStatusLocal(s)).rejects.toThrow(FOR_NOW);
+    const peers = await signed(t, s, status('/internal/peer-grants'));
+    expect(Array.isArray(await host.withPlatformProof(peers).peerGrantsStatusLocal(s))).toBe(true);
   });
 
   it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {

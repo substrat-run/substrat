@@ -3532,7 +3532,7 @@ export function mountPlatformSurface<Env extends object>(
   // what a deployment built before it answers, and the platform reads it as exactly that.
   app.post('/internal/system-switch', async (c) => {
     const body = systemSwitchBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemSwitchLocal) {
       return refuseStatus(c, 501, 'this deployment cannot switch schedules (#1666) — redeploy it');
     }
@@ -3577,7 +3577,7 @@ export function mountPlatformSurface<Env extends object>(
   // it: a deployment built before this shipped satisfies `VerticalScopeHost` without it.
   app.get('/internal/system-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.systemGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read schedule switches (#1674) — redeploy it');
     }
@@ -3589,7 +3589,7 @@ export function mountPlatformSurface<Env extends object>(
   // deployment holds no admin log), and a 501 naming the redeploy when the host predates it.
   app.get('/internal/peer-grants', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (!host.peerGrantsStatusLocal) {
       return refuseStatus(c, 501, 'this deployment cannot read peer switches (#1706) — redeploy it');
     }
