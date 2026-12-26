@@ -1018,3 +1018,71 @@ public response or used to admit a caller.
 Rollout needs the control plane deployed with the regenerated platform entry, the
 updated `vertical-auth` and `vertical-host` in the app, then a re-push. Updating the dashboard only adds a reader; it cannot
 recover reasons from old deployments. Deploy the updated dashboard to show the checks.
+
+## Rows per method on the control plane's objects
+
+Cloudflare reports the rows a Durable Object reads and writes per class, not per method. The control
+plane's own objects (`ControlPlaneDO`, `TenantDirectoryDO`, `DirectoryRegistryDO`, `PlatformDrainKickDO`)
+count them per entry with the meter the scope objects have (`platform-object-work.ts`, `scope-work.ts`):
+each RPC method the class has, its alarm, and the constructor's work at a cold start (`wake`), from the
+runtime's own cursors, plus the key-value rows (one per key; a `list` by what it returned). Alarms are not
+counted. A method that calls another is one entry, the outer, and two calls interleaved across an `await`
+are not booked on each other. Where the runtime gives no `AsyncLocalStorage`, everything is `unattributed`:
+the control plane has the flag `nodejs_als` for it in `wrangler.jsonc` (both environments), which gives `node:async_hooks`
+alone and no other node builtin, and its worker hands the class to the meter (`object-work-als.ts`); a test holds both.
+
+It writes no row and waits for nothing: a point is one `writeDataPoint` when the entry ends, a dataset that
+throws drops the point, and a call that touched no row writes none, so there is at most one point per call.
+The dataset is the scope-work one (`SCOPE_WORK_DATASET`), bound as `PLATFORM_OBJECT_WORK` in
+`apps/control-plane/wrangler.jsonc`, in both environments; without the binding an object counts nothing.
+A point has the scope-work layout: `blob1` is the class, `blob3` the object, `blob5` is `platform`, `blob6`
+the origin (`platform`, or `wake` for the constructor), `blob7` the method, `double1` rows written,
+`double2` rows read, `double3` statements and key-value operations; the tenant (`index1`) is empty, and an
+object is tied to a tenant by its id when that is needed. The tenant's own read of the dataset
+(`GET /meters/scope-work`) leaves `platform` out.
+
+Which methods read and write the most, per hour, and per call (Analytics Engine SQL, over the scope-work
+dataset; a call is a point, so `calls` counts the calls that touched a row):
+
+```sql
+SELECT
+  toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS hour,
+  blob1 AS class,
+  blob7 AS method,
+  sum(_sample_interval * double1) AS rows_written,
+  sum(_sample_interval * double2) AS rows_read,
+  sum(_sample_interval) AS calls,
+  sum(_sample_interval * double1) / sum(_sample_interval) AS written_per_call,
+  sum(_sample_interval * double2) / sum(_sample_interval) AS read_per_call
+FROM substrat_scope_work
+WHERE blob5 = 'platform' AND blob7 != 'cold-start' AND timestamp > now() - INTERVAL '24' HOUR
+GROUP BY hour, class, method
+ORDER BY rows_written DESC
+LIMIT 50
+```
+
+Cold starts are booked apart. Each construction writes one point of entry `cold-start` (no rows), and the rows its
+constructor ran are the `wake` entry's. The cold starts per hour and what each cost, per class:
+
+```sql
+SELECT
+  toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS hour,
+  blob1 AS class,
+  sumIf(_sample_interval, blob7 = 'cold-start') AS cold_starts,
+  sumIf(_sample_interval * double2, blob7 = 'wake') AS wake_rows_read,
+  sumIf(_sample_interval * double1, blob7 = 'wake') AS wake_rows_written,
+  wake_rows_read / cold_starts AS read_per_cold_start,
+  wake_rows_written / cold_starts AS written_per_cold_start
+FROM substrat_scope_work
+WHERE blob5 = 'platform' AND timestamp > now() - INTERVAL '24' HOUR
+GROUP BY hour, class
+ORDER BY wake_rows_read DESC
+```
+
+Everything the constructor runs is `wake`: the methods it calls (the schema, the read model) are not entries of their own, and its `blockConcurrencyWhile` work (a schema bookmark, the backfill check) is booked there too; rows it reads in work it starts without that call are `unattributed`.
+
+Order by `rows_read` for the reads. Group by `blob3` (and keep `class`) to see which object, and drop
+`method` to compare with Cloudflare's per-class totals. A difference is what runs before this code is
+deployed, the rows an alarm's own scheduling bills, and what happens in the constructor before the first call
+of an object that no entry ran (`unattributed`). A count is the cursor's `rowsWritten`, index entries and the
+rows a trigger writes included.

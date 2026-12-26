@@ -17,12 +17,17 @@ import type { DeployManifest, SweepRunEntry } from '@substrat-run/contracts';
  */
 export const SWEEP_WINDOW_MINUTES = 15;
 
+/** The gap between a sweeper pass's end and the next (the supplied sweeper's interval). */
+export const SWEEP_PASS_MINUTES = 2;
+
 /**
  * How long the scope may go without ANY sweep row — skips included — before the
  * verdicts stop blaming schedules and start naming the sweeper. Two windows: one
- * window is an ordinary cron gap, two is a stopped loop.
+ * window is an ordinary cron gap, two is a stopped loop. Plus one pass: a scope's liveness pulse is held
+ * back while its newest row is under eight minutes old (`PULSE_ROW_REFRESH_MS`), which leaves a live
+ * scope's newest row up to about 30 minutes old when one pass misses it.
  */
-const SWEEPER_SILENT_AFTER_MS = 2 * SWEEP_WINDOW_MINUTES * 60_000;
+export const SWEEPER_SILENT_AFTER_MS = (2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES) * 60_000;
 
 // A type, not an interface: the route's output declares a sweep row loose, and only a type
 // alias is assignable to the index signature that gives it.

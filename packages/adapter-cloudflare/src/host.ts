@@ -924,6 +924,9 @@ import {
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
   type FacetMoveSide,
+  type FacetRollbackFence,
+  type RouteBackRefusal,
+  ROUTE_BACK_STATE,
   type ScopeClass,
 } from './scope-facet-move.js';
 
@@ -2623,7 +2626,9 @@ interface ScopeStubRpc {
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
+  /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
+  fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
@@ -6283,7 +6288,7 @@ export class CloudflareScopeHost implements ScopeHost {
     const stub = this.scopeStub(scopeId);
     // An RPC stub answers any method name, so an old ScopeDO is told apart by what it returns: one
     // without the read rejects the call, and that is refused rather than read as nothing held.
-    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page)).catch((err: unknown) => {
+    const answer = await Promise.resolve(stub.readSubject?.(subjectId, page ?? {})).catch((err: unknown) => {
       if (err instanceof Error && /does not implement|is not a function/i.test(err.message)) return undefined;
       throw err;
     });
@@ -15878,6 +15883,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const to = this.objectFormStub(scopeId);
     try {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
+        // Shown to the facet before anything else touches it: from here on a holder whose lease lapsed
+        // cannot seal it. A facet sealed toward the object form already has only its route left.
+        if ('refused' in (await from.fenceRollback(fence))) throw new FacetMoveError(SUPERSEDED_TRANSITION_REFUSAL);
         const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
         if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId}'s facet has no provision receipt; nothing was rolled back`);
         // Taken up under this claim, counted as one more run from where it stopped.
@@ -15898,8 +15906,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // The route moves back inside the hold, so a call it held runs in the object form, not in the sealed facet.
         let routedBack = false;
         const routeBack = async (): Promise<void> => {
-          const routed = await to.setScopeClassHere('object', fence);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+          // Only to the load the facet's seal names.
+          const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
+          const routed = await to.setScopeClassHere('object', fence, sealedLoad);
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
           routedBack = true;
         };
         const sealed = await copyAndSeal({
