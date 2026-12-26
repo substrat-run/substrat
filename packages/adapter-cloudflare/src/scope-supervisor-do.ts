@@ -376,9 +376,10 @@ const PLATFORM_TENANT_ARG: Readonly<Record<string, number>> = {
 /**
  * The tenant a forwarded call lets the supervisor pin, with the facet's receipt agreeing (`#pinTenant`):
  * the one the platform names (`PLATFORM_TENANT_ARG`), or a move's. A move's final load step
- * (`loadStagedStep`, held to the platform) names the tenant the move read from the source's own receipt
- * (`provisionedFor`), which the load has held the copy to; it pins only once that step is done and
- * admitted, before the move points the route at the facet, so no facet serves without a pinned tenant.
+ * (`loadStagedStep`) is forwarded like `invoke`, by code in the script's own isolate, and names the
+ * tenant the move read from the source's own receipt (`provisionedFor`), which the load has held the copy
+ * to. It pins only once that step is done and admitted, and only when the facet's receipt agrees, before
+ * the move points the route at the facet, so no facet serves without a pinned tenant.
  */
 function pinnableTenantOf(method: string, args: unknown[], reply: SupervisedReply | undefined): string | undefined {
   if (Object.hasOwn(PLATFORM_TENANT_ARG, method)) {

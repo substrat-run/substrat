@@ -90,8 +90,9 @@ The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. 
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
 from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
 platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
-final step (`loadStagedStep`, held to the platform), which the load held the copy to, so a scope that
-is idle when it moves is pinned before the route points at the facet; and the tenant the sweeper's
+final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
+load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
+facet; and the tenant the sweeper's
 roster holds, on its pass's schedule read (`dueScheduleGate`), so a scope moved before a move pinned is
 pinned by its next pass. It pins it only when the facet's receipt (the tenant the scope was provisioned
 for, returned with the reply) names the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the

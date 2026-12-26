@@ -14,6 +14,7 @@ import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@su
 import { ulid } from '@substrat-run/kernel';
 import { DUE_MODULE_ID } from '../../contract-tests/dist/schedule-due-module.js';
 import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { copyAndSeal, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
 import { PIN_OWNER_ROLE, PIN_ROLES } from './fixture/pin-module.js';
 import { pinHost, type PinEnv } from './fixture/worker.js';
@@ -226,5 +227,35 @@ describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', 
     await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + 86_400_000));
     await runDurableObjectAlarm(supervisor(s));
     await eventually(async () => expect((await done(s)).fires).toBe(1));
+  });
+
+  it('a load step that is not the last pins nothing, nor one the load refuses', async () => {
+    const { t, s } = await quietScope();
+    // The destination watched step by step: the pin as each step that is not the last leaves it.
+    const to = supervisor(s) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const notLast: (string | null)[] = [];
+    const watched = new Proxy(to, {
+      get: (target, name) => {
+        if (typeof name !== 'string' || name === 'then') return undefined;
+        if (name !== 'loadStagedStep') return (...a: unknown[]) => target[name]!(...a);
+        return async (...a: unknown[]) => {
+          const answer = (await target[name]!(...a)) as { done?: true };
+          if (answer.done !== true) notLast.push(await pinned(s));
+          return answer;
+        };
+      },
+    }) as unknown as FacetMoveSide;
+    const from = objectDo(s) as unknown as FacetMoveSide;
+    await copyAndSeal({ scopeId: s, tenantId: t, from, to: watched, toClass: 'supervised', loadPieceRows: 1 });
+    expect(notLast.length).toBeGreaterThan(1);
+    expect(notLast.every((p) => p === null)).toBe(true);
+    // The last step, done and admitted, pins.
+    expect(await pinned(s)).toBe(t);
+
+    // A step the load refuses (here a scope with no stage) pins nothing.
+    const other = scopeId.parse(ulid());
+    const stub = supervisor(other) as unknown as { loadStagedStep(id: string, d: string, o: unknown): Promise<{ refused: unknown }> };
+    expect((await stub.loadStagedStep(ulid(), other, { provisionedFor: t })).refused).not.toBe(false);
+    expect(await pinned(other)).toBeNull();
   });
 });
