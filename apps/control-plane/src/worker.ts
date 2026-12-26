@@ -1,5 +1,6 @@
 import './object-work-als.js';
 import { projectClone } from './project-clone.js';
+import { differingTablesOf, directoryCopyFaultCauseOf, fileDirectoryCopyFault } from './directory-copy-fault.js';
 import { endTenantStudio, type TenantStudioEnd } from '@substrat-run/control-plane-api';
 import type { VerticalConnectorDeps } from '@substrat-run/control-plane-api';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, studioRecordBackfillService, studioAdmittedScopesFor, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
@@ -113,6 +114,7 @@ import {
 import { SOURCE_ITEM_PRESIGN_PATH, SOURCE_ITEM_PROCESS_PATH, SOURCE_UPLOAD_RELAY_PREFIX, sourceUploadStep, SubstratError as SourceReadError } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import { buildPackagesList } from './build-packages-list.js';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -176,6 +178,7 @@ import {
   type PeerIntentAnswer,
   type ScopeAttachments,
   isActiveContentType,
+  type ServingPointer,
 } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
@@ -8032,8 +8035,9 @@ export default {
             .catch((err: unknown) =>
               console.error('directory-backup: recording the failure failed', err instanceof Error ? err.message : String(err)),
             );
+        const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
+        const copyDay = new Date().toISOString().slice(0, 10);
         try {
-          const byReference = parseDirectoryCopyByReference(env.DIRECTORY_BACKUP_BY_REFERENCE);
           if (byReference.invalid) console.error('directory-backup:', byReference.invalid, '- taking the copy as off');
           const backup = await backupDirectoryIfDue({
             admin: host.admin,
@@ -8057,6 +8061,9 @@ export default {
           const faults = referenceFaults(backup.referenceCheck);
           if (faults.length) {
             console.error('directory-backup: a by-reference copy would have differed in append-only tables', faults);
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: 'differs', detail: differingTablesOf(faults),
+            });
           }
           // #2868: a copy that started and never finished is waited out, not retried; every pass
           // that waits says so, so a backup failing that way is as loud as one that throws.
@@ -8067,7 +8074,14 @@ export default {
           const message = err instanceof Error ? err.message : String(err);
           console.error('directory-backup failed', message);
           // #3422: two days of failed copies went unseen because this line was all there was.
-          await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          // A copy asked to read by reference files its own row, once per copy and cause; the generic row
+          // would be one per try.
+          if (byReference.mode === 'off') await recordDirectoryCopyFailure(`the directory copy failed: ${message}`, errorCodeOf(err) ?? null);
+          else {
+            await fileDirectoryCopyFault({
+              admin: host.admin, actor: SWEEP_ACTOR, mode: byReference.mode, day: copyDay, cause: directoryCopyFaultCauseOf(err), detail: message,
+            });
+          }
         }
       }
 
@@ -9382,6 +9396,27 @@ export default {
       const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // Which platform packages each running app version was built with (`build-packages-list.ts`): the
+    // active production scopes grouped by the version they run, oldest first. Staff only, never the
+    // service token: the answer names apps. Read-only; the tail line carries counts only.
+    app.get('/api/build-packages', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const host = hostFor(c.env);
+      const scopes = await host.admin.listScopes(actor, { status: 'active' });
+      // The pointer is read only when a scope is on a serving script, as the other readers of the running version do.
+      const serving = new Map<string, ServingPointer>();
+      if (scopes.some((x) => x.servingRef)) {
+        for (const v of await host.admin.listVerticals(actor)) {
+          if (v.servingRef && v.servingVersionId) serving.set(v.slug, { ref: v.servingRef, versionId: v.servingVersionId, ...(v.earlierMajors?.length ? { earlier: v.earlierMajors.map((m) => ({ ref: m.ref, versionId: m.versionId })) } : {}) });
+        }
+      }
+      const rows = await buildPackagesList(scopes, serving, (app, id) => host.admin.getVersion(actor, id, app));
+      console.log('build-packages', JSON.stringify({ versions: rows.length, unknown: rows.filter((r) => r.packages === null).length }));
+      return c.json({ versions: rows });
     });
 
     // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
