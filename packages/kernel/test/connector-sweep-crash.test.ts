@@ -409,6 +409,38 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(w.marker(id)?.pending?.map((p) => p.holder)).toEqual(['h1', 'h2', 'h3']);
   });
 
+  it('closes each kind of row only after its write has landed, however late it lands', async () => {
+    const clock = { now: T0 };
+    const id = cid();
+    const w = world({ [id]: 'acme' }, clock);
+    const landedWhile: string[] = [];
+    // The write lands a few ticks after the recorder is called, as the directory's does; what counts is
+    // whether the attempt is still open when it lands.
+    const late = (sweeper: ConnectorSweepOptions['sweepers'][string]) =>
+      options(w, clock, { acme: sweeper }, {
+        recordSweepRun: async (e) => {
+          const holder = w.marker(id)?.holder;
+          await new Promise((r) => setTimeout(r, 5));
+          // Still this sweep's attempt, and still open: not closed, and not a later sweep's.
+          const m = w.marker(id);
+          landedWhile.push(`${e.outcome}:${m?.open && m.holder === holder ? 'open' : 'closed'}`);
+          w.write(e);
+        },
+        connectionLandings: { read: async () => ({ kind: 'none' }), binders: {}, binderFor: () => ({ list: async () => [], bind: async () => undefined }) },
+      });
+    const results: ConnectorSweepOptions['sweepers'][string][] = [
+      async () => { throw new Error('provider down'); },
+      async () => ({ found: 0, failed: [] }),
+      async () => ({ found: 1, failed: [], unsupported: [{ scopeId: 's1', reason: 'not this kind' }] }),
+      async () => ({ found: 1, failed: [], landed: 0 }),
+    ];
+    for (const sweeper of results) {
+      await runConnectorSweep(w.host, late(sweeper));
+      clock.now += 15 * MIN;
+    }
+    expect(landedWhile).toEqual(['failed:open', 'skipped:open', 'unsupported:open', 'ok:open']);
+  });
+
   it('a failed row that never lands keeps the attempt open, so a pass ending there is told as a died sweep', async () => {
     const clock = { now: T0 };
     const id = cid();
@@ -430,29 +462,42 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     const theirs = openMarker(w, id, T0);
     const admin = (w.host as unknown as { admin: { swapConnectorState: unknown; putConnectorState?: unknown } }).admin;
     admin.swapConnectorState = async () => false;
-    admin.putConnectorState = async () => { throw new Error('a put is not expected'); };
+    // A put that would succeed, so a fallback to it shows: it would replace their open attempt.
+    let puts = 0;
+    admin.putConnectorState = async (cid: string, key: string, value: unknown) => {
+      puts += 1;
+      w.setMarker(cid, value as SweepMarker);
+      void key;
+    };
     let polls = 0;
     clock.now += MIN;
     const report = await runConnectorSweep(w.host, options(w, clock, { acme: async () => { polls += 1; } }));
     expect(polls).toBe(0);
     expect(report.connectionsSkipped).toBe(1);
+    expect(puts).toBe(0);
     expect(w.marker(id)).toEqual(theirs);
   });
 
-  it("another owner's outcome does not make this attempt's death read as finished", async () => {
+  it.each([
+    ['fails', (release: { fn: () => void }) => new Promise<unknown>((_r, reject) => { release.fn = () => reject(new Error('provider down')); })],
+    ['lands nothing (an OK that may repeat)', (release: { fn: () => void }) => new Promise<unknown>((resolve) => { release.fn = () => resolve({ landed: 0 }); })],
+  ] as const)("another owner's sweep that %s does not make this attempt's death read as finished", async (_name, sweep) => {
     const clock = { now: T0 };
     const id = cid();
     const w = world({ [id]: 'acme' }, clock);
-    let release: () => void = () => undefined;
-    // The earlier owner, still sweeping when the later one starts.
-    const earlier = runConnectorSweep(w.host, options(w, clock, { acme: () => new Promise<void>((_r, reject) => { release = () => reject(new Error('provider down')); }) }));
+    const release = { fn: () => undefined as void };
+    // The earlier owner, still sweeping when the later one starts. Its row is stamped a moment after the
+    // recorder is called, as a real write is.
+    const earlier = runConnectorSweep(w.host, options(w, clock, { acme: () => sweep(release) }, {
+      recordSweepRun: async (e) => { clock.now += 1; w.write(e); },
+    }));
     await new Promise((r) => setTimeout(r, 0));
     clock.now += 2 * MIN;
     // The later owner dies inside its sweep: its marker stays open.
     void runConnectorSweep(w.host, options(w, clock, { acme: () => new Promise<void>(() => undefined) }));
     await new Promise((r) => setTimeout(r, 0));
     clock.now += MIN;
-    release(); // the earlier one fails, writing its row after the later one started, and closes
+    release.fn(); // the earlier one ends, writing its row after the later one started, and closes
     await earlier;
     expect(w.marker(id)).toMatchObject({ open: true, othersClosedAt: expect.any(String) });
     clock.now += 21 * MIN;
@@ -471,7 +516,7 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     expect(attempts(w, id)).toHaveLength(1);
   });
 
-  it('a row that may be held back closes first, every other row is written first, and an outcome after an open marker is no crash', async () => {
+  it('every row is written before the close, and an outcome after an open marker is no crash', async () => {
     const clock = { now: T0 };
     const id = cid();
     const w = world({ [id]: 'acme' }, clock);
@@ -483,7 +528,7 @@ describe('the attempt marker in place of an attempt row per sweep', () => {
     await runConnectorSweep(w.host, watching(async () => undefined)); // a sweeper that counts nothing always writes
     clock.now += 15 * MIN;
     await runConnectorSweep(w.host, watching(async () => { throw new Error('provider down'); }));
-    expect(seen).toEqual(['ok~:closed', 'ok:open', 'failed:open']);
+    expect(seen).toEqual(['ok~:open', 'ok:open', 'failed:open']);
     expect(w.marker(id)?.open).toBe(false);
     // A failed sweep whose pass ended after its row and before its close: open past its time, with an
     // outcome since it started. A finished sweep, so no attempt row and no back-off.
