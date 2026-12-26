@@ -57,8 +57,9 @@ export async function checkAttemptStore(make: () => AttemptStore | Promise<Attem
   {
     const s = await make();
     const hold = (id: string) => c('a', { hold: { id, ttlMs: 2 * D, max: 2 } });
-    const got = (await s.add([hold('1'), hold('2'), hold('3')], T)).map((r) => r?.held);
-    if (got.join() !== 'true,true,false') fail('at most `max` holds', got);
+    const first = await s.add([hold('1'), hold('2'), hold('3')], T);
+    const got = first.map((r) => `${r?.held}/${r?.holds}`);
+    if (got.join() !== 'true/1,true/2,false/2') fail('at most `max` holds, each answering how many are held', got);
     const again = (await s.add([c('a', { release: '1' }), hold('4')], T))[1];
     if (!again?.held) fail('a released hold makes room', again);
     const expired = (await s.add([hold('5')], T + 2 * D))[0];

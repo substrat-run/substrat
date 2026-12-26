@@ -7,49 +7,56 @@ import type { Authenticator, LoginResult } from './store.js';
  *
  * Four keys, each a decaying count of DECIDED failures (a password checked and found wrong), each
  * held at a ceiling so it recovers in a bounded time however long it was hammered. A success adds
- * nothing to any of them, and an attempt refused before its password is checked adds nothing either.
+ * nothing and takes nothing away, and an attempt refused before its password is checked adds nothing.
  *   - the pair (source, account) refuses (`throttled`) once it holds `pair.refuseAfter` failures,
  *     without the password being checked, until one of them has decayed. Its ceiling is that same
- *     number, so the pair is refused for at most `pair.decayMs` after its last checked failure: a person typing the right password
- *     once a minute after a refusal gets in within `2 × pair.decayMs` (2 minutes by default), and so
- *     does one whose stale client had retried for 30 minutes, counted from when it stops; while it
- *     goes on, it is given one check per `pair.decayMs`, like anyone else. A success clears the pair.
+ *     number, so the pair is refused for at most `pair.decayMs` after its last checked failure, and
+ *     then it has room for one: one checked guess per `pair.decayMs` (about 60 an hour, plus the
+ *     first five, by default) for one account from one source, however many connections try. A
+ *     person typing the right password once a minute after a refusal gets in within
+ *     `2 × pair.decayMs` (2 minutes by default), and so does one whose stale client had retried for
+ *     30 minutes, counted from when it stops.
  *   - the source, the network around it, and the account only SLOW: past its `slowAfter`, an attempt
- *     waits before its password is checked, doubling from `slow.firstMs` up to `slow.maxMs`, and is
- *     never refused for it.
+ *     waits before its password is checked, doubling from `slow.firstMs` up to `slow.maxMs`.
  *
  * Attempts in flight. A password being checked has not failed yet, so it is not counted; instead at
  * most `pair.inFlight` attempts on one pair are checked at once, each holding a reservation that
- * expires after `pair.holdMs` (so one left by a crashed process goes away). An attempt over that bound
- * waits, up to `pair.queueMs`, for one to finish, and is refused only if it is still waiting then.
- * So several devices signing in to one account at once all get in, and a parallel burst of wrong
- * passwords on one pair gets at most `pair.refuseAfter - 1 + pair.inFlight` checks.
+ * expires after `pair.holdMs` (so one left by a crashed process goes away), and those in flight
+ * count against the failures the pair still has room for, so no more passwords are checked at once
+ * than could all be wrong without passing the limit. An attempt without a place waits, up to
+ * `pair.queueMs`, for one to finish, and is refused only if it is still waiting then. So several
+ * devices signing in to one account at once all get in, and a parallel burst of wrong passwords gets
+ * no more checks than the limit.
  *
  * Known pairs. A successful login marks its pair, kept `known.keepMs` from the last success. Only a
  * real login makes that mark. A known pair is judged by its own count alone and is never slowed by
- * its source, its network or its account: an office behind one address keeps working while someone
- * else there floods, and the owner never pays for slowing a stranger caused on the account. A wrong
- * password on it still counts and still refuses.
+ * its source, its network or its account, so a person signing in from a place they used before
+ * waits 0 s however many networks are guessing at their account, and an office behind one address
+ * keeps working while someone else there floods. A wrong password on it still counts and refuses.
  *
- * A stranger on the SAME address as the person (an office, a hotel, a carrier's shared address) is
- * the same source, so they reach the same pair: `pair.refuseAfter` wrong passwords refuse it for
- * about `pair.decayMs` after their last one, and keeping it refused costs them one checked password
- * per `pair.decayMs`. From any other address the person is not affected.
+ * A place at its ceiling: a source (an address, or a /64) at its ceiling, or a /48 at its own,
+ * admits only its known pairs. Any other attempt there is refused ("try again later") before its
+ * password is checked and makes no row; each failure counted there raises the score it is judged by,
+ * so such a place gets one checked guess per decay period of that score, about 60 an hour in total
+ * for its unknown pairs. A person new to that place waits until it is quiet; known ones do not.
  *
- * What one place can make the store hold. A source at its ceiling makes no new rows: the rows it and
- * its pairs and accounts already have are updated, and an attempt on a pair with no row is refused
- * ("try again later"). So one source makes at most `1 + 2 × (source ceiling + attempts it has in
- * flight at once)` rows (81 by default, one attempt at a time) before it is at its ceiling. A /48 is
- * shared by many customers at some providers, so there a pair with no row is only slowed, never
- * refused, and no row is made for it or for a new source in it once the /48 is at its own, higher
- * ceiling: at most `1 + 3 × (network ceiling + attempts in flight)` rows (1,801 one at a time). Under
- * a continuing flood each decay period of the source (or the /48) lets one more attempt make rows,
- * and a refused attempt writes nothing.
+ * What one place can make the store hold: one source at most `1 + 2 × (source ceiling + attempts in
+ * flight at once)` rows (81 by default, one attempt at a time), a /48 at most `1 + 3 × (network
+ * ceiling + attempts in flight)` (601), and a refused attempt writes nothing.
  *
  * Refused attempts are not counted, so a client retrying with a stale password adds at most one
  * failure per `pair.decayMs` to its source, which forgets one per `source.decayMs`: it holds its
  * source near `pair.refuseAfter + 1` (6), under the 20 that starts slowing, so its colleagues wait
  * 0 ms.
+ *
+ * What these limits leave:
+ *   - many separate networks together can still try a weak password, each at the rates above, so an
+ *     app should give mail clients a password it generates for the purpose rather than the person's
+ *     ordinary one;
+ *   - someone on the same address as the person (an office, a hotel, a carrier's shared address) is
+ *     the same source and reaches the same pair: by guessing at the account they keep it refused at
+ *     that address, for about `pair.decayMs` after each guess, at the cost of one checked guess per
+ *     `pair.decayMs`. From any other address the person is not affected.
  *
  * The source is `from.address`, the client's address as the bridge signed it (or the accepted
  * socket's peer): an IPv4 address as it is, an IPv6 address by its /64 (whoever holds a /64 holds all
@@ -85,7 +92,8 @@ export interface AttemptStore {
    *   3. `reset` sets the score to 0; then `add` is added and the score held between 0 and `ceiling`.
    *   4. `markMs` sets `knownUntil = now + markMs`.
    *   5. `release` drops the hold with that id; `hold` adds one, with `until = now + ttlMs`, only if
-   *      fewer than `max` holds have not expired, and answers whether it did.
+   *      fewer than `max` holds have not expired, and answers whether it did and how many unexpired
+   *      holds the key has after the change.
    *   6. The row is kept with `at = now` and `expiresAt` = the latest of `now + score × decayMs`,
    *      `knownUntil` and its holds' `until`, or forgotten once none is ahead of `now`.
    * A change that adds nothing and sets nothing need not be written: decay is a function of `at`.
@@ -117,6 +125,8 @@ export interface AttemptRow {
   known: boolean;
   /** Whether the change's `hold` was granted; false when it asked for none. */
   held: boolean;
+  /** Holds on the key that have not expired, after the change. */
+  holds: number;
 }
 
 export interface SlowKey {
@@ -157,9 +167,7 @@ export interface LoginLimits {
 export const DEFAULT_LOGIN_LIMITS: LoginLimits = {
   pair: { refuseAfter: 5, decayMs: 60_000, inFlight: 3, holdMs: 30_000, queueMs: 8_000, pollMs: 100 },
   source: { slowAfter: 20, decayMs: 60_000 },
-  // Higher than a source's, since a /48 holds many customers at some providers; decaying faster, so
-  // it is back under its threshold about two hours after a flood stops.
-  network: { slowAfter: 100, decayMs: 15_000, ceiling: 600 },
+  network: { slowAfter: 100, decayMs: 60_000 },
   account: { slowAfter: 20, decayMs: 5 * 60_000 },
   slow: { firstMs: 250, maxMs: 5_000 },
   known: { keepMs: 30 * 24 * 60 * 60_000 },
@@ -223,6 +231,7 @@ async function ask(store: AttemptStore, changes: AttemptChange[], now: number): 
     const c = changes[i]!;
     if (typeof row !== 'object' || !Number.isFinite(row.score) || row.score < 0 || row.score > c.ceiling) throw new Error('the store answered a score outside 0..ceiling');
     if (typeof row.known !== 'boolean' || typeof row.held !== 'boolean' || (row.held && !c.hold)) throw new Error('the store answered a malformed row');
+    if (!Number.isInteger(row.holds) || row.holds < (row.held ? 1 : 0) || (c.hold !== undefined && row.holds > c.hold.max)) throw new Error('the store answered a malformed count of holds');
   });
   return rows;
 }
@@ -265,38 +274,40 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
     const id = randomId();
     const hold = { id, ttlMs: limits.pair.holdMs, max: limits.pair.inFlight };
 
+    const tooMany = (row: AttemptRow | null) => row !== null && row.score > limits.pair.refuseAfter - 1;
+
     // The pair first: one already refused is refused here, adds nothing, and writes nothing.
-    let [pair = null] = await ask(o.store, [change('pair', pairKey, { hold })], now());
-    if (pair && pair.score > limits.pair.refuseAfter - 1) {
-      if (pair.held) await ask(o.store, [change('pair', pairKey, { release: id })], now());
-      return refused;
-    }
-    const rows = await ask(
+    let [pair = null] = await ask(o.store, [change('pair', pairKey)], now());
+    if (tooMany(pair)) return refused;
+    const known = pair?.known === true;
+    const [src = null, acct = null, net = null] = await ask(
       o.store,
       [change('source', sourceKey), change('account', accountKey), ...(networkKey === null ? [] : [change('network', networkKey)])],
       now(),
     );
-    const [src = null, acct = null, net = null] = rows;
     const netFull = (net?.score ?? 0) >= ceiling.network;
     const srcFull = (src?.score ?? 0) >= ceiling.source;
-    if (!pair) {
-      // A pair with no row: refused at a source at its ceiling, only slowed in a /48 at its ceiling.
-      if (srcFull) return refused;
-      if (!netFull) [pair = null] = await ask(o.store, [change('pair', pairKey, { create: true, hold })], now());
-    }
-    // Over the bound of attempts in flight: wait for a place, judging the pair again each time.
+    // A source, or a /48, at its ceiling admits only its known pairs. Any other pair, with a row or
+    // without, is refused ("try again later") and makes no row: each failure there raised the count
+    // it is judged by, so it takes one checked guess per decay period, and a row made before the
+    // ceiling buys nothing more.
+    if ((srcFull || netFull) && !known) return refused;
+    // A place among the attempts in flight. Those already in flight count against the failures the
+    // pair has room for, so no more passwords are checked at once than could still be wrong without
+    // refusing it; an attempt without room waits for one to finish rather than being refused.
     const queueEnds = now() + limits.pair.queueMs;
-    while (pair && !pair.held) {
-      if (pair.score > limits.pair.refuseAfter - 1 || now() >= queueEnds) return refused;
-      await sleep(limits.pair.pollMs);
+    for (;;) {
       [pair = null] = await ask(o.store, [change('pair', pairKey, { create: true, hold })], now());
+      if (pair === null) throw new Error('the store answered null for a row it was asked to make');
+      if (tooMany(pair)) {
+        if (pair.held) await ask(o.store, [change('pair', pairKey, { release: id })], now());
+        return refused;
+      }
+      if (pair.held && pair.score + pair.holds - 1 <= limits.pair.refuseAfter - 1) break;
+      if (pair.held) await ask(o.store, [change('pair', pairKey, { release: id })], now());
+      if (now() >= queueEnds) return refused;
+      await sleep(limits.pair.pollMs);
     }
-    if (pair && pair.score > limits.pair.refuseAfter - 1) {
-      await ask(o.store, [change('pair', pairKey, { release: id })], now());
-      return refused;
-    }
-    const held = pair !== null;
-    const known = pair?.known === true;
     const wait = known
       ? 0
       : Math.max(
@@ -306,21 +317,22 @@ export function limitLogins(inner: Authenticator, o: LoginLimiterOptions): Authe
         );
     if (wait > 0) await sleep(wait);
     const r = await inner.login(user, password, from);
-    const release = held ? { release: id } : {};
     if (r.ok) {
-      await ask(o.store, [change('pair', pairKey, { create: true, reset: true, markMs: limits.known.keepMs, ...release })], now());
+      // A success gives back only its own reservation: the failures the pair holds stay and decay, so
+      // a sign-in hands no one on the same address fresh tries.
+      await ask(o.store, [change('pair', pairKey, { create: true, markMs: limits.known.keepMs, release: id })], now());
       return r;
     }
     if (r.reason !== 'invalid') {
-      if (held) await ask(o.store, [change('pair', pairKey, release)], now());
+      await ask(o.store, [change('pair', pairKey, { release: id })], now());
       return r;
     }
     await ask(
       o.store,
       [
-        change('pair', pairKey, { add: 1, ...release }),
+        change('pair', pairKey, { add: 1, release: id }),
         change('source', sourceKey, { add: 1, create: !netFull }),
-        change('account', accountKey, { add: 1, create: known || !(srcFull || netFull) }),
+        change('account', accountKey, { add: 1, create: true }),
         ...(networkKey === null ? [] : [change('network', networkKey, { add: 1, create: true })]),
       ],
       now(),
@@ -391,7 +403,7 @@ export class MemoryAttemptStore implements AttemptStore {
       }
       const score = Math.min(c.ceiling, Math.max(0, (c.reset ? 0 : decayed) + c.add));
       const writes = c.add !== 0 || c.reset === true || c.markMs !== undefined || c.hold !== undefined || c.release !== undefined || !present;
-      if (!writes) return { score, known: knownUntil > 0, held: false };
+      if (!writes) return { score, known: knownUntil > 0, held: false, holds: holds.size };
       if (c.release !== undefined) holds.delete(c.release);
       const held = c.hold !== undefined && holds.size < c.hold.max;
       if (held) holds.set(c.hold!.id, now + c.hold!.ttlMs);
@@ -400,7 +412,7 @@ export class MemoryAttemptStore implements AttemptStore {
       if (expiresAt > now) this.rows.set(c.key, { score, at: now, knownUntil: marked, holds, expiresAt });
       else this.rows.delete(c.key);
       this.writes.set(c.key, (this.writes.get(c.key) ?? 0) + 1);
-      return { score, known: marked > now, held };
+      return { score, known: marked > now, held, holds: holds.size };
     });
   }
 

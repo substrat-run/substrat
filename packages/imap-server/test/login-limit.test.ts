@@ -56,8 +56,9 @@ describe('the login limiter', () => {
 
   it('checks a parallel burst of wrong passwords no more than the attempts in flight plus the limit', async () => {
     const w = world();
-    await Promise.all(Array.from({ length: 50 }, () => w.login('ann@example.test', 'wrong')));
+    await Promise.all(Array.from({ length: 50 }, () => w.login('ann@example.test', 'slow')));
     expect(w.checked.length).toBeLessThanOrEqual(pair.inFlight + pair.refuseAfter);
+    expect(w.checked.length).toBeLessThanOrEqual(pair.refuseAfter); // those in flight count against the room left
   });
 
   it('signs in nine devices of one person at once from one address', async () => {
@@ -105,11 +106,12 @@ describe('the login limiter', () => {
     expect(w.waits.at(-1)).toBe(before);
   });
 
-  it('clears the pair on success, and forgets failures as they decay', async () => {
+  it('hands no fresh tries to a stranger on the same address when the owner signs in, and forgets failures as they decay', async () => {
     const w = world();
-    for (let i = 0; i < pair.refuseAfter - 1; i++) await w.login('ann@example.test', 'wrong');
+    for (let i = 0; i < pair.refuseAfter - 1; i++) await w.login('ann@example.test', 'guess');
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann);
-    for (let i = 0; i < pair.refuseAfter; i++) expect(await w.login('ann@example.test', 'wrong')).toMatchObject({ reason: 'invalid' });
+    expect(await w.login('ann@example.test', 'guess')).toMatchObject({ reason: 'invalid' });
+    expect(await w.login('ann@example.test', 'guess')).toEqual(refused);
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused);
     w.advance(2 * pair.decayMs);
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(ann);
@@ -166,7 +168,7 @@ describe('the login limiter', () => {
 describe('what a stranger can make the store hold', () => {
   const lifetime = Math.max(
     ceilingOf(source.slowAfter) * source.decayMs,
-    network.ceiling! * network.decayMs,
+    ceilingOf(network.slowAfter) * network.decayMs,
     ceilingOf(account.slowAfter) * account.decayMs,
     pair.refuseAfter * pair.decayMs,
   );
@@ -183,20 +185,50 @@ describe('what a stranger can make the store hold', () => {
     expect(w.store.size).toBe(0);
   });
 
-  it('bounds the rows of every /64 in one /48 together, and there only slows a pair with no row', async () => {
+  it('bounds the rows of every /64 in one /48 together; at its ceiling a new /64 is refused and a known pair gets in', async () => {
     const w = world();
+    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:ffff::1')).toEqual(ann); // known there
     for (let i = 0; i < 2_000; i++) await w.login(`n${i}@example.test`, 'x', `2001:db8:1:${i.toString(16)}::1`);
-    expect(w.store.size).toBeLessThanOrEqual(1 + 3 * network.ceiling!);
+    expect(w.store.size).toBeLessThanOrEqual(2 + 3 * ceilingOf(network.slowAfter));
+    const checked = w.checked.length;
+    expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:fffe::1')).toEqual(refused);
+    expect(w.checked).toHaveLength(checked);
+    const waited = w.waits.length;
     expect(await w.login('ann@example.test', PASSWORD, '2001:db8:1:ffff::1')).toEqual(ann);
-    expect(w.waits.at(-1)).toBe(slow.maxMs);
+    expect(w.waits).toHaveLength(waited);
   });
 
-  it('refuses a target tried from a source that random names filled, after no more than five password checks', async () => {
+  it('checks about 60 guesses an hour for one account from one source, however many connections try at once', async () => {
     const w = world();
+    for (let i = 0; i < 10; i++) await w.login('ann@example.test', 'slow'); // the first five, then refused
+    const checked = w.checked.length;
+    for (let minute = 0; minute < 60; minute++) {
+      w.advance(60_000);
+      await Promise.all(Array.from({ length: 10 }, () => w.login('ann@example.test', 'slow')));
+    }
+    expect(w.checked.length - checked).toBeLessThanOrEqual(61);
+  });
+
+  it('checks about 60 guesses an hour in total for the unknown pairs of a /48 at its ceiling', async () => {
+    const w = world();
+    let n = 0;
+    const guess = () => w.login(`n${n}@example.test`, 'x', `2001:db8:1:${(n++ % 60_000).toString(16)}::1`);
+    for (let i = 0; i < 300; i++) await guess();
+    const checked = w.checked.length;
+    for (let minute = 0; minute < 60; minute++) {
+      w.advance(60_000);
+      for (let i = 0; i < 30; i++) await guess();
+    }
+    expect(w.checked.length - checked).toBeLessThanOrEqual(61);
+  });
+
+  it('refuses a target tried from a source that random names filled, even one with a row from before', async () => {
+    const w = world();
+    await w.login('ann@example.test', 'guess'); // a row for the pair, made before the ceiling
     for (let i = 0; i < ceilingOf(source.slowAfter); i++) await w.login(`n${i}@example.test`, 'x');
     const checked = w.checked.length;
     for (let i = 0; i < 50; i++) await w.login('ann@example.test', 'guess');
-    expect(w.checked.length - checked).toBeLessThanOrEqual(pair.refuseAfter);
+    expect(w.checked).toHaveLength(checked);
     expect(await w.login('ann@example.test', PASSWORD)).toEqual(refused);
     expect(await w.login('ann@example.test', PASSWORD, '198.51.100.7')).toEqual(ann);
   });
@@ -260,7 +292,7 @@ describe('a store that fails, or breaks its contract', () => {
 
   it('refuses as unavailable when the store fails after the right password was checked', async () => {
     const inner = new MemoryAttemptStore();
-    const w = world<AttemptStore>({ store: { add: (changes, now) => (changes.some((c) => c.reset) ? Promise.reject(new Error('down')) : inner.add(changes, now)) } });
+    const w = world<AttemptStore>({ store: { add: (changes, now) => (changes.some((c) => c.markMs !== undefined) ? Promise.reject(new Error('down')) : inner.add(changes, now)) } });
     expect(await w.login('ann@example.test', PASSWORD)).toEqual({ ok: false, reason: 'unavailable' });
   });
 
@@ -268,7 +300,7 @@ describe('a store that fails, or breaks its contract', () => {
     await checkAttemptStore(() => new MemoryAttemptStore());
     const unclamped: AttemptStore = {
       async add(changes) {
-        return changes.map((c) => ({ score: c.add, known: false, held: false }));
+        return changes.map((c) => ({ score: c.add, known: false, held: false, holds: 0 }));
       },
     };
     await expect(checkAttemptStore(() => unclamped)).rejects.toThrow(/attempt store/);
