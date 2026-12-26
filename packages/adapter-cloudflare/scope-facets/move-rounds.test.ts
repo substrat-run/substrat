@@ -271,3 +271,77 @@ it('runs an alarm job at the later of its due time and the hold\'s end: one due 
   await runDurableObjectAlarm(stub);
   expect(await pruneSeen(s)).toEqual({ ranAt: null, alarm: dueAt });
 });
+
+it('counts the rows once, on both sides at one revision before the hold, and nothing in the window', async () => {
+  const { t, s } = await existingScope();
+  const seen: string[] = [];
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const changes = from.exportDumpChanges.bind(from);
+  from.exportDumpChanges = async (copyId, seq, opts) => {
+    const reply = await changes(copyId, seq, opts);
+    if (opts?.counts) seen.push(`counts at ${reply.failure ? 'failure' : reply.value.revision}`);
+    return reply;
+  };
+  const hold = from.holdCalls!.bind(from);
+  from.holdCalls = async (id, ms) => {
+    seen.push('hold');
+    return hold(id, ms);
+  };
+  const check = from.moveCheck.bind(from);
+  from.moveCheck = async (opts) => {
+    const reply = await check(opts);
+    seen.push(`source check ${opts?.counts === false ? 'facts' : 'counted'}`);
+    return reply;
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised', holdCallsMs: 5_000 });
+  expect(sealed).toMatchObject({ attempt: 1 });
+  const revision = unwrapReply(await side(e.SCOPE, s).moveCheck()).revision;
+  // The first check is the attempt's own, before the pages; the counts come before the hold, the window's check after.
+  expect(seen).toEqual(['source check counted', 'source check counted', expect.stringMatching(/^counts at /), 'hold', 'source check facts']);
+  expect(revision).not.toBeUndefined();
+});
+
+it('refuses a load whose counts differ from its source at the same revision, the source whole', async () => {
+  const { t, s } = await existingScope();
+  const to = bound(side(e.SCOPE, s));
+  const check = to.moveCheck.bind(to);
+  // The load's own count read wrong by one row: a fault of the copy, never a reason to copy again.
+  to.moveCheck = async (opts) => {
+    const reply = await check(opts);
+    if (reply.failure || opts?.counts === false) return reply;
+    return { value: { ...reply.value, tables: reply.value.tables.map((x) => (x.name === 'fixture_notes' && x.rows > 0 ? { ...x, rows: x.rows + 1 } : x)) } };
+  };
+  await expect(copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised' })).rejects.toThrow(
+    /the load does not match its source at revision \S+ \(fixture_notes 2→3\)/,
+  );
+  expect(await routed.scopeClassLocal(s)).toBe('object');
+  expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).carriedAwayTo).toBeNull();
+});
+
+it("carries an AUTOINCREMENT table's counter, so ids the source used and deleted are not handed out again", async () => {
+  const { t, s } = await existingScope();
+  const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  await runInDurableObject(source, (_i, state) => {
+    state.storage.sql.exec('CREATE TABLE fx_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)');
+    state.storage.sql.exec("INSERT INTO fx_seq (v) VALUES ('a'), ('b'), ('c')");
+    state.storage.sql.exec('DELETE FROM fx_seq WHERE id = 3');
+  });
+  // During the rounds, one more id is used and deleted: the counter moves with no row to carry it.
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const changes = from.exportDumpChanges.bind(from);
+  let used = false;
+  from.exportDumpChanges = async (copyId, seq, opts) => {
+    if (opts?.follow && opts.maxBytes !== 0 && !used) {
+      used = true;
+      await runInDurableObject(source, (_i, state) => {
+        state.storage.sql.exec("INSERT INTO fx_seq (v) VALUES ('d')");
+        state.storage.sql.exec('DELETE FROM fx_seq WHERE id = 4');
+      });
+    }
+    return changes(copyId, seq, opts);
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from, to: side(e.SCOPE, s), toClass: 'supervised' });
+  expect(sealed).toMatchObject({ attempt: 1 });
+  expect(used).toBe(true);
+  expect(unwrapReply(await side(e.SCOPE, s).moveCheck({ counts: false })).sequences).toEqual([{ name: 'fx_seq', seq: 4 }]);
+});

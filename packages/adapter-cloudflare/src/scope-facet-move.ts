@@ -720,6 +720,10 @@ export function facetMoveDueAt(registration: FacetMoveRegistration): number {
 /** What a scope answers for the check: what a dump of it moves, its newest outbox id, and its tombstone. */
 export interface FacetMoveCheck {
   tables: { name: string; rows: number }[];
+  /** Read with `counts: false` (a move's window, S4): `tables` is empty, and no table was counted. */
+  uncounted?: true;
+  /** With `uncounted`: each dumped AUTOINCREMENT table's counter (S5), compared in the window. */
+  sequences?: { name: string; seq: number }[];
   newestOutbox: string | null;
   /** The tombstone's `to` when this store was wiped by a carry or a move (#1722), else null. */
   carriedAwayTo: string | null;
@@ -810,7 +814,7 @@ export interface FacetMoveSide {
   exportDumpChanges(
     copyId: string,
     seq: number,
-    opts?: { maxBytes?: number; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number },
+    opts?: { maxBytes?: number; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number; counts?: boolean },
   ): Promise<DoReply<ScopeDumpChanges>>;
   endDumpCapture(copyId: string): Promise<{ ended: boolean }>;
   /** `transitionFence`: the claim's token, admitted with the page, so a superseded run stages nothing. */
@@ -840,7 +844,7 @@ export interface FacetMoveSide {
     stageId: string,
     round: { seq: number; fromRevision: string | null; toRevision: string | null },
     tables: ScopeDumpChange[],
-    opts?: { transitionFence?: number },
+    opts?: { transitionFence?: number; sequences?: { name: string; seq: number }[] },
   ): Promise<DoReply<{ applied: boolean }>>;
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
   wipeCarried(
@@ -852,7 +856,7 @@ export interface FacetMoveSide {
   keptCopy(): Promise<KeptCopy | null>;
   releaseKeptCopy(revision: string | null, markCopy?: boolean, loadStamp?: string | null): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }>;
   loadMarker(): Promise<LoadMarker>;
-  moveCheck(): Promise<DoReply<FacetMoveCheck>>;
+  moveCheck(opts?: { counts?: boolean }): Promise<DoReply<FacetMoveCheck>>;
   /** The facet's answer to a rollback's new claim holder (`FacetRollbackFence`); absent from an object form. */
   fenceRollback?(fence: number): Promise<FacetRollbackFence>;
   /** One page of the side's attachment text, for the move to carry; a sealed side refuses. */
@@ -1021,7 +1025,14 @@ export function checksAgree(a: FacetMoveCheck, b: FacetMoveCheck): boolean {
   if ((a.markedCopy ?? false) !== (b.markedCopy ?? false)) return false;
   if (a.lifecycle !== undefined && b.lifecycle !== undefined && a.lifecycle !== b.lifecycle) return false;
   if (a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)) return false;
-  const rows = (c: FacetMoveCheck) => new Map(c.tables.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
+  // S5: compared in a move's window (facts only), where each side read its counters.
+  if (a.sequences && b.sequences && JSON.stringify(a.sequences) !== JSON.stringify(b.sequences)) return false;
+  return countsAgree(a.tables, b.tables);
+}
+
+/** The same rows per table on both sides (an empty table is no table). */
+function countsAgree(a: { name: string; rows: number }[], b: { name: string; rows: number }[]): boolean {
+  const rows = (c: { name: string; rows: number }[]) => new Map(c.filter((t) => t.rows > 0).map((t) => [t.name, t.rows]));
   const x = rows(a);
   const y = rows(b);
   if (x.size !== y.size) return false;
@@ -1044,7 +1055,11 @@ function checkDiff(a: FacetMoveCheck, b: FacetMoveCheck): string {
     a.attachmentText && b.attachmentText && censusKey(a.attachmentText) !== censusKey(b.attachmentText)
       ? [`attachment text ${censusKey(a.attachmentText)}→${censusKey(b.attachmentText)}`]
       : [];
-  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...lifecycle, ...text].join(', ');
+  const sequences =
+    a.sequences && b.sequences && JSON.stringify(a.sequences) !== JSON.stringify(b.sequences)
+      ? [`AUTOINCREMENT counters ${JSON.stringify(a.sequences)}→${JSON.stringify(b.sequences)}`]
+      : [];
+  return [...tables, ...outbox, ...type, ...parent, ...cap, ...marked, ...lifecycle, ...text, ...sequences].join(', ');
 }
 
 /** A text census as one comparable line: each status's rows, in name order, and the bytes indexed. */
@@ -1187,6 +1202,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         let rounds = resumed?.rounds ?? 0;
         let caughtUp = resumed?.caughtUp === true;
         let windows = 0;
+        /** S4: the load's counts matched the source's at one revision (rounds; never stored, so a continued copy counts again). */
+        let counted = false;
         let chainRevision: string | null = resumed?.chainRevision ?? null;
         let text = resumed?.loaded ? resumed.text : undefined;
         let loaded = loadedAs !== undefined;
@@ -1216,7 +1233,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
          * and triggers with it), and a source deployed before `follow` reads it as nothing (its final batch ended the
          * capture, and from its tenth it serves a cut): either way the try goes frozen, and no answer of it is a round.
          */
-        const followed = async (opts: { maxBytes?: number }): Promise<ScopeDumpChanges> => {
+        const followed = async (opts: { maxBytes?: number; counts?: boolean }): Promise<ScopeDumpChanges> => {
           const followOpts = { ...opts, refuseSealed: true, follow: true, ...(input.followMaxRows !== undefined ? { followMaxRows: input.followMaxRows } : {}) };
           let changes: ScopeDumpChanges;
           try {
@@ -1377,14 +1394,37 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
               if (batches >= MAX_BATCHES) throw new FacetMoveError(`the capture did not settle in ${MAX_BATCHES} batches; nothing was loaded`);
               const changes = await followed(pageOpts);
               const applied = unwrapReply(
-                await to.applyLoadedChanges(stageId, { seq, fromRevision: chainRevision, toRevision: changes.revision }, changes.tables, fenceOpts),
+                await to.applyLoadedChanges(
+                  stageId,
+                  { seq, fromRevision: chainRevision, toRevision: changes.revision },
+                  changes.tables,
+                  { ...fenceOpts, ...(changes.sequences ? { sequences: changes.sequences } : {}) },
+                ),
               );
               if (!applied.applied) throw new CopyBehind('the target holds a round of changes this run had not recorded');
               seq++;
               batches++;
               rounds++;
               chainRevision = changes.revision;
-              if (changes.final) {
+              if (changes.final && !counted) {
+                // S4: the rows are counted once, before the hold, never in the window. Read on both sides at the same
+                // revision: the source's in the same turn as a batch that serves nothing, compared only while it is
+                // still at the revision this round ended at. A difference there is a fault of the copy. One that
+                // landed since is one more round. From here the rounds carry the load to the seal's revision, and
+                // the seal, fenced on the last round's revision, is what proves the last batch.
+                const at = await followed({ maxBytes: 0, counts: true });
+                if (at.revision === chainRevision && at.counts) {
+                  const loaded = unwrapReply(await to.moveCheck());
+                  if (!countsAgree(at.counts, loaded.tables)) {
+                    const diff = checkDiff({ ...loaded, tables: at.counts }, loaded);
+                    throw new FacetMoveError(`the load does not match its source at revision ${chainRevision} (${diff}); the source still serves the scope`);
+                  }
+                  counted = true;
+                } else if (++windows >= FACET_MOVE_MAX_WINDOWS) {
+                  throw new FallBackFrozen(`the source was written after every one of ${FACET_MOVE_MAX_WINDOWS} rounds that caught up with it`);
+                }
+              }
+              if (changes.final && counted) {
                 await holdCalls();
                 caughtUp = (await from.loadMarker()).revision === chainRevision;
                 if (!caughtUp && ++windows >= FACET_MOVE_MAX_WINDOWS) {
@@ -1474,9 +1514,11 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           continue;
         }
 
-        // 2. Check.
-        const a = unwrapReply(await from.moveCheck());
-        const b = unwrapReply(await to.moveCheck());
+        // 2. Check. Following rounds, the facts alone (S4): the counts were compared before the hold, and a count here
+        // would read every table under it. The frozen load counts here, as it always did.
+        const factsOnly = frozenWhy === null ? { counts: false } : {};
+        const a = unwrapReply(await from.moveCheck(factsOnly));
+        const b = unwrapReply(await to.moveCheck(factsOnly));
         if (!checksAgree(a, b)) {
           // A write after the final batch is a reason to copy again; anything else is a fault.
           if (a.revision !== revision) {

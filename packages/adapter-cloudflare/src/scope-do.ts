@@ -13710,12 +13710,14 @@ function scopeClass(
     exportDumpChanges(
       copyId: string,
       seq: number,
-      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number } = {},
+      opts: { maxBytes?: number; sample?: ScopeDumpSample; refuseSealed?: boolean; follow?: boolean; followMaxRows?: number; counts?: boolean } = {},
     ): Promise<DoReply<ScopeDumpChanges>> {
       return replyOf(() => {
         if (opts.refuseSealed) this.refuseSealedCapture(copyId);
         const follow = opts.follow === true ? (opts.followMaxRows ?? CAPTURE_FOLLOW_MAX_ROWS) : null;
-        return this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
+        const changes = this.captureChanges(copyId, seq, opts.maxBytes ?? SCOPE_DUMP_PAGE_MAX_BYTES, opts.sample, follow);
+        // In the same turn as the batch's revision, so the counts are the store's at it (S4, scope-facets.md §6).
+        return opts.counts === true ? { ...changes, counts: this.dumpCounts(this.dumpTableDefs()) } : changes;
       });
     }
 
@@ -13829,7 +13831,12 @@ function scopeClass(
         const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
         if (final && !follow) this.endCapture(copyId);
-        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY), ...(follow ? { followed: true as const } : {}) };
+        return {
+          tables,
+          final,
+          revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY),
+          ...(follow ? { followed: true as const, sequences: this.dumpSequences(defs) } : {}),
+        };
       });
     }
 
@@ -15049,12 +15056,18 @@ function scopeClass(
       stageId: string,
       round: LoadedRound,
       tables: ScopeDumpChange[],
-      opts: { transitionFence?: number } = {},
+      opts: { transitionFence?: number; sequences?: { name: string; seq: number }[] } = {},
     ): Promise<DoReply<{ applied: boolean }>> {
-      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence));
+      return replyOf(() => this.applyRound(stageId, round, tables, opts.transitionFence, opts.sequences));
     }
 
-    private async applyRound(stageId: string, round: LoadedRound, tables: ScopeDumpChange[], transitionFence?: number): Promise<{ applied: boolean }> {
+    private async applyRound(
+      stageId: string,
+      round: LoadedRound,
+      tables: ScopeDumpChange[],
+      transitionFence?: number,
+      sequences?: { name: string; seq: number }[],
+    ): Promise<{ applied: boolean }> {
       if (!Number.isSafeInteger(round.seq) || round.seq < 1) throw substratError('validation_failed', 'a round of changes follows a stage\'s first page');
       assertReplayableDump(tables, { maxColumns: DO_SQL_LIMITS.columns });
       const kv = this.ctx.storage.kv;
@@ -15146,6 +15159,12 @@ function scopeClass(
               for (const key of keys) this.sql.exec(key.sql, ...cells.slice(0, key.cells));
               this.sql.exec(insert, rowid, ...cells);
             }
+          }
+          // S5: the source's AUTOINCREMENT counters at the round's revision, for the load's tables alone.
+          for (const { name, seq } of sequences ?? []) {
+            if (!defs.has(name) || !this.hasTable('sqlite_sequence')) continue;
+            const set = this.sql.exec('UPDATE sqlite_sequence SET seq = ? WHERE name = ? RETURNING name', seq, name).toArray().length;
+            if (set === 0) this.sql.exec('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', name, seq);
           }
           // A round changes rows already checked: the foreign keys are checked again from the first table.
           kv.put(STAGED_LOAD_KEY, { ...state, round, phase: 'check', table: 0, after: null } satisfies StagedLoadState);
@@ -15753,21 +15772,18 @@ function scopeClass(
      * `estimateDump` gives), the newest outbox id, the tombstone's `to` when a carry or a move wiped
      * this store, and the write revision all of it was read at. Reads only.
      */
-    moveCheck(): Promise<DoReply<FacetMoveCheck>> {
+    moveCheck(opts: { counts?: boolean } = {}): Promise<DoReply<FacetMoveCheck>> {
       return replyOf(() => {
         const defs = this.dumpTableDefs();
-        const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
-        const counted = countDumpRows(
-          reader,
-          defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
-          { base: (name) => dumpRowFilter(name) },
-        );
+        // `counts: false` (a move's window, S4): the facts alone, no table counted; the counts were compared before.
+        const counted = opts.counts === false ? null : this.dumpCounts(defs);
         const newest = this.sql.exec(`SELECT id FROM _substrat_outbox ORDER BY id DESC LIMIT 1`).toArray()[0] as
           | { id: string }
           | undefined;
         const away = this.metaValue(CARRIED_AWAY_KEY);
         return {
-          tables: counted.tables.map(({ name, rows }) => ({ name, rows })),
+          tables: counted ?? [],
+          ...(counted === null ? { uncounted: true as const, sequences: this.dumpSequences(defs) } : {}),
           newestOutbox: newest?.id ?? null,
           carriedAwayTo: away ? (JSON.parse(away) as CarriedAway).to : null,
           ...(away && (JSON.parse(away) as CarriedAway).loaded ? { carriedAwayLoaded: (JSON.parse(away) as CarriedAway).loaded! } : {}),
@@ -15782,6 +15798,25 @@ function scopeClass(
           ...optionalRefusal(this.roundsRefusalAmong(defs.filter(({ name, sql }) => this.tableShape(name, sql).byRowid).map(({ name }) => name))),
         };
       });
+    }
+
+    /** S5: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`), which no dump row carries. Reads only. */
+    private dumpSequences(defs: { name: string }[]): { name: string; seq: number }[] {
+      if (!this.hasTable('sqlite_sequence')) return [];
+      const dumped = new Set(defs.map((d) => d.name));
+      return (this.sql.exec('SELECT name, seq FROM sqlite_sequence ORDER BY name').toArray() as { name: string; seq: number }[])
+        .filter((r) => dumped.has(r.name))
+        .map((r) => ({ name: r.name, seq: Number(r.seq) }));
+    }
+
+    /** The rows a dump of this store moves, per table (the count `estimateDump` gives). Reads only. */
+    private dumpCounts(defs: { name: string; sql: string }[]): { name: string; rows: number }[] {
+      const reader = { all: (sql: string, ...params: unknown[]) => this.sql.exec(sql, ...params).toArray() as Record<string, unknown>[] };
+      return countDumpRows(
+        reader,
+        defs.map(({ name, sql }) => ({ name, byRowid: this.tableShape(name, sql).byRowid })),
+        { base: (name) => dumpRowFilter(name) },
+      ).tables.map(({ name, rows }) => ({ name, rows }));
     }
 
     /**

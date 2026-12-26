@@ -477,6 +477,16 @@ export const scopeDumpChanges = z.object({
    * Absent on a batch asked with `follow`: the source predates it, so its `final` ended the capture.
    */
   followed: z.literal(true).optional(),
+  /**
+   * Asked with `counts`: the rows a dump of the store moves, per table, read in the same turn as `revision`, so they
+   * are the store's at that revision (a scope class move compares them with its load's before it holds the calls).
+   */
+  counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
+  /**
+   * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
+   * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
+   */
+  sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 
