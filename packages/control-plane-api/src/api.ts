@@ -13776,8 +13776,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // rejects), so DISCLOSE it as an actionable 422 rather than collapsing to the generic 500
     // `internal error` mapError would produce (#321, secondary obs #2). The routes are staff- or
     // own-tenant-gated and the detail is about the dump, not another tenant's state.
-    const detail = e instanceof Error ? e.message : String(e);
-    return refuseStatus(c, 422, 'restore failed — the backup could not be loaded', { detail });
+    // One sentence, headline and cause: a reader of `detail` alone (the CLI's) must not lose the
+    // headline, which an extension named `detail` here used to replace.
+    const cause = e instanceof Error ? e.message : String(e);
+    return refuseStatus(c, 422, `restore failed — the backup could not be loaded: ${cause}`);
   };
 
   // #1236: when this scope's migrations actually ran — the schema-change history
