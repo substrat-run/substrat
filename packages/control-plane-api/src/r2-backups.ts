@@ -1,4 +1,4 @@
-import type { DrainedEvent } from '@substrat-run/contracts';
+import type { DirectoryCopyReferenceSummary, DrainedEvent } from '@substrat-run/contracts';
 /**
  * The Cloudflare R2 implementation of the `ScopeBackupStore` seam (#493) — the platform's
  * own backup bucket, bound on the control-plane worker.
@@ -12,6 +12,8 @@ import type { DrainedEvent } from '@substrat-run/contracts';
  */
 
 import {
+  directoryCopyReferenceSummary,
+  directoryCopyReferenceTable,
   directoryDump,
   mergeDumpPages,
   scopeDump,
@@ -377,6 +379,7 @@ const directoryManifest = z.object({
   entries: z.number().int().positive(),
   tables: z.number().int().nonnegative(),
   bookmark: z.string().min(1).optional(),
+  reference: directoryCopyReferenceSummary.optional(),
 });
 
 const directoryPage = z.object({ tables: z.array(scopeDumpTable) });
@@ -394,6 +397,7 @@ const directoryAttempt = z.object({
       sizes: z.array(z.number().int().nonnegative()).min(1),
       next: z.string().min(1),
       tables: z.array(z.string()),
+      reference: z.array(directoryCopyReferenceTable).optional(),
     })
     .optional(),
 });
@@ -419,6 +423,17 @@ async function sweepAbandonedPages(r2: R2BucketLike, before: string): Promise<vo
   } while (cursor);
   const abandoned = pages.filter((p) => p.capturedAt < before && !manifests.has(p.capturedAt));
   await Promise.all(abandoned.map((p) => r2.delete(p.key).catch(() => undefined)));
+}
+
+/** The verdict a copy's metadata carries, or nothing when it carries none or an unreadable one. */
+function referenceOf(raw: string | undefined): { reference?: DirectoryCopyReferenceSummary } {
+  if (!raw) return {};
+  try {
+    const parsed = directoryCopyReferenceSummary.safeParse(JSON.parse(raw));
+    return parsed.success ? { reference: parsed.data } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -454,17 +469,20 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
           );
         },
 
-        async commit({ entries, tables }) {
+        async commit({ entries, tables, reference }) {
           for (let seq = 0; seq < entries; seq++) {
             if (sizes[seq] === undefined) throw new Error(`directory backup page ${seq} of ${entries} was never written`);
           }
-          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}) });
+          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}) });
           const size = byteLength(body) + sizes.slice(0, entries).reduce((a, b) => a + b, 0);
           await r2.put(directoryKey(capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
             // Mirrored into custom metadata so `list` answers without fetching every manifest.
             // `size` too: the manifest is the smallest part of the copy.
-            customMetadata: { capturedAt, tables: String(tables), size: String(size), ...(bookmark ? { bookmark } : {}) },
+            customMetadata: {
+              capturedAt, tables: String(tables), size: String(size), ...(bookmark ? { bookmark } : {}),
+              ...(reference ? { reference: JSON.stringify(reference) } : {}),
+            },
           });
           // Best-effort, and after the manifest: the copy is committed now, and a failed sweep
           // must not reject the commit, or the caller's `discard` would delete a listed copy's pages.
@@ -473,7 +491,7 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
           } catch (err) {
             console.error('directory-backup: sweeping abandoned pages failed; the next commit tries again', err instanceof Error ? err.message : String(err));
           }
-          return { capturedAt, size, tables, ...(bookmark ? { bookmark } : {}) };
+          return { capturedAt, size, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}) };
         },
       };
     },
@@ -500,6 +518,7 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
             size: meta.size ? Number(meta.size) : o.size,
             tables: meta.tables ? Number(meta.tables) : 0,
             ...(meta.bookmark ? { bookmark: meta.bookmark } : {}),
+            ...referenceOf(meta.reference),
           });
         }
         cursor = page.truncated ? page.cursor : undefined;
