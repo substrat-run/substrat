@@ -402,6 +402,21 @@ describe('a copy catches up on the writes its source took while it was read (#24
     expect(cut.tables.find((t) => t.name === 'gen')).toMatchObject({ columns: ['id', 'n'], rows: [['a', 10]] });
   });
 
+  it('a unique key and a partial WHERE that read a generated column still find the row a REPLACE deletes', async () => {
+    const source = scopeId.parse(ulid());
+    await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
+    await sql(source, 'CREATE TABLE gk (a TEXT, b TEXT, live INTEGER GENERATED ALWAYS AS (b IS NOT NULL) VIRTUAL, k TEXT GENERATED ALWAYS AS (lower(a)) VIRTUAL)');
+    await sql(source, 'CREATE UNIQUE INDEX gk_k ON gk (k) WHERE live = 1');
+    await sql(source, `INSERT INTO gk (a, b) VALUES ('X', 'one'), ('Y', 'two'), ('Z', NULL)`);
+    const copyId = ulid();
+    await host.exportScopePageLocal(source, null, { capture: copyId });
+    // Replaces row 1 (same lowered key, live), leaves 2 alone; a row outside the index (b NULL) replaces nothing.
+    await sql(source, `INSERT OR REPLACE INTO gk (a, b) VALUES ('x', 'again')`);
+    await sql(source, `INSERT OR REPLACE INTO gk (a, b) VALUES ('Z', NULL)`);
+    const changes = await host.exportScopeChangesLocal(source, copyId, 0);
+    expect(changes.tables.filter((t) => t.name === 'gk')).toMatchObject([{ columns: ['a', 'b'], rowids: [4, 5], deleted: [1] }]);
+  });
+
   // `json_extract` throws on text that is no JSON, which the index's WHERE keeps it from ever reading.
   it.each([
     ['the incoming row', 'UNIQUE INDEX docs_id ON docs (json_extract(data, \'$.id\')) WHERE json_valid(data)', [
