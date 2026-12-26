@@ -7,9 +7,11 @@ import {
   SOURCE_ITEM_PRESIGN_PATH,
   SOURCE_ITEM_PROCESS_PATH,
   sourceUploadRelayPath,
+  SOURCE_UPLOAD_RELAY_PREFIX,
   sourceUploadStep,
   wireRolloutOf,
   type RelayCaller,
+  type SourceUploadStep,
   type ScopeId,
   type TenantId,
   type WireRollout,
@@ -292,8 +294,21 @@ export interface RelayCallerEnv {
   RELAY_REQUIRE_CALLER?: string;
 }
 
+/**
+ * A relay route, by the path its handler is registered under (a source upload, by its step's path).
+ * A handler passes its own constant to the caller check and to the up-call and relay-refused lines,
+ * so the setting is judged on the matched route and the counts carry the same name; a route with no
+ * name here does not compile there.
+ */
+export type RelayRoute =
+  | (typeof WIRE_UP_CALLS)[keyof typeof WIRE_UP_CALLS][number]
+  | typeof SOCIAL_RELAY_SELF_PATH
+  | typeof SOURCE_ITEM_PRESIGN_PATH
+  | typeof SOURCE_ITEM_PROCESS_PATH
+  | `${typeof SOURCE_UPLOAD_RELAY_PREFIX}${SourceUploadStep}`;
+
 /** The drain prompt's route: checked for its caller only when the list names it, never under `'true'`. */
-export const RELAY_DRAIN_ROUTE = '/internal/drain-scope';
+export const RELAY_DRAIN_ROUTE = '/internal/drain-scope' satisfies RelayRoute;
 
 /**
  * Every relay route `RELAY_REQUIRE_CALLER` can name, by the path the up-call line writes for it
@@ -301,12 +316,12 @@ export const RELAY_DRAIN_ROUTE = '/internal/drain-scope';
  * name the same thing: the routes `WIRE_UP_CALLS` lists, the social relay's self-heal, the source
  * read relays and each step of a source upload.
  */
-export const RELAY_CALLER_ROUTES: ReadonlySet<string> = new Set([
+export const RELAY_CALLER_ROUTES: ReadonlySet<string> = new Set<RelayRoute>([
   ...Object.values(WIRE_UP_CALLS).flat(),
   SOCIAL_RELAY_SELF_PATH,
   SOURCE_ITEM_PRESIGN_PATH,
   SOURCE_ITEM_PROCESS_PATH,
-  ...sourceUploadStep.options.map(sourceUploadRelayPath),
+  ...sourceUploadStep.options.map((step) => sourceUploadRelayPath(step) as RelayRoute),
 ]);
 
 /** What `RELAY_REQUIRE_CALLER` asks of the routes: every route that checks its caller, or the ones named. */
@@ -340,7 +355,7 @@ export function relayCallerRequirementOf(value: unknown, warn: (line: string) =>
 }
 
 /** Whether a call to `route` with no proven caller is refused (`checkRelayCaller`). */
-export function relayCallerRequired(env: RelayCallerEnv, route: string): boolean {
+export function relayCallerRequired(env: RelayCallerEnv, route: RelayRoute): boolean {
   const requirement = relayCallerRequirementOf(env.RELAY_REQUIRE_CALLER);
   return requirement.all || requirement.routes.has(route);
 }
@@ -365,8 +380,8 @@ export type RelayScopeLookup = (
  * rule is the one `archiveScopeHandler` applies, and the directory is read only when the
  * scopes differ. Another tenant's scope, or another vertical's, is still refused.
  *
- * An unproven caller passes unless `RELAY_REQUIRE_CALLER` requires one for `route` (the path the
- * up-call line writes), and the route is told which it was, so a capability that must never be
+ * An unproven caller passes unless `RELAY_REQUIRE_CALLER` requires one for `route` (the matched
+ * route's own name, never the request's text), and the route is told which it was, so a capability that must never be
  * reachable on the secret alone can insist on `proven`.
  */
 export async function checkRelayCaller(
@@ -374,7 +389,7 @@ export async function checkRelayCaller(
   env: RelayCallerEnv,
   named: { tenantId: string; scopeId: string },
   lookup: RelayScopeLookup,
-  route: string,
+  route: RelayRoute,
 ): Promise<RelayCallerVerdict> {
   const caller = relayCallerOf(request);
   if (!caller) {

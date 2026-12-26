@@ -17,6 +17,8 @@
  *   `proven`; one made from inside a Durable Object, or off the dispatch, arrives unproven. This is
  *   what tells, before `RELAY_REQUIRE_CALLER` goes on for a route (it names routes by this line's `path`),
  *   which calls it would refuse.
+ * - `path`: the route the call matched, by the name its handler passes (`RelayRoute`), never the
+ *   request's text, so a spelling the router decodes to the same route is counted under it.
  * - `origin`: `binding` for a request whose URL names no public host (a service binding's
  *   placeholder, as the router's drain kick sends), else `public`. The router's kick is the
  *   platform's own call, not an app's, so a reader leaves `binding` out of an app's count.
@@ -98,6 +100,7 @@ function servingScriptOf(values: DeploymentValues, named: { tenantId: string; sc
  */
 export async function upCallLineOf(
   request: Request,
+  route: string,
   admission: PlatformCallAdmission,
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
@@ -114,8 +117,8 @@ export async function upCallLineOf(
         : await servingScriptOf(values, named, nowMs);
   return {
     substrat: 'up-call',
-    family: upCallFamilyOf(url.pathname),
-    path: url.pathname,
+    family: upCallFamilyOf(route),
+    path: route,
     admitted: admission.admitted,
     proven: admission.admitted === 'proof' || relayCallerOf(request) !== undefined,
     origin,
@@ -127,13 +130,14 @@ export async function upCallLineOf(
 /** Write the line for an admitted call, never throwing: counting must not fail what it counts. */
 export async function writeUpCallLine(
   request: Request,
+  route: string,
   admission: PlatformCallAdmission,
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
   log: (line: string) => void = console.log,
 ): Promise<void> {
   try {
-    const line = await upCallLineOf(request, admission, named, values);
+    const line = await upCallLineOf(request, route, admission, named, values);
     if (line) log(JSON.stringify(line));
   } catch {
     // An unreadable URL cannot reach a route; nothing to count.
@@ -143,6 +147,7 @@ export async function writeUpCallLine(
 /** The line for a call the caller check refused. Async only for the serving script's read: run it after the answer. */
 export async function relayRefusedLineOf(
   request: Request,
+  route: string,
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
   nowMs: number = Date.now(),
@@ -152,8 +157,8 @@ export async function relayRefusedLineOf(
   const script = await servingScriptOf(values, named, nowMs);
   return {
     substrat: 'relay-refused',
-    family: upCallFamilyOf(url.pathname),
-    path: url.pathname,
+    family: upCallFamilyOf(route),
+    path: route,
     reason: caller ? 'other-scope' : 'unproven',
     origin: originOf(url),
     caller: caller?.vertical ?? null,
@@ -165,12 +170,13 @@ export async function relayRefusedLineOf(
 /** Write the line for a refused call, never throwing: counting must not fail what it counts. */
 export async function writeRelayRefusedLine(
   request: Request,
+  route: string,
   named: { tenantId: string; scopeId: string },
   values: DeploymentValues,
   log: (line: string) => void = console.log,
 ): Promise<void> {
   try {
-    log(JSON.stringify(await relayRefusedLineOf(request, named, values)));
+    log(JSON.stringify(await relayRefusedLineOf(request, route, named, values)));
   } catch {
     // An unreadable URL cannot reach a route; nothing to count.
   }
