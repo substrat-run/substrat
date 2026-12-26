@@ -55,6 +55,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_PAGED: DurableObjectNamespace;
   /** The same, switch on, whose wake's claim is leased for a moment (`ObjectScopeShortLeaseDO`). */
   OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
+  /** The same, switch on, whose wake judges a move against a 4 KB object limit (`ObjectScopeSmallLimitDO`). */
+  OBJECT_SCOPE_SMALL_LIMIT: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
@@ -164,6 +166,16 @@ export class ObjectScopePagedDO extends defineScopeDO(MODULES, {}, { permissions
  * the test, as a wake's own lease lapses in production.
  */
 export class ObjectScopeShortLeaseDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, claimLeaseMs: 300 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake judges a move against an object limit of 4 KB (`move-try-bound.test.ts`),
+ * so every scope is too large to move: the up-front size refusal, with no large data.
+ */
+export class ObjectScopeSmallLimitDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, objectLimitBytes: 4096 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
