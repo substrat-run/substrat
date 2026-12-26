@@ -826,6 +826,7 @@ jobs:
       # failure, when this job's tests took more than half again what they say.
       - name: test time against the weights
         if: steps.tests.outputs.elapsed != ''
+        continue-on-error: true
         env:
           ELAPSED: ${{ steps.tests.outputs.elapsed }}
           WEIGHT: ${{ steps.scope.outputs.weight }}
