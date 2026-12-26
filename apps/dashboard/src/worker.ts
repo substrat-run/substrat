@@ -5416,7 +5416,7 @@ async function removeAppIn({ c, host, node }: TeamContext, id: string, exportOff
   // (staff, the console). Neither goes through this route; covering team deletion is a separate decision.
   if (live && !exportOffered) {
     await assertMayManageApps(host, node);
-    if ((await cp.pluginHosts()).has(live.app_scope_id)) {
+    if ((await cp.pluginInstalls()).has(live.app_scope_id)) {
       throw substratError('precondition_failed', `${live.name} is a plugin and its data is deleted with it: offer its export first (GET /apps/${live.app_scope_id}/export), then retry this delete with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
     }
   }
@@ -7117,15 +7117,26 @@ async function moveScopesIn(
 
 async function retireScopesIn(ctx: TeamContext, slug: string, body: { scopeIds: string[]; confirm: string; exportOffered?: boolean }) {
   const { cp, dash } = await boundScopesIn(ctx, slug, true);
-  // D-84, as `removeAppIn` asks of a single delete: a plugin's data goes with it, so retiring one carries the
-  // confirmation that its export was offered. Judged before the first install is taken down, so a refusal
-  // changes nothing; the plane is the one that knows which installs are plugins.
+  // D-84, as `removeAppIn` asks of a single delete, and by the same reading (`pluginInstalls`): a plugin's
+  // data goes with it, so retiring one carries the confirmation that its export was offered. Judged before
+  // the first install is taken down, so the answer changes nothing. It is an answer and not an error: the
+  // dialog lists the plugins and offers each one's export, and an older page shows the failure's words.
   const { exportOffered, ...retire } = body;
   if (!exportOffered) {
-    const hosts = await cp.pluginHosts();
-    const plugins = [...new Set(retire.scopeIds)].filter((id) => hosts.has(id));
-    if (plugins.length > 0) {
-      throw substratError('precondition_failed', `${plugins.length === 1 ? 'One of these installs is a plugin' : `${plugins.length} of these installs are plugins`} and its data is deleted with it: offer its export first (GET /apps/<id>/export), then retire again with exportOffered=true`, { reason: PLUGIN_EXPORT_NOT_OFFERED });
+    const plugins = await cp.pluginInstalls();
+    const asked = [...new Set(retire.scopeIds)].filter((id) => plugins.has(id));
+    if (asked.length > 0) {
+      const rows = new Map((await asHttp(() => readBoundScopes(cp, slug))).scopes.map((s) => [s.id, s.name]));
+      const needsExport = asked.map((id) => ({ scopeId: id, name: rows.get(id) ?? id }));
+      const names = needsExport.map((p) => p.name).join(', ');
+      return {
+        retired: [] as string[],
+        failure: {
+          scopeId: needsExport[0]!.scopeId,
+          message: `${names} ${needsExport.length === 1 ? 'is a plugin' : 'are plugins'}: ${needsExport.length === 1 ? 'its' : 'their'} data is deleted with ${needsExport.length === 1 ? 'it' : 'them'}. Export ${needsExport.length === 1 ? 'it' : 'them'} from the app page first, or confirm retiring without an export. Nothing was retired.`,
+        },
+        needsExport,
+      };
     }
   }
   return asHttp(() =>

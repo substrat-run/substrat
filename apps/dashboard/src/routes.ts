@@ -2570,12 +2570,14 @@ export const dashboardRoutes = defineRoutes({
       // What the caller TYPED, verbatim — checked server-side against how many scopes are retired.
       confirm: z.string(),
       // D-84: a plugin among them is wiped with its data, so its retire carries the confirmation that the
-      // export was offered, as a single delete does. Refused 412 `plugin_export_not_offered` without it.
+      // export was offered, as a single delete does. Without it nothing is retired and `needsExport` says why.
       exportOffered: z.boolean().optional(),
     }),
     output: z.object({
       retired: z.array(z.string()),
       failure: z.object({ scopeId: z.string(), message: z.string() }).nullable(),
+      // Set when nothing was retired because a plugin is among the chosen and `exportOffered` was not sent.
+      needsExport: z.array(z.object({ scopeId: z.string(), name: z.string() })).optional(),
     }),
     http: { method: 'POST', path: '/deployments/{slug}/scopes/retire' },
   },
