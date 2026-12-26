@@ -322,15 +322,15 @@ describe('builder auth — live self-serve path', () => {
     expect(await res.json()).toMatchObject({ detail: expect.stringContaining('PLATFORM_HOSTNAME_DOMAIN is not set') });
   });
 
-  it('forbids signed-in strangers on both install routes even without another workspace', async () => {
+  it('forbids signed-in strangers on both install routes, in each spelling the router matches, even without another workspace', async () => {
     const token = await sessionFor(ulid(), 'other@example.test');
-    for (const suffix of ['', `/${ulid()}/update`]) {
-      const res = await SELF.fetch(`https://cp.test/api/tenants/${t}/installs${suffix}`, {
+    for (const route of ['installs', `installs/${ulid()}/update`, 'install%73', `inst%61lls/${ulid()}/upd%61te`]) {
+      const res = await SELF.fetch(`https://cp.test/api/tenants/${t}/${route}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify(suffix ? {} : { vertical: 'todo' }),
+        body: JSON.stringify(route.includes('/') ? {} : { vertical: 'todo' }),
       });
-      expect(res.status).toBe(403);
+      expect(res.status, route).toBe(403);
     }
   });
 

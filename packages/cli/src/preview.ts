@@ -92,6 +92,56 @@ export function formatPreviewLogin(created: PreviewCreated): string[] {
 }
 
 /**
+ * What a seeded preview (`--seed`, `--keep-world`) adds to the output: who can be signed in as and where, or
+ * that nobody can. A control plane older than seeded previews ignores the field and answers the login of a
+ * clean room (`not-applicable`), so the status, not the request, says whether it was taken. `unseeded` is
+ * another thing: the version declares no sample world, so the plane's own note (printed with the login) is
+ * the remedy and the plane is not blamed. `failed` is set for every status but `personas`.
+ */
+export function formatSeededLogin(created: PreviewCreated): { lines: string[]; failed: boolean } {
+  const status = created.auth?.status;
+  if (status === 'personas') {
+    return {
+      failed: false,
+      lines: [
+        `  Sign in at ${created.url} as one of the people listed above: the persona page lists them.`,
+        '  It asks for your own Substrat sign-in first, as a member of the app\'s team.',
+      ],
+    };
+  }
+  const left = `An empty clean room was left at ${created.url}; delete it with \`substrat preview delete\`.`;
+  if (status === 'unseeded') return { failed: true, lines: [`  ${left}`] };
+  return {
+    failed: true,
+    lines: [
+      '  ⚠ This control plane did not seed the preview: nobody is seated in it and nobody can sign in. ' +
+        `${left} Ask for a control plane that seeds previews.`,
+    ],
+  };
+}
+
+/**
+ * Everything `preview create` prints on success, and the exit code. With `--seed` a plane that did not answer
+ * `personas` is a failure: the sentence goes to stderr, there is no success tick, and the exit code is 1.
+ * `--keep-world` prints the same extra lines but keeps its exit code (0).
+ */
+export function renderPreviewCreated(
+  created: PreviewCreated,
+  o: { tag: string; empty: boolean; sample: boolean; seed: boolean; keepWorld: boolean },
+): { out: string[]; err: string[]; exitCode: number } {
+  const seeded = o.seed || o.keepWorld ? formatSeededLogin(created) : undefined;
+  const strict = o.seed && seeded?.failed === true;
+  const tick = `preview '${o.tag}' ${created.reused ? 'updated' : 'created'} → ${created.url}`;
+  const body = [
+    `  scope ${created.scopeId} runs version ${created.versionId} against ${o.empty ? 'an empty clean-room scope' : o.sample ? 'a sample of prod' : 'a fork of prod'}`,
+    ...formatPreviewLogin(created),
+    ...(seeded?.lines ?? []),
+  ];
+  if (strict) return { out: [], err: [`✗ ${tick}`, ...body], exitCode: 1 };
+  return { out: [`✓ ${tick}`, ...body], err: [], exitCode: 0 };
+}
+
+/**
  * One request, and one reader for what a refusal said (#971).
  *
  * `failureMessage` is the CLI's shared reader: a problem document, the deprecated
@@ -300,6 +350,8 @@ export async function createPreview(opts: {
    * since the call that binds the version is the one that seats.
    */
   keepWorld?: boolean;
+  /** `--seed`: the version's own sample world in a clean room, signed in through the persona page. Needs `empty`. */
+  seed?: boolean;
 }): Promise<PreviewCreated> {
   try {
     return await createPreviewCalls(opts);
@@ -352,6 +404,7 @@ async function createPreviewCalls(opts: Parameters<typeof createPreview>[0]): Pr
             ...(opts.refresh && call === 1 ? { refresh: true } : {}),
             // #3638: every call, since the one that binds the version is judged with it.
             ...(opts.acknowledge ? { acknowledge: opts.acknowledge } : {}),
+            ...(opts.seed ? { empty: true, seed: true } : {}),
             ...(opts.keepWorld ? { empty: true, seed: true, keepWorld: true } : {}),
             // #2450 step 2: this client takes a 202 and calls again, so a copy too large for one
             // request runs in the background. A control plane that predates it ignores the field.

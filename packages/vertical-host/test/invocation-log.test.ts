@@ -105,6 +105,27 @@ describe('invocationLog', () => {
     }
   });
 
+  it.each([
+    ['/api/attachment-upl%6Fads/note/01J/%73bup_link', '/api/attachment-uploads/note/01J/[redacted]'],
+    ['/api/attachment-d%6Fwnloads/att-1/%73bdl_link', '/api/attachment-downloads/att-1/[redacted]'],
+    ['/api/m%65', '/api/me'],
+    ['/api/attachment-upl%256Fads/note/01J/%2573bup_link', '/api/attachment-uploads/note/01J/[redacted]'],
+    ['/api/a%2Fb', '/api/a/b'],
+    ['/api/a%25b', '/api/a%b'],
+    ['/api/x/%25252561/sbup_link', '/api/x/…'],
+    ['/api/x/%E0%A4%A/sbup_link/rest', '/api/x/…'],
+    ['/%E0%A4%A', '/…'],
+  ])('logs %s in the one normal form the routes read it in, as %s', async (path, logged) => {
+    const cap = capture();
+    try {
+      const app = appWith((a) => a.all('*', (c) => c.json({ ok: true })));
+      await app.request(path, { headers: routed }, ENV);
+      expect(cap.lines.map((l) => l.path)).toEqual([logged]);
+    } finally {
+      cap.restore();
+    }
+  });
+
   /**
    * The rule that keeps the read side honest (§4.3): a line with no tenant is never
    * shown to a tenant, so a line with no tenant is never written. An un-routed local

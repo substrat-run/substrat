@@ -921,6 +921,7 @@ import {
   type FacetMoveCheck,
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveRequestAnswer,
   type FacetMoveSide,
   type ScopeClass,
 } from './scope-facet-move.js';
@@ -2623,11 +2624,11 @@ interface ScopeStubRpc {
   /** Track B: move the route, once the side it leaves is sealed. */
   setScopeClassHere(to: ScopeClass, fence?: number): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' }>;
   /** Track B: register a move the scope's own wake runs. */
-  requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
+  requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
-  /** Track B: withdraw a move registered on the scope and not yet run. */
-  withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
+  /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
+  withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
   wipeFacetCopy(): Promise<{ wiped: true } | { wiped: false; reason: 'none' | 'serving' | 'held' | 'changed' }>;
   /** Track B: wipe the unserved copy a rollback left in the object form, never one the facet's seal hands the scope to. */
@@ -2922,6 +2923,43 @@ interface ScopeStubRpc {
   ): Promise<Awaited<ReturnType<ScopeStubRpc['importDumpChecked']>> & { tables?: number }>;
   /** #2450: drop the stage, if it is still this one. */
   discardStagedDump(stageId: string): Promise<{ discarded: boolean }>;
+  /** The older transfer routes' calls, under names of their own so a supervisor holds them to the control plane's signature. */
+  exportDumpPagePlatform(cursor: string | null, opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpPage>>;
+  exportDumpChangesPlatform(copyId: string, seq: number, opts?: { maxBytes?: number; sample?: ScopeDumpSample }): Promise<DoReply<ScopeDumpChanges>>;
+  stageDumpPagePlatform(stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<DoReply<{ staged: boolean }>>;
+  stageDumpChangesPlatform(stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<DoReply<{ staged: boolean }>>;
+  commitStagedDumpCheckedPlatform: ScopeStubRpc['commitStagedDumpChecked'];
+  commitStagedDumpJudgedPlatform: ScopeStubRpc['commitStagedDumpJudged'];
+  loadMarkerPlatform(): Promise<LoadMarker>;
+  wipeCarriedPlatform(
+    scopeId: ScopeId,
+    expectLoadStamp: string | null,
+    carriedAway: CarriedAway,
+    opts?: { expectRevision?: string | null; protectIfChanged?: boolean; markCopy?: boolean },
+  ): Promise<boolean>;
+  keptCopyPlatform: ScopeStubRpc['keptCopy'];
+  releaseKeptCopyPlatform: ScopeStubRpc['releaseKeptCopy'];
+  discardStagedDumpPlatform(stageId: string): Promise<{ discarded: boolean }>;
+  endDumpCapturePlatform(copyId: string): Promise<{ ended: boolean }>;
+  revokeEntityGrantPlatform: ScopeStubRpc['revokeTuple'];
+  revokeCapabilityPlatform: ScopeStubRpc['revokeCapabilityAsPlatform'];
+  switchSystemSchedulesPlatform: ScopeStubRpc['switchSystemSchedules'];
+  changeScopeRoleBoundedPlatform: ScopeStubRpc['changeScopeRoleBoundedFor'];
+  revokeScopeRolesBoundedPlatform: ScopeStubRpc['revokeScopeRolesBoundedFor'];
+  revokeScopeRolePlatform: ScopeStubRpc['revokeTuple'];
+  systemGrantsStatusPlatform: ScopeStubRpc['systemGrantsStatus'];
+  peerGrantsStatusPlatform: ScopeStubRpc['peerGrantsStatus'];
+  markCopyPlatform: ScopeStubRpc['markCopy'];
+  clearCopyMarkPlatform: ScopeStubRpc['clearCopyMark'];
+  markEventsDrainedPlatform: ScopeStubRpc['markEventsDrained'];
+  redrainEventsPlatform: ScopeStubRpc['redrainEvents'];
+  retryPlatformRequestPlatform: ScopeStubRpc['retryPlatformRequest'];
+  retryExecutorDeliveryPlatform: ScopeStubRpc['retryExecutorDelivery'];
+  settlePlatformRequestPlatform: ScopeStubRpc['settlePlatformRequest'];
+  settlePlatformRequestWithEventPlatform: ScopeStubRpc['settlePlatformRequestWithEvent'];
+  writeConnectionKeyPlatform: ScopeStubRpc['writeConnectionKey'];
+  revokeConnectionKeyPlatform: ScopeStubRpc['revokeConnectionKey'];
+  importCursorMovePlatform: ScopeStubRpc['importCursorMove'];
   /** #5260: one page of the scope's attachment text, for a carry onto another script. Reads only. */
   exportAttachmentTextPlatform(after: string | null, opts?: { maxBytes?: number }): Promise<DoReply<AttachmentTextCarryPage>>;
   /** #5260: take one page of a carried scope's attachment text, only for attachments of the same bytes. */
@@ -5432,14 +5470,14 @@ export class CloudflareScopeHost implements ScopeHost {
   async retryPlatformRequestLocal(tenantId: TenantId, scopeId: ScopeId, id: PlatformRequestId): Promise<boolean> {
     await this.validateScopeAccess(tenantId, scopeId, 'retryPlatformRequest');
     await this.migrateAndRecord(tenantId, scopeId);
-    return this.scopeStub(scopeId).retryPlatformRequest(id);
+    return this.scopeStub(scopeId).retryPlatformRequestPlatform(id);
   }
 
   /** #3365: re-drive one dead-lettered executor delivery (`retryExecutorDelivery`). Whether a row moved. */
   async retryExecutorDeliveryLocal(tenantId: TenantId, scopeId: ScopeId, eventId: string, executorId: string): Promise<boolean> {
     await this.validateScopeAccess(tenantId, scopeId, 'retryExecutorDelivery');
     await this.migrateAndRecord(tenantId, scopeId);
-    return this.scopeStub(scopeId).retryExecutorDelivery(eventId, `executor:${executorId}`);
+    return this.scopeStub(scopeId).retryExecutorDeliveryPlatform(eventId, `executor:${executorId}`);
   }
 
   async listPlatformRequestHistory(
@@ -5463,10 +5501,10 @@ export class CloudflareScopeHost implements ScopeHost {
     // #2102: an outcome event travels by the verb that writes it; every other settle keeps the
     // positional one, so it still reaches a DO class that predates the event.
     if (outcome.event) {
-      await this.scopeStub(scopeId).settlePlatformRequestWithEvent(tenantId, scopeId, id, outcome);
+      await this.scopeStub(scopeId).settlePlatformRequestWithEventPlatform(tenantId, scopeId, id, outcome);
       return;
     }
-    await this.scopeStub(scopeId).settlePlatformRequest(
+    await this.scopeStub(scopeId).settlePlatformRequestPlatform(
       id,
       outcome.status,
       outcome.result === undefined ? null : JSON.stringify(outcome.result),
@@ -5641,7 +5679,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async revokeEntityGrantLocal(raw: EntityGrantRevokeRequest): Promise<{ changed: boolean }> {
     const r = entityGrantRevokeRequest.parse(raw);
     await this.refuseOutsideTenant(r.tenantId, r.scopeId, 'revokeEntityGrantLocal', 'revoked');
-    const changed = await this.scopeStub(r.scopeId).revokeTuple(
+    const changed = await this.scopeStub(r.scopeId).revokeEntityGrantPlatform(
       `principal:${r.principalId}`, `granted:${r.permission}`, entityObjectRef(r.entity, 'revokeEntityGrant'),
       new Date().toISOString(), { ...this.roleWriter('revokeEntityGrant', r.actor), tenantId: r.tenantId },
     );
@@ -5657,7 +5695,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId?: TenantId,
   ): Promise<CapabilityRecord | null> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'revokeCapabilityLocal', 'revoked');
-    return this.scopeStub(scopeId).revokeCapabilityAsPlatform(capabilityId, actor);
+    return this.scopeStub(scopeId).revokeCapabilityPlatform(capabilityId, actor);
   }
 
   /**
@@ -5891,7 +5929,7 @@ export class CloudflareScopeHost implements ScopeHost {
     opts?: { stamp?: boolean; maxBytes?: number; capture?: string; sample?: ScopeDumpSample },
   ): Promise<ScopeDumpPage> {
     return unwrapReply(
-      await this.scopeStub(scopeId).exportDumpPage(cursor, {
+      await this.scopeStub(scopeId).exportDumpPagePlatform(cursor, {
         stamp: opts?.stamp === true,
         ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
         ...(opts?.capture !== undefined ? { capture: opts.capture } : {}),
@@ -5919,7 +5957,7 @@ export class CloudflareScopeHost implements ScopeHost {
     seq: number,
     opts?: { maxBytes?: number; sample?: ScopeDumpSample },
   ): Promise<ScopeDumpChanges> {
-    return unwrapReply(await this.scopeStub(scopeId).exportDumpChanges(copyId, seq, {
+    return unwrapReply(await this.scopeStub(scopeId).exportDumpChangesPlatform(copyId, seq, {
       ...(opts?.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
       ...(opts?.sample !== undefined ? { sample: opts.sample } : {}),
     }));
@@ -5927,18 +5965,18 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** End the capture `copyId` of this scope (#2450), if it is still open: a copy that stopped. */
   async endScopeCaptureLocal(scopeId: ScopeId, copyId: string): Promise<{ ended: boolean }> {
-    return this.scopeStub(scopeId).endDumpCapture(copyId);
+    return this.scopeStub(scopeId).endDumpCapturePlatform(copyId);
   }
 
   /** Stage one page of a dump into a scope in THIS deployment (#2450), for `restoreStagedScopeLocal`. */
   async stageScopePageLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpPageTable[]): Promise<{ staged: boolean }> {
     if (seq === 0) await this.placeNewScope(scopeId);
-    return unwrapReply(await this.scopeStub(scopeId).stageDumpPage(stageId, seq, tables));
+    return unwrapReply(await this.scopeStub(scopeId).stageDumpPagePlatform(stageId, seq, tables));
   }
 
   /** Apply one batch of a capture's changes to the stage `stageId` (#2450), after its pages. */
   async stageScopeChangesLocal(scopeId: ScopeId, stageId: string, seq: number, tables: ScopeDumpChange[]): Promise<{ staged: boolean }> {
-    return unwrapReply(await this.scopeStub(scopeId).stageDumpChanges(stageId, seq, tables));
+    return unwrapReply(await this.scopeStub(scopeId).stageDumpChangesPlatform(stageId, seq, tables));
   }
 
   /** `restoreScopeLocal` from the dump staged under `stageId` (#2450), with the same fences and answers. */
@@ -5949,8 +5987,8 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ tables: number; switchedOff?: SwitchedOff[]; rolesProjected?: true; moduleObjects?: ModuleObjectsRecord }> {
     return this.loadLocal(scopeId, opts, (load, repair) =>
       repair
-        ? this.scopeStub(scopeId).commitStagedDumpJudged(stageId, scopeId, load, repair)
-        : this.scopeStub(scopeId).commitStagedDumpChecked(stageId, scopeId, load),
+        ? this.scopeStub(scopeId).commitStagedDumpJudgedPlatform(stageId, scopeId, load, repair)
+        : this.scopeStub(scopeId).commitStagedDumpCheckedPlatform(stageId, scopeId, load),
     );
   }
 
@@ -5987,7 +6025,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** Drop the dump staged under `stageId` (#2450), if it is still there. */
   async discardStagedScopeLocal(scopeId: ScopeId, stageId: string): Promise<{ discarded: boolean }> {
-    return this.scopeStub(scopeId).discardStagedDump(stageId);
+    return this.scopeStub(scopeId).discardStagedDumpPlatform(stageId);
   }
 
   /** The restore both `restoreScopeLocal` and `restoreStagedScopeLocal` run around their load. */
@@ -6060,7 +6098,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   /** The kept-copy marker of this scope's store in THIS deployment (#1722), or null. */
   async keptCopyLocal(scopeId: ScopeId): Promise<KeptCopy | null> {
-    return this.scopeStub(scopeId).keptCopy();
+    return this.scopeStub(scopeId).keptCopyPlatform();
   }
 
   /**
@@ -6093,7 +6131,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * restore then carries it as `expect`, and is refused if the store was loaded or written since.
    */
   async loadMarkerLocal(scopeId: ScopeId): Promise<LoadMarker> {
-    return this.scopeStub(scopeId).loadMarker();
+    return this.scopeStub(scopeId).loadMarkerPlatform();
   }
 
   /**
@@ -6117,7 +6155,7 @@ export class CloudflareScopeHost implements ScopeHost {
     } = {},
   ): Promise<boolean> {
     if (opts.markCopy) assertCopyLineage(opts.markCopy);
-    return this.scopeStub(scopeId).wipeCarried(scopeId, expectLoadStamp, carriedAway, {
+    return this.scopeStub(scopeId).wipeCarriedPlatform(scopeId, expectLoadStamp, carriedAway, {
       ...(opts.expectRevision !== undefined ? { expectRevision: opts.expectRevision } : {}),
       ...(opts.protectIfChanged !== undefined ? { protectIfChanged: opts.protectIfChanged } : {}),
       markCopy: opts.markCopy !== undefined,
@@ -6134,7 +6172,7 @@ export class CloudflareScopeHost implements ScopeHost {
     loadStamp?: string | null,
   ): Promise<{ released: true } | { refused: 'changed' | 'not-kept' }> {
     if (markCopy) assertCopyLineage(markCopy);
-    return this.scopeStub(scopeId).releaseKeptCopy(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
+    return this.scopeStub(scopeId).releaseKeptCopyPlatform(revision, markCopy !== undefined, ...(loadStamp !== undefined ? [loadStamp] : []));
   }
 
   /**
@@ -6176,7 +6214,7 @@ export class CloudflareScopeHost implements ScopeHost {
 
   async markCopyLocal(scopeId: ScopeId, lineage: ScopeLineage): Promise<{ marked: boolean }> {
     assertCopyLineage(lineage);
-    return { marked: await this.scopeStub(scopeId).markCopy() };
+    return { marked: await this.scopeStub(scopeId).markCopyPlatform() };
   }
 
   /**
@@ -6261,7 +6299,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (!isPrimaryScope(lineage)) {
       throw substratError('conflict', 'clear-copy-mark refused: the directory classifies this scope as a copy (a preview or a fork)');
     }
-    const outcome = await this.scopeStub(scopeId).clearCopyMark(...(expect ? [expect] : []));
+    const outcome = await this.scopeStub(scopeId).clearCopyMarkPlatform(...(expect ? [expect] : []));
     if (outcome === 'changed') {
       throw substratError('precondition_failed', `clear-copy-mark refused: scope ${scopeId}'s store changed since its revision was read`);
     }
@@ -6510,7 +6548,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * platform's `markEventsDrained` is the door, and this is what stands behind it.
    */
   async markEventsDrainedLocal(scopeId: ScopeId, eventIds: readonly string[], drainedAt: string): Promise<number> {
-    return this.scopeStub(scopeId).markEventsDrained(eventIds, drainedAt);
+    return this.scopeStub(scopeId).markEventsDrainedPlatform(eventIds, drainedAt);
   }
 
   /**
@@ -6518,7 +6556,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * No audit here, as with the stamp: the platform's `redrainEvents` is the door.
    */
   async redrainEventsLocal(scopeId: ScopeId, drainedBefore: string): Promise<number> {
-    return this.scopeStub(scopeId).redrainEvents(drainedBefore);
+    return this.scopeStub(scopeId).redrainEventsPlatform(drainedBefore);
   }
 
   /**
@@ -9003,12 +9041,27 @@ export class CloudflareScopeHost implements ScopeHost {
   async changeScopeRoleBounded(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
   ): Promise<Coverage> {
+    return this.changeScopeRoleBoundedBy(false, tenantId, scopeId, caller, principal, from, to);
+  }
+
+  /** `changeScopeRoleBounded` for the platform's own member role move, which its supervisor holds to a signed call. */
+  async changeScopeRoleBoundedPlatform(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage> {
+    return this.changeScopeRoleBoundedBy(true, tenantId, scopeId, caller, principal, from, to);
+  }
+
+  private async changeScopeRoleBoundedBy(
+    platformCall: boolean, tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+  ): Promise<Coverage> {
     await this.scopeRoleGate(tenantId, scopeId, 'changeScopeRoleBounded');
     const target = principalId.parse(principal);
     const by = principalId.parse(caller);
-    const bound = await this.scopeStub(scopeId).changeScopeRoleBoundedFor(
-      tenantId, scopeId, by, target, from, to, this.roleWriter('changeScopeRoleBounded', by),
-    );
+    const stub = this.scopeStub(scopeId);
+    const writer = this.roleWriter('changeScopeRoleBounded', by);
+    const bound = await (platformCall
+      ? stub.changeScopeRoleBoundedPlatform(tenantId, scopeId, by, target, from, to, writer)
+      : stub.changeScopeRoleBoundedFor(tenantId, scopeId, by, target, from, to, writer));
     if (bound === 'not-held') throw substratError('conflict', `${target} does not hold '${from}' at this scope`);
     if (bound === 'unknown-to') throw unknownRoleError(to);
     if ('refused' in bound) throw substratError('forbidden', bound.refused);
@@ -9018,11 +9071,26 @@ export class CloudflareScopeHost implements ScopeHost {
   async revokeScopeRolesBounded(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }> {
+    return this.revokeScopeRolesBoundedBy(false, tenantId, scopeId, caller, principal);
+  }
+
+  /** `revokeScopeRolesBounded` for the platform's own member removal, which its supervisor holds to a signed call. */
+  async revokeScopeRolesBoundedPlatform(
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }> {
+    return this.revokeScopeRolesBoundedBy(true, tenantId, scopeId, caller, principal);
+  }
+
+  private async revokeScopeRolesBoundedBy(
+    platformCall: boolean, tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+  ): Promise<{ coverage: Coverage; revoked: string[] }> {
     await this.scopeRoleGate(tenantId, scopeId, 'revokeScopeRolesBounded');
     const by = principalId.parse(caller);
-    const result = await this.scopeStub(scopeId).revokeScopeRolesBoundedFor(
-      tenantId, scopeId, by, principalId.parse(principal), this.roleWriter('revokeScopeRolesBounded', by),
-    );
+    const stub = this.scopeStub(scopeId);
+    const writer = this.roleWriter('revokeScopeRolesBounded', by);
+    const result = await (platformCall
+      ? stub.revokeScopeRolesBoundedPlatform(tenantId, scopeId, by, principalId.parse(principal), writer)
+      : stub.revokeScopeRolesBoundedFor(tenantId, scopeId, by, principalId.parse(principal), writer));
     return { coverage: coverage.parse(result.coverage), revoked: result.revoked };
   }
 
@@ -11147,7 +11215,8 @@ export class CloudflareScopeHost implements ScopeHost {
           });
         } else {
           // #4857: one target per key per scope — the scope, or the entity named.
-          await this.connectorGrantLocal(
+          await this.connectorGrantIn(
+            false,
             grant.connectionId as ConnectionId,
             grant.node.scopeId,
             grant.permission,
@@ -11179,7 +11248,7 @@ export class CloudflareScopeHost implements ScopeHost {
             permission: revoke.permission,
           });
         } else {
-          tupleChanged = await this.connectorRevokeLocal(connectionId, revoke.node.scopeId, revoke.permission);
+          tupleChanged = await this.connectorRevokeIn(false, connectionId, revoke.node.scopeId, revoke.permission);
         }
         await this.directory('revokeConnectionGrantInDirectory', {
           connectionId: revoke.connectionId,
@@ -15884,7 +15953,7 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Register a move this scope's own wake runs (K-69), where the scope's switch is on. */
   async requestFacetMoveLocal(
     scopeId: ScopeId,
-  ): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }> {
+  ): Promise<FacetMoveRequestAnswer> {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
   }
 
@@ -15893,8 +15962,8 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.objectFormStub(scopeId).facetMoveState();
   }
 
-  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
-  async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+  /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */
+  async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }> {
     return this.objectFormStub(scopeId).withdrawFacetMove();
   }
 
@@ -16048,6 +16117,8 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantHeld = false,
     /** #2045: the switch call's fence; see `SWITCH_FENCES_DDL`. */
     fence?: string,
+    /** The platform's own route reaches the scope by the name its supervisor holds to a signature. */
+    platformCall = false,
   ): Promise<SwitchOutcome> {
     // #2029: a peer's claims live beside the modules', under its own hold key.
     const holdKey = holdKeyOf(kind, key);
@@ -16060,7 +16131,7 @@ export class CloudflareScopeHost implements ScopeHost {
     }
     const stub = this.scopeStub(scopeId);
     const { instance, ...outcome } = await (kind === 'system'
-      ? stub.switchSystemSchedules(key, scopeId, to, at, tenantHeld, fence)
+      ? (platformCall ? stub.switchSystemSchedulesPlatform(key, scopeId, to, at, tenantHeld, fence) : stub.switchSystemSchedules(key, scopeId, to, at, tenantHeld, fence))
       : stub.switchPeer(key, scopeId, to, at, tenantHeld, fence));
     if (!scopeClaims) throw readError;
     // #2045: a move the fence refused wrote nothing, so it is known to survive nothing and to
@@ -16160,7 +16231,10 @@ export class CloudflareScopeHost implements ScopeHost {
    * its modules, and (#2029) its peers, each by its hold key (`holdKeyOf`).
    */
   private async offInStorage(scopeId: ScopeId): Promise<string[]> {
-    const [modules, peers] = await Promise.all([this.systemGrantsStatusLocal(scopeId), this.peerGrantsStatusLocal(scopeId)]);
+    const [modules, peers] = await Promise.all([
+      this.scopeStub(scopeId).systemGrantsStatus().then((rows) => systemScheduleEntry.array().parse(rows)),
+      this.scopeStub(scopeId).peerGrantsStatus().then((rows) => peerGrantsEntry.array().parse(rows)),
+    ]);
     return [
       ...modules.filter((e) => e.schedules === 'off').map((e) => holdKeyOf('system', e.moduleId)),
       ...peers.filter((e) => e.calls === 'off').map((e) => holdKeyOf('peer', e.vertical)),
@@ -17456,6 +17530,17 @@ export class CloudflareScopeHost implements ScopeHost {
     );
   }
 
+  /** `revokeScopeRole` for the platform's own take-back of a seat, which its supervisor holds to a signed call. */
+  async revokeScopeRolePlatform(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<boolean> {
+    return this.scopeStub(scopeId).revokeScopeRolePlatform(
+      `principal:${principal}`,
+      `role:${roleKey}`,
+      `scope:${scopeId}`,
+      new Date().toISOString(),
+      this.roleWriter('revokeScopeRole'),
+    );
+  }
+
   /**
    * Grant a principal an ENTITY-NARROWED permission in a CP-less vertical — the self-service
    * half of membership, the local equivalent of `HostAdmin.grant` with an `entity`. Where a
@@ -17768,17 +17853,29 @@ export class CloudflareScopeHost implements ScopeHost {
      *  key comes off any other target it held here, so a re-grant moves it. */
     entity?: EntityRef,
   ): Promise<void> {
+    // The door's own call: the platform's grant, held by name (`PLATFORM_SIGNED_SCOPE_CALLS`).
+    return this.connectorGrantIn(true, connectionId, scopeId, permission, expiresAt, tenantId, entity);
+  }
+
+  private async connectorGrantIn(
+    platformCall: boolean,
+    connectionId: ConnectionId,
+    scopeId: ScopeId,
+    permission: PermissionKey,
+    expiresAt?: string,
+    tenantId?: TenantId,
+    entity?: EntityRef,
+  ): Promise<void> {
     const object = entity ? entityObjectRef(entity, 'connectorGrantLocal') : `scope:${scopeId}`;
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorGrantLocal', 'granted');
     // #2430: against the reservations of the scope served here, as `grantToConnection` asks.
     await this.refuseReservedGrant([permission], scopeId);
+    const subject = subjectRef({ kind: 'connection', id: connectionId });
+    const stub = this.scopeStub(scopeId);
     unwrapReply(
-      await this.scopeStub(scopeId).writeConnectionKey(
-        subjectRef({ kind: 'connection', id: connectionId }),
-        `granted:${permission}`,
-        object,
-        expiresAt ?? null,
-      ),
+      platformCall
+        ? await stub.writeConnectionKeyPlatform(subject, `granted:${permission}`, object, expiresAt ?? null)
+        : await stub.writeConnectionKey(subject, `granted:${permission}`, object, expiresAt ?? null),
     );
   }
 
@@ -17794,13 +17891,25 @@ export class CloudflareScopeHost implements ScopeHost {
     /** As {@link connectorGrantLocal}'s: the scope is held to it, and absent it is answered as before. */
     tenantId?: TenantId,
   ): Promise<boolean> {
+    // The door's own call: the platform's revoke, held by name (`PLATFORM_SIGNED_SCOPE_CALLS`).
+    return this.connectorRevokeIn(true, connectionId, scopeId, permission, tenantId);
+  }
+
+  private async connectorRevokeIn(
+    platformCall: boolean,
+    connectionId: ConnectionId,
+    scopeId: ScopeId,
+    permission: PermissionKey,
+    tenantId?: TenantId,
+  ): Promise<boolean> {
     if (tenantId !== undefined) await this.refuseOutsideTenant(tenantId, scopeId, 'connectorRevokeLocal', 'revoked');
     // #4857: from whichever target the key is held on here, the scope or one entity of it.
-    return this.scopeStub(scopeId).revokeConnectionKey(
-      subjectRef({ kind: 'connection', id: connectionId }),
-      `granted:${permission}`,
-      new Date().toISOString(),
-    );
+    const subject = subjectRef({ kind: 'connection', id: connectionId });
+    const stub = this.scopeStub(scopeId);
+    const at = new Date().toISOString();
+    return platformCall
+      ? stub.revokeConnectionKeyPlatform(subject, `granted:${permission}`, at)
+      : stub.revokeConnectionKey(subject, `granted:${permission}`, at);
   }
 
   /** #2045 (Codex r3): every switch mover here honours the fence — what `/internal/switch-fence` reports. */
@@ -17827,7 +17936,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // plain strings become the published shape here rather than on trust.
     // #1819: `switchInScope` releases a rewind's hold on the module once the switch lands.
     return systemSwitchOutcome.parse(
-      await this.switchInScope('system', scopeId, moduleId, to, new Date().toISOString(), opts?.tenantHeld ?? false, opts?.fence),
+      await this.switchInScope('system', scopeId, moduleId, to, new Date().toISOString(), opts?.tenantHeld ?? false, opts?.fence, true),
     );
   }
 
@@ -17839,7 +17948,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * own admin log onto this by moduleId once it returns.
    */
   async systemGrantsStatusLocal(scopeId: ScopeId): Promise<SystemScheduleEntry[]> {
-    return systemScheduleEntry.array().parse(await this.scopeStub(scopeId).systemGrantsStatus());
+    return systemScheduleEntry.array().parse(await this.scopeStub(scopeId).systemGrantsStatusPlatform());
   }
 
   /**
@@ -17849,7 +17958,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * none — so the platform joins its own log onto this by slug once it returns.
    */
   async peerGrantsStatusLocal(scopeId: ScopeId): Promise<PeerGrantsEntry[]> {
-    return peerGrantsEntry.array().parse(await this.scopeStub(scopeId).peerGrantsStatus());
+    return peerGrantsEntry.array().parse(await this.scopeStub(scopeId).peerGrantsStatusPlatform());
   }
 
   // -- the peer door's far end (#1706) ----------------------------------------
@@ -18007,12 +18116,14 @@ export class CloudflareScopeHost implements ScopeHost {
   async importCursorLocal(tenantId: TenantId, scopeId: ScopeId, raw: ImportCursorMoveAt): Promise<ImportCursorMoved> {
     const input = importCursorMoveAt.parse(raw);
     await this.assertServesLocally(tenantId, scopeId, 'moveImportCursor');
-    return this.moveInScope(scopeId, input);
+    return this.moveInScope(scopeId, input, true);
   }
 
   /** The move in this host's own scope DO, on the real clock (host code may read it). */
-  private async moveInScope(scopeId: ScopeId, at: ImportCursorMoveAt): Promise<ImportCursorMoved> {
-    return importCursorMoved.parse(await this.scopeStub(scopeId).importCursorMove({ ...at, now: Date.now() }));
+  private async moveInScope(scopeId: ScopeId, at: ImportCursorMoveAt, platformCall = false): Promise<ImportCursorMoved> {
+    const stub = this.scopeStub(scopeId);
+    const move = { ...at, now: Date.now() };
+    return importCursorMoved.parse(await (platformCall ? stub.importCursorMovePlatform(move) : stub.importCursorMove(move)));
   }
 
   /**

@@ -158,6 +158,110 @@ export async function readWireUpCallCounts(
   }
 }
 
+/**
+ * Over a window, the relay calls the control plane let in with no proven caller (`up-call` lines with
+ * `proven: false`, any origin), by route path and by the app serving the scope each named; `vertical`
+ * is `null` for those that named a scope no app was found serving, or that were not attributed (the
+ * platform's own call over a binding). What `RELAY_REQUIRE_CALLER` would refuse on a route it named.
+ */
+export interface RelayUnprovenCounts {
+  readonly since: string;
+  readonly until: string;
+  readonly rows: readonly { readonly path: string; readonly vertical: string | null; readonly count: number }[];
+  readonly sampled: boolean;
+  readonly complete: boolean;
+}
+
+/** Reads the unproven relay calls over a window. */
+export type RelayUnprovenCountsReader = (window: { readonly since: string; readonly until: string }) => Promise<RelayUnprovenCounts>;
+
+/** The unproven relay calls over the cutover window (`hours`) ending at `now`, or why they could not be read. Never throws. */
+export async function readRelayUnprovenCounts(
+  reader: RelayUnprovenCountsReader | undefined,
+  now: Date,
+  hours: number = WIRE_CUTOVER_WINDOW_HOURS_MAX,
+): Promise<RelayUnprovenCounts | { readonly unread: string }> {
+  if (!reader) return { unread: WIRE_READINESS_REASONS.relayUnprovenNoReader };
+  const until = now.toISOString();
+  const since = new Date(now.getTime() - hours * 3_600_000).toISOString();
+  try {
+    return await reader({ since, until });
+  } catch (error) {
+    // The log store's own text is not echoed: it is not ours to vouch for.
+    return { unread: wireUnreadReason(WIRE_READINESS_REASONS.relayUnprovenUnread, error) };
+  }
+}
+
+/**
+ * What the control plane's `RELAY_REQUIRE_CALLER` covers, as it reads it: whether every route that
+ * checks its caller is held, the routes a list names, and how many entries of the list name no route.
+ * Never the value itself, which may be held as a secret.
+ */
+export interface RelayCallerSetting {
+  readonly all: boolean;
+  readonly routes: readonly string[];
+  readonly unknown: number;
+}
+
+/** The control plane's reading of `RELAY_REQUIRE_CALLER`, and whether it refuses an unproven call to a route. */
+export interface RelayCallerCoverage {
+  readonly setting: RelayCallerSetting;
+  covers(path: string): boolean;
+}
+
+/**
+ * The readiness report's first page: what `RELAY_REQUIRE_CALLER` covers now, and per relay route the
+ * unproven calls that arrived over the window, by app, with whether the setting refuses them already.
+ * Shown, never judged: it blocks no gate.
+ */
+export interface RelayCallerReport {
+  readonly setting: RelayCallerSetting | { readonly unread: string };
+  readonly unproven:
+    | {
+        readonly since: string;
+        readonly until: string;
+        readonly sampled: boolean;
+        readonly complete: boolean;
+        /** What the figure cannot say, in words: sampled or incomplete counts, and lines from before routes were named by their match. */
+        readonly notes: readonly string[];
+        readonly routes: readonly {
+          readonly path: string;
+          /** Whether the setting refuses an unproven call to it now; `null` when the setting is unread. */
+          readonly required: boolean | null;
+          readonly count: number;
+          /** By the app serving the named scope. */
+          readonly apps: Readonly<Record<string, number>>;
+          /** Those that named a scope no app was found serving, or that were not attributed. */
+          readonly unattributed: number;
+        }[];
+      }
+    | { readonly unread: string };
+}
+
+/** The relay caller part of the report, from the setting the control plane reads and the counts read. */
+export function relayCallerReport(coverage: RelayCallerCoverage | undefined, counts: RelayUnprovenCounts | { readonly unread: string }): RelayCallerReport {
+  const setting = coverage ? coverage.setting : { unread: WIRE_READINESS_REASONS.relayCallerSettingUnread };
+  if ('unread' in counts) return { setting, unproven: counts };
+  const byPath = new Map<string, { count: number; apps: Record<string, number>; unattributed: number }>();
+  for (const row of counts.rows) {
+    if (!Number.isFinite(row.count) || row.count <= 0) continue;
+    const route = byPath.get(row.path) ?? { count: 0, apps: {}, unattributed: 0 };
+    route.count += row.count;
+    if (row.vertical === null) route.unattributed += row.count;
+    else route.apps[row.vertical] = (route.apps[row.vertical] ?? 0) + row.count;
+    byPath.set(row.path, route);
+  }
+  const routes = [...byPath.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, route]) => ({ path, required: coverage ? coverage.covers(path) : null, ...route }));
+  const notes = [
+    ...(counts.sampled ? [WIRE_READINESS_REASONS.relayUnprovenSampled] : []),
+    ...(counts.complete ? [] : [WIRE_READINESS_REASONS.relayUnprovenIncomplete]),
+    WIRE_READINESS_REASONS.relayUnprovenSpelling,
+  ];
+  return { setting, unproven: { since: counts.since, until: counts.until, sampled: counts.sampled, complete: counts.complete, notes, routes } };
+}
+
 /** The family a route path belongs to (`WIRE_UP_CALLS`), or the path itself for one no family lists. */
 const FAMILY_OF: ReadonlyMap<string, string> = new Map(Object.entries(WIRE_UP_CALLS).flatMap(([family, paths]) => (paths as readonly string[]).map((p) => [p, family] as const)));
 
@@ -234,6 +338,8 @@ export interface WireReadinessReport {
     | { readonly unread: string };
   /** The key drop asked about, echoed: its issuer and `since`. */
   readonly keyDrop?: { readonly issuer: WireKeyDrop['issuer']; readonly since: string };
+  /** The relay caller requirement and the unproven relay calls (`relayCallerReport`), on the first page only. */
+  readonly relayCaller?: RelayCallerReport;
   readonly scripts: readonly WireReadinessScript[];
   readonly blockers: {
     readonly signedOnly: readonly WireBlocker[];
@@ -296,6 +402,13 @@ export const WIRE_READINESS_REASONS = {
   upCallsSampled: 'the up-call counts are estimated from sampled lines, so a zero may hide a call',
   upCallsArrived: 'up-calls arrived for it on the shared credential',
   upCallsUnattributed: 'up-calls arrived on the shared credential naming a scope no script was found serving',
+  relayUnprovenNoReader: 'this control plane reads no up-call lines, so the relay calls that arrived with no proven caller are unknown',
+  relayUnprovenUnread: 'the counts of relay calls with no proven caller could not be read',
+  relayCallerSettingUnread: 'this control plane does not say what its relay caller requirement covers',
+  relayUnprovenSampled: 'the unproven relay call counts are estimated from sampled lines, so a route showing none may have had some',
+  relayUnprovenIncomplete: 'the unproven relay call counts do not hold every route and app: the log store answered its first page of groups only',
+  relayUnprovenSpelling:
+    'a line written before the control plane named each relay route by its matched route carries the path as the request spelled it, which may be counted under that spelling instead of the route: read a window that starts after that release',
   trafficNoReader: 'this control plane reads no per-deployment counts, so a version whose entry wrote nothing where the router routed traffic cannot be named',
   trafficUnread: 'the per-deployment counts could not be read',
   trafficIncomplete: 'the per-deployment counts do not hold every script of this page',

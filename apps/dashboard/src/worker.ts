@@ -156,6 +156,7 @@ import {
 } from './connect-round.js';
 import { completeFortnoxConsent, fortnoxConsentUrl, FortnoxApiError, FORTNOX_CONSENT_SCOPES } from '@substrat-run/connector-fortnox';
 import type { SendEmailBinding } from '@substrat-run/adapter-email';
+import { notMovedIn, notMovedSentence } from './not-moved.js';
 
 /**
  * The selected-team cookie. Identity (who you are) lives on `sb_session`; this
@@ -6879,15 +6880,16 @@ const teamPlane = ({ c, node }: TeamContext): TenantNarrowedControlPlane => cont
 async function promoteDeploymentIn(
   ctx: TeamContext,
   { slug, channel, versionId, acknowledge }: z.infer<(typeof dashboardRoutes)['dashboard/promote-deployment']['input']>,
-): Promise<{ promoted: true }> {
+): Promise<{ promoted: true; safetyCopiesSkipped?: { scopeId: string; reason: string }[]; installsNotMoved?: { scopeId: string; reason: string }[] }> {
   await assertMayManageApps(ctx.host, ctx.node);
   const cp = teamPlane(ctx);
   const target = await ownedDeploymentOrThrow(cp, slug); // your vertical, or 4xx
   if (channel === 'prod' && target.listed) {
     throw new HTTPException(403, { message: 'production for a published vertical is promoted by the Substrat team' });
   }
+  let answer: Awaited<ReturnType<typeof cp.promote>>;
   try {
-    await cp.promote(slug, channel, versionId, acknowledge);
+    answer = await cp.promote(slug, channel, versionId, acknowledge);
   } catch (e) {
     // #2333: a review that moved under the acknowledgement (or a migration acknowledgement with
     // none) is answered with its reason, which the dialog reads to re-read the review and ask again.
@@ -6900,9 +6902,21 @@ async function promoteDeploymentIn(
     if (e instanceof ControlPlaneError && problemReasonOf(e.body) === FACET_SCOPES_NEED_CLASS_REASON) {
       throw substratError('conflict', e.message, { reason: FACET_SCOPES_NEED_CLASS_REASON });
     }
+    // A promote that served but could not move one install beside another refusal (an export break)
+    // names the installs it left behind, in the words the success toast uses.
+    if (e instanceof ControlPlaneError && e.status === 409) {
+      const left = notMovedIn(e.body);
+      if (left.length > 0) {
+        e.message = `${e.message} ${left.map(notMovedSentence).join(' ')}`; // the body stays, for the dialog's own reads
+      }
+    }
     throw e;
   }
-  return { promoted: true };
+  // K-79: an install the promote took no safety copy of is named to the person promoting, who reads
+  // that the migration runs on it without one.
+  const skipped = answer?.safetyCopiesSkipped ?? [];
+  const notMoved = answer?.installsNotMoved ?? [];
+  return { promoted: true, ...(skipped.length > 0 ? { safetyCopiesSkipped: skipped } : {}), ...(notMoved.length > 0 ? { installsNotMoved: notMoved } : {}) };
 }
 
 /**

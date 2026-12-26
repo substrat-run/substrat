@@ -714,9 +714,9 @@ jobs:
   #
   # Six slices of one selection, run side by side; the matrix below is the only place
   # the count is written. Serially the suites add up to about forty minutes, eighteen of
-  # them adapter-cloudflare's alone, so that one is tested in five parts (tools/ci-scope.mjs
-  # PARTS: its three contract files, and every other file in two vitest shards), each pinned
-  # to its own shard; ci-scope spreads the rest by recorded duration and refuses to answer
+  # them adapter-cloudflare's alone, so that one is tested in eight parts (tools/ci-scope.mjs
+  # PARTS: its three contract files, every other file in four vitest shards, and its five
+  # extra vitest configs), the heaviest pinned to a shard each; ci-scope spreads the rest by recorded duration and refuses to answer
   # unless the slices partition the selection exactly. A shard whose slice of a scoped PR
   # is empty installs, finds nothing to do, and passes.
   test-shard:
@@ -805,6 +805,7 @@ jobs:
       # a time. Guarded on an empty list: `pnpm -r … test` with no filter tests every
       # package in the workspace, which on a shard holding only a part is the whole run.
       - name: test
+        id: tests
         if: steps.scope.outputs.count != '0'
         env:
           SCOPE_FILTERS: ${{ steps.scope.outputs.filters }}
@@ -820,6 +821,20 @@ jobs:
             echo "── ${part}"
             pnpm --filter "${part%%#*}" run "${part#*#}"
           done
+          echo "elapsed=$SECONDS" >> "$GITHUB_OUTPUT"
+      # The weights in tools/ci-scope.mjs are measured, not derived, and go stale. A warning, never a
+      # failure, when this job's tests took more than half again what they say.
+      - name: test time against the weights
+        if: steps.tests.outputs.elapsed != ''
+        continue-on-error: true
+        env:
+          ELAPSED: ${{ steps.tests.outputs.elapsed }}
+          WEIGHT: ${{ steps.scope.outputs.weight }}
+        run: |
+          echo "tests took ${ELAPSED}s; the weights say ${WEIGHT}s"
+          if [ "$WEIGHT" -ge 120 ] && [ "$ELAPSED" -gt $((WEIGHT * 3 / 2)) ]; then
+            echo "::warning title=weights are stale::this shard's tests took ${ELAPSED}s against ${WEIGHT}s in tools/ci-scope.mjs WEIGHTS; refresh them from a recent main run"
+          fi
       # The keys of every unit this shard tested, handed to the `test` job with the shard's outcome.
       # A green shard's keys join the list. Any other outcome strikes them from it, so a unit that
       # fails (the nightly run's, say, whose earlier pass is still listed) is not skipped by a later

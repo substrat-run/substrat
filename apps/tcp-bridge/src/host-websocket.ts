@@ -42,6 +42,8 @@ interface Attachment<S> {
   /** When the handler's `timeout` is due, and when the object's alarm is set for (epoch ms). */
   deadline?: number;
   alarmAt?: number;
+  /** What the bridge offered on the upgrade (`x-bridge-features`); `signedIn()` sends only what was offered. */
+  features?: string[];
   /** Counts `deadline()` calls, so a `timeout` queued behind a busy handler can tell it went stale. */
   deadlineGen?: number;
 }
@@ -68,7 +70,7 @@ export class WebSocketHost<S> {
   }
 
   /** Accepts the bridge's WebSocket for a connection whose upgrade was already verified. */
-  async accept(info: InboundInfo): Promise<Response> {
+  async accept(info: InboundInfo, features: readonly string[] = []): Promise<Response> {
     // The connection id names this object, so a replayed upgrade lands here and is refused.
     if (await this.o.ctx.storage.get('used')) return new Response('replayed', { status: 409 });
     await this.o.ctx.storage.put('used', true);
@@ -76,7 +78,7 @@ export class WebSocketHost<S> {
     const [client, server] = [pair[0], pair[1]];
     this.o.ctx.acceptWebSocket(server);
     const handler = this.o.factory();
-    const att: Attachment<S> = { info, state: handler.initial(info), topics: [], out: 0, held: false };
+    const att: Attachment<S> = { info, state: handler.initial(info), topics: [], out: 0, held: false, features: [...features] };
     server.serializeAttachment(att);
     this.awake.set(server, this.fresh(handler));
     this.run(server, (h, c) => h.open(c));
@@ -112,10 +114,22 @@ export class WebSocketHost<S> {
     });
   }
 
-  async closed(ws: WebSocket): Promise<void> {
+  async closed(ws: WebSocket, reason = 'peer'): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment<S>;
     const m = this.awake.get(ws);
     if (m) this.shut(m);
+    // At most once, though a close and an error may both arrive: the marker is in storage, so it holds across a sleep.
+    if (!(await this.o.ctx.storage.get('ended'))) {
+      await this.o.ctx.storage.put('ended', true);
+      const mem = m ?? this.fresh(this.o.factory(), att.out);
+      mem.closed = true;
+      try {
+        await mem.chain; // events still running finish first
+        await mem.handler.closed?.(this.view(ws, mem), reason);
+      } catch (e) {
+        log({ event: 'inbound-error', via: 'bridge', connection: att.info.id, error: `closed: ${errorName(e)}` });
+      }
+    }
     try {
       await Promise.all(att.topics.map((t) => this.o.topics.remove(t, att.info.id)));
     } catch (e) {
@@ -295,6 +309,10 @@ export class WebSocketHost<S> {
           m.keepAwake = undefined;
           host.markHeld(ws, false);
         }
+      },
+      signedIn() {
+        // Idempotent at the bridge, so a handler that wakes and says it again does no harm.
+        if (!m.closed && att().features?.includes('auth')) ws.send(JSON.stringify({ t: 'auth' }));
       },
       async subscribe(topic: string) {
         const a = att();

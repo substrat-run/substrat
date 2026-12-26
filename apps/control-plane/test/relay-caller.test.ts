@@ -8,7 +8,7 @@ import { ENVIRONMENT_PLATFORM_MAIL_REFUSAL } from '@substrat-run/control-plane-a
 import { PREVIEW_EMAIL_REFUSAL } from '../src/constants.js';
 import { ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL } from '../src/environment-relay-mail.js';
 import worker, { RelayGateway } from '../src/worker.js';
-import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, type DeploymentValues } from '../src/relay-caller.js';
+import { legacyWithholdOf, ownValuesHolderAt, platformCallRefusalFor, relayCallerCoverageOf, type DeploymentValues, type RelayRoute } from '../src/relay-caller.js';
 import { upCallLineOf } from '../src/up-call-line.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -24,6 +24,18 @@ import { warmControlPlane } from './do-warmup.js';
  * Two tenants, each with an install of an email-sending vertical: everything below is about
  * whether A's script can act in B's scope.
  */
+// A relay route is named by its own constant: a path that is no relay route does not type as one,
+// so a handler cannot hand the caller check or the lines a name the setting cannot hold.
+const relayRoutes: readonly RelayRoute[] = [
+  '/internal/drain-scope',
+  '/internal/connections/upload/start',
+  // @ts-expect-error -- not a relay route
+  '/internal/connections/upload/elsewhere',
+  // @ts-expect-error -- not a relay route
+  '/internal/%65mail/send',
+];
+void relayRoutes;
+
 describe('the relay holds a proven caller to its own scope', () => {
   const SECRET = 'relay-caller-test-secret';
   const staff = platformActorId.parse(ulid());
@@ -154,6 +166,128 @@ describe('the relay holds a proven caller to its own scope', () => {
       const garbled = await viaGateway('/internal/email/send', mail(tA, sA), { 'x-substrat-relay-caller': '{not json' });
       expect([missing.status, garbled.status]).toEqual([400, 400]);
       expect(sent).toHaveLength(before);
+    });
+  });
+
+  describe('RELAY_REQUIRE_CALLER names routes one by one, by the path the up-call line writes', () => {
+    const UNPROVEN = 'relay refused: this call carries no proven caller (it must come from a dispatched app)';
+    const LISTED = { RELAY_REQUIRE_CALLER: '/internal/email/send, /internal/connections/connect-links/list' };
+    const upsert = (provider: string) => ({ tenantId: tA, scopeId: sA, provider, secret: { apiToken: 'T' }, grants: [], createdBy: admin });
+    const drain = () => ({ tenantId: tA, scopeId: sA });
+
+    it.each([
+      ['/internal/email/send', () => mail(tA, sA)],
+      ['/internal/connections/connect-links/list', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
+    ])('a listed route (%s) refuses an unproven call, and admits a proven one', async (path, body) => {
+      const before = sent.length;
+      const unproven = await direct(path, body(), {}, LISTED);
+      expect(unproven.status).toBe(403);
+      expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
+      expect(sent).toHaveLength(before);
+      const proven = await viaGateway(path, body(), callerHeader(tA, sA), LISTED);
+      expect(proven.status).toBe(200);
+    });
+
+    // What the value meant before lists, read by the email relay: exactly 'true' is on, anything else off.
+    it.each([
+      [undefined, 200],
+      ['', 200],
+      ['false', 200],
+      ['0', 200],
+      ['1', 200],
+      ['on', 200],
+      ['TRUE', 200],
+      [' true', 200],
+      ['true\n', 200],
+      ['true', 403],
+    ])('RELAY_REQUIRE_CALLER=%j holds an unproven email relay call as it did before lists (%i)', async (value, status) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: value });
+        expect(res.status).toBe(status);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('a route the list does not name takes an unproven call as before, the drain prompt included', async () => {
+      const stored = await direct('/internal/connections/upsert', upsert('relay-caller-unlisted'), {}, LISTED);
+      expect(stored.status).toBe(200);
+      const drained = await direct('/internal/drain-scope', drain(), {}, LISTED);
+      expect(drained.status).toBe(200);
+    });
+
+    it("'true' still holds every route that checks its caller, and leaves the drain prompt as it was", async () => {
+      const refused = await direct('/internal/connections/upsert', upsert('relay-caller-all'), {}, { RELAY_REQUIRE_CALLER: 'true' });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ detail: UNPROVEN });
+      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-all')).toBeUndefined();
+      const drained = await direct('/internal/drain-scope', drain(), {}, { RELAY_REQUIRE_CALLER: 'true' });
+      expect(drained.status).toBe(200);
+    });
+
+    it('the drain prompt checks its caller once the list names it', async () => {
+      const named = { RELAY_REQUIRE_CALLER: '/internal/drain-scope' };
+      const unproven = await direct('/internal/drain-scope', drain(), {}, named);
+      expect(unproven.status).toBe(403);
+      expect(await unproven.json()).toMatchObject({ detail: UNPROVEN });
+      const other = await viaGateway('/internal/drain-scope', { tenantId: tB, scopeId: sB }, callerHeader(tA, sA), named);
+      expect(other.status).toBe(403);
+    });
+
+    it.each([
+      ['/internal/%65mail/send', () => mail(tA, sA)],
+      ['/internal/connections/connect-links/%6Cist', () => ({ tenantId: tA, scopeId: sA, linkIds: [ulid()] })],
+      ['/internal/connections/%75psert', () => upsert('relay-caller-encoded')],
+      ['/internal/connections/upload/%73tart', () => ({ tenantId: tA, scopeId: sA })],
+      ['/internal/drain-%73cope', () => drain()],
+    ])('the setting is judged on the matched route: %s is refused like its plain spelling', async (path, body) => {
+      const listed = {
+        RELAY_REQUIRE_CALLER: '/internal/email/send,/internal/connections/connect-links/list,/internal/connections/upsert,/internal/connections/upload/start,/internal/drain-scope',
+        SOURCE_ITEM_UPLOAD: 'on',
+      };
+      const before = sent.length;
+      const res = await direct(path, body(), {}, listed);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ detail: UNPROVEN });
+      expect(sent).toHaveLength(before);
+      expect(await hostFor().admin.openConnection(tA, vertical, 'relay-caller-encoded')).toBeUndefined();
+    });
+
+    it('the up-call and relay-refused lines name the matched route, never the request\'s spelling', async () => {
+      const lines: { substrat: string; path: string; family: string | null }[] = [];
+      const spy = vi.spyOn(console, 'log').mockImplementation((l: unknown) => {
+        if (typeof l === 'string' && /^\{"substrat":"(up-call|relay-refused)"/.test(l)) lines.push(JSON.parse(l));
+      });
+      try {
+        for (const env of [{}, LISTED]) {
+          const ctx = createExecutionContext();
+          await worker.fetch(request('/internal/%65mail/send', mail(tA, sA)), testEnv(env), ctx);
+          await waitOnExecutionContext(ctx);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+      expect(lines.map((l) => [l.substrat, l.path, l.family])).toEqual([
+        ['up-call', '/internal/email/send', 'email-relay'],
+        ['up-call', '/internal/email/send', 'email-relay'],
+        ['relay-refused', '/internal/email/send', 'email-relay'],
+      ]);
+    });
+
+    it('an unknown name is warned about, and the names beside it still hold', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const before = sent.length;
+        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: 'connections/upsert,/internal/email/send' });
+        expect(res.status).toBe(403);
+        expect(sent).toHaveLength(before);
+        const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: 1, holding: ['/internal/email/send'] });
+        expect(JSON.stringify(lines)).not.toContain('connections/upsert');
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -668,7 +802,7 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
 
   it('a credential call over a service binding (the router kick) is the platform\'s: told apart by origin, never attributed, no read', async () => {
     const { reads, values } = valuesCounting();
-    expect(await upCallLineOf(at('https://control-plane/internal/drain-scope'), { admitted: 'credential' }, named, values)).toEqual({
+    expect(await upCallLineOf(at('https://control-plane/internal/drain-scope'), '/internal/drain-scope', { admitted: 'credential' }, named, values)).toEqual({
       substrat: 'up-call', family: 'drain-prompt', path: '/internal/drain-scope', admitted: 'credential', proven: false, origin: 'binding', vertical: null, deploymentRef: null,
     });
     expect(reads.scope).toBe(0);
@@ -678,10 +812,10 @@ describe('the up-call line (W3): what a reader of what arrives is told', () => {
     const { reads, values } = valuesCounting();
     const t0 = Date.now() + 60 * 60_000;
     const proof = { admitted: 'proof', caller: { vertical: 'crm', tenantId: tenantId.parse(named.tenantId), scopeId: scopeId.parse(named.scopeId) } } as const;
-    expect(await upCallLineOf(at('https://control-plane/internal/connections/bindings'), proof, named, values, t0)).toMatchObject({ family: 'synchronous-read', admitted: 'proof', proven: true, origin: 'binding', ...script });
-    expect(await upCallLineOf(at('https://cp.test/internal/elsewhere'), { admitted: 'credential' }, named, values, t0 + 1)).toMatchObject({ family: null, path: '/internal/elsewhere', ...script });
+    expect(await upCallLineOf(at('https://control-plane/internal/connections/bindings'), '/internal/connections/bindings', proof, named, values, t0)).toMatchObject({ family: 'synchronous-read', admitted: 'proof', proven: true, origin: 'binding', ...script });
+    expect(await upCallLineOf(at('https://cp.test/internal/elsewhere'), '/internal/elsewhere', { admitted: 'credential' }, named, values, t0 + 1)).toMatchObject({ family: null, path: '/internal/elsewhere', ...script });
     expect(reads.scope).toBe(1);
-    await upCallLineOf(at('https://cp.test/internal/drain-scope'), { admitted: 'credential' }, named, values, t0 + 60_001);
+    await upCallLineOf(at('https://cp.test/internal/drain-scope'), '/internal/drain-scope', { admitted: 'credential' }, named, values, t0 + 60_001);
     expect(reads.scope).toBe(2);
   });
 });
@@ -697,5 +831,23 @@ describe('WIRE_LEGACY_WITHHOLD (K-58 step 7): the control plane’s reading', ()
     expect(legacyWithholdOf('canary:a,b', warn)).toBeNull();
     expect(warned.map((l) => (JSON.parse(l) as { reason: string }).reason)).toEqual([expect.stringContaining('`fleet`'), 'a canary names one app']);
     expect(warned.join('')).not.toContain('everyone');
+  });
+});
+
+describe('RELAY_REQUIRE_CALLER as the readiness report shows it: route names, never the value', () => {
+  it("'true' covers every route that checks its caller but the drain prompt's; a list covers what it names, an unknown entry counted", () => {
+    const all = relayCallerCoverageOf({ RELAY_REQUIRE_CALLER: 'true' });
+    expect(all.setting).toEqual({ all: true, routes: [], unknown: 0 });
+    expect([all.covers('/internal/connections/upsert'), all.covers('/internal/drain-scope')]).toEqual([true, false]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const listed = relayCallerCoverageOf({ RELAY_REQUIRE_CALLER: '/internal/drain-scope,s3cr3t-looking-entry,/internal/connections/upsert' });
+      expect(listed.setting).toEqual({ all: false, routes: ['/internal/connections/upsert', '/internal/drain-scope'], unknown: 1 });
+      expect(JSON.stringify(listed.setting)).not.toContain('s3cr3t');
+      expect([listed.covers('/internal/drain-scope'), listed.covers('/internal/connections/upsert'), listed.covers('/internal/email/send')]).toEqual([true, true, false]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(relayCallerCoverageOf({}).setting).toEqual({ all: false, routes: [], unknown: 0 });
   });
 });

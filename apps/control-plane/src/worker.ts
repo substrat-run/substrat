@@ -31,7 +31,7 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, legacyWithholdOf, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { checkRelayCaller, legacyWithholdOf, RELAY_DRAIN_ROUTE, relayCallerCoverageOf, relayCallerRequirementOf, type RelayRoute, ownValuesHolderAt, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
 import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
@@ -2549,11 +2549,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SECRET_BOX_KEY?: string;
   SECRET_BOX_KEY_ID?: string;
-  /**
-   * Service bindings to vertical deployments, `VERTICAL_<SLUG>` with dashes as
-   * underscores — the same convention and the same static-map shape the router
-   * carries, with the same Workers-for-Platforms swap later.
-   */
+  /** Every other binding or var, read by name. */
   [binding: string]: unknown;
 }
 
@@ -3492,7 +3488,7 @@ export function staleScopesLogOf(stale: StaleScopeSweepReport | null | undefined
 /**
  * Resolve a pushed vertical for provisioning: slug → its `prod` channel version →
  * `env.DISPATCH.get(deploymentRef)` (orchestration.md §5.4). The mirror of the router's
- * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ only static VERTICAL_ bindings work.
+ * verticalFor. Absent DISPATCH or PLATFORM_SECRET ⇒ no vertical is reached.
  */
 function resolveVerticalFor(
   env: Env,
@@ -3900,31 +3896,6 @@ function parseNonNegativeInteger(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 0 ? n : undefined;
-}
-
-/**
- * The verticals this control plane can provision into (K-31).
- *
- * Discovered from the bindings rather than listed in code, so adding a vertical is a
- * wrangler change and not a code change. Empty without `PLATFORM_SECRET`: a vertical
- * refuses an unauthenticated provisioning call anyway, and an empty map makes the
- * route answer "no deployment bound" instead of failing at the far end.
- */
-function verticalsFor(env: Env): Record<string, VerticalClient> {
-  const secret = env.PLATFORM_SECRET;
-  if (!secret) return {};
-  const out: Record<string, VerticalClient> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith('VERTICAL_')) continue;
-    const binding = value as { fetch?: typeof fetch };
-    if (typeof binding?.fetch !== 'function') continue;
-    const slug = key.slice('VERTICAL_'.length).toLowerCase().replace(/_/g, '-');
-    out[slug] = new VerticalClient({
-      fetch: binding.fetch.bind(binding),
-      platformSecret: secret,
-    });
-  }
-  return out;
 }
 
 /**
@@ -4355,7 +4326,6 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
 /** The control-plane API's ladder from a scope to its running deployment, outside a request. */
 function scopeDeploymentLadderFor(env: Env): ScopeDeploymentLadder {
   return {
-    verticals: verticalsFor(env),
     resolveVertical: resolveVerticalFor(env),
     resolveVerticalVersion: resolveVerticalVersionFor(env),
     resolveVerticalRef: resolveVerticalRefFor(env),
@@ -4708,11 +4678,12 @@ async function upCallRefusal(
   c: Context<{ Bindings: Env }>,
   options: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
+  route: RelayRoute,
 ): Promise<Response | undefined> {
   const values = deploymentValuesFor(c.env);
   const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
   if ('refusal' in admission) return admission.refusal;
-  const line = writeUpCallLine(c.req.raw, admission, named, values);
+  const line = writeUpCallLine(c.req.raw, route, admission, named, values);
   try {
     c.executionCtx.waitUntil(line);
   } catch {
@@ -4726,10 +4697,11 @@ async function upCallRefusal(
  * written after the answer (`up-call-line.ts`): which app the refusal reached, so a refusal the switch
  * should not have made is named rather than only counted.
  */
-async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
-  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }, route: RelayRoute): Promise<RelayCallerVerdict> {
+  // The matched route's own name, never the request's text: what `RELAY_REQUIRE_CALLER` names.
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env), route);
   if (verdict.ok) return verdict;
-  const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
+  const line = writeRelayRefusedLine(c.req.raw, route, named, deploymentValuesFor(c.env));
   try {
     c.executionCtx.waitUntil(line);
   } catch {
@@ -7318,7 +7290,7 @@ export default {
           admin: host.admin,
           actor: SWEEP_ACTOR,
           now: new Date().toISOString(),
-          // The API's own ladder: static `VERTICAL_*` bindings, then the dispatch rungs, in its order.
+          // The API's own ladder: the dispatch rungs, in its order.
           erase: erasePersonAtScope({
             admin: host.admin,
             actor: SWEEP_ACTOR,
@@ -8437,6 +8409,11 @@ export default {
       }
     });
 
+    // A relay route, registered under its own name, which the handler passes on to the caller check
+    // and the up-call and relay-refused lines: the setting is judged on the matched route.
+    const relayRoute = <R extends RelayRoute>(route: R, handler: (c: Context<{ Bindings: Env }>, route: R) => Response | Promise<Response>) =>
+      app.post(route, (c) => handler(c, route));
+
     // The router kick (platform-intents.md §"router kick"). When a vertical's response
     // carried `x-substrat-platform-request`, the router — the one hop that already knows the
     // resolved (tenant, scope) — calls this to drain that scope's intents NOW, turning the
@@ -8444,10 +8421,19 @@ export default {
     // bypasses). The body only NAMES which scope to drain: the tenant/vertical are re-derived
     // from this directory's own record and the intents run are the scope's own, so a caller with
     // the global secret can at most accelerate a scope's own pending work — never act across it.
-    app.post('/internal/drain-scope', async (c) => {
+    //
+    // The caller check runs here only when `RELAY_REQUIRE_CALLER` names this route: its usual callers
+    // (a script's Durable Objects, the router's kick) can carry no proven caller, so `'true'` leaves it
+    // out, and an unnamed route behaves as it always did.
+    relayRoute(RELAY_DRAIN_ROUTE, async (c, route) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw));
-      return unauthorized ?? drainScopeAnswer(c.env, raw);
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route);
+      if (unauthorized) return unauthorized;
+      if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
+        const caller = await relayCallerFor(c, scopeNamedBy(raw), route);
+        if (!caller.ok) return refuse('forbidden', caller.error);
+      }
+      return drainScopeAnswer(c.env, raw);
     });
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at
@@ -8468,10 +8454,10 @@ export default {
     // (`SOCIAL_RELAY_SELF_PROVEN_HEADER`). Such a call is refused unless the gateway proved it, whatever
     // credential is beside it, which is what lets the upload count it as no credential up-call. Counted as
     // the caller check's own refusal (`unproven`), naming the script that serves the named scope.
-    app.post(SOCIAL_RELAY_SELF_PATH, async (c) => {
+    relayRoute(SOCIAL_RELAY_SELF_PATH, async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       if (c.req.raw.headers.has(SOCIAL_RELAY_SELF_PROVEN_HEADER) && !relayCallerOf(c.req.raw)) {
-        const line = writeRelayRefusedLine(c.req.raw, scopeNamedBy(body), deploymentValuesFor(c.env));
+        const line = writeRelayRefusedLine(c.req.raw, route, scopeNamedBy(body), deploymentValuesFor(c.env));
         try {
           c.executionCtx.waitUntil(line);
         } catch {
@@ -8479,9 +8465,9 @@ export default {
         }
         return refuse('forbidden', 'this call is made only on the proven caller the platform\'s egress attaches, and none was proved');
       }
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
       if (!parsed.success) return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and hasClient are required');
@@ -8514,11 +8500,11 @@ export default {
     // Who sends it (#2098): with no `from`, the platform's onboarded sender, never an address the
     // caller picked. With a `from`, the tenant's own mail connection that covers that address
     // (`sendAsTenant`) — only for a proven caller, and never the platform's sender as a fallback.
-    app.post('/internal/email/send', async (c) => {
+    relayRoute('/internal/email/send', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -8621,11 +8607,11 @@ export default {
     // is plaintext for the length of this call and never rests anywhere unsealed — the
     // reason this is a relay and not a platform-request intent (an intent payload lives
     // in the scope's spine, and with it in every export, backup, and PITR window).
-    app.post('/internal/connections/upsert', async (c) => {
+    relayRoute('/internal/connections/upsert', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectionUpsert(
@@ -8655,11 +8641,11 @@ export default {
     // writes, and keep the credential.
     const bindingRelay =
       (run: (env: Env, host: CloudflareScopeHost, body: unknown, proven: boolean) => Promise<unknown>, { read }: { read: boolean }) =>
-      async (c: Context<{ Bindings: Env }>) => {
+      async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
         if (unauthorized) return unauthorized;
-        const caller = await relayCallerFor(c, scopeNamedBy(body));
+        const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(c.env, hostFor(c.env), body, caller.proven));
@@ -8679,7 +8665,7 @@ export default {
           },
         });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
-    app.post(
+    relayRoute(
       '/internal/connections/sync',
       bindingRelay((env, host, body, proven) =>
         relayConnectionSync(host, CONNECTION_RELAY_ACTOR, body, {
@@ -8707,7 +8693,7 @@ export default {
     // vertical's request: the buyer is sent to the provider's page, and the outcome lands later
     // through the binding. The binding relays' gate (proven caller, primary scope), so a preview
     // or a fork never charges anyone.
-    app.post(
+    relayRoute(
       '/internal/connections/checkout',
       bindingRelay((env, host, body, proven) =>
         relayConnectionCheckout(host, CONNECTION_RELAY_ACTOR, body, {
@@ -8730,12 +8716,12 @@ export default {
     // for the app's own rows; what it answers lands as the connection once the item is judged inside
     // the binding's folder. Both paths count against the install's hourly cap (§4.14).
     const sourceRead = (relay: (c: Context<{ Bindings: Env }>, host: CloudflareScopeHost, body: unknown, read: SourceReadRelayOptions) => Promise<unknown>, path: 'link' | 'process') =>
-      async (c: Context<{ Bindings: Env }>) => {
+      async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         if (c.env.SOURCE_ITEM_PRESIGN !== 'on') return refuse('not_found', 'no such route');
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
         if (unauthorized) return unauthorized;
-        const caller = await relayCallerFor(c, scopeNamedBy(body));
+        const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         const host = hostFor(c.env);
         const deployment = async (at: { tenantId: TenantId; scopeId: ScopeId }) => {
@@ -8761,7 +8747,7 @@ export default {
           throw e;
         }
       };
-    app.post(
+    relayRoute(
       SOURCE_ITEM_PRESIGN_PATH,
       sourceRead(
         (c, host, body, read) =>
@@ -8779,7 +8765,7 @@ export default {
         'link',
       ),
     );
-    app.post(
+    relayRoute(
       SOURCE_ITEM_PROCESS_PATH,
       sourceRead(
         (c, host, body, read) =>
@@ -8797,10 +8783,12 @@ export default {
       if (c.env.SOURCE_ITEM_UPLOAD !== 'on') return refuse('not_found', 'no such route');
       const step = sourceUploadStep.safeParse(c.req.param('step'));
       if (!step.success) return refuse('not_found', 'no such route');
+      // The step's own route, from the parsed step, never the request's text.
+      const route = `${SOURCE_UPLOAD_RELAY_PREFIX}${step.data}` as const;
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       const host = hostFor(c.env);
       const deployment = sourceDeploymentFor(c.env, host);
@@ -8824,11 +8812,11 @@ export default {
         throw e;
       }
     });
-    app.post('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
+    relayRoute('/internal/connections/bind', bindingRelay(bindingChange(relayConnectionBind), { read: false }));
     // #4857: a bind on one entity of the scope, apart, so a control plane from before it answers 404.
-    app.post('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
-    app.post('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
-    app.post(
+    relayRoute('/internal/connections/bind-entity', bindingRelay(bindingChange(relayConnectionEntityBind), { read: false }));
+    relayRoute('/internal/connections/unbind', bindingRelay(bindingChange(relayConnectionUnbind), { read: false }));
+    relayRoute(
       '/internal/connections/bindings',
       bindingRelay((env, host, body, proven) =>
         relayConnectionBindings(host, CONNECTION_RELAY_ACTOR, body, {
@@ -8867,11 +8855,11 @@ export default {
     // that a platform script is calling, and the VERTICAL is re-derived from this
     // directory's record — then derived a second time at the callback from the scope in the
     // signed state, so neither hop takes the other's word for it.
-    app.post('/internal/connections/connect-url', async (c) => {
+    relayRoute('/internal/connections/connect-url', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectUrl(
@@ -8911,8 +8899,7 @@ export default {
         {
           host,
           actor: CONNECTION_RELAY_ACTOR,
-          // The API's one ladder (serving script, bound version, slug), which also reaches a
-          // deployment served through a `VERTICAL_*` binding rather than the dispatch namespace.
+          // The API's one ladder: the serving script, the bound version, the slug.
           clientFor: async (rec) => (await scopeDeployment(scopeDeploymentLadderFor(c.env), CONNECTION_RELAY_ACTOR, rec))?.client,
           options: {
             ...(c.env.PLATFORM_CONNECT_URL ? { connectOrigin: c.env.PLATFORM_CONNECT_URL } : {}),
@@ -9028,11 +9015,11 @@ export default {
     // and the revoke are writes, and keep it.
     const connectLinkRelay =
       (run: (host: ReturnType<typeof hostFor>, body: unknown, env: Env) => Promise<unknown>, { read }: { read: boolean }) =>
-      async (c: Context<{ Bindings: Env }>) => {
+      async (c: Context<{ Bindings: Env }>, route: RelayRoute) => {
         const body: unknown = await c.req.json().catch(() => ({}));
-        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
+        const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
         if (unauthorized) return unauthorized;
-        const caller = await relayCallerFor(c, scopeNamedBy(body));
+        const caller = await relayCallerFor(c, scopeNamedBy(body), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(hostFor(c.env), body, c.env));
@@ -9041,7 +9028,7 @@ export default {
           throw e;
         }
       };
-    app.post(
+    relayRoute(
       '/internal/connections/connect-links',
       connectLinkRelay((host, body, env) =>
         relayConnectLinkMint(host, CONNECTION_RELAY_ACTOR, body, {
@@ -9052,11 +9039,11 @@ export default {
         { read: false },
       ),
     );
-    app.post(
+    relayRoute(
       '/internal/connections/connect-links/list',
       connectLinkRelay((host, body) => relayConnectLinkList(host, CONNECTION_RELAY_ACTOR, body), { read: true }),
     );
-    app.post(
+    relayRoute(
       '/internal/connections/connect-links/revoke',
       connectLinkRelay((host, body) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, body), { read: false }),
     );
@@ -9072,12 +9059,12 @@ export default {
     // #3374 (d)(2): reading the address (`get`) is a read on the worker's own request path, so the
     // proof stands in for the credential. Requesting, rotating and giving one up are writes, and
     // keep the credential. The action is read loosely here, and strictly below.
-    app.post('/internal/mail-in/address', async (c) => {
+    relayRoute('/internal/mail-in/address', async (c, route) => {
       const body: unknown = await c.req.json().catch(() => ({}));
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
-      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body), route);
       if (unauthorized) return unauthorized;
-      const caller = await relayCallerFor(c, scopeNamedBy(body));
+      const caller = await relayCallerFor(c, scopeNamedBy(body), route);
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
         return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
@@ -9591,7 +9578,9 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
-        verticals: verticalsFor(env),
+        // Every scope that names an app lives in that app's deployment, reached through the dispatch rungs below;
+        // one that no rung resolves is a failed read, never the co-located host's empty database.
+        delegatesToVerticals: true,
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so
         // every reconcile heals a connection toward it. Wired from the connector's own
         // exported constant rather than a list here — a second copy is how the dashboard
@@ -9690,6 +9679,7 @@ export default {
         patchScriptBindings: patchScriptBindingsFor(env),
         observability: observabilityFor(env),
         wireCountsCache: WIRE_COUNTS_CACHE,
+        relayCaller: relayCallerCoverageOf(env),
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),

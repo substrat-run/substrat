@@ -4,13 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   AUDITED_CALL_DEADLINE_MS,
   ControlPlaneError,
   createControlPlaneApi,
   DEV_ACTOR_HEADER,
   FACET_ROLLBACK_DEADLINE_MS,
+  mintTenantToken,
+  SERVICE_TOKEN_HEADER,
+  tenantTokenAuth,
   UNSAFE_devPlatformActorAuth,
   VerticalClient,
 } from '../src/index.js';
@@ -18,8 +21,9 @@ import {
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
  * does the move (`adapter-cloudflare`'s `scope-facets/move.test.ts`, and the door in vertical-host's
- * `surface.test.ts`); this is the route in front of it: only for an app the selection names, except
- * reading and withdrawing, and every write in the admin log with the scope's own answer.
+ * `surface.test.ts`); this is the route in front of it: a registration only for an app the selection
+ * names, reading, withdrawing and rolling back whatever it says, and every write in the admin log with
+ * the scope's own answer.
  */
 describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const staff = platformActorId.parse(ulid());
@@ -30,6 +34,9 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const named2 = scopeId.parse(ulid());
   const preview2 = scopeId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
+  const TENANT_SECRET = 'test-tenant-token-secret';
+  /** The tenant's own credential, confined to `t`: the doors are staff-only. */
+  let asTenant: Record<string, string>;
   const calls: string[] = [];
   /** The deployment's registrations, by scope: the attempts each has had. */
   const registered = new Map<string, number>();
@@ -38,17 +45,30 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   /** Scopes whose deployment cannot be resolved (a directory read that throws), and those whose deployment refuses. */
   const unresolvable = new Set<string>();
   const refusing = new Set<string>();
-  const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
+  /** Scopes whose move is past its seal: a withdrawal is refused, and the move finishes. */
+  const sealed = new Set<string>();
+  /** Scopes whose move stopped by itself, and scopes too large to move. */
+  const stopped = new Set<string>();
+  const tooLarge = new Set<string>();
+  const STOP = { at: '2026-12-16T01:00:00.000Z', reason: 'tries', detail: 'ask again in a quiet hour, or withdraw the move', rows: 1_000, bytes: 1_000_000 } as const;
+  const registration = (s: string) => ({
+    scopeId: s,
+    requestedAt: '2026-12-16T00:00:00.000Z',
+    attempts: registered.get(s)!,
+    ...(stopped.has(s) ? { copiedTries: 3, stopped: STOP } : {}),
+  });
   const deployment = {
     requestFacetMove: async (s: string) => {
       calls.push(`request ${s}`);
       if (refusing.has(s)) throw new ControlPlaneError(503, 'the scope could not arm its wake');
+      if (tooLarge.has(s)) return { refused: 'too-large', detail: 'the scope holds 6.0 GB, over the 10.0 GB object limit' };
       registered.set(s, 0);
       return { registered: registration(s) };
     },
     facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
+      if (sealed.has(s)) return { refused: 'sealed' };
       return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
@@ -81,7 +101,10 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
         return deployment;
       },
       scopeFacetMoveApps: new Set(['acme/named']),
+      authenticateTenantService: tenantTokenAuth(TENANT_SECRET, platformActorId.parse('01JZ00000000000000000000SV')),
+      tenantTokenSecret: TENANT_SECRET,
     });
+    asTenant = { [SERVICE_TOKEN_HEADER]: await mintTenantToken(TENANT_SECRET, { tenantId: t, principal: principalId.parse(ulid()) }), 'content-type': 'application/json' };
     await host.admin.createTenant(staff, { id: t, slug: 'facet-co', name: 'Facet Co' });
     await host.admin.createTenant(staff, { id: t2, slug: 'facet-two', name: 'Facet Two' });
     const scopes = [
@@ -105,6 +128,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(registered.status).toBe(202);
     expect(await registered.json()).toMatchObject({ registered: { scopeId: named, attempts: 0 } });
     expect((await post(named, 'facet-move/withdraw')).status).toBe(200);
+    moved.add(named);
     expect(await (await post(named, 'facet-rollback')).json()).toEqual({ class: 'object', attempt: 1, pages: 3, batches: 1 });
     const state = await app.request(`/tenants/${t}/scopes/${named}/facet-move`, { headers: auth });
     expect(await state.json()).toEqual({ class: 'object', registration: null });
@@ -118,14 +142,56 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     );
   });
 
-  it("refuses to register or roll back an app the selection does not name, asking nothing, and still withdraws", async () => {
+  it("refuses to register an app the selection does not name, asking nothing, and still withdraws and rolls back", async () => {
     calls.length = 0;
-    expect((await post(other, 'facet-move')).status).toBe(409);
-    expect((await post(other, 'facet-rollback')).status).toBe(409);
+    const refused = await post(other, 'facet-move');
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).detail).toMatch(/not selected for scope moves into a facet/);
     expect((await post(other, 'facet-move/withdraw')).status).toBe(200);
-    expect(calls).toEqual([`withdraw ${other}`]);
-    // An `asked` row before the call, then the scope's answer.
-    expect(await auditedSet(other)).toEqual(rowsOf(['withdrawScopeFacetMove', { outcome: 'asked' }], ['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }]));
+    // Moved while the app was named, then taken out of the selection: the way back stays open.
+    moved.add(other);
+    expect(await (await post(other, 'facet-rollback')).json()).toEqual({ class: 'object', attempt: 1, pages: 3, batches: 1 });
+    expect(calls).toEqual([`withdraw ${other}`, `rollback ${other}`]);
+    // An `asked` row before each call, then the scope's answer.
+    expect(await auditedSet(other)).toEqual(
+      rowsOf(
+        ['withdrawScopeFacetMove', { outcome: 'asked' }],
+        ['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }],
+        ['rollBackScopeFacet', { outcome: 'asked' }],
+        ['rollBackScopeFacet', { outcome: 'rolled-back', class: 'object' }],
+      ),
+    );
+  });
+
+  it('answers a rollback of a scope no facet serves without asking it, naming a move still registered, and registers nothing', async () => {
+    calls.length = 0;
+    moved.delete(other);
+    registered.delete(other);
+    const before = (await audited(other)).length;
+    const notMoved = await post(other, 'facet-rollback');
+    expect(notMoved.status).toBe(409);
+    expect(await notMoved.json()).toMatchObject({ reason: 'not-moved', detail: expect.stringMatching(/nothing to roll back/) });
+    registered.set(other, 0);
+    const pending = await post(other, 'facet-rollback');
+    expect(pending.status).toBe(409);
+    expect(await pending.json()).toMatchObject({ reason: 'move-registered', detail: expect.stringMatching(/has not finished: withdraw it/) });
+    expect(calls).toEqual([]);
+    expect(registered.get(other)).toBe(0);
+    expect(await audited(other)).toHaveLength(before);
+    registered.delete(other);
+  });
+
+  it('refuses a withdrawal past the seal in words that say the move finishes and a rollback is the way back, alone and in a wave', async () => {
+    registered.set(named, 0);
+    sealed.add(named);
+    const refused = await post(named, 'facet-move/withdraw');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'sealed', detail: expect.stringMatching(/past its seal.*will finish.*nothing was withdrawn.*Roll the scope back/) });
+    expect(await audited(named)).toContainEqual(['withdrawScopeFacetMove', { outcome: 'sealed' }]);
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'withdraw' })).json();
+    expect(answer.scopes).toEqual([{ tenantId: t, scopeId: named, outcome: 'sealed' }]);
+    sealed.delete(named);
+    registered.delete(named);
   });
 
   const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });
@@ -150,7 +216,25 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(second.nextCursor).toBeNull();
 
     expect(await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'withdraw' })).json()).toMatchObject({ counts: { withdrawn: 2 } });
-    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, supervised: 0, unreachable: 0 });
+    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, stopped: 0, supervised: 0, unreachable: 0 });
+  });
+
+  it('shows staff a move that stopped by itself, with its reason and rows, and relays a size refusal in its own words', async () => {
+    registered.set(named2, 3);
+    stopped.add(named2);
+    const page = await progress(`tenantId=${t2}`);
+    expect(page.scopes).toEqual([
+      { tenantId: t2, scopeId: named2, standing: 'stopped', attempts: 3, stopped: { reason: 'tries', detail: STOP.detail, rows: 1_000 } },
+    ]);
+    expect(page.counts).toMatchObject({ stopped: 1 });
+    stopped.delete(named2);
+    registered.delete(named2);
+
+    tooLarge.add(named2);
+    const refused = await app.request(`/tenants/${t2}/scopes/${named2}/facet-move`, { method: 'POST', headers: auth });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ reason: 'too-large', detail: expect.stringMatching(/too-large: the scope holds 6\.0 GB.*nothing was registered/) });
+    tooLarge.delete(named2);
   });
 
   it('rolls back only the moved scopes of a wave, and tells a still-registered move apart, auditing only the rollback', async () => {
@@ -193,10 +277,35 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('refuses to register or roll back a wave of an app the selection does not name, asking nothing', async () => {
+  it('refuses a wave of new moves for an app the selection does not name, asking nothing, and still rolls one back', async () => {
     calls.length = 0;
-    for (const action of ['request', 'rollback']) expect((await wave({ vertical: 'acme/other', tenantIds: [t], action })).status).toBe(409);
+    moved.delete(other);
+    registered.set(other, 0);
+    expect((await wave({ vertical: 'acme/other', tenantIds: [t], action: 'request' })).status).toBe(409);
     expect(calls).toEqual([]);
+    // Registered and not yet moved: listed as such, and the rollback wave starts no move.
+    expect((await (await wave({ vertical: 'acme/other', tenantIds: [t], action: 'rollback' })).json()).scopes).toEqual([
+      { tenantId: t, scopeId: other, outcome: 'move-registered', class: 'object' },
+    ]);
+    registered.delete(other);
+    moved.add(other);
+    expect(await (await wave({ vertical: 'acme/other', tenantIds: [t], action: 'rollback' })).json()).toMatchObject({ counts: { 'rolled-back': 1 } });
+    expect(calls).toEqual([`rollback ${other}`]);
+    moved.delete(other);
+  });
+
+  it("refuses the tenant's own credential at every write door, asking nothing", async () => {
+    calls.length = 0;
+    moved.add(other);
+    for (const path of ['facet-move', 'facet-rollback']) {
+      expect((await app.request(`/tenants/${t}/scopes/${other}/${path}`, { method: 'POST', headers: asTenant })).status).toBe(403);
+    }
+    for (const action of ['request', 'rollback']) {
+      const res = await app.request('/facet-moves', { method: 'POST', headers: asTenant, body: JSON.stringify({ vertical: 'acme/other', tenantIds: [t], action }) });
+      expect(res.status).toBe(403);
+    }
+    expect(calls).toEqual([]);
+    moved.delete(other);
   });
 
   it('bounds the short calls at the audited deadline and a rollback, which copies, at its own', async () => {

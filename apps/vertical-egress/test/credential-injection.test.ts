@@ -101,6 +101,15 @@ describe('credential injection in the fence', () => {
     expect(both.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', scopeId: 's1' });
   });
 
+  it.each(['/v1/contacts;v=0002', '/v1/groups/team%2Fsales', '/v1/files/100%25', '/v1/contacts/'])('sends %s, which stays inside the binding in its normal form, with the value', async (path) => {
+    const s = setup();
+
+    const res = await call(`https://api.crm.example${path}`, s.env);
+
+    expect(res.status).toBe(200);
+    expect(s.sent[0]!.headers.get('authorization')).toBe(`Bearer ${SECRET}`);
+  });
+
   it('writes a declared header scheme into that header alone', async () => {
     const s = setup({}, () => granted({ scheme: { as: 'header', name: 'x-api-key' } }));
 
@@ -118,6 +127,11 @@ describe('credential injection in the fence', () => {
     ['a platform host', 'https://acme-t1.substrat.run/api', {}, 403, false],
     ['the relay', 'https://console.substrat.net/internal/email/send', {}, 403, false],
     ['an undeclared host', 'https://evil.example.net/v1', {}, 403, false],
+    ['a path whose encoded slash leaves the binding', 'https://api.crm.example/v1/..%2fadmin', {}, 403, true],
+    ['a path whose encoded backslash leaves the binding', 'https://api.crm.example/v1/x%5C..%5C..%5Cadmin', {}, 403, true],
+    ['a path whose twice-escaped dot segment leaves the binding', 'https://api.crm.example/v1/%252e%252e/admin', {}, 403, true],
+    ["a path whose parameter on a dot segment leaves the binding", 'https://api.crm.example/v1/..;/admin', {}, 403, true],
+    ['a path with an escape that does not decode', 'https://api.crm.example/v1/%E0%A4%A', {}, 403, true],
   ])('refuses %s and sends nothing', async (_name, url, init, status, resolved) => {
     const s = setup();
 

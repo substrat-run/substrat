@@ -1,5 +1,22 @@
 # @substrat-run/app-client
 
+## 0.3.0
+
+### Minor Changes
+
+- f308d84: `createSourceUploadQueue` (in `@substrat-run/app-client/source-upload`): many files, at most five uploads open per person and 100 GiB declared, the next started when one ends (#4315).
+- 2b9a48b: `@substrat-run/app-client/source-upload`: `uploadSourceFile` uploads a `File` in parts straight to the customer's storage (#4315), retrying and resuming, with no dependency.
+
+### Patch Changes
+
+- 05a2858: The upload queue aborts a refused upload's session only on a reason that says it can never continue (too large, gone or already ended, access withdrawn); any other refusal, and a completion that stays short, ends resumable with its session id. A start refused for the caps with no session waits for `retryAfterSeconds` (else a bounded back-off) and is started again, never because another file finished (#4315).
+- cb3a91f: `abortSourceUpload` asks again while only the connection fails, as the clean-up of a cancelled upload does, and returns normally when its `timeoutMs` passes; the queue keeps a releasing item on `clearEnded()` and reads a non-finite `abortTimeoutMs` as the default (#4315).
+- b28e304: Readers of a problem document take its sentence from `detail`, not from the deprecated `error` duplicate beside it: the app-client's batch refusal, the CLI's hostname and restore refusals, the builder studio's calls, a peer call's refusal (vertical-host's peer client, the router, the local peer router), the platform email relay's, a vertical's refusal read by the control plane, the CLI's preview poll, and the generated browser client (which reads `detail` first, then an app's own `{ error }`). The field is still written; part 2 removes it.
+
+  A refused restore now answers one sentence, headline and cause, in `detail`.
+
+  The CLI's hostname and restore refusals, and the email relay's, still fall back to `error` for a control plane that answers it alone (an older one); a restore refusal prints the headline from `error` and the cause from `detail` when they differ, as the control plane's 422 for an unloadable dump sends them.
+
 ## 0.2.1
 
 ### Patch Changes

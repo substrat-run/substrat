@@ -667,8 +667,8 @@ an implementation detail below.
 
 The kick goes to the control plane's `RouterKicks` entrypoint. A binding to a named entrypoint is
 the proof of who calls, so no credential travels with it, and an upload can declare no such binding.
-Until the binding is there, or while the control plane that answers predates the entrypoint, the kick
-goes the old way; a drain asked for twice runs once.
+A router without the binding (dev, self-host, a regional router) sends no kick, and a kick that fails
+is not asked again another way: the sweep drains the scope.
 
 **Where a kicked drain runs, and how a backlog drains (#3365).** The control plane hands a kicked
 scope to that scope's own drain object (`PlatformDrainKickDO`), which runs the drain from its alarm,

@@ -20,7 +20,10 @@ import {
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
   R2_ANALYTICS_DAYS,
+  COST_UNNAMED_LABEL,
+  R2_ACCOUNT_BUCKET,
   R2_CLASS_A_ACTIONS,
+  R2_UNNAMED_ACTION,
   R2_CLASS_B_ACTIONS,
   R2_FREE_ACTIONS,
   splitEntityTypes,
@@ -1467,6 +1470,51 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       // A backend that answered a null `deploymentRef` as its own group is read the same way.
       const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
       return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
+    },
+    /**
+     * The control plane's `up-call` lines with no proven caller, over the window, by path and by the app
+     * serving the named scope, every origin included: each is a call `RELAY_REQUIRE_CALLER` would refuse
+     * on a route it named. A group-by drops a line whose field is null, so what the per-app groups do
+     * not hold of a path's total is that path's row with no app.
+     */
+    async relayUnprovenCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const services = CONTROL_PLANE_SCRIPT_NAMES.map((value): TelemetryFilter => ({ key: '$metadata.service', operation: 'eq', type: 'string', value }));
+      const unproven: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'up-call' },
+        { key: 'proven', operation: 'eq', type: 'boolean', value: false },
+        services.length === 1 ? services[0]! : { kind: 'group', filterCombination: 'or', filters: services },
+      ];
+      let estimated = false;
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      const grouped = async (by: readonly string[]) => {
+        const calc = await queryCalculation(unproven, timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, { path: string; vertical: string | null; count: number }>();
+        let points = 0;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const path = text(groups.get('path'));
+            const vertical = by.includes('vertical') ? text(groups.get('vertical')) : null;
+            // A backend that answers a null field as its own group: such a row is the path's total's to hold.
+            if (!path || (by.includes('vertical') && !vertical)) continue;
+            const key = `${path}\u0000${vertical ?? ''}`;
+            counts.set(key, { path, vertical, count: (counts.get(key)?.count ?? 0) + n });
+          }
+        }
+        return { rows: [...counts.values()], complete: points < GROUP_PAGE };
+      };
+      const [byPath, byApp] = await Promise.all([grouped(['path']), grouped(['path', 'vertical'])]);
+      const rows = [...byApp.rows];
+      for (const total of byPath.rows) {
+        const attributed = byApp.rows.reduce((n, r) => (r.path === total.path ? n + r.count : n), 0);
+        if (total.count > attributed) rows.push({ path: total.path, vertical: null, count: total.count - attributed });
+      }
+      return { since, until, rows, sampled: estimated, complete: byPath.complete && byApp.complete };
     },
     /**
      * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
@@ -3283,20 +3331,25 @@ export function createCloudflareUsageDayReader(opts: {
 
   // Every row of one dataset for the day, paged on its grouping key in ascending order. A day that
   // does not end inside the page bound throws: a part of a day is never handed on as the whole.
+  // The first page has no lower bound at all: a row whose key is the empty string sorts first, and a
+  // `_gt: ""` would leave it out of the day without a word. Every later page is `_gt` the last name,
+  // which strictly advances, so an empty name ends a page (only when the page holds that row alone) without
+  // a loop and without a row read twice.
   const pages = async (dataset: string, key: string, fields: string, day: string) => {
-    const query = `query CostRollup($account: String!, $day: Date!, $after: String!) {
+    const query = (first: boolean) => `query CostRollup($account: String!, $day: Date!${first ? '' : ', $after: String!'}) {
       viewer { accounts(filter: { accountTag: $account }) {
-        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day, ${key}_gt: $after }, orderBy: [${key}_ASC]) { ${fields} }
+        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day${first ? '' : `, ${key}_gt: $after`} }, orderBy: [${key}_ASC]) { ${fields} }
       } }
     }`;
     const all: Array<Record<string, unknown>> = [];
     let after = '';
     for (let page = 0; page < COST_USAGE_PAGES_MAX; page += 1) {
-      const rows = await graphql(query, { account: opts.accountId, day, after });
+      const rows = await graphql(query(page === 0), page === 0 ? { account: opts.accountId, day } : { account: opts.accountId, day, after });
       all.push(...rows);
       if (rows.length < pageSize) return all;
-      after = String((rows.at(-1)?.['dimensions'] as Record<string, unknown> | undefined)?.[key] ?? '');
-      if (!after) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
+      const last = (rows.at(-1)?.['dimensions'] as Record<string, unknown> | undefined)?.[key];
+      if (typeof last !== 'string') throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
+      after = last;
     }
     throw new Error(`Cloudflare GraphQL Analytics: ${dataset} for ${day} holds more than ${COST_USAGE_PAGES_MAX} pages`);
   };
@@ -3342,6 +3395,8 @@ export function createCloudflareUsageDayReader(opts: {
     return { lower: Math.max(0, ci.lower), upper: Math.max(0, ci.upper) };
   };
   const label = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  // A name Cloudflare answered empty is counted under a label no real name can be, never dropped or refused.
+  const named = (v: unknown): string => label(v) ?? COST_UNNAMED_LABEL;
   const at = (row: Record<string, unknown>, ...path: string[]): unknown =>
     path.reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), row);
 
@@ -3366,13 +3421,13 @@ export function createCloudflareUsageDayReader(opts: {
     if (unlisted.size > 0) console.warn(JSON.stringify({ substrat: 'cost-rollup.r2-unlisted-action', day, actions: [...unlisted] }));
     return {
       storage: storage.map((r) => ({
-        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
+        bucket: label(at(r, 'dimensions', 'bucketName')) ?? R2_ACCOUNT_BUCKET,
         payloadBytes: num(at(r, 'max', 'payloadSize') ?? 0),
         metadataBytes: num(at(r, 'max', 'metadataSize') ?? 0),
       })),
       operations: operations.map((r) => ({
-        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
-        actionType: String(at(r, 'dimensions', 'actionType') ?? ''),
+        bucket: label(at(r, 'dimensions', 'bucketName')) ?? R2_ACCOUNT_BUCKET,
+        actionType: label(at(r, 'dimensions', 'actionType')) ?? R2_UNNAMED_ACTION,
         requests: num(at(r, 'sum', 'requests')),
       })),
     };
@@ -3445,19 +3500,19 @@ export function createCloudflareUsageDayReader(opts: {
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
-        script: String(at(r, 'dimensions', 'scriptName') ?? ''),
+        script: named(at(r, 'dimensions', 'scriptName')),
         cpuTimeUs: num(at(r, 'sum', 'cpuTimeUs')),
         ...interval(at(r, 'confidence', 'sum', 'cpuTimeUs')),
       })),
       doInvocations: invocations.map((r) => ({
-        namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
-        script: String(at(r, 'dimensions', 'scriptName') ?? ''),
+        namespaceId: named(at(r, 'dimensions', 'namespaceId')),
+        script: named(at(r, 'dimensions', 'scriptName')),
         requests: num(at(r, 'sum', 'requests')),
         ...interval(at(r, 'confidence', 'sum', 'requests')),
       })),
       doObjects: objects.map((r) => ({
-        namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
-        objectId: String(at(r, 'dimensions', 'objectId') ?? ''),
+        namespaceId: named(at(r, 'dimensions', 'namespaceId')),
+        objectId: named(at(r, 'dimensions', 'objectId')),
         ...(label(at(r, 'dimensions', 'name')) !== null ? { name: label(at(r, 'dimensions', 'name'))! } : {}),
         rowsRead: num(at(r, 'sum', 'rowsRead')),
         rowsWritten: num(at(r, 'sum', 'rowsWritten')),
@@ -3469,8 +3524,8 @@ export function createCloudflareUsageDayReader(opts: {
         ? {}
         : {
             containers: containers.map((r) => ({
-              applicationId: String(at(r, 'dimensions', 'applicationId') ?? ''),
-              instanceId: String(at(r, 'dimensions', 'instanceId') ?? ''),
+              applicationId: named(at(r, 'dimensions', 'applicationId')),
+              instanceId: named(at(r, 'dimensions', 'instanceId')),
               // Cloudflare answers an absent label as an empty string.
               tenant: label(at(r, 'dimensions', 'tenant')),
               app: label(at(r, 'dimensions', 'app')),

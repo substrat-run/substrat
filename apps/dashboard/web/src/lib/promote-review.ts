@@ -1,4 +1,5 @@
 import { FACET_SCOPES_NEED_CLASS_REASON, isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
+import { notMovedSentence } from '../../../src/not-moved.js';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -406,4 +407,40 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
     }
   }
   throw new Error('The registry kept refusing the promotion — reload and try again.');
+}
+
+/** An install a promote took no safety copy of (K-79), as the promote's answer names it. */
+export interface SkippedSafetyCopy {
+  scopeId: string;
+  reason: string;
+}
+
+/**
+ * The toast a promote that landed shows. One that took no safety copy of an install says so, one
+ * line per install: that it was not copied, why, and that the migration runs on it without a copy.
+ * Nothing is asked: it only happens on the promote that serves such an install's data again.
+ */
+export function promotedToast(
+  slug: string,
+  channel: string,
+  skipped: readonly SkippedSafetyCopy[] = [],
+  /** Installs it did not move onto the new version, for the same reason: they stay on the version they had. */
+  notMoved: readonly SkippedSafetyCopy[] = [],
+): { status: 'success' | 'warning'; title: string; detail: string } {
+  const served = `${slug} now serves ${channel} from this version.`;
+  if (skipped.length === 0 && notMoved.length === 0) return { status: 'success', title: `Promoted to ${channel}`, detail: served };
+  const count = (n: number): string => (n === 1 ? '1 install' : `${n} installs`);
+  const unmoved = new Set(notMoved.map((s) => s.scopeId));
+  const lines = [
+    ...skipped.map((s) =>
+      `Install ${s.scopeId} was not copied before the release: ${s.reason}. ` +
+      (unmoved.has(s.scopeId) ? 'It was not moved onto the new version either, so the migration has not run on it.' : 'The migration runs on it without a copy.'),
+    ),
+    ...notMoved.map(notMovedSentence),
+  ];
+  const said = [
+    ...(skipped.length > 0 ? [`without a copy of ${count(skipped.length)}`] : []),
+    ...(notMoved.length > 0 ? [`${count(notMoved.length)} not moved`] : []),
+  ];
+  return { status: 'warning', title: `Promoted to ${channel}, ${said.join(', ')}`, detail: [served, ...lines].join(' ') };
 }
