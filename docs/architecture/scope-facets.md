@@ -333,7 +333,11 @@ transition held the scope) costs almost nothing, and is not counted. A stopped m
 registration: the reason, the scope's rows and size, and what a person can do) keeps the scope whole in its
 own object, with no copy left in the facet. No wake tries it again until a person asks again, which starts
 the count afresh, or withdraws it. A busy scope that never seals is the usual case: ask again in a quiet
-hour. The progress of a wave shows it as `stopped`. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+hour. The progress of a wave shows it as `stopped`. A script built on an older adapter that runs moves does not
+know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
+backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
+before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move

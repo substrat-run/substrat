@@ -111,6 +111,9 @@ it(`stops a move after ${FACET_MOVE_MAX_COPIED_TRIES} tries that copied, whole a
   });
   expect(stopped.registration?.stopped?.rows).toBeGreaterThanOrEqual(201);
 
+  // The stop arms nothing: no wake is left to try it again.
+  const stub = e.OBJECT_SCOPE_SHORT_LEASE.get(e.OBJECT_SCOPE_SHORT_LEASE.idFromName(s));
+  expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).toBeNull();
   // A stopped move is never tried again by a wake, the facet holds no copy, and the scope serves.
   await wakeNow(e.OBJECT_SCOPE_SHORT_LEASE, s);
   expect((await paged.facetMoveStateLocal(s)).registration).toMatchObject({ attempts: FACET_MOVE_MAX_COPIED_TRIES, stopped: { reason: 'tries' } });

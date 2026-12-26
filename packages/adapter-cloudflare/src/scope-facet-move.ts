@@ -248,7 +248,8 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
 export const facetMoveTriesDetail = (tries: number, lastError: string): string =>
   `the move failed ${tries} tries that copied and stopped by itself (last: ${lastError}). No copy is left in the facet, and ` +
   'the scope is served by its own object, whole. A scope that takes writes all through a copy may never seal: ask again in a ' +
-  'quiet hour, which starts the count afresh, or withdraw the move';
+  'quiet hour, which starts the count afresh, or withdraw the move. Withdraw it before promoting a version built on an older ' +
+  'adapter, which tries a stopped move again without this bound';
 
 /**
  * How far a paused copy got (row 27 step 4: a scope too large for one wake). The source keeps the
