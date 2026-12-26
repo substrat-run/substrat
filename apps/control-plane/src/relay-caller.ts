@@ -280,11 +280,14 @@ export interface RelayCallerEnv {
    * the egress worker has no caller to give), and those from an environment whose egress
    * worker predates the gateway.
    *
-   * `'true'` turns it on for every route that checks its caller. Otherwise the value is a
-   * comma-separated list of route names, each the `path` the up-call line writes for that route
-   * (`RELAY_CALLER_ROUTES`), and only the routes it names refuse; so a route goes on once its
-   * own unproven count is nil. A name no route answers to is warned about and holds nothing, and
-   * the names beside it still hold (`relayCallerRequirementOf`).
+   * `'true'` (exactly that string) turns it on for every route that checks its caller, which is
+   * **not** every route in `RELAY_CALLER_ROUTES`: the drain prompt's (`RELAY_DRAIN_ROUTE`) checks its
+   * caller only when a list names it. Otherwise the value is a comma-separated list of route names,
+   * each the `path` the up-call line writes for that route, and only the routes it names refuse; so a
+   * route goes on once its own unproven count is nil. A route whose relay already refuses an
+   * unproven call by itself may be named, and naming it changes nothing. A name no route answers to
+   * holds nothing and refuses nothing: it is warned about (counted, never quoted), and the names
+   * beside it still hold. A value read as off before lists stays off unless it names a route.
    */
   RELAY_REQUIRE_CALLER?: string;
 }
@@ -330,7 +333,8 @@ export function relayCallerRequirementOf(value: unknown, warn: (line: string) =>
   const named = value.split(',').map((name) => name.trim()).filter((name) => name !== '');
   const unknown = named.filter((name) => !RELAY_CALLER_ROUTES.has(name));
   const requirement: RelayCallerRequirement = { all: false, routes: new Set(named.filter((name) => RELAY_CALLER_ROUTES.has(name))) };
-  if (unknown.length > 0) warn(JSON.stringify({ substrat: 'relay-require-caller-unknown', unknown, holding: [...requirement.routes] }));
+  // Counted, never quoted: the value may be held as a secret, and an unknown entry may be anything.
+  if (unknown.length > 0) warn(JSON.stringify({ substrat: 'relay-require-caller-unknown', unknown: unknown.length, holding: [...requirement.routes] }));
   readRequirement = { value, requirement };
   return requirement;
 }

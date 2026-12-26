@@ -176,6 +176,28 @@ describe('the relay holds a proven caller to its own scope', () => {
       expect(proven.status).toBe(200);
     });
 
+    // What the value meant before lists, read by the email relay: exactly 'true' is on, anything else off.
+    it.each([
+      [undefined, 200],
+      ['', 200],
+      ['false', 200],
+      ['0', 200],
+      ['1', 200],
+      ['on', 200],
+      ['TRUE', 200],
+      [' true', 200],
+      ['true\n', 200],
+      ['true', 403],
+    ])('RELAY_REQUIRE_CALLER=%j holds an unproven email relay call as it did before lists (%i)', async (value, status) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const res = await direct('/internal/email/send', mail(tA, sA), {}, { RELAY_REQUIRE_CALLER: value });
+        expect(res.status).toBe(status);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('a route the list does not name takes an unproven call as before, the drain prompt included', async () => {
       const stored = await direct('/internal/connections/upsert', upsert('relay-caller-unlisted'), {}, LISTED);
       expect(stored.status).toBe(200);
@@ -209,7 +231,8 @@ describe('the relay holds a proven caller to its own scope', () => {
         expect(res.status).toBe(403);
         expect(sent).toHaveLength(before);
         const lines = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
-        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: ['connections/upsert'], holding: ['/internal/email/send'] });
+        expect(lines).toContainEqual({ substrat: 'relay-require-caller-unknown', unknown: 1, holding: ['/internal/email/send'] });
+        expect(JSON.stringify(lines)).not.toContain('connections/upsert');
       } finally {
         warn.mockRestore();
       }
