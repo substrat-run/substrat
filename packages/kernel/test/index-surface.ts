@@ -1008,6 +1008,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-85 (#4855): a second key on part of a scope, for both adapters.
   'entityOfRef',
   'entitySeqParams',
+  // The archive/trash guard triggers' version: adapter-cloudflare's migration stamp names it in its digest.
+  'entityStateGuardVersion',
   'entityStateMigrations',
   'entityVersionOf',
   'entityVersionQuery',
