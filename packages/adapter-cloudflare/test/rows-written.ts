@@ -1,5 +1,5 @@
 /**
- * Rows written, per table and per kind of object, as a Durable Object counts them: the SQL cursor's
+ * Rows written (and read), per table and per kind of object, as a Durable Object counts them: the SQL cursor's
  * `rowsWritten` (index entries and the rows a trigger writes included), plus one per key a
  * `storage.put`/`delete` writes into the object's key-value table (`_cf_KV`).
  *
@@ -14,6 +14,11 @@
  *   const rows = countRowsWritten();
  *   await doTheThing();
  *   const report = rows.take(); // { 'directory directory_mirror_outbox': 3, … }, and the counts reset
+ *   const read = rows.takeReads(); // { 'directory SELECT … FROM scopes WHERE …': { statements, rows }, … }
+ *
+ * Rows read are the cursor's `rowsRead`, per kind of object and per statement, its text with the
+ * whitespace collapsed and the bound values left out, so a statement that scans can be found and its
+ * plan asked for (`EXPLAIN QUERY PLAN` on the text `takeReads` keys it by).
  *
  * Shared with the control plane's suite, which imports it by path: one helper for every count.
  */
@@ -36,6 +41,8 @@ export interface RowsWritten {
   take(): Record<string, number>;
   /** The same, without resetting. */
   peek(): Record<string, number>;
+  /** Rows read since the last `takeReads`, keyed `<kind> <statement>`, with how many times it ran; and reset. */
+  takeReads(): Record<string, { statements: number; rows: number }>;
   /** The triggers that write when `table` is written, by kind: what a count under it includes. */
   triggersOn(): Record<string, string[]>;
 }
@@ -43,7 +50,8 @@ export interface RowsWritten {
 interface State {
   counts: Map<string, number>;
   /** Write cursors not yet read: a write's rows are final once its cursor is done, which a caller may still be iterating. */
-  open: { key: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[];
+  open: { key: string | null; readKey: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[];
+  reads: Map<string, { statements: number; rows: number }>;
   kinds: WeakMap<object, ObjectKind>;
   triggers: Map<string, Set<string>>;
 }
@@ -51,6 +59,9 @@ interface State {
 const KEY = Symbol.for('substrat.rowsWritten');
 
 const TARGET = /^\s*(?:WITH\b[\s\S]*?\)\s*)?(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`[]?([A-Za-z0-9_]+)/i;
+
+/** A statement as a read count keys it: whitespace collapsed. */
+export const statementOf = (query: string): string => query.replace(/\s+/g, ' ').trim();
 
 /** The table a statement writes, or null for a read or DDL. */
 export function writeTargetOf(statement: string): string | null {
@@ -74,7 +85,7 @@ export function countRowsWritten(): RowsWritten {
   const g = globalThis as unknown as Record<symbol, State | undefined>;
   let state = g[KEY];
   if (!state) {
-    state = { counts: new Map(), open: [], kinds: new WeakMap(), triggers: new Map() };
+    state = { counts: new Map(), open: [], reads: new Map(), kinds: new WeakMap(), triggers: new Map() };
     g[KEY] = state;
     const s = state;
     const add = (key: string, n: number) => {
@@ -85,15 +96,14 @@ export function countRowsWritten(): RowsWritten {
     const exec = proto.exec;
     proto.exec = function (this: SqlStorage, query: string, ...bindings: unknown[]) {
       const cursor = exec.call(this, query, ...bindings);
-      const table = writeTargetOf(query);
-      if (table === null) return cursor;
       const kind = kindOf(s, this, exec);
-      const key = `${kind} ${table}`;
-      if (!s.triggers.has(key)) {
+      const table = writeTargetOf(query);
+      const key = table === null ? null : `${kind} ${table}`;
+      if (key !== null && !s.triggers.has(key)) {
         const on = exec.call(this, `SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?`, table).toArray() as { name: string }[];
         s.triggers.set(key, new Set(on.map((t) => t.name)));
       }
-      s.open.push({ key, cursor });
+      s.open.push({ key, readKey: `${kind} ${statementOf(query)}`, cursor });
       return cursor;
     } as SqlStorage['exec'];
     const storageProto = Object.getPrototypeOf(probeStorage()) as DurableObjectStorage;
@@ -109,7 +119,12 @@ export function countRowsWritten(): RowsWritten {
   }
   const s = state;
   const settle = () => {
-    for (const { key, cursor } of s.open.splice(0)) if (cursor.rowsWritten > 0) s.counts.set(key, (s.counts.get(key) ?? 0) + cursor.rowsWritten);
+    for (const { key, readKey, cursor } of s.open.splice(0)) {
+      if (key !== null && cursor.rowsWritten > 0) s.counts.set(key, (s.counts.get(key) ?? 0) + cursor.rowsWritten);
+      const r = s.reads.get(readKey) ?? s.reads.set(readKey, { statements: 0, rows: 0 }).get(readKey)!;
+      r.statements += 1;
+      r.rows += cursor.rowsRead;
+    }
   };
   const snapshot = () => {
     settle();
@@ -123,6 +138,12 @@ export function countRowsWritten(): RowsWritten {
     },
     // A cursor still open when its rows are taken is settled with what it had written then.
     peek: snapshot,
+    takeReads() {
+      settle();
+      const out = Object.fromEntries([...s.reads].sort(([, a], [, b]) => b.rows - a.rows));
+      s.reads.clear();
+      return out;
+    },
     triggersOn() {
       return Object.fromEntries([...s.triggers].filter(([, t]) => t.size > 0).map(([k, t]) => [k, [...t].sort()]));
     },
