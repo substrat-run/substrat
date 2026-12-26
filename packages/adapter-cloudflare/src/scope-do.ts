@@ -488,6 +488,7 @@ import {
   FACET_MOVE_MAX_STALLS,
   FACET_ROLLBACK_KEY,
   type FacetRollbackFence,
+  type RouteBackRefusal,
   OBJECT_COPY_KEY,
   type FacetMoveCopyProgress,
   type FacetRollbackProgress,
@@ -15628,9 +15629,10 @@ function scopeClass(
       /** The transition claim's fencing token: a superseded attempt's route is refused. */
       fence?: number,
       /** `object`: the load the facet's tombstone names (`CarriedAway.loaded`). The route moves back only to
-       *  that load, and drops a stage left beside it; to any other it is refused `not-the-sealed-copy`. */
+       *  that load; to any other it is refused `other-load`. A tombstone that names none (one a release before
+       *  it wrote) leaves the whole store here as the only check. */
       sealedLoad?: LoadMarker,
-    ): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' | 'not-the-sealed-copy' }> {
+    ): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }> {
       this.assertObjectForm('setScopeClassHere');
       if (fence !== undefined && fence < (this.ctx.storage.kv.get<number>(SCOPE_TRANSITION_ISSUED_KEY) ?? 0)) {
         return { refused: 'superseded' };
@@ -15644,19 +15646,18 @@ function scopeClass(
         await this.recordSupervised();
         return { class: 'supervised' };
       }
-      if (away !== null) return { refused: 'no-rows' };
-      // Never to a copy still loading, nor to another than the facet's seal handed the scope to: such a
-      // copy is not the scope, and the facet keeps refusing calls until a rollback lands the right one.
-      if (this.loadInPieces) return { refused: 'not-the-sealed-copy' };
+      // Only to a whole store: never to a tombstone or an empty object, never to a copy still loading, and
+      // never to another load than the facet's seal handed the scope to. Such a copy is not the scope, and
+      // the facet keeps refusing calls until a rollback lands the right one.
+      if (this.loadInPieces) return { refused: 'loading' };
+      if (away !== null || this.provisionedFor() === null) return { refused: 'no-rows' };
       if (sealedLoad) {
         const here = this.loadMarker();
-        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'not-the-sealed-copy' };
-        // A stage another run left beside the sealed load holds rows nothing will load.
-        const stage = this.stageHead();
-        if (stage) this.discardStagedDump(stage.stageId);
-      } else if (this.stageHead() !== null) {
-        return { refused: 'not-the-sealed-copy' };
+        if (here.loadStamp !== sealedLoad.loadStamp || here.revision !== sealedLoad.revision) return { refused: 'other-load' };
       }
+      // A stage another run left beside the whole store holds rows nothing will load.
+      const stage = this.stageHead();
+      if (stage) this.discardStagedDump(stage.stageId);
       await this.ctx.storage.delete(SCOPE_CLASS_KEY);
       // The rollback's copy is the scope's now: no copy left unserved here, and nothing to continue.
       this.ctx.storage.kv.delete(OBJECT_COPY_KEY);
@@ -15782,10 +15783,10 @@ function scopeClass(
      * Finish a rollback whose facet's seal committed and whose route did not (its run stopped between the
      * two): the record still names the facet, which is sealed and serves nothing, so until the route moves
      * back every call is refused. Only where a rollback's copy is marked here (`OBJECT_COPY_KEY`) and this
-     * store holds it whole (no stage, no load part done, no tombstone), and only once the facet answers that
-     * it is sealed toward this object: then this copy is the scope (no wipe touches it, and nothing writes
-     * the facet after its seal), and the route moves back under a fresh rollback claim, as the rollback
-     * itself would have. A claim another transition holds leaves it to that one, and this wake comes back
+     * store holds a whole load (no load part done, no tombstone), and only once the facet answers that it is
+     * sealed toward this object and, where its tombstone names the load, toward this load: then this copy is
+     * the scope (no wipe touches it, and nothing writes the facet after its seal), and the route moves back
+     * under a fresh rollback claim, as the rollback itself would have, dropping a stage left beside it. A claim another transition holds leaves it to that one, and this wake comes back
      * when its lease runs out. Asked on every wake of a moved scope's object form, which nothing arms but
      * this scope's own work, so a scope not mid-rollback pays one key read.
      */

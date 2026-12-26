@@ -924,6 +924,8 @@ import {
   type FacetMoveRequestAnswer,
   type FacetMoveSide,
   type FacetRollbackFence,
+  type RouteBackRefusal,
+  ROUTE_BACK_STATE,
   type ScopeClass,
 } from './scope-facet-move.js';
 
@@ -2623,7 +2625,7 @@ interface ScopeStubRpc {
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: 'not-sealed' | 'no-rows' | 'superseded' | 'not-the-sealed-copy' }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
   /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
   fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
@@ -15880,7 +15882,7 @@ export class CloudflareScopeHost implements ScopeHost {
           // Only to the load the facet's seal names.
           const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
           const routed = await to.setScopeClassHere('object', fence, sealedLoad);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused})`);
+          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
           routedBack = true;
         };
         const sealed = await copyAndSeal({

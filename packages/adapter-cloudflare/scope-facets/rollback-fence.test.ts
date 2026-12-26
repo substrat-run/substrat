@@ -108,7 +108,14 @@ async function outcome(t: TenantId, s: ScopeId) {
  * Holder A copies, loads and checks the object form under token N, and records its boundaries up to
  * `recordUntil`; `between` runs in the gap before A's tombstone reaches the facet.
  */
-async function raceA(t: TenantId, s: ScopeId, recordUntil: (p: FacetMoveCopyProgress) => boolean, between: (aSeals: () => Promise<void>) => Promise<unknown>) {
+async function raceA(
+  t: TenantId,
+  s: ScopeId,
+  recordUntil: (p: FacetMoveCopyProgress) => boolean,
+  between: (aSeals: () => Promise<void>) => Promise<unknown>,
+  /** A writes its tombstone as a release before the fence did: naming no load. */
+  released = false,
+) {
   const fence = await claim(s, 1);
   const facet = side(e.SCOPE, s);
   let tombstone: unknown;
@@ -119,7 +126,8 @@ async function raceA(t: TenantId, s: ScopeId, recordUntil: (p: FacetMoveCopyProg
       const aSeals = async () => {
         if (done) return;
         done = true;
-        tombstone = await facet.wipeCarried(...args).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
+        const [id, stamp, { loaded: _named, ...carried }, opts] = args;
+        tombstone = await facet.wipeCarried(...(released ? ([id, stamp, carried, opts] as const) : args)).then((v) => v, (err: unknown) => `refused: ${err instanceof Error ? err.message : String(err)}`);
       };
       await between(aSeals);
       await aSeals();
@@ -137,6 +145,9 @@ async function raceA(t: TenantId, s: ScopeId, recordUntil: (p: FacetMoveCopyProg
   const route = await objectForm(s).setScopeClassHere('object', fence);
   return { a, tombstone, route };
 }
+
+const stageTables = (s: ScopeId) =>
+  runInDurableObject(stub(s), (_i, state) => Number(state.storage.sql.exec(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_stage*'`).one().n));
 
 const SUPERSEDED = expect.stringMatching(/^refused: a later move or rollback of this scope was claimed/);
 const whole = { facetSealedToObject: true, class: 'object', routedCount: 20, objectNotes: 20, facetCount: expect.stringMatching(/routed before the move/) };
@@ -209,8 +220,8 @@ it('never routes back to a copy still loading or to another than the seal names,
   // The object form's wake does not route there, and neither does the platform's next call.
   const after = await outcome(t, s);
   expect(after).toMatchObject({ facetSealedToObject: true, class: 'supervised' });
-  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(not-the-sealed-copy\)/);
-  expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'not-the-sealed-copy' });
+  await expect(routed.rollbackScopeFromFacetLocal(s)).rejects.toThrow(/did not move back \(loading\): the object form is in the middle of loading a copy/);
+  expect(await objectForm(s).setScopeClassHere('object', undefined)).toEqual({ refused: 'loading' });
   expect(await routed.scopeClassLocal(s)).toBe('supervised');
 });
 
@@ -235,6 +246,26 @@ it('refuses to route back to a whole load other than the one the seal names', as
   const here = await side(e.OBJECT_SCOPE, s).loadMarker();
   expect(here.revision).not.toBe(sealedLoad.revision);
   // Nothing is left loading or staged: only the seal's own record of its load tells the two apart.
-  expect(await objectForm(s).setScopeClassHere('object', undefined, sealedLoad)).toEqual({ refused: 'not-the-sealed-copy' });
+  expect(await objectForm(s).setScopeClassHere('object', undefined, sealedLoad)).toEqual({ refused: 'other-load' });
   expect((await outcome(t, s)).class).toBe('supervised');
 });
+
+it.each(['wake', 'call'] as const)(
+  'finishes, by the object form\'s %s, a scope left sealed toward a whole load with a stage beside it under a tombstone that names no load',
+  async (by) => {
+    // State (2) as a release before the fence could leave it: the next holder, not showing its token, had
+    // only begun copying again when the lapsed holder sealed the facet toward the load it had checked.
+    const { t, s } = await moved();
+    const race = await raceA(t, s, (p) => !p.loaded, () => holderB(t, s, () => true, side(e.SCOPE, s), false), true);
+    expect(race).toMatchObject({ tombstone: true, route: { refused: 'superseded' } });
+    const sealed = unwrapReply(await side(e.SCOPE, s).moveCheck());
+    expect([sealed.carriedAwayTo, sealed.carriedAwayLoaded]).toEqual([classMoveTarget('object'), undefined]);
+    expect([await routed.scopeClassLocal(s), await objectNotes(s), (await stageTables(s)) > 0]).toEqual(['supervised', 20, true]);
+    if (by === 'call') {
+      await runInDurableObject(stub(s), (_i, state) => state.storage.delete(SCOPE_TRANSITION_KEY));
+      expect(await routed.rollbackScopeFromFacetLocal(s)).toMatchObject({ class: 'object', alreadySealed: true });
+      expect([await count(routed, t, s), await objectNotes(s)]).toEqual([20, 20]);
+    } else expect(await outcome(t, s)).toEqual(whole);
+    expect(await stageTables(s)).toBe(0);
+  },
+);
