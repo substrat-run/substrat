@@ -421,6 +421,24 @@ describe('K-69 tenant due work', () => {
     expect((await h.admin.getScopeRecord(actor, t, child))?.status).toBe('reaped');
   });
 
+  it.each([['0', false], ['1', true]])('archiving a scope with SCOPE_RETENTION_DAYS=%s arms retention work: %s', async (days, armed) => {
+    const { h, t, s } = await provision(false);
+    const items: TenantDueItem[] = [];
+    const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
+    await runInDurableObject(directory, async (_instance, state) => {
+      const plane = new ControlPlaneDO(state, {
+        ...env,
+        SCOPE_RETENTION_DAYS: days,
+        TENANT_DUE_WORK: { idFromName: (name: string) => name, get: () => ({ ensure: async (_tenant: string, due: TenantDueItem[]) => { items.push(...due); } }) },
+      });
+      await plane.archiveScopeFamilyOrRefusal(t, s, ['active'], 'archive');
+    });
+    expect((await h.admin.getScopeRecord(actor, t, s))?.status).toBe('archived');
+    // The hand-over runs under waitUntil: let it settle before reading what was handed over.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(items.filter((i) => i.kind === 'retention').length).toBe(armed ? 1 : 0);
+  });
+
   it("removes a reaped tenant's own studio workspace after its reap, and keeps retrying a builder that cannot be reached (#4379)", async () => {
     const { h, t } = await provision(false);
     await h.admin.setTenantStatus(actor, t, 'deleting');

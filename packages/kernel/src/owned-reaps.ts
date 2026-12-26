@@ -61,6 +61,19 @@ export function isSnapshotReapDue(s: Pick<Scope, 'forkedFrom' | 'kind' | 'expire
   return at !== null && at <= now;
 }
 
+/**
+ * The archive retention window (`SCOPE_RETENTION_DAYS`) as a count of days, or undefined for none: unset,
+ * blank, garbled, negative, fractional, or below a day. The retention sweep takes no backup, so a window of
+ * `0` would erase a scope on the pass after it is archived, with nothing to restore and no time to unarchive
+ * it: it reads as no window. The control plane's sweep and the directory that arms the reap both read the
+ * setting through this one function, so they cannot part.
+ */
+export function scopeRetentionDays(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const days = Number(raw);
+  return Number.isInteger(days) && days >= 1 ? days : undefined;
+}
+
 /** The archive retention's cutoff: a scope archived at or before it is due (control-plane.md §4.4). */
 export function retentionCutoff(days: number, nowMs: number): string {
   return new Date(nowMs - days * DAY_MS).toISOString();

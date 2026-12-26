@@ -247,3 +247,10 @@ export async function readLastUse(api: Pick<Api, 'readRequestRollup'>, now: Date
   }
   return newest;
 }
+
+/** What the archive dialog says of the retention window: the real one, and that its erase takes no copy. */
+export function archiveWindowNote(days: number | null | undefined): string {
+  return days != null
+    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
+    : 'This platform sets no window: an archived scope is kept until it is reaped by hand.';
+}
