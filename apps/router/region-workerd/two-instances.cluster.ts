@@ -231,4 +231,27 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
     console.log(`kill -9 of a: ${run.acked.length} acknowledged, ${run.failed} failed ${JSON.stringify(run.kinds)}, longest gap ${run.longestGapMs} ms`);
     await start(a);
   });
+
+  it('a changed cluster key means stopping both nodes and starting them again: how long the region is down', async () => {
+    const before = await hits(b);
+    const began = Date.now();
+    // Stopped one after the other, as an operator would; planned stops (SIGTERM).
+    await stop(a, 'SIGTERM');
+    await stop(b, 'SIGTERM');
+    const stopped = Date.now() - began;
+    store.env.WORKERD_CLUSTER_KEY = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+    await start(a);
+    await start(b);
+    const started = Date.now() - began;
+    let answered = 0;
+    for (;;) {
+      try {
+        if ((await call(a, '/', {}, 2000)).status === 200) { answered = Date.now() - began; break; }
+      } catch { /* not yet */ }
+      if (Date.now() - began > 90_000) throw new Error('the region did not answer within 90 s of the key change');
+      await sleep(100);
+    }
+    console.log(`key change: both stopped after ${stopped} ms, both started after ${started} ms, first answer after ${answered} ms`);
+    expect(await hits(b)).toBe(before + 2); // the data is the bucket's and survives the key; the two reads above and this one
+  });
 });
