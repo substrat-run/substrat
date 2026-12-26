@@ -162,10 +162,12 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  *
  * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
  * 120 s plus the pass's own length): with no pass missed, a live scope's newest row is at most about 21
- * minutes old; with ONE pass missed, about 29.8, which is 0.2 minutes under the thirty the dashboard allowed
- * and so 2.2 under the thirty-two it allows since this rule (one pass more). Two missed passes can reach
+ * minutes old; with ONE pass missed, about 30.4, which is over the thirty the dashboard allowed and 1.6 under
+ * the thirty-two it allows since this rule (one pass more). Two missed passes can reach
  * silence, as they can without the rule, but it brings that tail nearer: that is the narrower margin the
- * rule costs, and it is the owner's to accept.
+ * rule costs, and it is the owner's to accept. A pass of 90 s or more steps over the three-minute pulse slot and
+ * breaks liveness with no rule and no missed pass at all: the sweeper has no cap on a pass's length, which this
+ * rule neither causes nor mends.
  */
 export const PULSE_ROW_REFRESH_MS = 8 * 60_000;
 
