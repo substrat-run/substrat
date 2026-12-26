@@ -22,8 +22,8 @@ import { fleetDirectoryKey } from '@substrat-run/contracts';
 // @ts-expect-error plain JS
 import { writeCapnp } from '../../../tools/local-env/capnp.mjs';
 // @ts-expect-error plain JS
-// @ts-expect-error plain JS
 import { nodeServeArgs } from '../../../tools/local-env/node-binds.mjs';
+// @ts-expect-error plain JS
 import { CLUSTER_PREFIX, clusterEnv, s3Call } from '../../../tools/local-env/cluster.mjs';
 // @ts-expect-error plain JS
 import { killOnExit, workerdBin } from '../../../tools/workerd-bin.mjs';
