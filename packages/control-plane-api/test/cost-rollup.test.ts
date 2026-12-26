@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
-import { platformActorId, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { platformActorId, R2_ACCOUNT_BUCKET, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { createCloudflareUsageDayReader, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 import { createObservabilityVolumeReader, OBSERVABILITY_MIN_SPLIT_MS } from '../src/observability-volume.js';
 
@@ -85,7 +85,7 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
 /** The dispatch namespace's script list, in pages of the size asked, by cursor. */
 const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
 
-function cloudflare(opts: { refuse?: string; refuseR2?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
+function cloudflare(opts: { emptyBucket?: boolean; refuse?: string; refuseR2?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
@@ -112,11 +112,18 @@ function cloudflare(opts: { refuse?: string; refuseR2?: string; telemetry?: (ask
     if (opts.refuse) return Response.json({ data: null, errors: [{ message: opts.refuse }] });
     const after = variables.after ?? '';
     const name = Object.keys(DATASETS).find((d) => query.includes(`${d}(`))!;
-    const { key, rows } = DATASETS[name]!;
+    const { key } = DATASETS[name]!;
+    // An account-level call (a bucket listing) answers an empty bucket name: Cloudflare's own rows for it.
+    const rows = [...DATASETS[name]!.rows];
+    if (opts.emptyBucket && name === 'r2StorageAdaptiveGroups') rows.push({ dimensions: { bucketName: '' }, max: { payloadSize: 10, metadataSize: 5 } });
+    if (opts.emptyBucket && name === 'r2OperationsAdaptiveGroups') {
+      rows.push({ dimensions: { bucketName: '', actionType: 'ListBuckets' }, sum: { requests: 4 } }, { dimensions: { bucketName: '', actionType: 'UsageSummary' }, sum: { requests: 6 } });
+    }
+    const inclusive = query.includes(`${key}_geq`);
     const limit = Number(/limit: (\d+)/.exec(query)![1]);
     const keyOf = (r: Row) => String((r['dimensions'] as Row)[key]);
     const page = rows
-      .filter((r) => keyOf(r) > after)
+      .filter((r) => (!query.includes(`${key}_g`) || (inclusive ? keyOf(r) >= after : keyOf(r) > after)))
       .sort((a, b) => keyOf(a).localeCompare(keyOf(b)))
       .slice(0, limit);
     calls.push(`${name}>${after.slice(0, 1) || '-'}`);
@@ -246,6 +253,17 @@ describe('the cost rollup reader', () => {
     const refused = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare({ refuseR2: 'not authorized' }).fetch, now: NOW })('2026-11-20');
     expect(refused.r2).toBeUndefined();
     expect(refused.workers).toHaveLength(2);
+  });
+
+  it('keeps the requests and bytes of a bucket Cloudflare names with an empty string, under a label no bucket can carry, and the day still reads', async () => {
+    const day = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cloudflare({ emptyBucket: true }).fetch, pageSize: 2, now: NOW })('2026-11-20');
+    expect(R2_ACCOUNT_BUCKET).not.toMatch(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+    expect(day.r2?.storage).toContainEqual({ bucket: R2_ACCOUNT_BUCKET, payloadBytes: 10, metadataBytes: 5 });
+    expect(day.r2?.storage).toHaveLength(4);
+    expect(day.r2?.operations.filter((o) => o.bucket === R2_ACCOUNT_BUCKET)).toEqual([
+      { bucket: R2_ACCOUNT_BUCKET, actionType: 'ListBuckets', requests: 4 },
+      { bucket: R2_ACCOUNT_BUCKET, actionType: 'UsageSummary', requests: 6 },
+    ]);
   });
 
   it('fails the day on a GraphQL refusal, rather than reading it as a day without usage', async () => {

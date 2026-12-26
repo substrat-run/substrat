@@ -20,7 +20,9 @@ import {
   ROUTER_SCRIPT_NAMES,
   cloudflareUsageDay,
   R2_ANALYTICS_DAYS,
+  R2_ACCOUNT_BUCKET,
   R2_CLASS_A_ACTIONS,
+  R2_UNNAMED_ACTION,
   R2_CLASS_B_ACTIONS,
   R2_FREE_ACTIONS,
   splitEntityTypes,
@@ -3283,20 +3285,24 @@ export function createCloudflareUsageDayReader(opts: {
 
   // Every row of one dataset for the day, paged on its grouping key in ascending order. A day that
   // does not end inside the page bound throws: a part of a day is never handed on as the whole.
-  const pages = async (dataset: string, key: string, fields: string, day: string) => {
-    const query = `query CostRollup($account: String!, $day: Date!, $after: String!) {
+  // `withEmpty`: the first page starts AT the empty key (`_geq`), not after it, because a row whose key
+  // is the empty string sorts first and `_gt: ""` would leave it out of the day without a word.
+  const pages = async (dataset: string, key: string, fields: string, day: string, withEmpty = false) => {
+    const query = (first: boolean) => `query CostRollup($account: String!, $day: Date!, $after: String!) {
       viewer { accounts(filter: { accountTag: $account }) {
-        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day, ${key}_gt: $after }, orderBy: [${key}_ASC]) { ${fields} }
+        rows: ${dataset}(limit: ${pageSize}, filter: { date: $day, ${key}_${withEmpty && first ? 'geq' : 'gt'}: $after }, orderBy: [${key}_ASC]) { ${fields} }
       } }
     }`;
     const all: Array<Record<string, unknown>> = [];
     let after = '';
     for (let page = 0; page < COST_USAGE_PAGES_MAX; page += 1) {
-      const rows = await graphql(query, { account: opts.accountId, day, after });
+      const rows = await graphql(query(page === 0), { account: opts.accountId, day, after });
       all.push(...rows);
       if (rows.length < pageSize) return all;
       after = String((rows.at(-1)?.['dimensions'] as Record<string, unknown> | undefined)?.[key] ?? '');
-      if (!after) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
+      // An empty key ends a page only when the page holds nothing else, which a page of two or more does not.
+      if (!after && !withEmpty) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page without its ${key}`);
+      if (!after && pageSize < 2) throw new Error(`Cloudflare GraphQL Analytics answered a ${dataset} page that cannot be continued past an empty ${key}`);
     }
     throw new Error(`Cloudflare GraphQL Analytics: ${dataset} for ${day} holds more than ${COST_USAGE_PAGES_MAX} pages`);
   };
@@ -3347,7 +3353,7 @@ export function createCloudflareUsageDayReader(opts: {
 
   // R2 (#3316): each bucket's peak bytes of the day, and its requests per action in one page.
   const readR2 = async (day: string): Promise<NonNullable<CloudflareUsageDay['r2']>> => {
-    const storage = await pages('r2StorageAdaptiveGroups', 'bucketName', 'max { payloadSize metadataSize } dimensions { bucketName }', day);
+    const storage = await pages('r2StorageAdaptiveGroups', 'bucketName', 'max { payloadSize metadataSize } dimensions { bucketName }', day, true);
     const operations = await graphql(
       `query CostRollupR2($account: String!, $day: Date!) {
         viewer { accounts(filter: { accountTag: $account }) {
@@ -3366,13 +3372,13 @@ export function createCloudflareUsageDayReader(opts: {
     if (unlisted.size > 0) console.warn(JSON.stringify({ substrat: 'cost-rollup.r2-unlisted-action', day, actions: [...unlisted] }));
     return {
       storage: storage.map((r) => ({
-        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
+        bucket: label(at(r, 'dimensions', 'bucketName')) ?? R2_ACCOUNT_BUCKET,
         payloadBytes: num(at(r, 'max', 'payloadSize') ?? 0),
         metadataBytes: num(at(r, 'max', 'metadataSize') ?? 0),
       })),
       operations: operations.map((r) => ({
-        bucket: String(at(r, 'dimensions', 'bucketName') ?? ''),
-        actionType: String(at(r, 'dimensions', 'actionType') ?? ''),
+        bucket: label(at(r, 'dimensions', 'bucketName')) ?? R2_ACCOUNT_BUCKET,
+        actionType: label(at(r, 'dimensions', 'actionType')) ?? R2_UNNAMED_ACTION,
         requests: num(at(r, 'sum', 'requests')),
       })),
     };

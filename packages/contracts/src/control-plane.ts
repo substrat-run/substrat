@@ -3314,6 +3314,15 @@ export const R2_CLASS_B_ACTIONS: ReadonlySet<string> = new Set([
  * day's R2, and reads it again for a read day that holds none (#3316).
  */
 export const R2_ANALYTICS_DAYS = 31;
+/**
+ * The bucket name a row carries when Cloudflare answered an EMPTY one: a request no single bucket owns,
+ * as an account-level call (`ListBuckets`, `UsageSummary`) is. It is the platform's own, never a
+ * tenant's. An R2 bucket name is lowercase letters, digits and hyphens, so a name with parentheses is
+ * never a real bucket and cannot take another's row.
+ */
+export const R2_ACCOUNT_BUCKET = '(account)';
+/** The action a row carries when Cloudflare answered an empty one: counted as class A, like any unlisted action. */
+export const R2_UNNAMED_ACTION = '(unnamed)';
 export const R2_FREE_ACTIONS: ReadonlySet<string> = new Set(['DeleteObject', 'DeleteBucket', 'AbortMultipartUpload']);
 
 /**
