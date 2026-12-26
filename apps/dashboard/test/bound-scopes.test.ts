@@ -490,6 +490,18 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       ).rejects.toBeInstanceOf(RetryRefused);
       expect(await listed()).toEqual(apps);
 
+      // And one that WOULD be replaced, a scope that never ran, is refused by the install bound to it, before
+      // anything is torn down: the plane answers that the shelf never ran.
+      const neverRan = Object.assign(Object.create(cp), {
+        scopeRecord: async () => ({ id: shelf, status: 'provisioning', verticalVersionId: null }),
+      }) as typeof cp;
+      calls.length = 0;
+      await expect(
+        retryApp(host, { node, failedScopeId: shelf, newScopeId: scopeId.parse(ulid()), verticalSlug: 'bound/shelf', name: 'shelf', controlPlane: neverRan }),
+      ).rejects.toMatchObject({ message: refusal(label) });
+      expect([await listed(), await statusOf(T, shelf)]).toEqual([apps, 'active']);
+      expect(calls.filter((c) => !c.startsWith('GET '))).toEqual([]);
+
       await deleteApp(host, { node, appScopeId: label, controlPlane: cp });
       await deleteApp(host, { node, appScopeId: shelf, controlPlane: cp });
       expect([await listed(), await names(), await statusOf(T, shelf)]).toEqual([[], [], 'reaped']);
