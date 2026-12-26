@@ -20,7 +20,7 @@ export const OUTBOX_RETENTION_DAYS = 90;
  * `drainedBefore`, not from now. With the normal outbox retention (`OUTBOX_RETENTION_DAYS`, 90) the
  * row is therefore kept until about 104 days after the delivery's last attempt, and goes like any
  * other row after that, so an executor an app removed does not hold rows for ever. At most the
- * not-succeeded deliveries of those days are held, each with its one outbox row. The check costs about
+ * not-succeeded deliveries of those days (about 104) are held, each with its one outbox row. The check costs about
  * two more reads per scanned row that has deliveries, and no more writes.
  */
 export const OUTBOX_RETRY_RETENTION_MS = BROKER_TIMING.deadLetterRetentionMs;
