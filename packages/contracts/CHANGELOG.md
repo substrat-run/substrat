@@ -1,5 +1,18 @@
 # @substrat-run/contracts
 
+## 0.289.0
+
+### Minor Changes
+
+- c8e76dd: The control plane says which of the platform's switches are on (`SCOPE_FACETS`, `ROUTES_FACETS`, `PLATFORM_HOST`) with every request to the build service, and a build service whose own part company refuses the build of an app that declares what the differing switch decides (supervised scopes, the routes facet or the platform's host), and no other build, with the operator's instruction in the log and a sentence that tells the author it is the platform's setting. Before, it refused such an app in words that told its author to remove a declaration. The entry's refusal now says that a build service not set for it is the platform's setting. A control plane or build service from before changes nothing.
+- f10ebe8: A scope move's state read says how far a move under way has come: its phase (waiting, copying, loading, checking, sealed), the try and the copy within it, the pages, change batches and load steps done, when it last read the scope and when the scope last emitted an event. It also says whether a wake runs it now, a rollback holds the scope, or it is between wakes. It reads only what the move and the scope keep anyway, and a reader takes a phase it does not know as `unknown` and leaves out a progress of another shape, so the read in front of a rollback never fails on it.
+- 6fe27cc: A declared lifecycle edge may be performed by a registered event consumer: `onEvent` on a state, checked against the event types the module consumes (#3824)
+- c520326: A promote that would take no safety copy of an install, because the install's script serves a copy carried away, is refused with nothing changed until a person names those installs (K-79, amended). The refusal (`pre_promote_copy_skipped`) lists every such install and why; `acknowledge.copySkipped` (`substrat promote --copy-skipped <id,…>`) names them, needs a current review, is taken only from a person's sign-in, and is recorded with the promote's acknowledgements. An install it does not name refuses again, and `withoutCopy` does not stand in for it.
+
+### Patch Changes
+
+- efec327: The routes the control plane calls that make several scope calls, run the app's own function or reach no scope method (the delivery broker's dead letter and queue and their moves, the owner seat's claim link and hand-over, a preview's recorded service accounts, a platform contract, a connector's invoke, a snapshot, a staff read, provision, environment seat, reconcile, the attachment sweep, a person's erasure, a scope's move into a facet with its withdrawal and rollback, a member's invitation, another app's events delivered, a scope's connector grants, the outbox prune, the delivery refill and a copy's carried service accounts) ask for the platform's verified caller when the signed platform switch is on. Off, which is the default, they answer as before. With the switch on and no platform keys, the app's log says so once. With the switch on, a nonce store that fails on one of these routes is answered as the store's fault (503, which the control plane resends) rather than as a refused caller; every other route is served as before.
+
 ## 0.288.1
 
 ### Patch Changes

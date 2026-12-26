@@ -1,5 +1,23 @@
 # @substrat-run/cli
 
+## 0.110.0
+
+### Minor Changes
+
+- c520326: A promote that would take no safety copy of an install, because the install's script serves a copy carried away, is refused with nothing changed until a person names those installs (K-79, amended). The refusal (`pre_promote_copy_skipped`) lists every such install and why; `acknowledge.copySkipped` (`substrat promote --copy-skipped <id,…>`) names them, needs a current review, is taken only from a person's sign-in, and is recorded with the promote's acknowledgements. An install it does not name refuses again, and `withoutCopy` does not stand in for it.
+
+### Patch Changes
+
+- c8e76dd: The control plane says which of the platform's switches are on (`SCOPE_FACETS`, `ROUTES_FACETS`, `PLATFORM_HOST`) with every request to the build service, and a build service whose own part company refuses the build of an app that declares what the differing switch decides (supervised scopes, the routes facet or the platform's host), and no other build, with the operator's instruction in the log and a sentence that tells the author it is the platform's setting. Before, it refused such an app in words that told its author to remove a declaration. The entry's refusal now says that a build service not set for it is the platform's setting. A control plane or build service from before changes nothing.
+- Updated dependencies [c8e76dd]
+- Updated dependencies [f10ebe8]
+- Updated dependencies [6fe27cc]
+- Updated dependencies [efec327]
+- Updated dependencies [c520326]
+  - @substrat-run/contracts@0.289.0
+  - @substrat-run/model-view@0.19.0
+  - @substrat-run/control-plane-client@0.29.0
+
 ## 0.109.0
 
 ### Minor Changes
