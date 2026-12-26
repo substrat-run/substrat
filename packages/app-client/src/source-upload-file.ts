@@ -538,19 +538,7 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
     const id = sessionId;
     // The upload's own signal is spent; the abort has a signal of its own, asked again a few times, and the
     // whole of it is bounded: a callback that never settles must not hold the upload (or a queue's slot) open.
-    await withDeadline(abortTimeoutMs, async (own) => {
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          await steps.abort(id, { signal: own });
-          return;
-        } catch (err) {
-          const r = refusalOf(err);
-          // A session that is already gone is what an abort wants.
-          if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused' || !isTransient(r) || attempt === 3) return;
-          await defaultSleep(delayFor(attempt), own).catch(() => undefined);
-        }
-      }
-    }).catch(() => undefined);
+    await withDeadline(abortTimeoutMs, (own) => abortWithRetries(steps, id, own, delayFor)).catch(() => undefined);
   };
 
   try {
@@ -764,6 +752,30 @@ export async function uploadSourceFile(file: Blob & { name?: string; lastModifie
 }
 
 /**
+ * Ask for the abort up to three times while only the connection or the storage fails: the one retry rule a
+ * cancelled upload and a refused one share. A session already gone is what an abort wants. A refusal
+ * that is not transient, or the third failure, is thrown.
+ */
+async function abortWithRetries(
+  steps: Pick<SourceUploadSteps, 'abort'>,
+  sessionId: string,
+  signal: AbortSignal,
+  delayOf: (attempt: number) => number,
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await steps.abort(sessionId, { signal });
+      return;
+    } catch (err) {
+      const r = refusalOf(err);
+      if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused') return;
+      if (!isTransient(r) || attempt === 3 || signal.aborted) throw err;
+      await defaultSleep(delayOf(attempt), signal);
+    }
+  }
+}
+
+/**
  * Run `run` with a signal that fires at `ms`, and stop waiting for it then, whether or not it heeds the
  * signal. The timer is cleared when `run` settles first.
  */
@@ -783,18 +795,23 @@ async function withDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise
   }
 }
 
-/** End a session the app holds a record of and will not resume (a stored one the person dismissed, say). */
+/**
+ * End a session the app holds a record of and will not resume (a stored one the person dismissed, say).
+ * The abort is asked up to three times while only the connection or the storage fails, as the clean-up of
+ * a cancelled upload is; a session that is already gone counts as ended.
+ *
+ * With `timeoutMs` the wait is bounded: when the bound passes, the request's signal fires and this
+ * **returns normally**, not with an error, whether or not the abort was heeded. The session is then left
+ * to expire (24 hours idle) or to the customer's lifecycle rule, and a caller that needs to know has to
+ * ask the platform. Without `timeoutMs` it waits for the abort, and throws what it could not do.
+ */
 export async function abortSourceUpload(
   steps: Pick<SourceUploadSteps, 'abort'>,
   sessionId: string,
-  options: { signal?: AbortSignal; /** Give up waiting after this long (the request's signal fires too). Not bounded by default. */ timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<void> {
-  try {
-    if (options.timeoutMs === undefined) await steps.abort(sessionId, { signal: options.signal ?? new AbortController().signal });
-    else await withDeadline(options.timeoutMs, (signal) => steps.abort(sessionId, { signal }));
-  } catch (err) {
-    const r = refusalOf(err);
-    if (r.reason === 'source_upload_expired' || r.reason === 'source_upload_refused') return;
-    throw err;
-  }
+  const delayOf = (attempt: number) => Math.min(8000, 500 * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2);
+  if (options.timeoutMs === undefined) return abortWithRetries(steps, sessionId, options.signal ?? new AbortController().signal, delayOf);
+  const ms = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) ? Math.max(1, Math.floor(options.timeoutMs)) : 10_000;
+  await withDeadline(ms, (signal) => abortWithRetries(steps, sessionId, signal, delayOf));
 }

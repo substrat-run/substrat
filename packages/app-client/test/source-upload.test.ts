@@ -493,6 +493,33 @@ describe('abortSourceUpload', () => {
     await abortSourceUpload(fake.steps, 's9');
     expect(fake.calls.abort).toBe(1);
     await abortSourceUpload({ abort: refuseExpired }, 's1');
+    // It asks again while only the connection fails, and gives up with the error on the third.
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const flaky = abortSourceUpload({ abort: async () => { if (++calls < 3) throw new TypeError('dropped'); } }, 's1');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await flaky;
+      expect(calls).toBe(3);
+      let down = 0;
+      const dead = expect(abortSourceUpload({ abort: async () => { down++; throw new TypeError('dropped'); } }, 's1')).rejects.toBeInstanceOf(TypeError);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await dead;
+      expect(down).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+    // With a bound, it returns normally when the bound passes, whether or not the abort was heeded.
+    vi.useFakeTimers();
+    try {
+      let signalled = false;
+      const hung = abortSourceUpload({ abort: (_id, { signal }) => new Promise<void>(() => signal.addEventListener('abort', () => (signalled = true))) }, 's1', { timeoutMs: 1000 });
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(hung).resolves.toBeUndefined();
+      expect(signalled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     await expect(abortSourceUpload({ abort: refuseOther }, 's1')).rejects.toBeInstanceOf(SourceUploadStepError);
   });
 });

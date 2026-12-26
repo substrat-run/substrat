@@ -110,7 +110,8 @@ export class SourceUploadQueue {
     this.maxOpenBytes = Math.min(options.maxOpenBytes ?? SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson, SOURCE_UPLOAD_CLIENT_LIMITS.openBytesPerPerson);
     this.defaults = options.defaults ?? {};
     this.upload = options.upload ?? uploadSourceFile;
-    this.abortTimeoutMs = options.abortTimeoutMs ?? 10_000;
+    // Finite, like the upload's own option: a NaN bound would never pass, and a refused place would be held for ever.
+    this.abortTimeoutMs = typeof options.abortTimeoutMs === 'number' && Number.isFinite(options.abortTimeoutMs) ? Math.max(1, Math.floor(options.abortTimeoutMs)) : 10_000;
   }
 
   /** Every file added, in order, finished ones included. */
@@ -162,11 +163,12 @@ export class SourceUploadQueue {
     return item;
   }
 
-  /** Forget the files that have ended. */
+  /** Forget the files that have ended, except one still releasing its place (see `abortTimeoutMs`). */
   clearEnded(): void {
     for (let i = this.items.length - 1; i >= 0; i--) {
       const s = this.items[i]?.state;
-      if (s === 'done' || s === 'failed' || s === 'cancelled') this.items.splice(i, 1);
+      // One still releasing its place (its session being aborted) is kept: it still counts, and is forgotten once it is let go.
+      if ((s === 'done' || s === 'failed' || s === 'cancelled') && !this.items[i]?.releasing) this.items.splice(i, 1);
     }
     this.changed();
   }
