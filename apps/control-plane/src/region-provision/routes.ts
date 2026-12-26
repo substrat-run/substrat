@@ -2,14 +2,14 @@ import { Hono } from 'hono';
 import { z, type PlatformActorId } from '@substrat-run/contracts';
 import { refuse, refuseStatus } from '../problem.js';
 import { provisionForm } from './plan.js';
-import type { Answer, RunView, SubmitInput, UndoInput } from './runs.js';
+import type { Answer, RunView, SubmitInput, UndoInput, UndoSummary } from './runs.js';
 
 /** What the routes ask of a region's runs object; `RegionRunsDO` answers it. */
 export interface RegionRunsApi {
   submit(input: SubmitInput): Promise<Answer<{ run: RunView }>>;
   confirm(runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>>;
   cancel(runId: string, actor: PlatformActorId): Promise<Answer<{ run: RunView }>>;
-  undo(runId: string, input: UndoInput): Promise<Answer<{ run: RunView; removed: number; kept: number; token: string }>>;
+  undo(runId: string, input: UndoInput): Promise<Answer<{ run: RunView; outcome: UndoSummary }>>;
   runs(): Promise<RunView[]>;
 }
 
@@ -25,7 +25,7 @@ export interface RegionRunRoutes {
 /** A cloud token as typed: one line, no spaces. It goes to the object and comes back in no answer. */
 const token = z.string().min(8).max(4096).regex(/^\S+$/);
 const submitBody = z.object({ form: provisionForm, token, tokenExpiresAt: z.string().datetime() }).strict();
-const undoBody = z.object({ token, deleteBucket: z.boolean().optional() }).strict();
+const undoBody = z.object({ token, deleteBucket: z.boolean().optional(), acceptUnaccounted: z.boolean().optional() }).strict();
 const regionId = provisionForm.shape.regionId;
 const runId = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 
@@ -34,7 +34,7 @@ const answer = <T extends object>(a: Answer<T>, status = 200): Response =>
 
 /**
  * #4646: staff provision a region from the console. Submit prices the form and keeps a plan; Confirm
- * starts it; Cancel stops it; Undo removes what a stopped run made. Rostered staff only, as the fleet
+ * starts it; Cancel stops it; Undo stops a running run, then removes what it made. Rostered staff only, as the fleet
  * registry is.
  */
 export function regionRunRoutes({ enabled, staff, runs, regions }: RegionRunRoutes) {

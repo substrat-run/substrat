@@ -5,7 +5,7 @@ import { platformActorId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { masterBinding, regionCredential } from '../src/region-credentials.js';
 import { provisionForm, resourceName } from '../src/region-provision/plan.js';
-import type { CloudProvider } from '../src/region-provision/provider.js';
+import type { CloudProvider, ResourceSpec } from '../src/region-provision/provider.js';
 import { UNCERTAIN_CAP } from '../src/region-provision/run.js';
 import { regionRunRoutes } from '../src/region-provision/routes.js';
 import {
@@ -21,6 +21,9 @@ import { DEPLOY_PUBLIC_KEY, FakeCloud, PRICES } from './region-provision-fake.js
 declare const __REGION_DDL__: string;
 const TOKEN = 'cloud-token-run-7c1e94d2b8';
 const UNDO_TOKEN = 'cloud-token-undo-3f6a20c9e1';
+/** A second run, and its undo, each get a token of their own, as a person would make. */
+const TOKEN_2 = 'cloud-token-run-9a04d6e3c5';
+const UNDO_TOKEN_2 = 'cloud-token-undo-6b1f8e2d47';
 const actor = platformActorId.parse(ulid());
 const bindings = { [masterBinding]: JSON.stringify({ version: 1, key: base64url.encode(crypto.getRandomValues(new Uint8Array(32))) }) };
 const START = Date.parse('2026-12-26T10:00:00Z');
@@ -44,8 +47,10 @@ const inObject = <T>(name: string, fn: (storage: Storage) => Promise<T>): Promis
   runInDurableObject(ns().get(ns().idFromName(name)), async (_o, state) => fn(state.storage));
 
 function world(options: { echoToken?: boolean } = {}) {
-  const cloud = new FakeCloud({ prices: PRICES, token: TOKEN, ...(options.echoToken ? { echoToken: true } : {}) });
+  const cloud = new FakeCloud({ prices: PRICES, ...(options.echoToken ? { echoToken: true } : {}) });
   const secrets: string[] = [];
+  /** Called as a step reaches the provider: just before a create, and before a labelled list. */
+  const hooks: { beforeCreate?: (spec: ResourceSpec) => Promise<void>; beforeList?: () => Promise<void> } = {};
   const clock = { t: START };
   const logs: Record<string, unknown>[] = [];
   const alarms: number[] = [];
@@ -54,20 +59,20 @@ function world(options: { echoToken?: boolean } = {}) {
     bindings,
     db: env.AUTH_DB,
     provider: (token) => {
-      cloud.token = token;
-      const client: CloudProvider = {
-        id: cloud.id,
-        prices: () => cloud.prices(),
-        list: (kind) => cloud.list(kind),
-        remove: (kind, id) => cloud.remove(kind, id),
-        revokeToken: () => cloud.revokeToken(),
+      const client = cloud.as(token);
+      return {
+        ...client,
+        labelled: async (kind, runId) => {
+          await hooks.beforeList?.();
+          return client.labelled(kind, runId);
+        },
         create: async (spec) => {
-          const made = await cloud.create(spec);
+          await hooks.beforeCreate?.(spec);
+          const made = await client.create(spec);
           if (made.secret) secrets.push(made.secret);
           return made;
         },
-      };
-      return client;
+      } satisfies CloudProvider;
     },
     now: () => new Date(clock.t),
     log: (line) => void logs.push(line),
@@ -77,12 +82,12 @@ function world(options: { echoToken?: boolean } = {}) {
   };
   /** Keep every answer: the token search reads them too. */
   const kept = <T>(a: T): T => (answers.push(a), a);
-  return { cloud, secrets, clock, logs, alarms, answers, deps, kept };
+  return { cloud, secrets, hooks, clock, logs, alarms, answers, deps, kept };
 }
 type World = ReturnType<typeof world>;
 
-const submitted = async (storage: Storage, w: World, regionId: string, tokenExpiresAt = new Date(START + 2 * 3600_000).toISOString()) => {
-  const answer = w.kept(await submit(storage, w.deps, { form: formFor(regionId), token: TOKEN, tokenExpiresAt, actor }));
+const submitted = async (storage: Storage, w: World, regionId: string, tokenExpiresAt = new Date(START + 2 * 3600_000).toISOString(), token = TOKEN) => {
+  const answer = w.kept(await submit(storage, w.deps, { form: formFor(regionId), token, tokenExpiresAt, actor }));
   if (!answer.ok) throw new Error(`submit refused: ${answer.detail}`);
   return answer.run;
 };
@@ -99,6 +104,9 @@ async function drive(storage: Storage, w: World, runId: string, until?: (run: Ru
   }
   throw new Error('the run did not finish');
 }
+
+const stepIds = async (storage: Storage, runId: string): Promise<Record<string, string | undefined>> =>
+  Object.fromEntries((await storage.get<StoredRun>(`run:${runId}`))!.record.steps.map((s) => [s.key, s.id]));
 
 const entries = async (storage: Storage) => Object.fromEntries(await storage.list());
 const sealedLeft = async (storage: Storage, runId: string) => {
@@ -120,12 +128,12 @@ describe('a run, from submit to the registry', () => {
       expect(w.kept(await confirm(storage, w.deps, planned.runId, actor))).toMatchObject({ ok: true, run: { status: 'running' } });
       const run = await drive(storage, w, planned.runId);
       expect(run.status).toBe('done');
-      expect(w.cloud.revoked).toBe(true);
+      expect(w.cloud.revoked.has(TOKEN)).toBe(true);
       expect(w.cloud.duplicates).toEqual([]);
       expect(await sealedLeft(storage, planned.runId)).toEqual({ token: false, secrets: 0 });
       const credential = JSON.parse((await regionCredential(env.AUTH_DB, bindings, regionId, 'bucket', 'UNUSED'))!);
-      const deployKey = w.cloud.resources.find((r) => r.name === resourceName(planned.runId, 'key-deploy'))!;
-      expect(credential).toMatchObject({ keyId: deployKey.id, publicKey: DEPLOY_PUBLIC_KEY, bucket: resourceName(planned.runId, 'bucket') });
+      const deployKey = (await stepIds(storage, planned.runId))['key-deploy'];
+      expect(credential).toMatchObject({ keyId: deployKey, publicKey: DEPLOY_PUBLIC_KEY, bucket: resourceName(planned.runId, 'bucket') });
       expect(w.secrets).toContain(credential.secret);
       const nodes = await env.AUTH_DB.prepare('SELECT node_id FROM fleet_region_nodes WHERE region_id = ? ORDER BY node_id').bind(regionId).all<{ node_id: string }>();
       expect(nodes.results.map((n) => n.node_id)).toEqual([resourceName(planned.runId, 'server-1'), resourceName(planned.runId, 'server-2')]);
@@ -189,7 +197,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
       expect(w.cloud.count('access-key', runId)).toBe(2);
       const undone = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }));
-      expect(undone).toMatchObject({ ok: true, kept: 2, run: { status: 'undone' } });
+      expect(undone).toMatchObject({ ok: true, outcome: { kept: 2, failed: [], token: 'revoked' }, run: { status: 'undone' } });
       expect(w.cloud.count('access-key', runId) + w.cloud.count('user', runId)).toBe(0);
       expect(w.cloud.count('bucket', runId)).toBe(1);
     });
@@ -203,7 +211,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
       expect(run).toMatchObject({ status: 'stopped', reason: expect.stringMatching(/^stopped at storage: the deadline passed/) });
       expect(await sealedLeft(storage, runId)).toEqual({ token: false, secrets: 0 });
       w.cloud.failAlways.delete('list:storage');
-      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true })).toMatchObject({ ok: true, removed: 0, kept: 0 });
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN_2, actor, deleteBucket: true })).toMatchObject({ ok: true, outcome: { removed: 0, kept: 0 }, run: { status: 'undone' } });
     });
   });
 
@@ -231,6 +239,7 @@ describe('a run that stops keeps no token and no secret, and its undo removes th
 it('keeps the token and every key secret out of storage, logs, console, answers and the registry, also when the provider echoes the token', async () => {
   const w = world({ echoToken: true });
   const snapshots: unknown[] = [];
+  let keptStorageOf = '';
   await inObject('run-secrets', async (storage) => {
     const { runId } = await submitted(storage, w, 'run-secrets');
     await confirm(storage, w.deps, runId, actor);
@@ -247,14 +256,16 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
   });
   // A second run, stopped with its keys made, then undone with another token.
   await inObject('run-secrets-undo', async (storage) => {
-    const { runId } = await submitted(storage, w, 'run-secrets-undo');
+    const { runId } = await submitted(storage, w, 'run-secrets-undo', undefined, TOKEN_2);
+    keptStorageOf = runId;
     await confirm(storage, w.deps, runId, actor);
     await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-deploy')?.status === 'done');
     snapshots.push(await entries(storage));
     w.kept(await cancel(storage, w.deps, runId, actor));
-    w.cloud.failOnce.add(`remove:${w.cloud.resources.find((r) => r.labels['substrat-run'] === runId && r.kind === 'user')!.id}`);
-    w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor })); // refused by the provider, echoing the token
-    w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }));
+    w.cloud.failOnce.add(`remove:${(await stepIds(storage, runId))['user-nodes']}`);
+    const partly = w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor })); // the provider refuses one, echoing the token
+    expect(partly).toMatchObject({ ok: true, outcome: { failed: [{ kind: 'user', error: 'the provider answered failed' }], token: 'not-revoked' }, run: { status: 'stopped' } });
+    expect(w.kept(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor }))).toMatchObject({ ok: true, run: { status: 'undone' } });
     snapshots.push(await entries(storage));
   });
   // The routes: what an issue says about a token typed in the wrong shape.
@@ -265,9 +276,80 @@ it('keeps the token and every key secret out of storage, logs, console, answers 
   const tables = ['fleet_regions', 'fleet_region_nodes', 'fleet_region_credentials', 'fleet_tenant_regions', 'fleet_app_placements'];
   const rows = await Promise.all(tables.map((t) => env.AUTH_DB.prepare(`SELECT * FROM ${t}`).all()));
   const everything = JSON.stringify({ snapshots, logs: w.logs, written, answers: w.answers, rows: rows.map((r) => r.results) });
-  expect(everything).toContain('[redacted]'); // the provider did echo it
+  // The provider does repeat a token, in its labels and its error text: a raw call shows it.
+  expect(JSON.stringify(await w.cloud.as('probe-token-0123').labelled('storage', keptStorageOf))).toContain('probe-token-0123');
   expect(w.secrets.length).toBeGreaterThanOrEqual(4);
-  for (const secret of [TOKEN, UNDO_TOKEN, ...w.secrets]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
+  for (const secret of [TOKEN, UNDO_TOKEN, TOKEN_2, UNDO_TOKEN_2, ...w.secrets]) expect(everything.includes(secret), `${secret.slice(0, 12)}… was written`).toBe(false);
+});
+
+describe('the stored run, under the run\'s guarantees', () => {
+  it('stores each step as creating before its create, and a run cut off there wakes to wait, never to make a second one', async () => {
+    const w = world();
+    const regionId = 'run-write-ahead';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      const atCreate: string[] = [];
+      let cutOff: StoredRun | undefined;
+      w.hooks.beforeCreate = async (spec) => {
+        const stored = (await storage.get<StoredRun>(`run:${runId}`))!;
+        atCreate.push(stored.record.steps.find((s) => s.status === 'creating')?.key ?? 'none');
+        if (spec.name === resourceName(runId, 'network') && !cutOff) cutOff = structuredClone(stored);
+      };
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
+      expect(atCreate.length).toBeGreaterThanOrEqual(7);
+      expect(atCreate).not.toContain('none');
+      // The object ended at the network's create: what it had stored then is what the next alarm reads.
+      w.hooks.beforeCreate = undefined;
+      w.cloud.listLag = 2;
+      await storage.put(`run:${runId}`, cutOff!);
+      expect(cutOff!.record.steps.find((s) => s.key === 'network')).toMatchObject({ status: 'creating' });
+      expect((await drive(storage, w, runId)).status).toBe('done');
+      expect(w.cloud.duplicates).toEqual([]);
+      expect(w.cloud.count('network', runId)).toBe(1);
+    });
+  });
+
+  it('makes nothing after a stop that lands while a step waits on the provider', async () => {
+    const w = world();
+    const regionId = 'run-stop-in-flight';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'key-deploy')?.status === 'done');
+      w.hooks.beforeList = async () => {
+        w.hooks.beforeList = undefined;
+        await cancel(storage, w.deps, runId, actor); // answered while the network step looks for its network
+      };
+      await alarm(storage, w.deps);
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
+      expect(w.cloud.count('network', runId)).toBe(0);
+      expect((await storage.get<StoredRun>(`run:${runId}`))!.record).toMatchObject({ stopped: expect.stringMatching(/cancelled by/) });
+    });
+  });
+
+  it('stops a running run before its undo, and waits out a step whose create was not seen to succeed', async () => {
+    const w = world();
+    const regionId = 'run-undo-running';
+    await inObject(regionId, async (storage) => {
+      const { runId } = await submitted(storage, w, regionId);
+      await confirm(storage, w.deps, runId, actor);
+      await drive(storage, w, runId, (r) => r.steps.find((s) => s.key === 'network')?.status === 'done');
+      w.cloud.listLag = 6;
+      w.cloud.loseAnswer.add(resourceName(runId, 'server-1'));
+      await alarm(storage, w.deps); // server-1 made, its answer lost: uncertain
+      const early = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true });
+      expect(early).toMatchObject({ ok: false, status: 409, detail: expect.stringMatching(/may still show what it made/) });
+      expect(await runOf(storage, runId)).toMatchObject({ status: 'stopped' });
+      await alarm(storage, w.deps);
+      expect(w.cloud.count('server', runId)).toBe(1); // the stop held: nothing more was made
+      w.clock.t += 120_000;
+      expect(await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true })).toMatchObject({ ok: false, detail: expect.stringMatching(/confirm the undo without them/) });
+      const accepted = await undoRun(storage, w.deps, runId, { token: UNDO_TOKEN, actor, deleteBucket: true, acceptUnaccounted: true });
+      expect(accepted).toMatchObject({ ok: true, outcome: { unaccounted: ['server-1'], token: 'not-revoked' }, run: { status: 'stopped' } });
+      expect(w.cloud.revoked.has(UNDO_TOKEN)).toBe(false);
+    });
+  });
 });
 
 describe('the routes', () => {
