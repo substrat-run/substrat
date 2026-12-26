@@ -395,6 +395,8 @@ import {
   entityStateMigrations,
   assertNoCallerPurge,
   assertPlatformRequestRoom,
+  MODULE_INTENT_ROOM_PARAMS,
+  MODULE_INTENT_ROOM_SQL,
   INTENT_CAPS_BROKER,
   intentCapsLifted,
   isUnreachableParent,
@@ -765,6 +767,7 @@ import {
   type RoleBound,
   type ScopeRoleHolder,
   assertModuleDeclared,
+  assertModuleIdNotReserved,
   noteDeclaredKeys,
   noteReservedKeys,
   dumpRoleRefusal,
@@ -4525,6 +4528,8 @@ export class SqliteScopeHost implements ScopeHost {
 
   registerModule(registration: ModuleRegistration): void {
     const manifest = moduleManifest.parse(registration.manifest);
+    // A module may not take the routing's system name: its requests would pass for routed ones.
+    assertModuleIdNotReserved(manifest.id);
     if (this.modules.has(manifest.id)) {
       throw new Error(`module already registered: ${manifest.id}`);
     }
@@ -8531,7 +8536,7 @@ export class SqliteScopeHost implements ScopeHost {
     if (state === 'off') {
       for (const schedule of mod.schedules) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'switched-off' });
       }
       report.switchedOff = true;
       return report;
@@ -8642,7 +8647,7 @@ export class SqliteScopeHost implements ScopeHost {
               // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
               report.skipped += 1;
               report.deferred = (report.deferred ?? 0) + 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'deferred' });
               continue;
             }
             stillDue = purgeStillDue(pass);
@@ -8660,7 +8665,7 @@ export class SqliteScopeHost implements ScopeHost {
           if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
             report.lifecycleHeld = true;
             report.skipped += 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'lifecycle' });
             continue;
           }
           status = 'failed';
@@ -19687,11 +19692,9 @@ export class SqliteScopeHost implements ScopeHost {
         const requestedByText = JSON.stringify(overrideActor ?? actorOf(subject));
         const stampText = stamp ? JSON.stringify(stamp) : null;
         if (!this.intentCapsLiftedFor(rt)) {
-          const pending = (
-            rt.db
-              .prepare(`SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'`)
-              .get() as { c: number }
-          ).c;
+          // The one count, shared with the Durable Object host (`MODULE_INTENT_ROOM_SQL`): a routed
+          // connector delivery and a sweeper's report each have a room of their own.
+          const pending = (rt.db.prepare(MODULE_INTENT_ROOM_SQL).get(...MODULE_INTENT_ROOM_PARAMS) as { c: number }).c;
           assertPlatformRequestRoom(pending);
         }
         const id = platformRequestId.parse(rt.mintIntentId());
