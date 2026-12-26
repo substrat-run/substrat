@@ -2384,9 +2384,11 @@ async function runPlatformSweepPass(
               let error: string | undefined;
               if (run.outcome === 'failed') error = r.errors.find((e) => e.operation === run.operation)?.error ?? undefined;
               if (run.outcome === 'skipped') {
-                if (r.switchedOff) error = 'switched off or held on this scope';
-                else if (r.lifecycleHeld) error = "held by the scope's lifecycle";
-                else if (r.deferred) error = 'deferred: the platform-request queue is full';
+                // Each run by its own reason; from a host that gives none, by the report's flags.
+                const reason = run.reason ?? (r.switchedOff ? 'switched-off' : r.lifecycleHeld ? 'lifecycle' : r.deferred ? 'deferred' : undefined);
+                if (reason === 'switched-off') error = 'switched off or held on this scope';
+                else if (reason === 'lifecycle') error = "held by the scope's lifecycle";
+                else if (reason === 'deferred') error = 'deferred: the platform-request queue is full';
                 else {
                   // A host that still reports a not-due schedule: that is the pulse's to answer.
                   pulseOp ??= run.operation;

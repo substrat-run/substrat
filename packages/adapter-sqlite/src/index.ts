@@ -8511,7 +8511,7 @@ export class SqliteScopeHost implements ScopeHost {
     if (state === 'off') {
       for (const schedule of mod.schedules) {
         report.skipped += 1;
-        report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+        report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'switched-off' });
       }
       report.switchedOff = true;
       return report;
@@ -8622,7 +8622,7 @@ export class SqliteScopeHost implements ScopeHost {
               // Ran nothing: no line, no cadence row, `skipped` like any run that did not happen.
               report.skipped += 1;
               report.deferred = (report.deferred ?? 0) + 1;
-              report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+              report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'deferred' });
               continue;
             }
             stillDue = purgeStillDue(pass);
@@ -8640,7 +8640,7 @@ export class SqliteScopeHost implements ScopeHost {
           if (isSubstratError(err) && err.code === 'conflict' && err.extensions.reason === SCOPE_GATE_REASONS.notActive) {
             report.lifecycleHeld = true;
             report.skipped += 1;
-            report.runs!.push({ operation: schedule.operation, outcome: 'skipped' });
+            report.runs!.push({ operation: schedule.operation, outcome: 'skipped', reason: 'lifecycle' });
             continue;
           }
           status = 'failed';

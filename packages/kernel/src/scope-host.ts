@@ -1872,7 +1872,7 @@ export interface ScheduleRunReport {
    * fired. Optional so a pre-widening fake or a stored report stays valid; both
    * adapters' drivers always fill it.
    */
-  runs?: { operation: string; outcome: 'ok' | 'failed' | 'skipped' }[];
+  runs?: { operation: string; outcome: 'ok' | 'failed' | 'skipped'; reason?: ScheduleSkipReason }[];
   /**
    * Platform requests this pass's runs enqueued (#2431): exactly what
    * `ScopeStubOptions.onPlatformRequests` reports for each fire's invoke. That is the
@@ -1916,6 +1916,15 @@ export interface ScheduleRunReport {
   /** K-69: the alarm's schedules this visit found already overdue, with the alarm unset or later (`ExecutorDrainReport.overdue`). */
   overdue?: number;
 }
+
+/**
+ * Why a `skipped` run did not run, as the host that skipped it knows: its schedules are switched off or
+ * held on the scope (`switched-off`), the scope's lifecycle holds it (`lifecycle`), or it is a purge head
+ * deferred because the tick's earlier purges filled the platform-request queue (`deferred`). Set on every
+ * skipped run a current host reports, so a mixed pass labels each run by its own reason; absent from a
+ * host that predates it, where the report's own flags are all a reader has.
+ */
+export type ScheduleSkipReason = 'switched-off' | 'lifecycle' | 'deferred';
 
 /** #2517: what a sweep tick already did to a scope before a `runDueSchedules` call. */
 export interface ScheduleTick {
