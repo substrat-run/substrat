@@ -121,7 +121,7 @@ describe('the platform reads through the door handle (25d A)', () => {
     const huge = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(70_000)}` });
     expect(huge).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('too large') });
     // Under the bound, the schema's own limit refuses it.
-    const long = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(3_000)}` });
+    const long = await ask('requestCheckout', { ...checkout, successUrl: `https://shop.example/${'a'.repeat(6_000)}` });
     expect(long).toMatchObject({ code: 'validation_failed', refused: expect.stringContaining('not what it takes') });
     expect(sent).toEqual([]);
     const none = await ask('mailInAddress', undefined, handle({}));
