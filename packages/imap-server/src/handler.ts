@@ -37,13 +37,12 @@ export interface ImapDeps {
    */
   idleMs?: number;
   /**
-   * Asks whether an account may still be served, before each chunk a signed-in client sends and every
-   * `everyMs` while it is signed in, even when it sends nothing (an IDLE); it is also the app's chance to
-   * renew the connection's session claim. A connection whose account is
-   * no longer allowed (or whose check throws or takes too long: it fails closed) is sent a goodbye and closed, so ending
-   * access ends the sessions within about `everyMs`.
-   */
-  /**
+   * Asks whether an account may still be served: at sign-in, before each chunk a signed-in client sends, between the
+   * commands of a chunk and the messages of a FETCH once `everyMs` has passed since the last ask, and every `everyMs` while
+   * signed in even when the client sends nothing (an IDLE). It is also the app's chance to renew the connection's session
+   * claim. A connection whose account is no longer allowed (or whose check throws or takes too long: it fails closed) is
+   * sent a goodbye and closed, so ending access ends the sessions within about `everyMs` plus one check.
+   *
    * There is no default `everyMs`, and each check costs a wake of the connection's object and a call of the app's: choose
    * seconds only where a revoke must be that quick, minutes otherwise. With a watch the silence limit can overshoot by up to
    * `everyMs`, so above about a minute the bridge's own 31-minute idle limit closes a silent IDLE first, with no BYE.

@@ -1,5 +1,5 @@
 import { ImapFlow } from 'imapflow';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IDLE_SILENCE_MS, ImapHandler, MemoryStore, type Authenticator, type ImapDeps } from '../src/index.js';
 import { raw, serve, type TestHost } from './harness.js';
 
@@ -14,6 +14,7 @@ let allowedThrows = false;
 let allowedHangs = false;
 let clock = 0;
 const seen: [string, number][] = [];
+const released: string[] = [];
 const deps = (over: Partial<ImapDeps> = {}): ImapDeps => ({ auth, store: () => mail, preAuthMs: 5000, ...over });
 
 let host: TestHost;
@@ -27,6 +28,7 @@ beforeAll(async () => {
         deps({
           now: () => clock,
           idleMs: 10_000,
+          sessions: { claim: async () => true, release: async (account) => void released.push(account) },
           watch: {
             everyMs: 100,
             allowed: async (account, connection) => {
@@ -245,11 +247,14 @@ describe('ending access ends the session', () => {
     const s = await raw(watched.port);
     await s.until(/ready/);
     const t0 = Date.now();
-    s.send('l LOGIN ann pw\r\n');
+    released.length = 0;
+    s.send('l LOGIN ann pw\r\ns SELECT INBOX\r\n');
     const t = await s.until(/\* BYE/, 2000);
     allowedHangs = false;
     expect(t).toContain('l NO [AUTHENTICATIONFAILED]');
     expect(Date.now() - t0).toBeLessThan(500);
+    expect(t).not.toContain('EXISTS');
+    expect(released).toContain('ann');
     await s.closed();
   });
 
@@ -316,12 +321,17 @@ describe('a revoke does not wait for a long read', () => {
   }
   const slow = new Slow([{ name: 'INBOX' }]);
   for (let i = 0; i < 250; i++) slow.deliver('INBOX', enc.encode(`Subject: s${i}\r\n\r\nbody\r\n`));
+  const heavy = new MemoryStore([{ name: 'INBOX' }]);
+  for (let i = 0; i < 6; i++) heavy.deliver('INBOX', enc.encode(`Subject: h${i}\r\n\r\n${'x'.repeat(3_000_000)}\r\n`));
   let calls = 0;
+  let allowNow = true;
   let h: TestHost;
+  let big: TestHost;
   beforeAll(async () => {
     h = await serve(() => new ImapHandler(deps({ store: () => slow, watch: { everyMs: 60, allowed: async () => ++calls < 4 } })), { sleep: true });
+    big = await serve(() => new ImapHandler(deps({ store: () => heavy, watch: { everyMs: 60, allowed: async () => allowNow } })), { sleep: true });
   });
-  afterAll(() => h.stop());
+  afterAll(() => Promise.all([h.stop(), big.stop()]));
 
   it('closes in the middle of a FETCH, and in the middle of a pipelined burst, rather than at their end', async () => {
     calls = 0;
@@ -337,5 +347,26 @@ describe('a revoke does not wait for a long read', () => {
     const u = await b.until(/\* BYE access to this account has ended/, 3000);
     expect(u).not.toContain('b39 OK');
     await b.closed();
+  });
+
+  it('lets a reader that held back and then resumes receive at most the message being written, then the goodbye', async () => {
+    const { connect } = await import('node:net');
+    calls = 0;
+    allowNow = true;
+    const socket = connect(big.port, '127.0.0.1');
+    socket.on('error', () => {});
+    let got = '';
+    socket.on('data', (b) => (got += b.toString('latin1')));
+    await new Promise<void>((r) => socket.once('connect', () => r()));
+    socket.pause();
+    socket.write('l LOGIN ann pw\r\ns SELECT INBOX\r\nf FETCH 1:* (BODY[])\r\n');
+    await new Promise((r) => setTimeout(r, 400)); // the server is writing the first message into a socket nobody reads
+    allowNow = false;
+    await new Promise((r) => setTimeout(r, 150));
+    socket.resume();
+    await vi.waitFor(() => expect(got).toContain('* BYE access to this account has ended'), { timeout: 5000 });
+    expect(got.match(/\* \d+ FETCH/g)?.length).toBeLessThanOrEqual(2);
+    expect(got).not.toContain('f OK');
+    socket.destroy();
   });
 });
