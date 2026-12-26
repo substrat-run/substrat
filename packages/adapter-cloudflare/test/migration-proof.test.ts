@@ -20,7 +20,7 @@ interface Calls {
   migrate(): Promise<unknown>;
 }
 /** A new instance over the scope's storage, as a wake builds one: what it read, by statement. */
-async function wake(s: ScopeId): Promise<{ journalRows: number; catalogueRead: boolean }> {
+async function wake(s: ScopeId, version?: string): Promise<{ journalRows: number; catalogueRead: boolean }> {
   await runInDurableObject(scopeDo(s), (_i, state) => {
     useStorage(state.storage);
   });
@@ -28,7 +28,7 @@ async function wake(s: ScopeId): Promise<{ journalRows: number; catalogueRead: b
   rows.takeReads();
   await runInDurableObject(scopeDo(s), async (instance, state) => {
     const Scope = (instance as object).constructor as new (state: DurableObjectState, env: unknown) => Calls;
-    await new Scope(state, env).migrate();
+    await new Scope(state, version ? { ...env, SUBSTRAT_VERSION_ID: version } : env).migrate();
   });
   const reads = rows.takeReads();
   let journalRows = 0;
@@ -90,6 +90,43 @@ describe('a wake with nothing to migrate reads neither the journal nor the catal
     expect(read.catalogueRead).toBe(true);
     expect(read.journalRows).toBeGreaterThan(100);
     expect(await stampOf(s)).toMatchObject({ fp: good.fp, head: good.head });
+  });
+
+  /** The first derived trigger on the box table, dropped; what the next wake that repairs puts back. */
+  const lose = (s: ScopeId) =>
+    runInDurableObject(scopeDo(s), (_i, st) => {
+      const t = st.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'trash_boxes' LIMIT 1`).toArray()[0] as { name: string };
+      st.storage.sql.exec(`DROP TRIGGER "${t.name}"`);
+      return t.name;
+    });
+  const has = (s: ScopeId, trigger: string) =>
+    runInDurableObject(scopeDo(s), (_i, st) => st.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?`, trigger).toArray().length > 0);
+
+  it('a rollback to another version, and forward again, each run the pass and repair what they need', async () => {
+    const s = await stamped(); // under the script's own version
+    await wake(s, 'v1');
+    const first = await lose(s);
+    await wake(s, 'v0'); // rolled back: another version, so another digest
+    expect(await has(s, first), 'repaired on the rollback').toBe(true);
+    const second = await lose(s);
+    await wake(s, 'v1'); // forward again
+    expect(await has(s, second), 'repaired going forward').toBe(true);
+    const third = await lose(s);
+    expect(await wake(s, 'v1'), 'the same version over the same journal skips').toEqual({ journalRows: 0, catalogueRead: false });
+    expect(await has(s, third)).toBe(false);
+  });
+
+  it('a journal row another script added (a push that migrated and then failed) runs the pass, which repairs', async () => {
+    const s = await stamped();
+    const before = (await stampOf(s))!;
+    await runInDurableObject(scopeDo(s), (_i, st) => {
+      st.storage.sql.exec(`INSERT INTO _substrat_migrations (module_id, version, applied_at, sql_digest) VALUES ('@elsewhere', '9', ?, 'legacy')`, new Date().toISOString());
+    });
+    const trigger = await lose(s);
+    const read = await wake(s);
+    expect(read.catalogueRead).toBe(true);
+    expect(await has(s, trigger)).toBe(true);
+    expect((await stampOf(s))!.head, 'stamped again over the longer journal').toBe(before.head + 1);
   });
 
   it('repairs a derived object lost since the stamp once the stamp is a day old, and not before', async () => {
