@@ -59,12 +59,15 @@ const DROP_STAMP_SQL = `DELETE FROM _substrat_meta WHERE key = ?`;
 const CLEAR_SQL = `DELETE FROM _substrat_meta WHERE key > 'executor-walk:' AND key < 'executor-walk;'`;
 
 /**
- * Whether one SQL string is a walk stamp's own write. The scope object takes these as bookkeeping: the
- * stamp records what its drains read, not its data, so it advances no write revision.
+ * Whether one statement is a walk stamp's own write: its text, and its key a stamp's. The scope object
+ * takes these as bookkeeping: the stamp records what its drains read, not its data, so it advances no
+ * write revision. The key is checked too, so no other `_substrat_meta` row is ever written past it.
  */
-export const isExecutorWalkWrite = (sql: string): boolean => {
+export const isExecutorWalkWrite = (sql: string, bindings: readonly unknown[]): boolean => {
   const s = sql.trim().replace(/\s+/g, ' ');
-  return s === STAMP_SQL || s === DROP_STAMP_SQL;
+  if (s !== STAMP_SQL && s !== DROP_STAMP_SQL) return false;
+  const key = bindings[0];
+  return typeof key === 'string' && key.startsWith(EXECUTOR_WALK_KEY_PREFIX);
 };
 
 /** Drop every walk stamp in `_substrat_meta`, so the next drain of each delivery walks everything. */
@@ -105,8 +108,9 @@ export interface FirstAttemptBound {
 export function firstAttemptBound(stamps: ExecutorWalkStamps, deliveryId: string, eventType: string, now: number): FirstAttemptBound {
   const stamp = stamps.get(executorWalkKey(deliveryId, eventType));
   const at = stamp === null ? Number.NaN : Date.parse(stamp);
-  // NaN (no stamp, or one that does not parse) compares false, so it walks.
-  const full = !(now - at < EXECUTOR_WALK_PERIOD_MS);
+  // NaN (no stamp, or one that does not parse) compares false, so it walks. So does a stamp in the
+  // future (a clock stepped back): it would hold the walk off for the length of the step.
+  const full = !(now - at >= 0 && now - at < EXECUTOR_WALK_PERIOD_MS);
   // A time prefix alone sorts before every id minted in that millisecond, so `id > prefix` keeps them.
   const windowStart = ulidFloor(Math.max(0, now - EXECUTOR_FIRST_WINDOW_MS)).slice(0, 10);
   return { deliveryId, eventType, full, stampedAt: Number.isNaN(at) ? null : at, after: full ? '' : windowStart, windowStart, now };
@@ -217,7 +221,7 @@ export const executorWalks = {
   periodMs: EXECUTOR_WALK_PERIOD_MS,
   /** One stamp's key. */
   key: executorWalkKey,
-  /** Whether a SQL string is a stamp's own write: bookkeeping, advancing no write revision. */
+  /** Whether a statement (its text and bindings) is a stamp's own write: bookkeeping, advancing no write revision. */
   isWrite: isExecutorWalkWrite,
   /** Drop every stamp in `_substrat_meta`. */
   clear: clearExecutorWalks,

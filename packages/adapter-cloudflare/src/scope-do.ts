@@ -2265,7 +2265,7 @@ class WriteRevision {
         // nonce claim's own statements (RFC wire-signing §4) and an executor walk stamp (what a drain
         // read, never data; a load drops it) and nothing else: any other write here would be one the
         // revision never saw, which is the hole this class exists to close.
-        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query) && !executorWalks.isWrite(query)) {
+        if (!isCopyMarkInsert(query) && !isLifecycleWrite(query) && !isWireNonceWrite(query) && !executorWalks.isWrite(query, bindings)) {
           throw substratError('internal', `the bookkeeping path takes only the copy-marker insert, the lifecycle delivery, the wire nonce claim and an executor walk stamp (#1722, #1713), not: ${query.slice(0, 80)}`);
         }
         return raw.exec(query, ...bindings);

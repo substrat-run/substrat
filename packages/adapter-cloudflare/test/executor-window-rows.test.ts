@@ -200,6 +200,87 @@ it('a load whose events arrive without their journal rows is walked by the next 
   expect(executor().delivered).toEqual(old);
 });
 
+/**
+ * The scope's own dump with no journal and a fresh walk stamp in its `_substrat_meta`, as an older adapter
+ * exports one (it knows no `notInDump`). The load's clear is then the only thing between the stamp and the
+ * old events: the import keeps the dump's meta rows, so a stamp it brought would hold the walk off a day.
+ */
+async function staleStampDump(s: ScopeId) {
+  return (await rpc(s).exportDump()).map((t) => {
+    if (t.name === '_substrat_deliveries') return { ...t, rows: [] };
+    if (t.name !== '_substrat_meta') return t;
+    const row = t.columns.map((c) => (c === 'key' ? KEY : c === 'value' ? new Date().toISOString() : null));
+    return { ...t, rows: [...t.rows, row] };
+  });
+}
+
+it('a load that brings a stamp with its events, as an older adapter exports one, drops it, and the next drain walks', async () => {
+  const s = await provisioned();
+  const old = await inScope(s, (sql) => plantOld(sql, s, 3));
+  await drain(s);
+  await rpc(s).importDump(await staleStampDump(s), s, { sourceScopeId: s });
+  expect(await stampOf(s)).toBeNull();
+  await drain(s);
+  expect(executor().delivered).toEqual(old);
+});
+
+it('a load in pieces that brings a stamp drops it at its last step, and the next drain walks', async () => {
+  const s = await provisioned();
+  const old = await inScope(s, (sql) => plantOld(sql, s, 3));
+  await drain(s);
+  const tables = await staleStampDump(s);
+  const stub = scopeDo(s) as unknown as {
+    stageDumpPage(stageId: string, seq: number, tables: unknown[]): Promise<{ failure?: unknown }>;
+    loadStagedStep(stageId: string, dest: string, opts: { sourceScopeId: string }): Promise<{ refused?: unknown; done?: true }>;
+  };
+  const stageId = ulid();
+  expect((await stub.stageDumpPage(stageId, 0, tables)).failure).toBeUndefined();
+  let step: { refused?: unknown; done?: true } = {};
+  for (let i = 0; i < 50 && !step.done; i++) {
+    step = await stub.loadStagedStep(stageId, s, { sourceScopeId: s });
+    expect(step.refused).toBe(false);
+  }
+  expect(step.done).toBe(true);
+  expect(await stampOf(s)).toBeNull();
+  await drain(s);
+  expect(executor().delivered).toEqual(old);
+});
+
+it('the window reaches an hour before the stamp it stands on: an event minted on a clock ahead is read', async () => {
+  const s = await provisioned();
+  await inScope(s, (sql) => plantOld(sql, s, 20));
+  // A stamp just inside the period, and a first attempt whose id was minted half an hour before it (a
+  // clock ahead of the stamp's). A window of exactly the period would start after that id and miss it.
+  const stampAt = Date.now() - executorWalks.periodMs + 60_000;
+  await setStamp(s, stampAt);
+  const id = await inScope(s, (sql) => plantUnattempted(sql, s, stampAt - 30 * 60_000));
+  expect((await rpc(s).pendingExecutorDeliveries(DELIVERY, TYPE)).events.map((e) => e.id)).toEqual([id]);
+  expect(await stampOf(s)).toBe(new Date(stampAt).toISOString());
+});
+
+it('a stamp in the future counts as none: the drain walks everything', async () => {
+  const s = await provisioned();
+  await inScope(s, (sql) => plantOld(sql, s, 20));
+  await setStamp(s, Date.now() + 60 * 60_000);
+  const id = await inScope(s, (sql) => plantUnattempted(sql, s, Date.now() - 2 * 24 * 3_600_000));
+  await drain(s);
+  expect(executor().delivered).toEqual([id]);
+});
+
+it('the bookkeeping path takes a stamp statement only with a stamp key: any other meta row is refused', async () => {
+  const s = await provisioned();
+  // Through the object's own bookkeeping path, as its drains write the stamp.
+  const bookkeeping = (query: string, ...bindings: unknown[]) =>
+    runInDurableObject(scopeDo(s), (instance) => {
+      const self = instance as unknown as { revision: { bookkeeping<T>(run: () => T): T }; sql: SqlStorage };
+      self.revision.bookkeeping(() => self.sql.exec(query, ...(bindings as SqlStorageValue[])));
+    });
+  const stamp = `INSERT INTO _substrat_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+  await bookkeeping(stamp, KEY, new Date().toISOString());
+  await expect(() => bookkeeping(stamp, 'write_revision', '0')).rejects.toThrow(/bookkeeping path takes only/);
+  await expect(() => bookkeeping(`DELETE FROM _substrat_meta WHERE key = ?`, 'load_stamp')).rejects.toThrow(/bookkeeping path takes only/);
+});
+
 it('a retry come due is read from the journal, never by walking the outbox, and delivered', async () => {
   const s = await provisioned();
   const [id] = await inScope(s, (sql) => {
