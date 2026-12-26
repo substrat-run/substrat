@@ -233,6 +233,9 @@ jobs:
           # `wrangler deploy` (tools/wire-release-gate.mjs). Its marks are read from the signers' own
           # sources here, so renaming one reddens the PR that renames it, not the next deploy.
           node --test tools/wire-release-gate.test.mjs
+          # The builder's deploy held for one version by BUILDER_DEPLOY_HELD_FOR (tools/builder-hold.mjs): held only
+          # for the exact version, and the toolchain wait stops at once under the hold.
+          node --test tools/builder-hold.test.mjs
           # scripts/secrets.mjs only enforces a secret it KNOWS about — this reads each
           # platform worker's own Env interface for one it declares "must be set" and
           # refuses if scripts/secrets.mjs never learned the name (#1602's TENANT_TOKEN_SECRET
@@ -1194,7 +1197,7 @@ jobs:
     # A push, not the nightly run: that one tests main again, it deploys nothing new.
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     concurrency: deploy-test # never overlap two test deploys
     env:
       # The deploy token `pnpm env:provision --env test` mints, else the shared one release.yml
@@ -1233,14 +1236,24 @@ jobs:
           TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
       # control-plane owns the dispatch namespace the router/dashboard read, so it
       # deploys first; each step fails fast (no continue-on-error) on a bad deploy.
+      # A person may hold the builder's deploy for one version (tools/builder-hold.mjs, which lists what
+      # to check before setting BUILDER_DEPLOY_HELD_FOR). Held, the builder step below is skipped whole.
+      - name: Builder deploy held?
+        id: hold
+        run: node tools/builder-hold.mjs
+        env:
+          BUILDER_DEPLOY_HELD_FOR: ${{ vars.BUILDER_DEPLOY_HELD_FOR }}
       # Source builds are required by every push (D-66). Deploy the test builder first.
-      # Its image push has stalled with no error and held the job to its limit, so each try is
-      # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more,
-      # a minute later. A deploy failing for any other reason fails at once
-      # (tools/deploy-try-twice.sh says why the second try is safe). Two tries fit the job's 25
-      # minutes. The step's own limit is the backstop if the script itself hangs.
-      - run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy:test
-        timeout-minutes: 20
+      # Its image push is slow: on 2026-12-26 a good try spent about 4 minutes building and 3 min 36 s
+      # pushing the 2.32 GB install layer alone, and other tries made no progress until stopped. So each
+      # try is stopped after 15 minutes, with its docker child, and only a stopped try is tried once
+      # more, a minute later. A deploy failing for any other reason fails at once
+      # (tools/deploy-try-twice.sh says why the second try is safe). Two tries (2 x 900 + 2 x 20 + 60 s,
+      # about 32 minutes) fit the step's 35 minutes and the job's 45. The step's own limit is the
+      # backstop if the script itself hangs.
+      - run: bash tools/deploy-try-twice.sh 900 pnpm --filter @substrat-run/builder cf:deploy:test
+        if: steps.hold.outputs.held != 'true'
+        timeout-minutes: 35
       # The two signers' deploys (control plane, router) run the signers' release gate first
       # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
       # signed-only, a signer that would stop signing is refused.
