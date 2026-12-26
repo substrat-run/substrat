@@ -1373,6 +1373,60 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
     expect(calls).toEqual([`unbind ${appScopeId}`]);
   });
 
+  it('an app too large to copy in one request goes offline, is copied by the plane, and is deleted by a second Delete: the record and the names go only after the wipe', async () => {
+    const acme = await bootstrap('acme-too-large');
+    const appScopeId = scopeId.parse(ulid());
+    await createApp(host, {
+      node: acme, appScopeId, verticalSlug: 'protocol', name: 'Large',
+      appEntitlements: ['protocol'], appOwnerGrants: [PROTOCOL_PERM.read] as PermissionKey[],
+    });
+    const calls: string[] = [];
+    let status = 'active';
+    let copyWhole = false;
+    let named = true;
+    const cp = {
+      tenantId: acme.tenantId,
+      scopeStatus: async () => ({ status }),
+      listVerticals: async () => [],
+      assertNothingBoundTo: async () => {},
+      archiveScope: async (_sid: string, opts?: { backup?: boolean }) => {
+        calls.push(opts?.backup ? 'archive+copy' : 'archive');
+        if (opts?.backup) throw new ControlPlaneError(409, 'over the budget', undefined, { body: JSON.stringify({ reason: 'backup_too_large' }) });
+        status = 'archived';
+      },
+      unbindScopeHostnames: async () => { calls.push('unbind'); named = false; },
+      listSnapshots: async () => [],
+      reapScopeAsJob: async () => {
+        calls.push('reap-job');
+        if (!copyWhole) return { copying: true };
+        if (named) {
+          throw new ControlPlaneError(409, 'names bound', undefined, { body: JSON.stringify({ reason: 'names_bound' }) });
+        }
+        status = 'reaped';
+        return { copying: false };
+      },
+    } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
+    const listed = async () => (await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).length;
+
+    // First Delete: offline at once, copy started, nothing deleted, still listed, names still bound.
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(/Press Delete again when the copy is whole.*nothing is deleted/s);
+    expect(calls).toEqual(['archive+copy', 'archive', 'reap-job']);
+    expect(await listed()).toBe(1);
+
+    // Pressed again while it copies: the same answer, still nothing deleted.
+    calls.length = 0;
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toMatch(/Press Delete again/);
+    expect(calls).toEqual(['reap-job']);
+    expect(await listed()).toBe(1);
+
+    // The copy is whole but a name still resolves: the record and the names go, then the wipe is asked again.
+    copyWhole = true;
+    calls.length = 0;
+    expect(await deleteApp(host, { node: acme, appScopeId, controlPlane: cp })).toBeNull();
+    expect(calls).toEqual(['reap-job', 'unbind', 'reap-job']);
+    expect(await listed()).toBe(0);
+  });
+
   it.each([
     ['backup_empty', /^The backup .* came out empty, so the data was kept/],
     ['kept_copy', /^An earlier version .* so the data was kept/],
@@ -1395,15 +1449,16 @@ describe('Dashboard — tenant-narrowed self-service provisioning', () => {
       assertNothingBoundTo: async () => {},
       unbindScopeHostnames: async () => {},
       listSnapshots: async () => [],
-      reapScope: async () => { throw refusal; },
+      reapScopeAsJob: async () => { throw refusal; },
     } as unknown as Parameters<typeof deleteApp>[1]['controlPlane'];
 
     const kept = await deleteApp(host, { node: acme, appScopeId, controlPlane: cp });
     expect(kept).toMatch(why);
     expect(kept).toMatch(new RegExp(`ontact Substrat support (to finish it, )?and quote this app id: ${appScopeId}$`));
     expect(kept).not.toContain('backup=false');
-    // The app is off the team's list either way, which is why a throw would have told it nothing true.
-    expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(0);
+    // An offline app whose wipe was refused stays on the team's list (the record goes after the wipe), so
+    // the second Delete finds it and asks again.
+    expect(await allApps(await host.getScope(acme.principal, acme.tenantId, acme.scopeId))).toHaveLength(1);
   });
 
   it('a delete that archived a plugin but could not turn its sign-in off finishes that before it releases the name (D-94)', async () => {

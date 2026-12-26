@@ -336,7 +336,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       for (const attempt of ['first', 'second']) {
         const res = await send('DELETE', path);
         expect([res.status, await res.json()], attempt).toEqual([200, kept]);
-        expect(await byScope(tenant, id)).toBeUndefined();
+        // Offline and still listed: the record goes after the wipe, so the next Delete finds the app and asks again.
+        expect(await byScope(tenant, id)).toBeDefined();
       }
 
       await host.admin.reapScope(staff, tenant, id);

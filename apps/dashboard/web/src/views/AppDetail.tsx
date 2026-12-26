@@ -4368,6 +4368,9 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
               A backup is taken first, while the app is still running. If it cannot be taken, nothing changes and the app keeps running. Once it is offline nothing can be written to it, and a last backup is taken just before its data is deleted, so nothing written in between is lost.
             </div>
             <div style={{ marginTop: 8 }}>
+              If the app is too large to copy while it runs, it goes offline at once and the copy is made after that. Nothing is deleted until the copy is whole: press Delete once more when it is. If the copy fails, nothing is deleted. The app stays offline with its data, and Substrat support can bring it back.
+            </div>
+            <div style={{ marginTop: 8 }}>
               What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
             </div>
           </div>

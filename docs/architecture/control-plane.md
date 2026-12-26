@@ -371,10 +371,16 @@ Three decisions worth not re-litigating:
   taken and checked while the scope still serves, and one that cannot be taken (no store, a copy that
   does not hold the data, an app too large for one request's budget, a pinned jurisdiction) refuses the
   archive with the scope as it was. The dashboard's delete and bulk retire and the console's retire send
-  it. The reap still takes its final copy after the archive, when nothing can be written. The reap's
-  copy is not a job today, so an app past one request's budget cannot be retired by those paths. The
-  staff way is explicit: a plain archive (the console's Archive, which sends no body), the copy taken as
-  a job (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
+  it. The reap still takes its final copy after the archive, when nothing can be written. A copy past one
+  request's budget is refused as `backup_too_large`, and the reap takes it in the copy job only when asked
+  (`POST …/reap` with `{ "copyAs": "job" }`, an option no other caller sends): it answers `202 copying`
+  until a whole, checked copy captured after the archive exists, wipes nothing meanwhile, and a call after
+  that copy is whole wipes on it. The copy is made before the hostname guard, so with a name still bound the
+  reap refuses `names_bound` with the copy whole, and the caller unbinds and asks again. The dashboard's
+  delete of such an app takes it offline plainly, asks for the job, and says so; the record goes after
+  the wipe, and a repeated Delete goes on from where the copy is. The staff way past a refused copy is
+  still explicit: a plain archive (the console's Archive, which sends no body), the copy taken as a job
+  (`POST …/backups`), then the reap with `backup: false` naming that copy (D-71).
 - **Full fidelity, never masked.** The `GET …/export` route masks by default because it
   hands bytes to a *caller* (§6's governed pull). A backup goes platform→platform and is
   never handed out, so the masking default does not apply — and a masked dump restores a

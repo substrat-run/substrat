@@ -26,7 +26,7 @@ import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@s
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, keptServingRefusal, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { COPYING_TEXT, ControlPlaneError, TenantNarrowedControlPlane, archiveNotOkText, isTooLargeToCopy, keptServingRefusal, problemReasonOf, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import {
   INSTALL_STEPS,
@@ -812,30 +812,98 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * (or never in the directory) is not reaped again.
  */
 export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
-  await deprovisionApp(host, { ...input, backupFirst: true });
   const { tenantId } = input.node;
-  if (input.controlPlane) {
+  const cp = input.controlPlane;
+  if (cp) {
+    // An app already offline, and one that is too large to copy in one request, are deleted the other way
+    // round: the copy is made by the plane's copy job while the record and the names stay, the wipe waits for
+    // it, and the record goes only after the wipe. A repeated Delete finds the copy made and goes on.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur?.status === 'archived') return deleteArchivedApp(host, input, cp);
     try {
-      for (const fork of await input.controlPlane.listSnapshots(input.appScopeId)) {
-        await input.controlPlane.deleteSnapshot(scopeIdSchema.parse(fork.id));
-      }
-      // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
-      // scope left unarchived (its status could not be read above) is refused by the reap itself.
-      const cur = await input.controlPlane.scopeStatus(input.appScopeId, { strict: true });
-      if (cur && cur.status !== 'reaped') await input.controlPlane.reapScope(input.appScopeId);
-      return null;
+      await deprovisionApp(host, { ...input, backupFirst: true });
     } catch (e) {
-      if (!(e instanceof ControlPlaneError)) throw e;
-      console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
-      return wipeRefusal(e, input.appScopeId);
+      // Nothing was changed: the app is still running, with its record, names and sign-in.
+      if (!isTooLargeToCopy(e)) throw e;
+      // Offline at once, plainly: the copy is made after this, so nothing can be written between it and the wipe.
+      await cp.archiveScope(input.appScopeId);
+      return deleteArchivedApp(host, input, cp);
     }
+    return wipeApp(input, cp);
   }
+  await deprovisionApp(host, { ...input, backupFirst: true });
   const staff = platformActorId.parse(ulid());
   for (const fork of await host.admin.listScopes(staff, { tenantId })) {
     if (fork.forkedFrom === input.appScopeId) await host.deleteSnapshot(staff, tenantId, scopeIdSchema.parse(fork.id));
   }
   const cur = await host.admin.getScopeRecord(staff, tenantId, input.appScopeId);
   if (cur?.status === 'archived') await host.admin.reapScope(staff, tenantId, input.appScopeId);
+  return null;
+}
+
+/** Delete the forks of an app, and wipe it when it is archived. A refusal is answered as why the data is kept. */
+async function wipeApp(
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+  wipe: () => Promise<void> = async () => {
+    // "Wiped" is answered only of a scope known to be gone. A read that failed is not that, and a
+    // scope left unarchived (its status could not be read above) is refused by the reap itself.
+    const cur = await cp.scopeStatus(input.appScopeId, { strict: true });
+    if (cur && cur.status !== 'reaped') await cp.reapScope(input.appScopeId);
+  },
+): Promise<string | null> {
+  try {
+    for (const fork of await cp.listSnapshots(input.appScopeId)) {
+      await cp.deleteSnapshot(scopeIdSchema.parse(fork.id));
+    }
+    await wipe();
+    return null;
+  } catch (e) {
+    if (!(e instanceof ControlPlaneError)) throw e;
+    console.error('dashboard: a deleted app keeps its data', { appScopeId: input.appScopeId, status: e.status, reason: e.message });
+    return wipeRefusal(e, input.appScopeId);
+  }
+}
+
+/**
+ * Delete an app that is offline already, with its copy made by the plane's copy job. The plane copies after
+ * the archive and wipes only on a whole, checked copy, however it was taken, so each call here asks it:
+ * `copying` → the delete stops with a message, nothing deleted, and a repeat asks again; names still bound
+ * with the copy whole → the record, the sign-in and the names go now, and the wipe is asked once more; the
+ * copy refused or failed → the app stays offline and whole, with its record, names and data. No row state is
+ * kept: the plane's copy job is where "being copied" is held, so a closed page loses nothing, and nothing
+ * wipes by itself.
+ */
+async function deleteArchivedApp(
+  host: ScopeHost,
+  input: Parameters<typeof deprovisionApp>[1],
+  cp: TenantNarrowedControlPlane,
+): Promise<string | null> {
+  let copying = false;
+  let namesBound = false;
+  const ask = async () => {
+    copying = (await cp.reapScopeAsJob(input.appScopeId)).copying;
+  };
+  let asked = await wipeApp(input, cp, async () => {
+    try {
+      await ask();
+    } catch (e) {
+      if (!(e instanceof ControlPlaneError) || problemReasonOf(e.body) !== 'names_bound') throw e;
+      namesBound = true;
+    }
+  });
+  let deprovisioned = false;
+  if (namesBound && asked === null) {
+    // The copy is whole: let the app's record, sign-in and names go (a refusal here is the delete's own, not
+    // the wipe's), then wipe on that copy.
+    await deprovisionApp(host, { ...input, backupFirst: true });
+    deprovisioned = true;
+    asked = await wipeApp(input, cp, ask);
+  }
+  if (copying) return COPYING_TEXT;
+  if (asked !== null) return asked;
+  // Wiped with no name left bound: the record and the rest of the delete go now, once.
+  if (!deprovisioned) await deprovisionApp(host, { ...input, backupFirst: true });
   return null;
 }
 
