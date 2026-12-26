@@ -247,6 +247,8 @@ export const ROWS: readonly Row[] = [
       entity: (a) => at(a, 2, entityObjectRef({ ...REF, entityId: 'n2' }, 'revokeEntityGrant')),
       actor: (a) => within(a, 4, 'actor', 'staff-2'),
       tenantId: (a) => within(a, 4, 'tenantId', 'other-tenant'),
+      onBehalfOf: (a) => within(a, 4, 'onBehalfOf', { kind: 'person', principal: 'p9' }),
+      causedBy: (a) => within(a, 4, 'causedBy', 'event-1'),
     },
   },
   {
@@ -260,6 +262,8 @@ export const ROWS: readonly Row[] = [
     call: posted('/internal/members/role', (t, s) => ({ tenantId: t, scopeId: s, caller: 'c1', principal: 'p1', from: 'admin', to: 'member' })),
     args: (t, s) => [t, s, 'c1', 'p1', 'admin', 'member', { door: 'changeScopeRoleBounded', actor: 'c1' }],
     vary: {
+      onBehalfOf: (a) => within(a, 6, 'onBehalfOf', { kind: 'person', principal: 'p9' }),
+      causedBy: (a) => within(a, 6, 'causedBy', 'event-1'),
       caller: (a) => at(a, 2, 'c2'),
       principal: (a) => at(a, 3, 'p2'),
       from: (a) => at(a, 4, 'owner'),
@@ -271,13 +275,24 @@ export const ROWS: readonly Row[] = [
     method: 'revokeScopeRolesBoundedPlatform',
     call: posted('/internal/members/remove', (t, s) => ({ tenantId: t, scopeId: s, caller: 'c1', principal: 'p1' })),
     args: (t, s) => [t, s, 'c1', 'p1', { door: 'revokeScopeRolesBounded', actor: 'c1' }],
-    vary: { caller: (a) => at(a, 2, 'c2'), principal: (a) => at(a, 3, 'p2'), tenantId: (a) => at(a, 0, 'other-tenant') },
+    vary: {
+      caller: (a) => at(a, 2, 'c2'),
+      principal: (a) => at(a, 3, 'p2'),
+      tenantId: (a) => at(a, 0, 'other-tenant'),
+      onBehalfOf: (a) => within(a, 4, 'onBehalfOf', { kind: 'person', principal: 'p9' }),
+      causedBy: (a) => within(a, 4, 'causedBy', 'event-1'),
+    },
   },
   {
     method: 'revokeScopeRolePlatform',
     call: posted('/internal/role-seats/take-back', (t, s) => ({ tenantId: t, scopeId: s, principal: 'p1', roleKey: 'admin' })),
     args: (_t, s) => ['principal:p1', 'role:admin', `scope:${s}`, stamp(), { door: 'revokeScopeRole', actor: 'unattributed' }],
-    vary: { principal: (a) => at(a, 0, 'principal:p2'), roleKey: (a) => at(a, 1, 'role:member') },
+    vary: {
+      principal: (a) => at(a, 0, 'principal:p2'),
+      roleKey: (a) => at(a, 1, 'role:member'),
+      onBehalfOf: (a) => within(a, 4, 'onBehalfOf', { kind: 'person', principal: 'p9' }),
+      causedBy: (a) => within(a, 4, 'causedBy', 'event-1'),
+    },
   },
   {
     method: 'switchSystemSchedulesPlatform',

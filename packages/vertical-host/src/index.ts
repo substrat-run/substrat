@@ -2191,9 +2191,11 @@ export function mountPlatformSurface<Env extends object>(
    * that takes no proof, it is the route's host as before. The body is read once, as text, and the
    * route's own read of it is answered from Hono's cache.
    */
+  const platformSwitchOn = (env: Env): boolean => supervisorSignedRelayOn((env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR]);
+
   async function signedHostFor(c: Context<{ Bindings: Env }>): Promise<VerticalScopeHost> {
     const host = deps.hostFor(c.env);
-    if (!host.withPlatformProof || !supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR])) {
+    if (!host.withPlatformProof || !platformSwitchOn(c.env)) {
       return host;
     }
     const body = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.text();
@@ -3203,13 +3205,13 @@ export function mountPlatformSurface<Env extends object>(
   // rather than closed. One seat per call; there is no bulk form.
   const seatHost = (
     env: Env,
-    verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRolePlatform')[],
+    verbs: readonly ('listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole')[],
     host: VerticalScopeHost = deps.hostFor(env),
   ) => {
     if (verbs.some((v) => typeof host[v] !== 'function')) {
       throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     }
-    return host as VerticalScopeHost & Required<Pick<VerticalScopeHost, 'listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRolePlatform'>>;
+    return host as VerticalScopeHost & Required<Pick<VerticalScopeHost, 'listScopeRoleHolders' | 'roleStateLocal' | 'revokeScopeRole'>>;
   };
   const ownerOf = async (env: Env, ref: { tenantId: TenantId; scopeId: ScopeId }) =>
     deps.resolveOwner ? await deps.resolveOwner(env, ref) : null;
@@ -3233,7 +3235,10 @@ export function mountPlatformSurface<Env extends object>(
 
   app.post('/internal/role-seats/take-back', async (c) => {
     const body = roleSeatTakeBackBody.parse(await c.req.json());
-    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRolePlatform'], await signedHostFor(c));
+    const host = seatHost(c.env, ['listScopeRoleHolders', 'roleStateLocal', 'revokeScopeRole'], await signedHostFor(c));
+    // Off, a host from before the twin serves the take-back by its plain method, as it did.
+    const takeSeat = typeof host.revokeScopeRolePlatform === 'function' ? host.revokeScopeRolePlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRole;
+    if (!takeSeat) throw new HTTPException(501, { message: "this deployment's scope host predates the seat take-back (#3721): push the app again, then retry" });
     const [held, state, owner] = await Promise.all([
       host.listScopeRoleHolders(body.tenantId, body.scopeId, body.principal).then((hs) => hs.map((h) => h.roleKey)),
       host.roleStateLocal(body.tenantId, body.scopeId),
@@ -3275,7 +3280,7 @@ export function mountPlatformSurface<Env extends object>(
           '(substrat scope unseat --system-held). Nothing was taken back',
       });
     }
-    await host.revokeScopeRolePlatform(body.scopeId, body.principal, body.roleKey);
+    await takeSeat.call(host, body.scopeId, body.principal, body.roleKey);
     return c.json(roleSeatTakeBack.parse({ principal: body.principal, roleKey: body.roleKey, remaining }));
   });
 
@@ -4692,7 +4697,9 @@ export function mountPlatformSurface<Env extends object>(
     const body = memberRoleBody.parse(await c.req.json());
     const host = await signedHostFor(c);
     const surface = memberSurface(c.env, body, host);
-    if (typeof host.changeScopeRoleBoundedPlatform !== 'function') {
+    // Off, a host from before the twin (an older adapter beside this host) serves the move by its plain method, as it did.
+    const change = typeof host.changeScopeRoleBoundedPlatform === 'function' ? host.changeScopeRoleBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.changeScopeRoleBounded;
+    if (!change) {
       throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member role move — update @substrat-run/adapter-cloudflare' });
     }
     if (!surface.members.roles.includes(body.to)) {
@@ -4713,7 +4720,7 @@ export function mountPlatformSurface<Env extends object>(
       });
     }
     // One scope task: both bounds, then the tombstone and the grant together, or nothing.
-    const bound = await host.changeScopeRoleBoundedPlatform(body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
+    const bound = await change.call(host, body.tenantId, body.scopeId, body.caller, body.principal, body.from, body.to);
     assertCovered(bound, `${body.from}' to '${body.to}`, 'move a member from');
     return c.json({ principal: body.principal, from: body.from, to: body.to });
   });
@@ -4731,7 +4738,8 @@ export function mountPlatformSurface<Env extends object>(
     const body = memberRemoveBody.parse(await c.req.json());
     const host = await signedHostFor(c);
     const surface = memberSurface(c.env, body, host);
-    if (typeof host.revokeScopeRolesBoundedPlatform !== 'function') {
+    const removeRoles = typeof host.revokeScopeRolesBoundedPlatform === 'function' ? host.revokeScopeRolesBoundedPlatform : platformSwitchOn(c.env) ? undefined : host.revokeScopeRolesBounded;
+    if (!removeRoles) {
       throw new HTTPException(501, { message: 'this deployment’s scope host predates the platform’s member removal — update @substrat-run/adapter-cloudflare' });
     }
     const [held, invite] = await Promise.all([
@@ -4744,7 +4752,7 @@ export function mountPlatformSurface<Env extends object>(
     if (held.length === 0 && !invite) {
       throw new HTTPException(404, { message: `${body.principal} holds no role in this scope and has no open invite` });
     }
-    const taken = await host.revokeScopeRolesBoundedPlatform(body.tenantId, body.scopeId, body.caller, body.principal);
+    const taken = await removeRoles.call(host, body.tenantId, body.scopeId, body.caller, body.principal);
     assertCovered(taken.coverage, body.principal, 'remove the member');
     if (invite) {
       // The link first, named by the row, then the row (#1686) — vertical-auth's

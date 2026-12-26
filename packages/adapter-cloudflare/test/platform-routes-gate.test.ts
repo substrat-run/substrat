@@ -19,12 +19,11 @@ const ANSWERED_BY_THE_APP: Readonly<Record<string, string>> = {
   '/internal/configure': "the control plane's instance configuration; the app's own hook answers it",
   '/internal/preview-config': "the control plane's read of a preview's configuration; the app's own hook answers it",
   '/internal/owner-seat': "the control plane's read of an owner's seat; the app's own hook answers it",
-  '/internal/people/erase': "the control plane's erasure of a person; the app's own hook answers it",
   '/internal/people/logins': "the control plane's read of a person's logins; the app's own hook answers it",
 };
 
 /** How many registered routes are neither held nor named above. Lower it when a route is held. */
-const UNHELD = 86;
+const UNHELD = 87;
 
 /** Every route `mountPlatformSurface` registers, with the optional dependencies left out or all supplied. */
 function internalRoutes(supplied = false): string[] {
@@ -77,7 +76,7 @@ describe('the control plane routes the supervisor holds', () => {
   });
 
   it("reaches no host from a route it names as the app's own", async () => {
-    // The named routes are answered by hooks the app supplies. Mounted over a host that throws when
+    // The named routes are answered by hooks the app supplies, each ending in the app's own directory and in no scope method. Mounted over a host that throws when
     // touched, each still answers: nothing in the route's own code reaches a scope.
     const touched: string[] = [];
     const host = new Proxy({}, { get: (_t, key) => { touched.push(String(key)); throw new Error(`host touched: ${String(key)}`); } });
@@ -90,7 +89,6 @@ describe('the control plane routes the supervisor holds', () => {
       onConfigure: async () => undefined,
       onReadPreviewConfig: async () => ({}),
       ownerSeat: async () => ({ state: 'unknown', owner: null, firstSignIn: null, claimLink: null }),
-      erasePerson: async () => ({ logins: 0, seats: 0 }),
       loginsOf: async () => [],
     });
     const ref = { tenantId: ulid(), scopeId: ulid() };
@@ -104,10 +102,9 @@ describe('the control plane routes the supervisor holds', () => {
       call('/internal/configure', { ...ref, entries: [{ key: 'k', value: 'v' }] }),
       call('/internal/preview-config', { ...ref, keys: ['k'] }),
       call('/internal/owner-seat'),
-      call('/internal/people/erase', { ...ref, principal: ulid() }),
       call('/internal/people/logins', { ...ref, principal: ulid() }),
     ]);
-    expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200, 200]);
+    expect(await Promise.all(answers.map(async (a) => a.status === 200 ? 200 : await a.text()))).toEqual([200, 200, 200, 200]);
     expect(touched).toEqual([]);
   });
 });

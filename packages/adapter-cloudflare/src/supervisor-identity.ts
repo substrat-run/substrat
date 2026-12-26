@@ -454,7 +454,7 @@ export interface ClockSkew {
 function exactKeys(value: unknown, keys: readonly string[]): boolean {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const have = Object.keys(value);
-  return keys.every((k) => have.includes(k)) && have.every((k) => keys.includes(k) || k === 'onBehalfOf' || k === 'causedBy');
+  return keys.every((k) => have.includes(k)) && have.every((k) => keys.includes(k));
 }
 
 /** A staged fragment as the door hands it on: its schema keeps these fields of each table, and no others. */
