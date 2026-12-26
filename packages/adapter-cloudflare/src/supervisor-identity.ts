@@ -371,7 +371,6 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/history': ['entityHistoryIfHeldPlatform'],
   '/internal/migrations': ['appliedMigrationsIfHeldPlatform'],
   '/internal/database-size': ['databaseSizeIfHeldPlatform'],
-  '/internal/read-subject': ['readSubjectPlatform'],
   '/internal/invocation': ['invocationEventsIfHeldPlatform'],
   '/internal/cause': ['eventCauseIfHeldPlatform'],
   '/internal/facets': ['facetEventsIfHeldPlatform'],
@@ -421,7 +420,6 @@ export const PLATFORM_READ_TWINS: Readonly<Record<string, string>> = Object.free
   entityHistoryIfHeld: 'entityHistoryIfHeldPlatform',
   appliedMigrationsIfHeld: 'appliedMigrationsIfHeldPlatform',
   databaseSizeIfHeld: 'databaseSizeIfHeldPlatform',
-  readSubject: 'readSubjectPlatform',
   invocationEventsIfHeld: 'invocationEventsIfHeldPlatform',
   eventCauseIfHeld: 'eventCauseIfHeldPlatform',
   facetEventsIfHeld: 'facetEventsIfHeldPlatform',
@@ -856,10 +854,6 @@ export function signedArguments(
         cursor: query.get('cursor') ?? undefined,
       });
       return held(args.length === 1 && asked.success && query.get('scopeId') === scopeId && same(args[0], asked.data));
-    }
-    case 'readSubjectPlatform': {
-      const page = { ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}) };
-      return held(args.length === 2 && typeof body.subjectId === 'string' && args[0] === body.subjectId && same(args[1], page));
     }
     case 'revokeScopeRolesBoundedPlatform': {
       const writer = args[4] as { door?: unknown; actor?: unknown } | undefined;

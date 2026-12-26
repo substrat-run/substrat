@@ -287,10 +287,6 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     const volume = await signed(t, s, post('/internal/operation-series', { scopeId: s, ...series }));
     await expect(host.withPlatformProof(volume).operationSeriesLocal(s, { ...series, bucketMinutes: 30 })).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(volume).operationSeriesLocal(s, series)).resolves.toBeDefined();
-    const subject = await signed(t, s, post('/internal/read-subject', { scopeId: s, subjectId: 'person-a', limit: 3 }));
-    await expect(host.withPlatformProof(subject).readSubjectLocal(s, 'person-b', { limit: 3 })).rejects.toThrow(FINALLY);
-    await expect(host.withPlatformProof(subject).readSubjectLocal(s, 'person-a', { limit: 4 })).rejects.toThrow(FINALLY);
-    expect(await host.withPlatformProof(subject).readSubjectLocal(s, 'person-a', { limit: 3 })).toBeDefined();
 
     // A member's role move and the take-back of one seat: every argument is the signed one.
     const holder = ulid() as never;

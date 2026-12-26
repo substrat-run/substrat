@@ -15458,10 +15458,6 @@ function scopeClass(
       return this.operationSeriesIfHeld(input);
     }
 
-    readSubjectPlatform(subjectId: string, page?: SubjectReadRequest): Promise<SubjectReadPage | { failure: WireFailure }> {
-      return this.readSubject(subjectId, page);
-    }
-
     /** `revokeScopeRolesBoundedFor` as the platform's member removal asks for it (`/internal/members/remove`). */
     revokeScopeRolesBoundedPlatform(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
