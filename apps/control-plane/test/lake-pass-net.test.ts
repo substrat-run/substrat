@@ -187,11 +187,16 @@ it('under `on`, visits a scope outside its hour while it is behind today, and ke
   expect((await keptBehind())?.scopes.sort()).toEqual([scopes.handIn, scopes.handOut].sort());
 });
 
-it('under `on`, keeps a scope whose hand-over call fails in its hour behind for the rest of the day', async () => {
-  await keepBehind({ hours: EVERY_HOUR });
-  const { prunes } = await pass(onSettings(), () => new Response('down', { status: 500 }));
-  expect(prunes.get(scopes.handIn)).toEqual([expect.objectContaining({ handOff: expect.anything() })]);
-  expect((await keptBehind())?.scopes).toEqual([scopes.handIn]);
+it('under `on`, keeps a scope behind for the rest of the day whose hand-over call fails, or leaves its lap open', async () => {
+  for (const [label, answer] of [
+    ['a failing call', () => new Response('down', { status: 500 })],
+    ['a lap still open', { pruned: 500, handedOver: true, lapDays: 0 }],
+  ] as const) {
+    await keepBehind({ hours: EVERY_HOUR });
+    const { prunes } = await pass(onSettings(), answer);
+    expect(prunes.get(scopes.handIn), label).toEqual([expect.objectContaining({ handOff: expect.anything() })]);
+    expect((await keptBehind())?.scopes, label).toEqual([scopes.handIn]);
+  }
 });
 
 /** A scope's own wake asking for its lake, as `scope-wake.ts` sends it. */

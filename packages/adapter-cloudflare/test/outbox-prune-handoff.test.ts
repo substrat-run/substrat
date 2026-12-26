@@ -94,16 +94,32 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect(typeof Reflect.get(ScopeDO.prototype, PLATFORM_LAKE_PRUNE_HANDOFF_MARK)).toBe('function');
   });
 
-  it("takes it and deletes nothing in the call; its alarm then deletes what the pass would, and keeps an executor's event", async () => {
+  /** One more prunable row: `B0` is older than `B2`, about the same entity, drained long ago. */
+  const plantB0 = (s: ScopeId) =>
+    runInDurableObject(scopeDo(s), (_i, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, drained_at)
+           VALUES ('01J00000000000000000000B0', 'b.sent', 1, '2020-01-01T00:00:00.000Z', ?, ?, 'a', 'thing', 'e2', 'none', '2020-01-02T00:00:00.000Z')`,
+        tenant, s,
+      );
+    });
+
+  it("takes it, pruning the call's batch only until its alarm has deleted in the hour; the alarm deletes what the pass would, and keeps an executor's event", async () => {
     executors = [MAIL];
     const s = await freshScope();
     await plant(s);
-    expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
-    expect(await outbox(s)).toEqual(['A1', 'A2', 'B1', 'B2']);
+    // A first hand-over: the alarm has not deleted this hour, so the call prunes as a plain visit would.
+    expect(await take(s)).toEqual({ pruned: 1, handedOver: true });
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B2']);
     expect(await handOffOf(s)).toMatchObject({ versionId: RUNNING });
+    await plantB0(s);
     await runAlarmPrune(s);
     expect(await outbox(s)).toEqual(['A1', 'A2', 'B2']);
     expect(await pruneState(s)).toMatchObject({ deleted: 1, last: { count: 1 } });
+    // Its alarm has deleted this hour: the next take in it leaves the rows to the alarm a day on.
+    await plantB0(s);
+    expect(await take(s)).toEqual({ pruned: 0, handedOver: true });
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B0', 'B2']);
   });
 
   it('refuses it, and prunes in the same call, for another version, other subscribers, outside its own hour, or no host to name them', async () => {

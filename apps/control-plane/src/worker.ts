@@ -1123,7 +1123,11 @@ export async function delegateLakeToDrainObject(env: Env, scope: Scope): Promise
   return true;
 }
 
-/** #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. */
+/**
+ * #3540 (c): whether `LAKE_PASS_NET=on` selects this app, so a scope's own wake is its lake's backstop. The
+ * version's mark is not read: an unmarked scope's ask then adds a kick the pass's own coalesces with, at
+ * most hourly, which costs about what the directory read to tell them apart would.
+ */
 function lakeBackstopSelects(env: Env, vertical: string): boolean {
   const net = lakePassNetOf(env.LAKE_PASS_NET, env.LAKE_PASS_NET_COMPARED_SINCE);
   return net.state === 'selected' && net.mode === 'on' && lakePassNetSelects(net, vertical);
@@ -1136,7 +1140,9 @@ function lakeBackstopSelects(env: Env, vertical: string): boolean {
 async function passLakeKickSkipped(env: Env, rec: Scope): Promise<boolean> {
   const net = env[PASS_LAKE_NET];
   if (!net || net.net.mode !== 'on' || !lakePassNetSelects(net.net, rec.vertical)) return false;
-  if (outboxPruneHour(rec.id) === new Date().getUTCHours() || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
+  // Its own hour is whichever the kernel's `sweptAt` fell in, between the pass's start and now: either keeps the kick.
+  const own = outboxPruneHour(rec.id);
+  if (own === net.startHour || own === new Date().getUTCHours() || !(await passLakeOwned(env, net, rec)) || !(await passLakeHandOff(env, net, rec))) return false;
   const skipped = lakeBehindVisits(await passLakeBehind(env, net), { scopeId: rec.id, hour: outboxPruneHour(rec.id) }, Date.now()) === null;
   if (skipped) net.tally.kickSkipped();
   return skipped;
@@ -4587,7 +4593,9 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
         // #3540 (c): under `on`, a scope whose version carries the push mark is called in its own hour only,
         // and handed its prune there; outside the hour no call, so its alarm's prune is the only one.
         const handOff = owned && net.net.mode === 'on' ? await passLakeHandOff(env, net, rec) : false;
-        net.pruneHour ??= new Date().getUTCHours();
+        // The hour recorded is the one the kernel judged `due` by (its `sweptAt`), read off a due scope.
+        net.touched = true;
+        if (a.due) net.pruneHour ??= outboxPruneHour(a.scopeId);
         // Outside the hour, a scope that took no hand-over in its own hour today, or whose hour had no pass,
         // gets a plain visit, as does every one where the behind set is full or cannot be read.
         const behind = handOff && !a.due ? lakeBehindVisits(await passLakeBehind(env, net), { scopeId: a.scopeId, hour: outboxPruneHour(a.scopeId) }, Date.now()) : null;
@@ -4599,7 +4607,8 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           // Behind until it says it took it: a call that throws leaves the scope in today's set too.
           net.behindAdd.add(a.scopeId);
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
-          if (taken?.handedOver) {
+          // Taken with its lap still open, its hour was not enough: the pass's visits keep it for the day.
+          if (taken?.handedOver && taken.lapDays === undefined) {
             net.behindAdd.delete(a.scopeId);
             net.behindRemove.add(a.scopeId);
           }
@@ -4844,8 +4853,12 @@ interface PassLakeNet {
   behind?: Promise<LakeBehindState | 'unreadable'>;
   behindAdd: Set<string>;
   behindRemove: Set<string>;
-  /** The UTC hour this pass's prune phase ran in, recorded in the set when it ends. */
+  /** The UTC hour this pass's prune phase judged `due` by, read off a due scope and recorded in the set when it ends. */
   pruneHour?: number;
+  /** Whether the prune phase reached a selected scope at all; without one the set is left as it is. */
+  touched?: boolean;
+  /** The UTC hour the pass began in: with the hour now, it brackets the hour the kernel judges `due` by. */
+  startHour: number;
 }
 
 /** A symbol, as `PASS_ACCESS_SUMMARY`: only a pass's env carries it, so a request or a kick compares nothing. */
@@ -4856,7 +4869,7 @@ function passLakeNetOf(env: Env): PassLakeNet | undefined {
   if (net.state === 'refused') console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.reason }));
   if (net.state === 'selected' && net.onRefused) console.error(JSON.stringify({ substrat: 'lake-pass-net', refused: net.onRefused }));
   return net.state === 'selected'
-    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set() }
+    ? { net, tally: new LakePassNetTally(net.mode), verdicts: new Map(), handOffs: new Map(), behindAdd: new Set(), behindRemove: new Set(), startHour: new Date().getUTCHours() }
     : undefined;
 }
 
@@ -4882,8 +4895,8 @@ function passLakeBehind(env: Env, net: PassLakeNet): Promise<LakeBehindState | '
  * are visited.
  */
 async function finishLakeBehind(env: Env, net: PassLakeNet): Promise<{ behindSet?: Record<string, unknown> }> {
-  if (net.net.mode !== 'on' || net.pruneHour === undefined) return {};
-  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour };
+  if (net.net.mode !== 'on' || !net.touched) return {};
+  const change = { add: [...net.behindAdd], remove: [...net.behindRemove], hour: net.pruneHour ?? -1 };
   try {
     const store = lakeBehindStoreOf(env);
     if (!store) return { behindSet: { unreadable: true, added: change.add.length, removed: change.remove.length } };

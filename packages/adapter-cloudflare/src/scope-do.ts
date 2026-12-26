@@ -4688,7 +4688,8 @@ function scopeClass(
      * #3540 (c), {@link PLATFORM_LAKE_PRUNE_HANDOFF_MARK}: the pass hands this scope its outbox prune
      * (`LAKE_PASS_NET=on`). The scope takes it only where it runs the version the pass saw (`versionId`),
      * its own host names its executors, and its subscribers are the pass's; it then holds a hand-over until
-     * `leaseMs` from now and deletes nothing here: its alarm prunes. Anything else and the same call drops
+     * `leaseMs` from now and its alarm prunes. It deletes here only where the alarm has not yet deleted in
+     * this hour, so the day the hand-over starts again is not a day without a prune. Anything else and the same call drops
      * any hand-over and prunes as the pass would, so one of the two prunes, never both and never neither.
      */
     async takeOutboxPruneHandOff(
@@ -4724,6 +4725,7 @@ function scopeClass(
           );
       const exportTypes = this.crossVertical.exportTypes();
       const broker = handedOffThrough === undefined ? {} : { handedOffThrough };
+      const alarmDeletedThisHour = state?.deleted !== undefined && state.ranAt !== undefined && state.ranAt >= hourStart;
       const done = await this.queue.enqueue(() =>
         this.revision.transactionSync(() => {
           const sql = this.switchSql();
@@ -4736,8 +4738,14 @@ function scopeClass(
           const waited = oldest ? Math.floor((now - Date.parse(oldest.occurred_at)) / 3_600_000) : 0;
           const undrainedHours = Number.isFinite(waited) && waited >= 1 ? waited : undefined;
           if (refusal === null && inactive === null && !('unavailable' in alarmIn)) {
+            // Unless its alarm has already deleted in this hour (under the hand-over a day ago), this call prunes
+            // today's batch as a plain visit would: on a first hand-over, or one after a day of plain visits,
+            // the alarm has run this hour without one, or is armed a day on, and would cost the scope a day.
+            const pruned = alarmDeletedThisHour
+              ? 0
+              : pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
             this.ctx.storage.kv.put(OUTBOX_PRUNE_HANDOFF_KEY, { versionId, digest: alarmIn.digest, leaseUntil, grantedAt: now } satisfies OutboxPruneHandOff);
-            return { pruned: 0, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
+            return { pruned, lapDays: this.noteOutboxPruneLap(sql, now), undrainedHours, inactive };
           }
           this.dropOutboxPruneHandOff();
           const pruned = pruneDrainedOutbox(sql, { drainedBefore, limit, due, ...broker, subscribers: passSubscribers, exportTypes });
