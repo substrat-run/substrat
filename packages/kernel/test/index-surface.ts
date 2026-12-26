@@ -217,6 +217,9 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  // K-69: the two alarm-side switches the uploader binds per app and the scope and its sweeper read.
+  'EXECUTOR_FIRST_DUE_BINDING',
+  'EXECUTOR_FIRST_DUE_BY_ALARM',
   'EXECUTOR_OWED_LIMIT',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
@@ -537,6 +540,8 @@ export const INDEX_VALUE_EXPORTS = [
   // D-92 Q3: support grants, one store both adapters' directories run.
   'SUPPORT_GRANTS_DDL',
   'SUPPORT_GRANT_LIVE_MAX',
+  'SWEEP_NET_BINDING',
+  'SWEEP_NET_MODES',
   'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
@@ -599,6 +604,8 @@ export const INDEX_VALUE_EXPORTS = [
   'WIRE_NONCE_CAP',
   'WIRE_NONCE_DDL',
   'WIRE_NONCE_FULL',
+  'WIRE_NONCE_LEDGER',
+  'WIRE_NONCE_LEGACY_TABLE_NAMES',
   'WIRE_NONCE_PURGE_BATCH',
   'WIRE_NONCE_TABLE_NAMES',
   // K-70: the fleet walk's passes, a record both adapters' directories carry.
@@ -797,6 +804,7 @@ export const INDEX_VALUE_EXPORTS = [
   'capabilityByIdQuery',
   'capabilityTokenHash',
   'carriedAwayDump',
+  'carryWireNoncesIn',
   'changeScopeRole',
   // #4361 row 6: the live filter's write notes forget the schema on a schema change.
   'changesSchema',
@@ -813,6 +821,7 @@ export const INDEX_VALUE_EXPORTS = [
   'chooseAttachmentExtractor',
   // K-68 (directory split), step 3a: the registry claim, run by the Cloudflare registry object.
   // #3530 step 4: an environment's serve lease, so its serves run one at a time.
+  'claimCarryingWireNonceIn',
   'claimEnvironmentServeIn',
   'claimIn',
   'claimStoreDriverRebuildIn',

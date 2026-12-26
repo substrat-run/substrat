@@ -603,7 +603,10 @@ export function defineScopeSweeperDO<Env>(
             const mark = kept.get(`${SWEEP_NET_PREFIX}${scopeId}`) as SweepNetMark | undefined;
             lastRow = kept.get(`${SWEEP_NET_ROW_PREFIX}${scopeId}`) as string | undefined;
             marked = mark !== undefined;
-            wouldSkip = mark !== undefined && mark.at > Date.now() && mark.version === netVersion && mark.switches === netSwitches;
+            // A mark more than one interval ahead does not hold: no visit writes one, so it was written under a
+            // clock that has since stepped back, and holding it would leave the scope that much longer.
+            const now = Date.now();
+            wouldSkip = mark !== undefined && mark.at > now && mark.at <= now + netIntervalMs && mark.version === netVersion && mark.switches === netSwitches;
             if (wouldSkip && net.mode === 'on') {
               net.skipped += 1;
               continue;

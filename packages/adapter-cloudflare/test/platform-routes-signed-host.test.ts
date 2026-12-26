@@ -74,6 +74,7 @@ const REQUESTS: Readonly<Record<string, { query?: Record<string, string>; body?:
   'GET /internal/tables/:table': { query: { scopeId, held: '1' }, onlyHost: true },
   'POST /internal/lifecycle-flow': { body: { scopeId, entityType: 'note', lifecycle: { field: 'status', initial: 'open', states: { open: {} } }, since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', stuckLimit: 5 }, onlyHost: true },
   'POST /internal/operation-series': { body: { scopeId, moves: [{ entityType: 'note', operation: 'notes/touch' }], since: '2026-01-01T00:00:00.000Z', until: '2026-01-02T00:00:00.000Z', bucketMinutes: 60 }, onlyHost: true },
+  'POST /internal/read-subject': { body: { scopeId, subjectId: 'sub-1' }, onlyHost: true },
   'POST /internal/query': { body: { scopeId, sql: 'SELECT 1' }, onlyHost: true },
   // The app's own declared read, run by name; its statements go to the scope through the host made for the call.
   'GET /internal/staff-read/:name': { query: { tenantId, scopeId }, path: '/internal/staff-read/probe' },

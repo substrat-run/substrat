@@ -2,6 +2,7 @@ import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import type { DirectoryCopyReferenceReadout, DirectoryCopyReferenceSummary } from '@substrat-run/contracts';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
@@ -4253,6 +4254,34 @@ describe('control-plane API', () => {
       // empty platform.
       const missing = await api.request('/directory/backups/2020-01-01T00:00:00.000Z', { headers: auth });
       expect(missing.status).toBe(404);
+    });
+
+    it('says whether the last copy by reference was whole, which copy that is, and what is filed against the read (#3389)', async () => {
+      const { store } = fakeDirectoryStore();
+      const api = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), directoryBackups: store, directoryBackupByReference: 'on' });
+      const read = async () => (await (await api.request('/directory/backups/reference', { headers: auth })).json()) as DirectoryCopyReferenceReadout;
+      const table = { name: 'tenants', ddl: 'CREATE TABLE tenants (id TEXT)', columns: ['id'], rows: [['t1']] };
+      const put = async (capturedAt: string, reference?: DirectoryCopyReferenceSummary) => {
+        const w = store.begin({ capturedAt });
+        await w.put(0, [table]);
+        await w.commit({ entries: 1, tables: 1, ...(reference ? { reference } : {}) });
+      };
+
+      expect(await read()).toMatchObject({ mode: 'on', verdict: 'none', lastByReference: null, newestCapturedAt: null });
+
+      await put('2026-12-26T00:00:00.000Z', { whole: true, problems: [], tables: [{ table: 'tenants', kind: 'append-only', expected: 1, read: 1 }] });
+      expect(await read()).toMatchObject({ verdict: 'whole', lastByReference: { capturedAt: '2026-12-26T00:00:00.000Z', whole: true, bookmark: false } });
+
+      // A newer copy taken the old way: the last by reference is older, and the fault says why.
+      await put('2026-12-27T00:00:00.000Z');
+      await host.admin.recordOpsFailure({ actor: staff, operation: 'directory.backup.reference', stage: 'refused', message: 'directory copy of 2026-12-27 (by reference): refused' });
+      const after = await read();
+      expect(after).toMatchObject({ verdict: 'newest-not-by-reference', newestCapturedAt: '2026-12-27T00:00:00.000Z' });
+      expect(after.faults).toEqual([expect.objectContaining({ cause: 'refused', message: expect.stringContaining('refused') })]);
+
+      // Not bound: the same 501 as the list, never an answer that reads like "nothing held".
+      const bare = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth() });
+      expect((await bare.request('/directory/backups/reference', { headers: auth })).status).toBe(501);
     });
 
     it('refuses a restore onto a directory that still has tenants, unless overwrite is explicit', async () => {
