@@ -320,7 +320,7 @@ What the numbers say:
   pre-opened pool of WebSockets could help; not worth it now.
 - **Memory is about 160 KB per idle connection** and four descriptors (the client's socket, the
   outbound connection, and what workerd keeps beside them). The cap and the unit's memory
-  limit were first 1,000 and 256 MB, and are now 3,000 and 768 MB (the load trial, #5274). The
+  limit were first 1,000 and 256 MB, and are now 3,000 and 768 MB (the load trial, #5274), with `MemoryHigh` 700 MB: it throttles rather than kills, so it stays near the estimate until a soak shows the memory floor. **This unit needs a node of at least 2 GB**: the firewall's sets (about 90 MB per address family) and the kernel's structures sit outside its cgroup, so it does not fit in 1 GB (there: 2,000 and 512 MB). The
   default descriptor limit of 1,024 would have stopped a node near 250 connections, which is why
   the unit sets `LimitNOFILE`.
 - **Failover is the client reconnecting, in about half a second**, both when a node dies and when
