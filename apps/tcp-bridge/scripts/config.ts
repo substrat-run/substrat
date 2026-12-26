@@ -184,13 +184,26 @@ export interface BackendFiles {
   bindings: Record<string, string>;
   /** A TLS socket served by the backend's own `connect()`: the Spectrum-shaped path, on workerd. */
   direct?: { address: string; certPath: string; keyPath: string };
+  /** Which app runs: the throwaway trial backend (default), or the IMAP trial app, whose bindings are its two stores. */
+  app?: 'trial-backend' | 'imap-trial';
 }
 
-/** The trial backend under plain workerd: the only way it runs. */
+/** The trial backend, or the IMAP trial app, under plain workerd: the only way either runs in a test. */
 export function writeBackend(dir: string, f: BackendFiles): string {
   mkdirSync(dir, { recursive: true });
   mkdirSync(f.storageDir, { recursive: true });
-  copyFileSync(join(dist, 'trial-backend.js'), join(dir, 'trial-backend.js'));
+  const app = f.app ?? 'trial-backend';
+  copyFileSync(join(dist, `${app}.js`), join(dir, `${app}.js`));
+  const stores =
+    app === 'imap-trial'
+      ? [
+          { className: 'ImapSession', key: 'trial-imap-session', binding: 'SESSION' },
+          { className: 'TrialState', key: 'trial-imap-state', binding: 'TRIAL' },
+        ]
+      : [
+          { className: 'Session', key: 'trial-session', binding: 'SESSION' },
+          { className: 'Mailbox', key: 'trial-mailbox', binding: 'MAILBOX' },
+        ];
   const text = Object.entries(f.bindings).map(([k, v]) => `    (name = ${quote(k)}, text = ${quote(v)}),`);
   let direct = '';
   if (f.direct) {
@@ -211,17 +224,15 @@ const config :Workerd.Config = (
   ],
 );
 const backend :Workerd.Worker = (
-  modules = [ (name = "trial-backend.js", esModule = embed "trial-backend.js") ],
+  modules = [ (name = "${app}.js", esModule = embed "${app}.js") ],
   compatibilityDate = "2026-12-01",
   durableObjectNamespaces = [
-    (className = "Session", uniqueKey = "trial-session", enableSql = true),
-    (className = "Mailbox", uniqueKey = "trial-mailbox", enableSql = true),
+${stores.map((o) => `    (className = ${quote(o.className)}, uniqueKey = ${quote(o.key)}, enableSql = true),`).join('\n')}
   ],
   durableObjectStorage = (localDisk = "do-storage"),
   bindings = [
 ${text.join('\n')}
-    (name = "SESSION", durableObjectNamespace = "Session"),
-    (name = "MAILBOX", durableObjectNamespace = "Mailbox"),
+${stores.map((o) => `    (name = ${quote(o.binding)}, durableObjectNamespace = ${quote(o.className)}),`).join('\n')}
   ],
 );
 `;

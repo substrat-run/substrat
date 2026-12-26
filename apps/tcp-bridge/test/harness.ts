@@ -75,6 +75,8 @@ export interface BootOptions {
   literalMs?: number;
   /** The listener's setting; the default is the bridge's (`required`). */
   signInSignal?: 'required' | 'none';
+  /** Runs the IMAP trial app (apps/imap-trial) instead of the throwaway backend; its settings, with these left out or changed. */
+  imapTrial?: Record<string, string | undefined>;
 }
 
 export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {}): Promise<World> {
@@ -96,11 +98,26 @@ export async function boot(limits: Partial<Limits> = {}, opts: BootOptions = {})
   const target = `http://127.0.0.1:${backendPort}/__tcp/imap`;
   const lines: string[] = [];
 
+  const bridgeKeys = JSON.stringify([{ keyId, jwk: publicJwk }]);
+  const trialSettings = (): Record<string, string> => {
+    const all: Record<string, string | undefined> = {
+      IMAP_TRIAL: 'on',
+      IMAP_URL: target,
+      IMAP_BRIDGE_KEYS: bridgeKeys,
+      IMAP_ACCOUNT: user,
+      IMAP_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
+      // The router signs what it forwards; a local backend has none, and the app's request log accepts that only when told.
+      ALLOW_DEV_NODE: 'true',
+      ...opts.imapTrial,
+    };
+    return Object.fromEntries(Object.entries(all).filter((e): e is [string, string] => e[1] !== undefined));
+  };
   const backend = run(
     writeBackend(join(dir, 'backend'), {
       http: `127.0.0.1:${backendPort}`,
       storageDir: join(dir, 'do'),
-      bindings: {
+      app: opts.imapTrial ? 'imap-trial' : 'trial-backend',
+      bindings: opts.imapTrial ? trialSettings() : {
         BRIDGE_PUBLIC_KEYS: JSON.stringify([{ keyId, jwk: publicJwk }]),
         TARGET_URL: target,
         TEST_USER: user,

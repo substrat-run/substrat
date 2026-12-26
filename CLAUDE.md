@@ -111,6 +111,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
 | `apps/dashboard` | The customer-facing dashboard — teams, verticals, deploys, data | private |
 | `apps/billing` | The platform's billing app (D-88): each team's card on file, landed by its Stripe connection, and the standing it reports to the control plane. Headless, and pushed with `substrat push` like a vertical | private |
+| `apps/imap-trial` | A throwaway app for TEST (#5228): five made-up messages over IMAP, read-only, behind the TCP bridge (`apps/tcp-bridge`), on `packages/imap-server`. Off unless all five of its settings are set; pushed by hand and deleted after the trial, with no deploy workflow | private |
 | `apps/builder` | The builder studio | private |
 | `apps/vertical-egress` | The egress hop a vertical's outbound call takes (D-46) | private |
 | `apps/social-relay` | The platform's social sign-in relay — one OAuth client per upstream (Google, GitHub, Apple), held where no tenant can reach it, behind one OIDC issuer per provider (#1544) | private |

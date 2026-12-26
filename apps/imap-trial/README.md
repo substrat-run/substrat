@@ -1,0 +1,39 @@
+# IMAP trial
+
+A throwaway app that proves one path: a mail client, over IMAP, through the TCP bridge
+(`apps/tcp-bridge`), to an app on the platform. It serves five made-up messages from one
+read-only mailbox. It holds no real mail and is meant to be pushed to TEST by hand and deleted
+after the trial. It has no deploy workflow, and nothing in the repository names a host, an
+address or a key.
+
+## What it answers
+
+One GET at one exact URL (the `IMAP_URL` setting's path). Anything else, or the switch off: 404.
+No WebSocket upgrade: 426. A signature the bridge's keys do not verify: 403. Otherwise the upgrade
+goes to a Durable Object per connection (`ImapSession`), which runs `@substrat-run/imap-server`
+under the bridge's `WebSocketHost`. One more object (`TrialState`) counts wrong passwords and the
+sessions open: five at most.
+
+## Settings
+
+Off unless all five are present and well formed.
+
+| Setting | Holds |
+|---|---|
+| `IMAP_TRIAL` | the word `on` |
+| `IMAP_URL` | the whole URL the bridge is set to call |
+| `IMAP_BRIDGE_KEYS` | a JSON list of `{ keyId, jwk }`, the public half of each bridge machine's key |
+| `IMAP_ACCOUNT` | the user name a mail client types |
+| `IMAP_PASSWORD_SHA256` | the SHA-256 of the app password, in hex |
+
+**There is no password table.** The password is made by its owner and only its hash is ever set
+here. Changing or clearing the hash is the revoke: each session asks, before each command and every
+few seconds while it waits, whether its account (the user name and the start of the hash) is still
+the current one, and a session that is not is closed with a goodbye.
+
+## Tests
+
+`pnpm --filter @substrat-run/imap-trial test` runs the settings, the mailbox, the attempt store
+(held to `checkAttemptStore`) and a real IMAP library against the handler, the object's logic in
+memory, and what ending access does to an open session. `apps/tcp-bridge/test/imap-trial.test.ts`
+runs the app in workerd behind the real bridge.
