@@ -144,6 +144,12 @@ export async function setSourceBindingMode(
      * generation. Without it (the dashboard's door), the generation held now is the one the write is fenced on.
      */
     credential?: StoredCredentialGeneration;
+    /**
+     * #4315: the binding the person's answer was for (its `boundAt`), when a form showed one. The choice is recorded
+     * for that binding and no other: refused when the folder is bound another way now, and stored with this
+     * `boundAt`, so a binding made again at any later moment matches no choice and reads `read`.
+     */
+    boundAt?: string;
   },
   options: SourceBindingModeOptions,
 ): Promise<SourceBindingModeView & { changed: boolean; auditWarning?: string }> {
@@ -156,6 +162,9 @@ export async function setSourceBindingMode(
   }
   const of = { tenantId: connection.tenantId };
   // C1: the generation the write is fenced on, and the one the choice is recorded for.
+  if (input.boundAt !== undefined && input.boundAt !== prepared.binding.boundAt) {
+    throw substratError('conflict', 'the folder was connected again after the question was shown; nothing was changed');
+  }
   const fence = input.credential ?? (await host.admin.getConnectorState(connection.id, SOURCE_CREDENTIAL_GENERATION_KEY, of));
   const generation = storedCredentialGeneration.safeParse(fence);
   if (prepared.mode === input.mode) {
@@ -163,7 +172,7 @@ export async function setSourceBindingMode(
   }
   const value = storedSourceBindingMode.parse({
     mode: input.mode,
-    boundAt: prepared.binding.boundAt,
+    boundAt: input.boundAt ?? prepared.binding.boundAt,
     setAt: new Date(options.now()).toISOString(),
     ...(generation.success ? { generation: generation.data.generation } : {}),
   });

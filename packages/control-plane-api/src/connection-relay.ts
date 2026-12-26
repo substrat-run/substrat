@@ -26,7 +26,7 @@ import {
   type OutsideConnectorManifest,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
-import { confirmCredentialGeneration, raiseCredentialGeneration } from './credential-generation.js';
+import { GENERATION_UNREADABLE, confirmCredentialGeneration, isGenerationUnreadable, raiseCredentialGeneration } from './credential-generation.js';
 
 /**
  * The connection relay (connections.md §3.5.2) — the credential half of #574's routed
@@ -724,7 +724,11 @@ async function upsertConnection(
     // #4315 (B3): before the new credential, so a choice of upload mode made for the one it replaces reads
     // `read` from here on, even if the write below never lands. A token refresh writes elsewhere and never here.
     if (isVerticalConnectorProvider(input.provider)) {
-      generation = await raiseCredentialGeneration(host, id, { tenantId: input.tenantId });
+      generation = await raiseCredentialGeneration(host, id, { tenantId: input.tenantId }).catch((e: unknown) => {
+        // A refusal the relay's callers answer as one (the key form shows its page); nothing was written.
+        if (isGenerationUnreadable(e)) throw new ConnectionRelayError(GENERATION_UNREADABLE, 409);
+        throw e;
+      });
       // K1: taken again after the raise, so a lease that lapsed while it ran, and another writer took, refuses
       // this write instead of letting it land after theirs.
       await beforeWrite?.();

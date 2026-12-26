@@ -560,7 +560,8 @@ export async function submitConnectCredentialForm(
         await setSourceBindingMode(
           deps.host,
           deps.actor,
-          { tenantId, scopeId, connectionId: stored.connectionId, mode: 'read-write', changedBy: person, credential: credential.generation },
+          // For the binding the form showed: one made again while the key was stored (the probe is the app's code) is refused.
+          { tenantId, scopeId, connectionId: stored.connectionId, mode: 'read-write', changedBy: person, credential: credential.generation, boundAt: found.upload.boundAt! },
           deps.sourceModes,
         );
         upload = 'read-write';

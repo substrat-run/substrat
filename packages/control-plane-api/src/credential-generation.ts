@@ -14,6 +14,9 @@ const GENERATION_ATTEMPTS = 5;
 /** The refusal of a rotation whose connection holds a generation that cannot be read. */
 export const GENERATION_UNREADABLE =
   "the connection's key generation cannot be read, so no new key was written; disconnect the connection and connect it again";
+/** Whether `e` is {@link raiseCredentialGeneration}'s refusal of a generation it cannot read. */
+export const isGenerationUnreadable = (e: unknown): boolean =>
+  (e as { code?: unknown } | null)?.code === 'conflict' && String((e as { message?: unknown }).message ?? '').includes(GENERATION_UNREADABLE);
 
 /**
  * #4315 (B3, C1): raise a connection's credential generation, before its new credential is written, and answer

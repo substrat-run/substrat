@@ -501,6 +501,24 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
     }
   });
 
+  it("207: leaves read a folder the app binds again during its own probe of the person's key", async () => {
+    const of = { tenantId: t1 };
+    const original = verticalConnectorBinding.parse({ scopeId: space, operation: 'files/land', permission: 'files:manage', options: { root: 'team' }, declared: {}, boundAt: BOUND_AT });
+    const probing = store({
+      probeCandidate: async () => {
+        await host.admin.putConnectorState(conn.id, verticalConnectorBindingKey(space), { ...original, options: { root: 'elsewhere' }, boundAt: '2026-12-02T00:00:00.000Z' }, of);
+        return { ok: true, refused: false, checkedAt: new Date().toISOString(), accountRef: null, accountLabel: null, facts: {}, error: null } as never;
+      },
+    });
+    try {
+      const answered = await submitConnectCredentialForm(deps({ upsert: probing }), ids(await askKey(holder)), answer('real', 'read-write'));
+      expect(answered).toMatchObject({ kind: 'stored', upload: 'read' });
+      expect((await mode()).mode).toBe('read');
+    } finally {
+      await host.admin.putConnectorState(conn.id, verticalConnectorBindingKey(space), original, of);
+    }
+  });
+
   it('sets the folder read only without a key, spending nothing (N1)', async () => {
     await submitConnectCredentialForm(deps(), ids(await askKey(holder)), answer('real', 'read-write'));
     const id = await askKey(holder);
@@ -608,7 +626,9 @@ describe('opening a folder for uploads with the credential itself (#4315)', () =
     for (const other of (await live()).filter((c) => c.id !== conn.id)) await host.admin.revokeConnection(staff, other.id);
     await appRelay('before');
     await host.admin.putConnectorState(conn.id, SOURCE_CREDENTIAL_GENERATION_KEY, { generation: 'two' }, of);
-    await expect(appRelay('refused')).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(GENERATION_UNREADABLE) });
+    await expect(appRelay('refused')).rejects.toMatchObject({ status: 409, message: expect.stringContaining(GENERATION_UNREADABLE) });
+    // A person on the key form gets the form's refusal page, not an unknown outcome.
+    expect(await submitConnectCredentialForm(deps(), ids(await askKey(holder)), answer('typed'))).toMatchObject({ kind: 'refused', status: 409 });
     expect((await host.admin.openConnection(t1, SLUG, PROVIDER, undefined, space))?.secret.read).toBe('r-before');
     expect(await host.admin.getConnectorState(conn.id, SOURCE_CREDENTIAL_GENERATION_KEY, of)).toEqual({ generation: 'two' });
     // Disconnected and connected again: another connection, with no state; its first rotation raises it to 1.
