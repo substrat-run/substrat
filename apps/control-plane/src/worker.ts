@@ -4596,8 +4596,13 @@ function eventDrainDelegationFor(env: Env): EventDrainDelegation | undefined {
           return 0;
         }
         if (handOff && a.due) {
+          // Behind until it says it took it: a call that throws leaves the scope in today's set too.
+          net.behindAdd.add(a.scopeId);
           const taken = await client.takeOutboxPruneHandOff(a.scopeId, { versionId: handOff.versionId, leaseMs: LAKE_PRUNE_HANDOFF_LEASE_MS }, a.drainedBefore, a.limit, a.due);
-          (taken?.handedOver ? net.behindRemove : net.behindAdd).add(a.scopeId);
+          if (taken?.handedOver) {
+            net.behindAdd.delete(a.scopeId);
+            net.behindRemove.add(a.scopeId);
+          }
           net.tally.add({ scopeId: a.scopeId, owned, on: taken });
           return taken ? taken.pruned : null;
         }

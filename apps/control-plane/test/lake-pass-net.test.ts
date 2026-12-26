@@ -83,7 +83,7 @@ const baseEnv = (settings: Record<string, unknown>) => ({
 });
 
 /** The pass, with every vertical's deployment answering its prune; the bodies it was sent, by scope. */
-const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> = { pruned: 0, handedOver: true }) => {
+const pass = async (settings: Record<string, string>, handOffAnswer: Record<string, unknown> | (() => Response) = { pruned: 0, handedOver: true }) => {
   const prunes = new Map<string, Record<string, unknown>[]>();
   const b = {
     ...baseEnv(settings),
@@ -97,7 +97,7 @@ const pass = async (settings: Record<string, string>, handOffAnswer: Record<stri
           if (pathname === '/internal/prune-drained') {
             const body = (await request.json()) as Record<string, unknown>;
             prunes.set(body.scopeId as string, [...(prunes.get(body.scopeId as string) ?? []), body]);
-            if (body.handOff) return Response.json(handOffAnswer);
+            if (body.handOff) return typeof handOffAnswer === 'function' ? handOffAnswer() : Response.json(handOffAnswer);
             return Response.json(body.alarmCompare ? { pruned: 3, alarm: { state: 'ran' } } : { pruned: 3 });
           }
           return new Response('not here', { status: 404 });
@@ -185,6 +185,13 @@ it('under `on`, visits a scope outside its hour while it is behind today, and ke
     }),
   ]);
   expect((await keptBehind())?.scopes.sort()).toEqual([scopes.handIn, scopes.handOut].sort());
+});
+
+it('under `on`, keeps a scope whose hand-over call fails in its hour behind for the rest of the day', async () => {
+  await keepBehind({ hours: EVERY_HOUR });
+  const { prunes } = await pass(onSettings(), () => new Response('down', { status: 500 }));
+  expect(prunes.get(scopes.handIn)).toEqual([expect.objectContaining({ handOff: expect.anything() })]);
+  expect((await keptBehind())?.scopes).toEqual([scopes.handIn]);
 });
 
 /** A scope's own wake asking for its lake, as `scope-wake.ts` sends it. */
