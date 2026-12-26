@@ -17,6 +17,8 @@ export interface BuildEnv {
   /** This node's own name, set by its boot. Without it a node cannot be told from another, so it claims to run nothing. */
   REGION_NODE_ID?: string;
   BUILDS?: DurableObjectNamespace<RegionBuilds>;
+  /** Milliseconds the answering node keeps the claim; unset means the default. A test sets 0 so a poll reads the record, not a kept claim. */
+  REGION_BUILD_KEEP_MS?: string;
 }
 
 interface NodeBuild { node: string; version: string; runs: string[] }
@@ -86,7 +88,8 @@ export async function regionBuild(env: BuildEnv): Promise<FleetRegionBuild> {
   const none: FleetRegionBuild = { version: REGION_VERSION, runs: [], runsBy: {}, nodes: 0, registered: [], held: [] };
   if (!env.REGION_NODE_ID || !env.BUILDS) return none;
   const now = Date.now();
-  if (cached && now - cached.at < REGION_BUILD_KEEP_MS) return cached.value;
+  const keep = env.REGION_BUILD_KEEP_MS === undefined ? REGION_BUILD_KEEP_MS : Number(env.REGION_BUILD_KEEP_MS) || 0;
+  if (cached && now - cached.at < keep) return cached.value;
   try {
     await registerNode(env);
     const summary = await env.BUILDS.getByName('region').summary();
