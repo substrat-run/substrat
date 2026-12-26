@@ -5,7 +5,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
-import { cpus, freemem, platform, totalmem } from 'node:os';
+import { cpus, platform } from 'node:os';
+import { countTimeWaitNetstat, countTimeWaitProc, freePctLinux, freePctMac, pressureMac } from './guard.js';
 
 export interface Sample {
   rssMB: number;
@@ -68,16 +69,24 @@ export function cgroupMemory(dir: string): { currentMB: number; peakMB: number }
   return { currentMB: read('memory.current'), peakMB: read('memory.peak') };
 }
 
-/** Free memory as a share of the machine's, and whether the OS itself says it is under pressure. */
+/** Free memory as a share of the machine's, and whether the OS itself says it is under pressure. Throws on what it cannot read. */
 export function memoryState(): { freePct: number; pressure: boolean } {
-  if (linux) {
-    const m = /MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'));
-    return { freePct: m ? (Number(m[1]) * 1024 * 100) / totalmem() : (freemem() * 100) / totalmem(), pressure: false };
+  if (linux) return { freePct: freePctLinux(readFileSync('/proc/meminfo', 'utf8')), pressure: false };
+  const level = execFileSync('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { encoding: 'utf8' });
+  return { freePct: freePctMac(execFileSync('memory_pressure', { encoding: 'utf8' })), pressure: pressureMac(level) };
+}
+
+/** Sockets in TIME_WAIT on this machine. Throws on what it cannot read: a count that is missing is not zero. */
+export function timeWaitCount(): number {
+  if (!linux) return countTimeWaitNetstat(execFileSync('netstat', ['-an', '-p', 'tcp'], { encoding: 'utf8', maxBuffer: 256 << 20 }));
+  let v6 = 0;
+  try {
+    v6 = countTimeWaitProc(readFileSync('/proc/net/tcp6', 'utf8'));
+  } catch (e) {
+    // A kernel without IPv6 has no such file: that is no sockets, not an unreadable count.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
-  const level = Number(execFileSync('sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { encoding: 'utf8' }).trim());
-  const out = execFileSync('memory_pressure', { encoding: 'utf8' });
-  const free = Number(/free percentage:\s*(\d+)%/.exec(out)?.[1] ?? 0);
-  return { freePct: free, pressure: level > 1 };
+  return countTimeWaitProc(readFileSync('/proc/net/tcp', 'utf8')) + v6;
 }
 
 export const cores = cpus().length;

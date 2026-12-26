@@ -5,9 +5,13 @@
  *
  *   tsx load/run.ts idle     [--steps 1000,2000,4000] [--hold 60]
  *   tsx load/run.ts active   [--n 2000] [--hold 30]
- *   tsx load/run.ts rate     [--seconds 20] [--concurrency 50]
+ *   tsx load/run.ts rate     [--burst 1500] [--concurrency 50]
  *   tsx load/run.ts takeover [--n 1000] [--mode planned|hard]
  *   tsx load/run.ts limits
+ *   tsx load/run.ts cycles   [--n 1000] [--rounds 4]
+ *
+ * Every scenario also takes --max (4000), --min-free (25) and --churn-cap (12000). An unknown or
+ * malformed option, or a reading the guards cannot take, stops the run: a brake never reads as off.
  *
  * It starts its own bridge(s) and backend on loopback (invented account, throwaway key and
  * certificate, nothing leaves the machine) and prints one JSON object per measurement, then a
@@ -18,31 +22,63 @@
  */
 import { execFileSync } from 'node:child_process';
 import { Client, pct } from './client.js';
-import { cores, memoryState, sample, type Sample } from './probe.js';
+import { parseOptions, type OptionSpec, type OptionValue } from './guard.js';
+import { cores, memoryState, sample, timeWaitCount, type Sample } from './probe.js';
+import tlsModule from 'node:tls';
 import { bootWorld, type Node, type World } from './world.js';
 
 const argv = process.argv.slice(2);
 const scenario = argv[0] ?? '';
-const flag = (name: string, d: string): string => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && argv[i + 1] ? argv[i + 1]! : d;
+const common = {
+  max: { kind: 'int', min: 1, max: 4000, def: 4000 },
+  'min-free': { kind: 'int', min: 1, max: 99, def: 25 },
+  'churn-cap': { kind: 'int', min: 1, max: 50_000, def: 12_000 },
+} as const satisfies Record<string, OptionSpec>;
+const SPECS: Record<string, Record<string, OptionSpec>> = {
+  idle: { ...common, steps: { kind: 'ints', min: 1, max: 4000, def: [1000, 2000, 4000] }, hold: { kind: 'int', min: 1, max: 7200, def: 60 } },
+  active: { ...common, n: { kind: 'int', min: 100, max: 3980, def: 2000 }, hold: { kind: 'int', min: 1, max: 7200, def: 30 } },
+  rate: { ...common, burst: { kind: 'int', min: 1, max: 2000, def: 1500 }, concurrency: { kind: 'int', min: 1, max: 500, def: 50 } },
+  takeover: { ...common, n: { kind: 'int', min: 1, max: 1000, def: 1000 }, mode: { kind: 'enum', values: ['planned', 'hard'], def: 'planned' } },
+  limits: { ...common },
+  cycles: { ...common, n: { kind: 'int', min: 1, max: 2000, def: 1000 }, rounds: { kind: 'int', min: 1, max: 50, def: 4 } },
 };
-const MAX = Math.min(4000, Number(flag('max', '4000')));
-const MIN_FREE = Number(flag('min-free', '25'));
+if (!SPECS[scenario]) {
+  console.error(`usage: tsx load/run.ts ${Object.keys(SPECS).join('|')} [--option value]... (see the header of load/run.ts)`);
+  process.exit(2);
+}
+let opt: Record<string, OptionValue>;
+try {
+  opt = parseOptions(argv.slice(1), SPECS[scenario]!);
+} catch (e) {
+  console.error(`refusing to start: ${(e as Error).message}`);
+  process.exit(2);
+}
+const MAX = opt.max as number;
+const MIN_FREE = opt['min-free'] as number;
 
 let world: World | undefined;
 const clients = new Set<Client>();
 
+let stopping = false;
 async function bail(code: number, why: string): Promise<never> {
+  // Many workers can trip the same brake at once: the first one stops the run, the rest wait for it.
+  if (stopping) return new Promise<never>(() => {});
+  stopping = true;
   console.error(`STOP: ${why}`);
   for (const c of clients) c.close();
   await world?.stop().catch(() => {});
   process.exit(code);
 }
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => void bail(130, sig));
 
+/** The memory brake. A reading it cannot take stops the run, as a low one does. */
 function guard(): void {
-  const m = memoryState();
-  if (m.pressure || m.freePct < MIN_FREE) void bail(3, `memory: ${m.freePct}% free, pressure ${m.pressure}`);
+  try {
+    const m = memoryState();
+    if (m.pressure || m.freePct < MIN_FREE) void bail(3, `memory: ${m.freePct}% free, pressure ${m.pressure}`);
+  } catch (e) {
+    void bail(3, `cannot read memory: ${(e as Error).message}`);
+  }
 }
 setInterval(guard, 2000).unref();
 
@@ -51,21 +87,23 @@ setInterval(guard, 2000).unref();
  * bridge leaves a TIME_WAIT behind on loopback (the client's, and the bridge's call to the app), and
  * about 16,000 of them stop every other program on the machine from connecting anywhere. So no more
  * than BURST new connections are opened between two waits for the count to fall under SETTLED, and
- * the run stops for good after --churn-cap connections in all.
+ * the run stops for good after --churn-cap connections in all. A count it cannot read stops the run.
  */
 const BURST = 2000;
 const SETTLED = 1000;
-const CHURN_CAP = Number(flag('churn-cap', '12000'));
+const CHURN_CAP = opt['churn-cap'] as number;
 let used = 0;
 let total = 0;
 let pause: Promise<void> | undefined;
 
-function timeWait(): number {
-  return Number(execFileSync('sh', ['-c', 'netstat -an -p tcp | grep -c TIME_WAIT || true'], { encoding: 'utf8' }).trim() || 0);
-}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function settle(): Promise<void> {
-  for (const end = Date.now() + 240_000; timeWait() >= SETTLED; await sleep(2000)) if (Date.now() > end) await bail(4, 'TIME_WAIT did not fall under 1,000 in 4 minutes');
+  try {
+    for (const end = Date.now() + 240_000; timeWaitCount() >= SETTLED; await sleep(2000)) if (Date.now() > end) await bail(4, 'TIME_WAIT did not fall under 1,000 in 4 minutes');
+  } catch (e) {
+    await bail(4, `cannot count TIME_WAIT: ${(e as Error).message}`);
+  }
 }
 
 /** Every new connection asks here first. */
@@ -80,7 +118,6 @@ async function gate(): Promise<void> {
   used++;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const out: Record<string, unknown>[] = [];
 function record(row: Record<string, unknown>): void {
   out.push(row);
@@ -149,8 +186,8 @@ async function closeAll(cs: Client[], chunk = Infinity): Promise<void> {
 }
 
 async function idle(): Promise<void> {
-  const steps = flag('steps', '1000,2000,4000').split(',').map(Number);
-  const hold = Number(flag('hold', '60')) * 1000;
+  const steps = opt.steps as number[];
+  const hold = (opt.hold as number) * 1000;
   if (Math.max(...steps) > MAX) throw new Error(`more than ${MAX} connections`);
   world = await bootWorld(1, { total: MAX, perAddress: 100_000, newPerAddressPerMinute: 100_000_000, sources: 50_000 });
   const node = world.nodes[0]!;
@@ -213,8 +250,8 @@ async function idle(): Promise<void> {
 }
 
 async function active(): Promise<void> {
-  const n = Number(flag('n', '2000'));
-  const hold = Number(flag('hold', '30')) * 1000;
+  const n = (opt.n as number);
+  const hold = (opt.hold as number) * 1000;
   if (n + 20 > MAX) throw new Error(`more than ${MAX} connections`);
   world = await bootWorld(1, { total: MAX, perAddress: 100_000, newPerAddressPerMinute: 100_000_000 });
   const node = world.nodes[0]!;
@@ -298,8 +335,8 @@ async function active(): Promise<void> {
 async function rate(): Promise<void> {
   // A short burst, not a sustained rate: a burst is what a node meets when its neighbour is lost,
   // and it leaves few ports behind. The rate is the burst's size over the time it took.
-  const burst = Math.min(BURST, Number(flag('burst', '1500')));
-  const conc = Number(flag('concurrency', '50'));
+  const burst = Math.min(BURST, opt.burst as number);
+  const conc = (opt.concurrency as number);
   world = await bootWorld(1, { total: MAX, perAddress: 100_000, newPerAddressPerMinute: 100_000_000 });
   const node = world.nodes[0]!;
   const w = world;
@@ -375,13 +412,11 @@ async function rate(): Promise<void> {
     record({ afterRate: kind, fdsAfter20s: later.fds, rssAfter20sMB: r1(later.rssMB) });
   }
 }
-import tlsModule from 'node:tls';
-const require_tls = () => tlsModule;
 
 /** One node taking every connection of the other, at a planned stop (drain) and at a hard one (SIGKILL). */
 async function takeover(): Promise<void> {
-  const n = Number(flag('n', '1000'));
-  const mode = flag('mode', 'planned');
+  const n = (opt.n as number);
+  const mode = (opt.mode as string);
   if (2 * n > MAX || n > 1000) throw new Error('takeover: at most 1,000 connections per node, which leaves some 5,000 sockets in TIME_WAIT; a bigger one would use up the machine\'s outgoing ports');
   world = await bootWorld(2, { total: MAX, perAddress: 100_000, newPerAddressPerMinute: 100_000_000 });
   const [a, b] = world.nodes as [Node, Node];
@@ -392,6 +427,7 @@ async function takeover(): Promise<void> {
   await sleep(3000);
   record({ before: { a: (await health(a)).open, b: (await health(b)).open, bRssMB: r1(sample(b.pid, true).rssMB), bFds: sample(b.pid, true).fds } });
   await settle();
+  used = 0; // the reconnects of the takeover are the next burst, not a wait on the last one
   guard();
 
   // Each client of A, when its connection goes, comes back to B at once and signs in again.
@@ -413,6 +449,7 @@ async function takeover(): Promise<void> {
             // The first attempt may be refused while B is busy; clients retry as a mail client does.
             for (let attempt = 0; attempt < 5; attempt++) {
               try {
+                await gate();
                 const nc = await Client.open(b.port, w.ca);
                 clients.add(nc);
                 await nc.login(w.user, w.password);
@@ -489,8 +526,8 @@ async function limits(): Promise<void> {
 
 /** A leak shows as memory or descriptors that each open-and-close cycle leaves a little higher. */
 async function cycles(): Promise<void> {
-  const n = Number(flag('n', '1000'));
-  const rounds = Number(flag('rounds', '4'));
+  const n = (opt.n as number);
+  const rounds = (opt.rounds as number);
   world = await bootWorld(1, { total: MAX, perAddress: 100_000, newPerAddressPerMinute: 100_000_000 });
   const node = world.nodes[0]!;
   for (let i = 1; i <= rounds; i++) {

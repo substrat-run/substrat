@@ -375,7 +375,7 @@ connection are real counts of this binary; **CPU is core-seconds on a fast core,
 the app's side (Durable Object requests and duration) was **not** measured, since it is Cloudflare's
 and bills there (the table above gives the estimate). The tool is `apps/tcp-bridge/load/`
 (opt-in, never in the test gate). To keep the Mac usable it opens at most 2,000 connections between
-waits for TIME_WAIT to fall under 1,000, never more than 4,000 at once, and stops below 25 % free memory.
+waits for TIME_WAIT to fall under 1,000, never more than 4,000 at once, and stops below 25 % free memory. A reading it cannot take (TIME_WAIT, memory) or an option it cannot parse stops the run.
 
 | check | result | method |
 |---|---|---|
@@ -394,12 +394,12 @@ waits for TIME_WAIT to fall under 1,000, never more than 4,000 at once, and stop
 | A burst of 1,500 TLS handshakes, hung up at once | 1,317 a second, 72 % of a core: about 0.55 ms of CPU per handshake | `rate` |
 | Node A (1,000) lost, node B (1,000) takes all, **planned stop** (drain, `* BYE`) | all 1,000 back and signed in on B in 1.4 s at most (p50 1.0 s), 0 failed; B peak 267 MB, 323 MB after, 8,018 descriptors, 58 % of a core | `takeover` |
 | The same, **hard stop** (SIGKILL) | all back in 1.5 s at most (p50 1.4 s), 0 failed; B peak 285 MB, 349 MB after | `takeover` |
-| The same with 1,500 each, planned | 3,000 on B: all back in 2.0 s at most, 0 failed; B 449 MB, 12,018 descriptors, 60 % of a core. (The hard stop at 1,500 was not run: it would have left 12,000 sockets in TIME_WAIT on the Mac) | `takeover` |
+| The same with 1,500 each, planned | 3,000 on B: all back in 2.0 s at most, 0 failed; B 449 MB, 12,018 descriptors, 60 % of a core. (Run with an earlier version of the tool, before it refused more than 1,000 a node; the hard stop at 1,500 was not run, as it would have left 12,000 sockets in TIME_WAIT on the Mac) | `takeover`, earlier version |
 | Per-source limit with the total at 4,000 | the 201st connection from one address refused `per-address`; after the 200 closed, the emptied rate bucket let 3–4 of 10 through and refused the rest `rate` | `limits` |
 
 Each row's method names a scenario of `load/run.ts`. Two earlier runs are not used: a sustained
 20-second `rate` run used up the Mac's outgoing ports (what the burst limit in the tool is for), and
-its 233 failures were not diagnosed. Where one number is a rerun it says so.
+its 233 failures were not diagnosed, so "no failures" below means none in the runs reported. Where one number is a rerun it says so.
 
 **What limits first: memory, then CPU in a reconnect, never descriptors.**
 
@@ -414,7 +414,7 @@ its 233 failures were not diagnosed. Where one number is a rerun it says so.
 - **Descriptors** are four a connection: 16,000 at 4,000, plus those of connections just closed,
   which stay for about 15 s (3,000 were waiting right after the burst of 1,500 above). Inside the
   unit's 65,536 with room for about double.
-- Nothing in the trial showed a **bug** in the bridge: no connection closed by itself, none failed
+- The runs reported showed no **bug** in the bridge: no connection closed by itself, none failed
   at any step, the total, per-source and rate limits held, and the frames stay bounded by the window.
 
 **Proposed cap: 3,000 connections per node, MemoryHigh 640 MB, MemoryMax 768 MB, `LimitNOFILE`
