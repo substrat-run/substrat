@@ -14,5 +14,6 @@
   // peer-hop probe's router (#3395 follow-up), which bundles the adapter's directory object, and the child-store
   // hop's app and router (#2995), and the typed-host hop's router (#4846).
   // typed-host-sweep.workerd.test.ts imports the control plane's source, and tsconfig.store-entry.json typechecks it.
-  "exclude": ["test/store-hop-entry.ts", "test/store-fence.model.test.ts", "test/peer-hop-entry.ts", "test/child-store-app-entry.ts", "test/child-store-router-entry.ts", "test/typed-host-hop-entry.ts", "test/typed-host-sweep.workerd.test.ts"]
+  // So does the relay-from-handle fixture worker, which runs the control plane's relay caller check (relay-caller.ts).
+  "exclude": ["test/store-hop-entry.ts", "test/store-fence.model.test.ts", "test/peer-hop-entry.ts", "test/child-store-app-entry.ts", "test/child-store-router-entry.ts", "test/typed-host-hop-entry.ts", "test/typed-host-sweep.workerd.test.ts", "test/relay-from-handle-entry.ts"]
 }

@@ -8,12 +8,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { PLATFORM_FEATURE_PLATFORM_HOST, PLATFORM_FEATURE_ROUTES_FACET, PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER } from '@substrat-run/contracts';
 import { CannotRun } from '../src/changeset.js';
 import { assertScopesDeployable, entryVerdict, routesFacetDeclarationRefusal, servesRoutesFacet } from '../src/entry.js';
 import { assertPlaneShipsPlatformHost, assertPlaneShipsRoutesFacet, declaresPlatformHost, declaresRoutesFacet } from '../src/push.js';
 import { assertRoutesFacetCalls, bundleRoutesFacet } from '../src/scope-facet.js';
-import { RoutesFacetCallsRefused, routesFacetCallsRefusal } from '../src/routes-facet-calls.js';
+import { RoutesFacetCallsRefused, routesFacetCallsIn, routesFacetCallsRefusal } from '../src/routes-facet-calls.js';
 import { localConfigFor } from '../src/serve.js';
 
 const write = (root: string, rel: string, body: string) => {
@@ -95,8 +96,8 @@ export function mountRoutes(app: { get(path: string, h: () => unknown): void }) 
   };
 
   it.each([
-    ['listBindings', '/internal/connections/bindings', /listBindings or listOwnConnections/],
-    ['mailInAddress', '/internal/mail-in/address', /cannot be read yet/],
+    ['listBindings', '/internal/connections/bindings', /door\.platform\.listBindings\(c\)/],
+    ['mailInAddress', '/internal/mail-in/address', /its outcome never names the address/],
     ['presignSourceItem', '/internal/connections/presign', /presignSourceItem or mountSourceItemOpen/],
     ['uploadSourceItem', '/internal/connections/upload/status', /uploadSourceItem or mountSourceUpload/],
     ['bindConnectionOnEntity', '/internal/connections/bind-entity', /requestConnectionBind/],
@@ -126,6 +127,24 @@ export function mountRoutes(app: { get(path: string, h: () => unknown): void }) 
 void listBindings;
 export function mountRoutes(app: { get(path: string, h: () => string): void }) { app.get('/api/tag', () => 'fine'); }\n`);
     expect(await bundleRoutesFacet(root)).toContain('fine');
+  });
+
+  it('takes the platform door itself: what a routes facet carries of vertical-host names none of the calls', async () => {
+    // `door.platform` is how a route makes them, so the module that serves it must not write a path.
+    const { build } = await import('esbuild');
+    const built = await build({
+      entryPoints: [fileURLToPath(new URL('../../vertical-host/src/routes-facet.ts', import.meta.url))],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      conditions: ['workerd', 'worker', 'import'],
+      logLevel: 'silent',
+    });
+    const text = built.outputFiles[0]!.text;
+    expect(text).toContain('listBindings');
+    expect(routesFacetCallsIn(text)).toEqual([]);
   });
 
   it('does not take a path that only begins like one, and takes one only where the app names the helper', () => {

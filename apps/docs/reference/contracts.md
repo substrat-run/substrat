@@ -71,7 +71,8 @@ persisted by nobody (the app keeps only its hash).
 The control plane's operator reads and acts have their shapes here too: `deliveryRedriveInput` /
 `deliveryRedriveAudit` (a dead-lettered delivery sent again, and its audit row), `ACCESS_LOG_METHODS`
 (every read the access log records), `connectionBindingHealth` / `connectionBindingIssue` and the
-connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`), the cost rollups
+connection checkout (`connectionCheckoutRequest` / `connectionCheckoutResult`: a line's `unitAmount` is at most
+32 characters, and the return URLs at most 5000, the length the payment provider holds them to), the cost rollups
 (`costDay`, `costAttribution`, `costRollupReading`, the Cloudflare usage and container readings,
 `OBSERVABILITY_RETENTION_DAYS`), and `staleScopesReading` (scopes left behind, by `staleScopeFindingKind`).
 
@@ -638,6 +639,28 @@ own names; a second lands on the same words.
 
 The event type a write travels under stays the provider's, because it is what routes the delivery.
 See [connections §6.3](https://github.com/substrat-run/substrat/blob/main/docs/architecture/connections.md#63-file-bearing-sources-the-reference-shape).
+
+## Files kept at the customer's storage (`source-item.ts`, `source-upload.ts`)
+
+An item of a customer's own storage can land without its bytes (`fileSourceChange` with `content: 'at-source'`),
+and a person then reads or writes it at the customer's server directly, through a link valid for one object and a
+few minutes (#4315). Both halves are behind switches that are off.
+
+- **Reads** (`source-item.ts`): `sourceItemIdRefusal` holds an item id to the grammar before any provider is asked,
+  `resolvedInsideRoot` judges the fence on what the connector resolved, `judgeSourceReadLink` parses the signed link
+  so it names the resolved object and nothing wider, and `sourceReadResponseHeaders` binds the type and disposition
+  it serves. A link lives `SOURCE_LINK_DEFAULT_TTL_SECONDS` (60), at most `SOURCE_LINK_MAX_TTL_SECONDS` (300). The
+  single-use proof an operation mints carries the `sbsr_` prefix, and the relay paths and their bodies
+  (`SOURCE_ITEM_PRESIGN_PATH`, `SOURCE_ITEM_PROCESS_PATH`, the redeem and settle bodies) are here too, as are the
+  per-install caps (`SOURCE_READ_LINKS_PER_INSTALL_PER_HOUR` and the others).
+- **Uploads** (`source-upload.ts`): `planSourceUpload` sends one `PUT` up to `SOURCE_UPLOAD_PART_BYTES` (16 MiB),
+  else parts; `sourceUploadKey` builds the key from grammar segments, never from the app; `judgeSourceUploadLink`
+  judges each signed upload link, a whole `PUT` or a part, by the same core as reads (`judgeSigV4Link`). A folder is bound `read` by default
+  (`sourceBindingMode`, `SOURCE_BINDING_MODE_DEFAULT`), and a write needs `read-write`. Proofs carry the `sbsu_`
+  prefix; the per-person and per-install limits (`SOURCE_UPLOADS_OPEN_PER_PERSON`,
+  `SOURCE_UPLOAD_STARTS_PER_INSTALL_PER_HOUR` and the others) and the relay's steps (`sourceUploadStep`) are here.
+
+See [Files at the source](/concepts/files-at-source).
 
 ## Calendar sources (`calendar-source.ts`)
 
