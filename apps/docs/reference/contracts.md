@@ -47,7 +47,9 @@ non-null when its last migration attempt failed on a host that runs its modules;
 hosted app's scope keeps it null, so null is not a sign of health there.
 `scopeLifecycle` is what a scope is told of its tenant's state through the tenant's revision:
 `pausedUntil` while it is paused, and `heldUntil` while its team is held at the serving ceiling
-(D-88). A held scope's background work waits (schedules, the due alarm, the sweeper's pass,
+(D-88). The control plane sets them only while its pause and serving-ceiling switches
+(`BILLING_ALLOWANCE_PAUSE`, `BILLING_SERVING_CEILING`) are on, which today is the test environment
+only. A held scope's background work waits (schedules, the due alarm, the sweeper's pass,
 retries, jobs) and no write is refused. See [Tenants & scopes](/concepts/tenancy).
 
 ## Control plane (`control-plane.ts`)
