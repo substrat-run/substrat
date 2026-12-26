@@ -102,7 +102,8 @@ import { formatSeats, readSeats, unseat } from './seats.js';
 import { printInstalls } from './installs.js';
 import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, renderPreviewCreated, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
-import { defineEnvironment, deleteDataLines, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
+import { confirmDeleteData } from './environment-rm.js';
+import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
 import { writeModelView } from './model.js';
 import { CannotRun, changesetCommand } from './changeset.js';
@@ -2516,20 +2517,19 @@ async function cmdEnvironment(): Promise<void> {
   }
   const deleteData = argv.includes('--delete-data');
   if (deleteData) {
-    // The data goes with no copy and no way back: say what, and ask for the name. `--yes` is for scripts.
-    const env = (await listEnvironments({ controlPlaneUrl, header, slug }).catch(() => [])).find((e) => !e.production && e.name === name);
-    if (env) {
-      for (const line of deleteDataLines(slug, env)) console.log(line);
-      if (!argv.includes('--yes')) {
-        if (!process.stdin.isTTY) {
-          console.error(`nothing was deleted: type its name at a terminal, or pass --yes to delete '${name}' and its data without asking`);
-          process.exit(1);
-        }
-        if ((await ask(`Type '${name}' to delete it and its data: `)) !== name) {
-          console.error('nothing was deleted');
-          process.exit(1);
-        }
-      }
+    // The data goes with no copy and no way back: the guard lists it and asks, and nothing is sent without it.
+    const guard = await confirmDeleteData(
+      { slug, name, yes: argv.includes('--yes') },
+      {
+        list: () => listEnvironments({ controlPlaneUrl, header, slug }),
+        print: (line) => console.log(line),
+        ask,
+        isTerminal: Boolean(process.stdin.isTTY),
+      },
+    );
+    if (!guard.go) {
+      console.error(guard.message);
+      process.exit(1);
     }
   }
   const r = await removeEnvironment({ controlPlaneUrl, header, slug, name, deleteData });
