@@ -12,6 +12,7 @@ import {
   promotedToast,
   promoteFailureToast,
   promoteWithCheckpoint,
+  outstanding,
   readyToPromote,
   type Acks,
   type Checkpoint,
@@ -734,6 +735,35 @@ describe('a safety copy that failed (K-79)', () => {
     const d = dialog({ migrationChange: true }, { withoutCopy: true });
     await expect(promoteWithCheckpoint({ review: async () => review({ review: null }), promote: g.promote, ask: d.ask })).rejects.toThrow(REFUSED);
     expect(g.sent.some((ack) => ack?.withoutCopy)).toBe(false);
+  });
+});
+
+describe('a safety copy that would be skipped (K-79, amended)', () => {
+  const binding = { base: 'v1', digest: 'a'.repeat(64) };
+  const SKIPPED = 'nothing was changed: no safety copy can be taken of these installs';
+  const skip = (scopeId: string) => ({ scopeId, reason: 'its script serves a copy that holds none of its data' });
+
+  it('sends exactly the installs it showed, and asks again when the list grows', async () => {
+    // The gate's skipped installs: s1 at first, then s1 and s2 once the first answer is in.
+    const lists = [[skip('s1')], [skip('s1'), skip('s2')]];
+    const sent: Array<Acks | undefined> = [];
+    const d = dialog({ copySkipped: ['s1', 'tampered'] }, { copySkipped: [] });
+    const outcome = await promoteWithCheckpoint({
+      review: async () => review({ serving: null, review: { ...binding, base: null } }),
+      promote: async (ack) => {
+        sent.push(ack);
+        const list = lists[Math.min(sent.length - 1, 1)]!;
+        if (!list.every((x) => ack?.copySkipped?.includes(x.scopeId))) {
+          throw Object.assign(new Error(SKIPPED), { body: { reason: 'pre_promote_copy_skipped', copySkipped: list } });
+        }
+      },
+      ask: d.ask,
+    });
+    expect(outcome).toBe('promoted');
+    expect(d.shown.map((c) => c.copySkipped?.installs.map((x) => x.scopeId))).toEqual([['s1'], ['s1', 's2']]);
+    // The box is asked for on each, the second time too, though s1 was acknowledged before.
+    expect(d.shown.map((c) => outstanding(c).copySkipped)).toEqual([true, true]);
+    expect(sent.map((a) => a?.copySkipped)).toEqual([undefined, ['s1'], ['s1', 's2']]);
   });
 });
 
