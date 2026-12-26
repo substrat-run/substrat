@@ -201,17 +201,21 @@ it('under `on`, keeps a scope behind for the rest of the day whose hand-over cal
   }
 });
 
-it('under `on`, records in the behind set the hour the pass judged `due` by, not the hour the clock reads after', async () => {
-  await keepBehind({ hours: [] });
-  // The pass's instant is in `handOut`'s hour today; `new Date()` still reads the real one, `handIn`'s.
-  const hour = outboxPruneHour(scopes.handOut);
-  const at = new Date();
-  at.setUTCHours(hour, 30, 0, 0);
-  vi.spyOn(Date, 'now').mockReturnValue(at.getTime());
-  const { prunes } = await pass(onSettings());
-  vi.mocked(Date.now).mockRestore();
-  expect(prunes.get(scopes.handOut)).toEqual([expect.objectContaining({ due: true, handOff: expect.anything() })]);
-  expect((await keptBehind())?.hours).toEqual([hour]);
+it('under `on`, records in the behind set the hour the pass judged `due` by, never one the clock or a scope not due gives', async () => {
+  const taken = Object.values(scopes).map(outboxPruneHour);
+  const free = Array.from({ length: 24 }, (_, h) => h).find((h) => !taken.includes(h))!;
+  // At `handOut`'s hour its prune is due, while `new Date()` still reads the real one, `handIn`'s. At an hour
+  // no scope here has, every visited scope is not due, so the pass records none.
+  for (const [hour, recorded] of [[outboxPruneHour(scopes.handOut), [outboxPruneHour(scopes.handOut)]], [free, []]] as const) {
+    await keepBehind({ hours: [] });
+    const at = new Date();
+    at.setUTCHours(hour, 30, 0, 0);
+    vi.spyOn(Date, 'now').mockReturnValue(at.getTime());
+    const { prunes } = await pass(onSettings());
+    vi.mocked(Date.now).mockRestore();
+    if (recorded.length) expect(prunes.get(scopes.handOut)).toEqual([expect.objectContaining({ due: true, handOff: expect.anything() })]);
+    expect((await keptBehind())?.hours, `at ${hour}`).toEqual(recorded);
+  }
 });
 
 it("under `on`, kicks a scope's drain object in the hour its prune is due by the pass's one instant, whatever the clock reads by then", async () => {

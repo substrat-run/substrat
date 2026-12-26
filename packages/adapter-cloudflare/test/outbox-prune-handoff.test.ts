@@ -122,6 +122,18 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect(await outbox(s)).toEqual(['A1', 'A2', 'B0', 'B2']);
   });
 
+  it('prunes in the call when its alarm has already run this hour without a hand-over, so the day is not lost', async () => {
+    executors = [MAIL];
+    const s = await freshScope();
+    await plant(s);
+    await runAlarmPrune(s);
+    // No hand-over yet: the alarm judged and deleted nothing.
+    expect((await pruneState(s))?.deleted).toBeUndefined();
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B1', 'B2']);
+    expect(await take(s)).toEqual({ pruned: 1, handedOver: true });
+    expect(await outbox(s)).toEqual(['A1', 'A2', 'B2']);
+  });
+
   it('refuses it, and prunes in the same call, for another version, other subscribers, outside its own hour, or no host to name them', async () => {
     executors = [MAIL];
     for (const [label, over, reason, inHour] of [
