@@ -332,6 +332,27 @@ it('a walk that finds a first attempt it does not make writes no stamp, so the n
   expect(await stampOf(s)).toBeNull();
 });
 
+it('the alarm’s due-time read stamps a full walk only where it found nothing owed', async () => {
+  const s = await provisioned();
+  const atMs = Date.now() - 2 * 24 * 3_600_000;
+  const id = await inScope(s, (sql) => {
+    plantOld(sql, s, 20);
+    return plantUnattempted(sql, s, atMs);
+  });
+  /** The read the alarm arms itself by (`firstAttemptDueAt`, as `leavesFirstAttempts` calls it). */
+  const dueAt = () =>
+    runInDurableObject(scopeDo(s), (instance) =>
+      (instance as unknown as { firstAttemptDueAt(pairs: Record<string, string>, since: string | null): number | null }).firstAttemptDueAt({ [DELIVERY]: TYPE }, null),
+    );
+  // Found, so due (the grace after the event): read twice, and neither stamps.
+  for (let i = 0; i < 2; i++) expect(await dueAt()).toBeGreaterThanOrEqual(atMs);
+  expect(await stampOf(s)).toBeNull();
+  // Once it has its journal row nothing is owed, and the same read settles the walk.
+  await inScope(s, (sql) => void sql.exec(`INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, attempts) VALUES (?, ?, ?, 1)`, id, DELIVERY, new Date().toISOString()));
+  expect(await dueAt()).toBeNull();
+  expect(await stampOf(s)).not.toBeNull();
+});
+
 it('a new executor, or one moved to another type, has no stamp of its own, so its first drain walks everything', async () => {
   const s = await provisioned();
   await inScope(s, (sql) => {
