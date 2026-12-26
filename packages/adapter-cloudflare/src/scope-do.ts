@@ -681,6 +681,7 @@ import {
   pausedUntilAt,
   purgeHeldBy,
   type PurgeGateFacts,
+  assertModuleIdNotReserved,
   assertPlatformRequestRoom,
   CONNECTOR_DISPATCH_REQUESTED_BY,
   MODULE_INTENT_ROOM_PARAMS,
@@ -3409,6 +3410,8 @@ function scopeClass(
 
     private registerModule(registration: ModuleRegistration): void {
       const manifest = registration.manifest;
+      // A module may not take the routing's system name: its requests would pass for routed ones.
+      assertModuleIdNotReserved(manifest.id);
       // #2412: one id, one registration — the refusal the coordinator and the pure host make, so a
       // module list they would turn away cannot start here.
       if (this.modules.has(manifest.id)) {

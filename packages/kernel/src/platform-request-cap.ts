@@ -21,7 +21,7 @@
  * replaying module's own purge: a deferred pass enqueues nothing, so it defers no pass behind it,
  * and nothing else reads the refusal. So it is not guarded against.
  */
-import { MAX_PENDING_PLATFORM_REQUESTS, SWEEP_RUNS_KIND } from '@substrat-run/contracts';
+import { CONNECTOR_DISPATCH_KIND_PREFIX, MAX_PENDING_PLATFORM_REQUESTS, SWEEP_RUNS_KIND } from '@substrat-run/contracts';
 
 const refusals = new WeakSet<object>();
 
@@ -46,14 +46,29 @@ export function assertPlatformRequestRoom(pending: number, retry = 'retry once s
 export const CONNECTOR_DISPATCH_REQUESTED_BY = JSON.stringify({ system: 'connector-dispatch' });
 
 /**
+ * Refuse a module whose id is the routing's own system name. A consumer's writes are stamped
+ * `{ system: <module id> }`, so a module of that id would write {@link CONNECTOR_DISPATCH_REQUESTED_BY}
+ * on its own requests and pass them off as routed. Both hosts call it at registration.
+ */
+export function assertModuleIdNotReserved(id: string): void {
+  if (JSON.stringify({ system: id }) === CONNECTOR_DISPATCH_REQUESTED_BY) {
+    throw new Error(`module id '${id}' is reserved: it is the platform's name for routed connector deliveries`);
+  }
+}
+
+/**
  * The count {@link assertPlatformRequestRoom} is given, the same on every host: a scope's own pending
  * intents, with {@link MODULE_INTENT_ROOM_PARAMS}. Two kinds of row have a room of their own and are not
- * counted: a routed connector delivery ({@link MAX_PENDING_CONNECTOR_DISPATCHES}), and the sweeper's
+ * counted: a routed connector delivery ({@link MAX_PENDING_CONNECTOR_DISPATCHES}: a `connector:` kind under
+ * the routing's requester, which no module can write, {@link assertModuleIdNotReserved}), and the sweeper's
  * `sweep-runs` report (`MAX_PENDING_SWEEP_RUNS`). So a scope whose module intents fill the cap still
  * reports how its schedules ran, and a report never takes a place a module intent needs.
  */
 export const MODULE_INTENT_ROOM_SQL =
-  `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending' AND requested_by != ? AND kind != ?`;
+  `SELECT COUNT(*) AS c FROM _substrat_platform_requests WHERE status = 'pending'` +
+  // A routed row is told apart by more than its requester: the routing's requester AND a connector kind.
+  ` AND NOT (requested_by = ? AND substr(kind, 1, ${CONNECTOR_DISPATCH_KIND_PREFIX.length}) = '${CONNECTOR_DISPATCH_KIND_PREFIX}')` +
+  ` AND kind != ?`;
 
 /** The parameters of {@link MODULE_INTENT_ROOM_SQL}, in order. */
 export const MODULE_INTENT_ROOM_PARAMS: readonly [string, string] = [CONNECTOR_DISPATCH_REQUESTED_BY, SWEEP_RUNS_KIND];

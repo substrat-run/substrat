@@ -18,7 +18,7 @@ import {
   purgeRequestMod,
   QUIET_PURGE_ROW,
 } from '@substrat-run/contract-tests';
-import { ulid, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
+import { CONNECTOR_DISPATCH_REQUESTED_BY, ulid, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 
@@ -78,6 +78,40 @@ describe('the sweeper reports in a room of its own', () => {
     // Every report up to its own room, then the next is dropped, whatever the module intents hold.
     expect(filed).toEqual([...Array<boolean>(MAX_PENDING_SWEEP_RUNS).fill(true), false]);
     // The reports took none of the module intents' places: the last one is still free, and then full.
+    const caller = await host.getScope(alice, t, s);
+    await expect(caller.invoke('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toEqual(expect.any(String));
+    await expect(() => caller.invoke('platform/request', { kind: 'provision-sibling', payload: {} })).rejects.toThrow(
+      `too many pending platform requests (${MAX_PENDING_PLATFORM_REQUESTS})`,
+    );
+  });
+
+  it('a routed row is told apart by more than its requester, and no module may take the routing\'s name', async () => {
+    const forged = { ...listMod, manifest: { ...listMod.manifest, id: 'connector-dispatch' } } as typeof listMod;
+    const other = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, checker: UNSAFE_allowAllChecker });
+    expect(() => other.registerModule(forged)).toThrow(/module id 'connector-dispatch' is reserved/);
+    other.close();
+    // 30 module intents, one row under the routing's requester with another kind, and two routed deliveries.
+    const s = await freshScope();
+    const now = new Date().toISOString();
+    await inScope(s, (sql) => {
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${MAX_PENDING_PLATFORM_REQUESTS - 2})
+         INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, attempts, requested_at)
+         SELECT ? || printf('%016d', i), 'provision-sibling', '{}', '{}', 'pending', 0, ? FROM n`,
+        ulid().slice(0, 10),
+        now,
+      );
+      const row = (kind: string) =>
+        sql.exec(
+          `INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, attempts, requested_at)
+           VALUES (?, ?, '{}', ?, 'pending', 0, ?)`,
+          ulid(), kind, CONNECTOR_DISPATCH_REQUESTED_BY, now,
+        );
+      row('provision-sibling');
+      row('connector:scrive');
+      row('connector:scrive');
+    });
+    // The row of another kind takes a module place; the routed ones do not. One place left, then full.
     const caller = await host.getScope(alice, t, s);
     await expect(caller.invoke('platform/request', { kind: 'provision-sibling', payload: {} })).resolves.toEqual(expect.any(String));
     await expect(() => caller.invoke('platform/request', { kind: 'provision-sibling', payload: {} })).rejects.toThrow(

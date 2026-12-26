@@ -685,6 +685,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2430: both adapters' `registerModule` and `defineScopeDO` hold a module to the declared surface.
   'assertModuleDeclared',
   'assertModuleEnqueueableKind',
+  // A module may not take the routing's system name as its id: its requests would pass for routed ones.
+  'assertModuleIdNotReserved',
   'assertNoCallerPurge',
   'assertNoSecret',
   'assertPermissionKey',

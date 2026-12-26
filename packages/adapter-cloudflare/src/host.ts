@@ -783,6 +783,7 @@ import {
   assertBoundOperations,
   registerTrashTargets,
   assertModuleDeclared,
+  assertModuleIdNotReserved,
   noteDeclaredKeys,
   noteReservedKeys,
   reservedGrantRefusal,
@@ -6785,6 +6786,8 @@ export class CloudflareScopeHost implements ScopeHost {
 
   registerModule(registration: ModuleRegistration): void {
     const manifest = moduleManifest.parse(registration.manifest);
+    // A module may not take the routing's system name: its requests would pass for routed ones.
+    assertModuleIdNotReserved(manifest.id);
     if (this.moduleIds.has(manifest.id)) {
       throw new Error(`module already registered: ${manifest.id}`);
     }
