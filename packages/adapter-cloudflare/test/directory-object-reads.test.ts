@@ -80,6 +80,8 @@ describe('a directory reads its schema once per installer when it starts', () =>
     const name = `cold-${ulid()}`;
     const directory = () => env.BACKFILL_CONTROL_PLANE.get(env.BACKFILL_CONTROL_PLANE.idFromName(name));
     await directory().directoryBackfillStatus();
+    const held = await runInDurableObject(directory(), (_i, state) =>
+      new Set((state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'trigger'`).toArray() as { name: string }[]).map((t) => t.name)));
     await runInDurableObject(directory(), (_i, state) => {
       useStorage(state.storage);
       try {
@@ -100,6 +102,14 @@ describe('a directory reads its schema once per installer when it starts', () =>
     expect(repeated, 'a schema lookup repeated per object').toEqual([]);
     expect(total, `rows read by a cold start; the most: ${JSON.stringify(Object.entries(reads).slice(0, 5))}`).toBeLessThanOrEqual(COLD_START_READ_BUDGET);
     expect(rows.take(), 'a cold start writes nothing').toEqual({});
+    // Rows written do not count DDL: a trigger dropped and made again unchanged on every start would pass above.
+    // `IF NOT EXISTS` over a trigger held, and `DROP … IF EXISTS` of one not held, change nothing and are left out.
+    const touched = Object.keys(reads).filter((k) => {
+      const m = /^\S+ (CREATE|DROP) TRIGGER (IF (?:NOT )?EXISTS )?"?(\w+)/i.exec(k);
+      return m !== null && held.has(m[3]!) && !(m[1]!.toUpperCase() === 'CREATE' && m[2]);
+    });
+    expect(held.size).toBeGreaterThan(0);
+    expect(touched.map((k) => k.slice(0, 90)), 'a cold start drops or remakes no trigger it holds').toEqual([]);
   });
 });
 
