@@ -364,6 +364,96 @@ across renewals brings it under the included amount. Outgoing messages are free.
 - systemd unescapes quotes in `ExecStop` before the shell sees them; the drained stop waited its
   full ten seconds until its pattern lost its quotes.
 
+### Load trial on one machine (#5274)
+
+**What this is, and is not.** The bridge ran as a plain `workerd serve` process on one shared
+Apple-silicon Mac (12 cores, macOS), not on a node: no container runtime was available, so there
+was **no** memory or CPU limit on it, and its cost is what `ps` and `lsof` report (resident set,
+descriptors, CPU seconds over a window). The far end was the trial backend under workerd on the
+same Mac, and the clients were one node process with real TLS. So memory and descriptors per
+connection are real counts of this binary; **CPU is core-seconds on a fast core, not a vCPU**;
+the app's side (Durable Object requests and duration) was **not** measured, since it is Cloudflare's
+and bills there (the table above gives the estimate). The tool is `apps/tcp-bridge/load/`
+(opt-in, never in the test gate). To keep the Mac usable it opens at most 2,000 connections between
+waits for TIME_WAIT to fall under 1,000, never more than 4,000 at once, and stops below 25 % free memory.
+
+| check | result | method |
+|---|---|---|
+| 1,000 idle (signed in, in IDLE), held 60 s | bridge 184 MB, 4,013 descriptors, 0.5 % of a core, 0 failed | `idle` |
+| 2,000 idle | 289 MB, 8,013 descriptors, 1.0 % | `idle` |
+| 4,000 idle (the cap raised to 4,000 for the run) | 513 MB (peak 518; 533 on a rerun), 16,002 sockets, 1.5–2.7 %, 0 failed; the 4,001st refused `total` | `idle` |
+| Memory per connection | 105–130 KB marginal on this Mac, 30 MB with nothing open (the 160 KB of the node trial above is the figure to size by: it is Linux, and counts kernel buffers) | `idle` |
+| Greeting at 1,000–4,000 open | p50 32–39 ms, p95 60–79 ms (loopback, so no distance) | `idle` |
+| After closing all 4,000 | connections gone in 0.4 s, descriptors back to the baseline only after about 15 s (workerd frees them when it collects), resident memory stays at its high-water mark (561 MB) | `idle` |
+| 4 cycles of 1,000 opened and closed | resident memory 30 s after each close: 195, 215, 222, 233 MB; descriptors back to 16 each time. Growth slowing but not stopped in four cycles: **not shown to be a leak, not shown not to be** | `cycles` |
+| 2,000 idle, one APPEND to the mailbox they all watch | all 2,000 told: p50 104 ms, p95 142 ms | `active` |
+| 200 of 2,000 active, NOOP each second for 30 s | 5,996 commands, 0 failed, p50 1 ms; 3.8 % of a core; peak 333 MB against 304 idle | `active` |
+| Two 15 MiB messages at once, appended and fetched | intact, 1.4 s; peak 388 MB (about +55 MB over idle); 0.5 core-seconds | `active` |
+| Ten 200 KB messages at once | 3 s: slow because each APPEND tells the 2,000 idle sessions of the trial backend's single mailbox, not the bridge | `active` |
+| A burst of 1,500 new connections to the greeting, 50 at a time | 611 a second, p50 85 ms, p95 106 ms; bridge 53 % of a core, the app 55 % | `rate` |
+| A burst of 1,500 TLS handshakes, hung up at once | 1,317 a second, 72 % of a core: about 0.55 ms of CPU per handshake | `rate` |
+| Node A (1,000) lost, node B (1,000) takes all, **planned stop** (drain, `* BYE`) | all 1,000 back and signed in on B in 1.4 s at most (p50 1.0 s), 0 failed; B peak 267 MB, 323 MB after, 8,018 descriptors, 58 % of a core | `takeover` |
+| The same, **hard stop** (SIGKILL) | all back in 1.5 s at most (p50 1.4 s), 0 failed; B peak 285 MB, 349 MB after | `takeover` |
+| The same with 1,500 each, planned | 3,000 on B: all back in 2.0 s at most, 0 failed; B 449 MB, 12,018 descriptors, 60 % of a core. (The hard stop at 1,500 was not run: it would have left 12,000 sockets in TIME_WAIT on the Mac) | `takeover` |
+| Per-source limit with the total at 4,000 | the 201st connection from one address refused `per-address`; after the 200 closed, the emptied rate bucket let 3–4 of 10 through and refused the rest `rate` | `limits` |
+
+Each row's method names a scenario of `load/run.ts`. Two earlier runs are not used: a sustained
+20-second `rate` run used up the Mac's outgoing ports (what the burst limit in the tool is for), and
+its 233 failures were not diagnosed. Where one number is a rerun it says so.
+
+**What limits first: memory, then CPU in a reconnect, never descriptors.**
+
+- **Memory** is about 160 KB a connection plus 30 MB and, for messages in flight, about 30 MB per 15
+  MiB message (bounded by the window, not by the message). At 3,000 connections that is about 600 MB.
+  Resident memory is a high-water mark: it does not fall after a burst.
+- **CPU** is nothing idle (1.5–2.7 % of a core at 4,000) and the whole cost of a reconnect: about
+  0.9 ms of the bridge's CPU per new connection on this Mac, so 3,000 clients coming back at once
+  take about 3 core-seconds here and, if a vCPU is twice as slow (not measured), about 6 s on a
+  1-CPU node. That fits inside the 10-second upgrade limit with little room, and is why the cap
+  should not go higher than 3,000 before it is measured on the node.
+- **Descriptors** are four a connection: 16,000 at 4,000, plus those of connections just closed,
+  which stay for about 15 s (3,000 were waiting right after the burst of 1,500 above). Inside the
+  unit's 65,536 with room for about double.
+- Nothing in the trial showed a **bug** in the bridge: no connection closed by itself, none failed
+  at any step, the total, per-source and rate limits held, and the frames stay bounded by the window.
+
+**Proposed cap: 3,000 connections per node, MemoryHigh 640 MB, MemoryMax 768 MB, `LimitNOFILE`
+unchanged.** Three thousand is 75 % of the most that was held (4,000), holds when one node takes
+every connection of the other as long as the two together hold at most 3,000 (1,500 each), and
+leaves room for the nodes' own clients' bursts. The memory is 3,000 × 160 KB + 30 MB + 60 MB for
+messages = 570 MB, plus 25 % margin = about 710 MB, so 768 MB, on a 2 GB node with 1.2 GB left for
+the system and anything beside it. On a 1 GB node (not run: derived by the same sum) the cap would be
+2,000 with MemoryMax 512 MB. The change itself is a separate pull request.
+
+**How sure.** Descriptors per connection and the limits: high (counted, same binary, same code).
+Memory per connection: medium: it is 105–130 KB here against 160 KB measured on Linux, and the
+high-water mark after churn was seen for only four cycles. Failover time and CPU: low to medium: a
+fast core, loopback to the app (no 0.4 s round trip to Cloudflare, which stretches a reconnect
+by that much but costs no CPU), and the clients and the stub app shared the Mac with the bridge.
+
+**To measure again on a real node** (Linux, the tool boots its own bridge and trial backend on loopback
+there, so it opens no public port and touches nothing else; run it as an ordinary user, one run at a time):
+
+```sh
+pnpm install && pnpm --filter @substrat-run/tcp-bridge build && cd apps/tcp-bridge
+ulimit -n 100000                       # this shell only
+export LOAD_BRIDGE_WRAP="systemd-run --scope --quiet --unit=load-bridge -p MemoryMax=768M -p CPUQuota=100% --"
+npx tsx load/run.ts idle --steps 1000,2000,3000 --hold 120
+npx tsx load/run.ts active --n 2000
+npx tsx load/run.ts rate
+npx tsx load/run.ts takeover --n 1000 --mode planned
+npx tsx load/run.ts takeover --n 1000 --mode hard
+npx tsx load/run.ts cycles --n 1000 --rounds 8
+npx tsx load/run.ts limits
+cat /sys/fs/cgroup/system.slice/load-bridge.scope/memory.peak   # while a scope is alive: what MemoryMax judges
+```
+
+Also: the same `idle` step with `--hold 3600` (a soak, for the memory floor), the firewall's own
+suite on the node's kernel (`pnpm --filter @substrat-run/tcp-bridge test -- firewall`, which needs
+root namespaces: the per-source and total counts at the new cap), and the app's side, which only the
+TEST worker on Cloudflare can show: Durable Object requests and duration at each step, from its analytics.
+On a 1-CPU node the clients and the trial backend compete with the bridge, so CPU reads high.
+
 ## 13. Open for phase 2
 
 Before port 993 opens, on each node, none of which is done yet:
