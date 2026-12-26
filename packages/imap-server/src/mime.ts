@@ -17,6 +17,8 @@ export const MAX_HEADER_BLOCK = 256 * 1024;
 export const MAX_HEADER_VALUE = 64 * 1024;
 export const MAX_ADDRESSES = 256;
 export const MAX_PARAMS = 32;
+/** RFC 2046 §5.1.1: a boundary is 1 to 70 characters. A longer one names no parts. */
+export const MAX_BOUNDARY = 70;
 
 /** What a parse did, for a test that holds its cost to the message's size. */
 export interface ParseMeter {
@@ -90,11 +92,9 @@ function headerEnd(text: string, start: number, end: number, meter: ParseMeter):
   let at = start;
   while (at < end) {
     const nl = text.indexOf('\n', at);
-    if (nl < 0 || nl >= end) {
-      meter.scanned += end - at;
-      return { headerEnd: end, bodyStart: end };
-    }
-    meter.scanned += nl - at + 1;
+    // What the search really covered, even where it ran past the part's end to find a line feed.
+    meter.scanned += (nl < 0 ? text.length : nl + 1) - at;
+    if (nl < 0 || nl >= end) return { headerEnd: end, bodyStart: end };
     if (nl === at || (nl === at + 1 && text[at] === '\r')) return { headerEnd: at, bodyStart: nl + 1 };
     at = nl + 1;
   }
@@ -184,7 +184,7 @@ function parsePart(text: string, start: number, end: number, defType: string, de
   };
   if (type === 'text' || (type === 'message' && subtype === 'rfc822')) part.lines = countLines(text, bodyStart, end);
   if (depth >= MAX_NESTING) return part;
-  if (type === 'multipart' && ct.params.boundary) {
+  if (type === 'multipart' && ct.params.boundary && ct.params.boundary.length <= MAX_BOUNDARY) {
     for (const [a, b] of splitMultipart(text, bodyStart, end, ct.params.boundary, budget)) {
       if (budget.parts >= MAX_PARTS) break;
       part.children.push(parsePart(text, a, b, 'text', 'plain', depth + 1, budget));
@@ -209,27 +209,26 @@ function countLines(text: string, a: number, b: number): number {
 function splitMultipart(text: string, start: number, end: number, boundary: string, meter: ParseMeter): [number, number][] {
   const delim = `--${boundary}`;
   const starts: { line: number; next: number }[] = [];
-  let at = start;
-  while (at < end && starts.length <= MAX_PARTS) {
-    const i = text.indexOf(delim, at);
-    if (i < 0 || i >= end) {
-      meter.scanned += end - at;
-      break;
+  // Line by line: a delimiter is a line that starts with the boundary, so each line costs its own length
+  // and no more, whatever the text before it looked like, and the boundary is short.
+  let line = start;
+  while (line < end && starts.length <= MAX_PARTS) {
+    const nl = text.indexOf('\n', line);
+    const stop = nl < 0 || nl >= end ? end : nl;
+    meter.scanned += (nl < 0 ? text.length : nl + 1) - line;
+    if (text.startsWith(delim, line) && line + delim.length <= stop) {
+      let j = line + delim.length;
+      const closing = text.startsWith('--', j) && j + 2 <= stop;
+      if (closing) j += 2;
+      while (j < stop && (text[j] === ' ' || text[j] === '\t')) j++;
+      if (text[j] === '\r') j++;
+      if (j >= stop) {
+        meter.delimiters++;
+        starts.push({ line, next: Math.min(stop + 1, end) });
+        if (closing) break;
+      }
     }
-    meter.scanned += i - at + delim.length;
-    at = i + delim.length;
-    if (i !== start && text[i - 1] !== '\n') continue;
-    let j = at;
-    const closing = text.startsWith('--', j);
-    if (closing) j += 2;
-    while (j < end && (text[j] === ' ' || text[j] === '\t')) j++;
-    if (text[j] === '\r') j++;
-    meter.scanned += j - at;
-    if (j < end && text[j] !== '\n') continue;
-    meter.delimiters++;
-    starts.push({ line: i, next: Math.min(j + 1, end) });
-    at = Math.max(at, j);
-    if (closing) break;
+    line = stop + 1;
   }
   const out: [number, number][] = [];
   for (let k = 0; k < starts.length - 1 && out.length < MAX_PARTS; k++) {
