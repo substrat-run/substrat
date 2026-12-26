@@ -4309,8 +4309,17 @@ export class ControlPlaneDO extends DurableObject {
       tables,
       next,
       ...(taken ? { copiedTables: taken.tables, bookmark } : {}),
+      ...(taken && mode === 'on' ? { referenceTables: this.referenceTables() } : {}),
       ...(referenceCheck ? { referenceCheck } : {}),
     };
+  }
+
+  /** #3389: each table this copy reads by reference, with the rows it held at the copy's instant. */
+  private referenceTables(): { table: string; kind: 'append-only' | 'log'; rows: number }[] {
+    const defs = this.sql
+      .exec(`SELECT * FROM ${COPY_TABLES_TABLE} WHERE reference IS NOT NULL ORDER BY ord`)
+      .toArray() as unknown as CopiedTableDef[];
+    return defs.map((d) => ({ table: d.name, kind: d.reference!, rows: Number(d.row_count) }));
   }
 
   /** The storage's PITR bookmark now, or null where there is no PITR (local dev, tests) or it failed. */

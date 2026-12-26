@@ -642,7 +642,7 @@ import {
   type QueryReader,
 } from './tenant-request-query.js';
 import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
-import type { DirectoryCopyByReference } from '@substrat-run/contracts';
+import type { DirectoryCopyByReference, DirectoryCopyReferenceReadout } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
 import type {
   DirectoryBackup,
@@ -776,6 +776,9 @@ import {
  * A refusal is thrown as an error carrying `status` (and, where the taxonomy has one, `code`): a
  * status under 500 is answered as the caller's problem, anything else is the platform's.
  */
+/** The failure ledger's operation for a fault in the by-reference directory copy (#3389), filed by the control plane's pass. */
+export const DIRECTORY_COPY_REFERENCE_FAULT_OPERATION = 'directory.backup.reference';
+
 export interface MailInTenantDoor {
   standing(host: ScopeHost, scope: { tenantId: TenantId; scopeId: ScopeId }): Promise<MailInStanding>;
   /** The address after the act: null once revoked. */
@@ -12835,6 +12838,44 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.get('/directory/backups', async (c) => {
     if (!options.directoryBackups) return refuseStatus(c, 501, 'no directory backup target configured');
     return c.json(await options.directoryBackups.list());
+  });
+
+  // Can the by-reference copy be relied on (#3389)? The last copy that read tables by reference, whether it was
+  // whole, and the faults filed against that read (`directory.backup.reference` in the failure ledger). One read for
+  // a person to answer "did it work last night" without the bucket. Registered before `:capturedAt`, which would
+  // take "reference" for a copy's address.
+  app.get('/directory/backups/reference', async (c) => {
+    if (!options.directoryBackups) return refuseStatus(c, 501, 'no directory backup target configured');
+    const mode = options.directoryBackupByReference ?? 'off';
+    const copies = await options.directoryBackups.list();
+    const last = copies.find((copy) => copy.reference) ?? null;
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const faults = (await c.var.admin.listOpsFailures(c.get('actor'), { operation: DIRECTORY_COPY_REFERENCE_FAULT_OPERATION, since, limit: 20 }))
+      .map((f) => ({ at: f.at, cause: f.stage, message: f.message }));
+    const verdict: DirectoryCopyReferenceReadout['verdict'] = !last
+      ? 'none'
+      : !last.reference!.whole
+        ? 'not-whole'
+        : copies[0] !== last
+          ? 'newest-not-by-reference'
+          : 'whole';
+    const note = {
+      whole: `The last copy by reference, taken ${last?.capturedAt}, holds every row it should. A restore from it finds all of them; the PITR rewind it names stays possible for 30 days.`,
+      'not-whole': 'The last copy by reference is missing rows it should hold (see problems). Do not rely on it: leave the switch off and report the copy.',
+      none: mode === 'on' ? 'No stored copy was taken by reference yet. The first one is taken at the next due pass; read this again after it.' : 'The switch is not on, so no copy reads by reference. Nothing to rely on yet.',
+      'newest-not-by-reference': 'The newest copy was taken the old way; the last by reference is older. Read the faults: the by-reference copy was refused or failed since.',
+    }[verdict];
+    const body: DirectoryCopyReferenceReadout = {
+      mode,
+      verdict,
+      newestCapturedAt: copies[0]?.capturedAt ?? null,
+      lastByReference: last
+        ? { capturedAt: last.capturedAt, whole: last.reference!.whole, problems: last.reference!.problems, tables: last.reference!.tables, bookmark: Boolean(last.bookmark) }
+        : null,
+      faults,
+      note,
+    };
+    return c.json(body);
   });
 
   // Take one NOW, cadence ignored — the pre-migration checkpoint an operator takes by

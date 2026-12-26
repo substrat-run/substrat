@@ -1662,6 +1662,24 @@ restore → keep serving), which is what turns this from a claim into a procedur
 1. `GET /api/directory/backups` — what is held, newest first. This is also the answer to *is
    the backup actually running?*, and the reason the routes 501 rather than answering an empty
    list when no store is bound: "nothing held" and "nobody is looking" must not read alike.
+1a. `GET /api/directory/backups/reference` (#3389) — can the by-reference copy be relied on. `verdict` is
+   `whole` (the last copy that read tables by reference holds every row it should, and `lastByReference.capturedAt`
+   says when), `not-whole`, `none` (the switch has not produced one yet) or `newest-not-by-reference` (a newer copy
+   was taken the old way, so read `faults`). `faults` are the failure-ledger rows `directory.backup.reference`, one
+   per day's copy and cause (`differs`, `refused`, `read-failed`), each saying what failed and what to do.
+
+   **What a restore from a by-reference copy finds.** The copy stores the rows it read: the pages hold the tables
+   themselves, so nothing in it points at a live table. What it leaves out is what already left the directory
+   before the copy: drained access-log rows (in R2 under `access-log/`), rows removed by the ledgers' retention
+   (gone by policy), and, once the K-70 prune is on, admin-log rows older than its window (in the lake only;
+   `directory-copy-reference.ts`). A restore from the copy alone has the rows the directory held that day.
+
+   **Turning it on in TEST, and reading one night.** Set `DIRECTORY_BACKUP_BY_REFERENCE=verify` first and read
+   `faults` after a night: an empty list and a `whole`-less `none` verdict mean `verify` found nothing differing
+   (it still copies everything). Then `on`; the next due pass stores one copy, and the same read says `whole` with
+   that copy's `capturedAt` and per-table `expected` and `read`. A `refused` fault on two days running means a
+   prune or a deploy is changing a table under the copy every night: do not leave the switch on. The production
+   switch stays with the owner.
 2. `GET /api/directory/backups/:capturedAt` — pull the dump to disk if you want it off-platform.
    It joins the copy's pages into one answer, so a copy larger than the control plane's isolate
    (today's are) cannot be served this way; read its manifest and pages from the bucket
