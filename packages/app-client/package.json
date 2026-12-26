@@ -18,6 +18,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./source-upload": {
+      "types": "./dist/source-upload.d.ts",
+      "default": "./dist/source-upload.js"
+    },
     "./query": {
       "types": "./dist/query.d.ts",
       "default": "./dist/query.js"
@@ -58,6 +62,7 @@
     }
   },
   "devDependencies": {
+    "@substrat-run/contracts": "workspace:*",
     "@tanstack/query-core": "^5.90.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",

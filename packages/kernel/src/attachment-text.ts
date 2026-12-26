@@ -151,6 +151,13 @@ export function kernelJobFor(
 export const ATTACHMENT_TEXT_BACKFILL_BATCH = 200;
 
 /**
+ * The most rows one page of carried text holds (#5260), as the stores take it and the app's route
+ * parses it: a page is read until its rows count 64 bytes each beside their text, up to a dump page
+ * (4 MiB), so no page the export serves is longer. A bound on what a take is asked to write at once.
+ */
+export const ATTACHMENT_TEXT_TAKE_MAX_ROWS = 65_537;
+
+/**
  * Refuse a job registered under the kernel's own module id — every adapter's `registerJob`
  * calls this first.
  *
@@ -373,7 +380,19 @@ export function reconcileAttachmentText(
    * load did not bring back go. Queueing there would add a run per attachment to the copy,
    * which its check refuses, and leave `pending` rows the carry then replaces.
    */
-  { queue = true }: { queue?: boolean } = {},
+  {
+    queue = true,
+    orphans = false,
+  }: {
+    queue?: boolean;
+    /**
+     * Also queue a `pending` row nothing is coming for: its latest run is done, or there is none. A carry
+     * onto another script ends with it, since a run the load brought as `running` may have finished on
+     * the destination before the carry's rows replaced the row it wrote (the predicate of
+     * `queueAttachmentTextBackfill`).
+     */
+    orphans?: boolean;
+  } = {},
 ): { removed: number; queued: number } {
   const removed = sql.query(
     `DELETE FROM _substrat_search__attachment_text
@@ -390,7 +409,23 @@ export function reconcileAttachmentText(
   );
   // One run each: a run id is a ULID, which SQL cannot mint.
   for (const { attachment_id } of queued) startAttachmentTextRun(sql, attachment_id, mintId(), at);
-  return { removed, queued: queued.length };
+  let orphaned = 0;
+  if (orphans) {
+    const ids = sql.query<{ id: string }>(
+      `SELECT a.id FROM _substrat_attachments a
+         JOIN _substrat_search__attachment_text t ON t.attachment_id = a.id
+        WHERE t.status = 'pending'
+          AND COALESCE((
+            SELECT r.status FROM _substrat_job_runs r
+             WHERE r.module_id = ? AND r.job = ? AND r.instance = a.id
+             ORDER BY r.id DESC LIMIT 1
+          ), 'none') NOT IN ('running', 'failed')`,
+      [ATTACHMENT_TEXT_MODULE, ATTACHMENT_TEXT_JOB],
+    );
+    for (const { id } of ids) startAttachmentTextRun(sql, id, mintId(), at);
+    orphaned = ids.length;
+  }
+  return { removed, queued: queued.length + orphaned };
 }
 
 // -- a scope class move carries its text (Track B) ----------------------------------------
@@ -408,6 +443,12 @@ export interface AttachmentTextCarryRow {
   readonly truncated: boolean;
   readonly detail: string | null;
   readonly updatedAt: string;
+  /**
+   * The digest of the attachment's bytes this text was read from (#5260), as the source's attachment
+   * row holds it. A carry onto another script trusts a row only where the destination's attachment
+   * of that id has the same digest. Absent from a side built before it: such a row is not verified.
+   */
+  readonly sha256?: string | null;
 }
 
 /** One page of a scope's text rows, by attachment id. `next`: where the next page starts after, or null at the end. */
@@ -449,11 +490,13 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
       truncated: number;
       detail: string | null;
       updated_at: string;
+      sha256: string | null;
     }>(
-      `SELECT attachment_id, status, extractor, body, body_bytes, truncated, detail, updated_at
-         FROM _substrat_search__attachment_text
-        WHERE attachment_id > ?
-        ORDER BY attachment_id
+      `SELECT t.attachment_id, t.status, t.extractor, t.body, t.body_bytes, t.truncated, t.detail, t.updated_at,
+              (SELECT a.sha256 FROM _substrat_attachments a WHERE a.id = t.attachment_id) AS sha256
+         FROM _substrat_search__attachment_text t
+        WHERE t.attachment_id > ?
+        ORDER BY t.attachment_id
         LIMIT ?`,
       [cursor, ATTACHMENT_TEXT_BACKFILL_BATCH],
     );
@@ -467,6 +510,7 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
         truncated: Number(r.truncated) === 1,
         detail: r.detail,
         updatedAt: r.updated_at,
+        sha256: r.sha256,
       });
       cursor = r.attachment_id;
       // A row's own columns count a little beside its body, so a page of bodiless rows ends too.
@@ -487,7 +531,19 @@ export function readAttachmentTextPage(sql: ScopedSql, after: string | null, max
  * here, as an extraction outcome is (`recordAttachmentText`). The index follows through its
  * triggers. Returns how many rows were written.
  */
-export function takeAttachmentTextPage(sql: ScopedSql, rows: readonly AttachmentTextCarryRow[], first: boolean): number {
+export function takeAttachmentTextPage(
+  sql: ScopedSql,
+  rows: readonly AttachmentTextCarryRow[],
+  first: boolean,
+  /**
+   * `verified` (#5260): a carry onto another script, where the bytes are not known to be the ones
+   * the text was read from. A row is taken only if it names the digest of the attachment held here;
+   * every other attachment is left without a row, for the carry's last step to queue
+   * (`reconcileAttachmentText`). A `pending` row is taken as it is: the run behind it came in the
+   * dump, and queueing another would extract it twice.
+   */
+  { verified = false }: { verified?: boolean } = {},
+): number {
   for (const r of rows) {
     if (typeof r.attachmentId !== 'string' || !TEXT_STATUSES.has(r.status) || typeof r.updatedAt !== 'string') {
       throw substratError('validation_failed', 'a carried attachment text row names an attachment, a status and when it was written');
@@ -496,16 +552,21 @@ export function takeAttachmentTextPage(sql: ScopedSql, rows: readonly Attachment
   if (first) sql.exec(`DELETE FROM _substrat_search__attachment_text`);
   let taken = 0;
   for (const r of rows) {
+    if (verified && typeof r.sha256 !== 'string') continue;
+    const digest = verified ? (r.sha256 ?? null) : null;
     const { changes } = sql.exec(
       `INSERT INTO _substrat_search__attachment_text
          (attachment_id, status, extractor, body, body_bytes, truncated, detail, updated_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM _substrat_attachments WHERE id = ?)
+        WHERE EXISTS (SELECT 1 FROM _substrat_attachments WHERE id = ? AND (? IS NULL OR sha256 = ?))
        ON CONFLICT (attachment_id) DO UPDATE SET
          status = excluded.status, extractor = excluded.extractor, body = excluded.body,
          body_bytes = excluded.body_bytes, truncated = excluded.truncated,
          detail = excluded.detail, updated_at = excluded.updated_at`,
-      [r.attachmentId, r.status, r.extractor, r.body, r.bodyBytes, r.truncated ? 1 : 0, r.detail, r.updatedAt, r.attachmentId],
+      [
+        r.attachmentId, r.status, r.extractor, r.body, r.bodyBytes, r.truncated ? 1 : 0, r.detail, r.updatedAt,
+        r.attachmentId, digest, digest,
+      ],
     );
     if (changes > 0) taken += 1;
   }

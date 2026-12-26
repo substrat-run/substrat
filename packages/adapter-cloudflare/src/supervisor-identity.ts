@@ -331,6 +331,8 @@ export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly strin
   '/internal/rewind': ['rewindToBookmark'],
   '/internal/redact-subject': ['redactSubject'],
   '/internal/delete-scope': ['destroyStorage'],
+  // #5260: the attachment text of a scope carried onto another script, read and taken.
+  '/internal/attachment-text': ['exportAttachmentTextPlatform', 'takeAttachmentTextPlatform'],
 });
 
 /** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
@@ -386,7 +388,7 @@ function canonical(value: unknown): string | undefined {
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
-const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence']);
+const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence', 'carriesAttachmentText']);
 
 /**
  * A restore's arguments against its signed body: the scope and the load options the door derives, and
@@ -412,6 +414,8 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
       provisionedFor: body.tenantId,
       expect: body.expect,
       fence: body.fence,
+      // #5260: present only when the door was told the text follows the load.
+      ...(body.carriesAttachmentText === true ? { carriesAttachmentText: true } : {}),
     })
   ) {
     return null;
@@ -426,7 +430,14 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
  * control plane's word on its body, and the app's code in the same isolate could otherwise spend it
  * first on arguments of its own (another subject, bookmark or dump).
  */
-function signedArguments(method: string, args: readonly unknown[], body: Record<string, unknown>, scopeId: string): readonly unknown[] | null {
+function signedArguments(
+  method: string,
+  args: readonly unknown[],
+  body: Record<string, unknown>,
+  scopeId: string,
+  /** The signed target's query: a GET's arguments are in it, since its body is empty. */
+  query: URLSearchParams,
+): readonly unknown[] | null {
   const held = (ok: boolean) => (ok ? args : null);
   switch (method) {
     case 'exportDump':
@@ -443,6 +454,30 @@ function signedArguments(method: string, args: readonly unknown[], body: Record<
         args[0] === body.bookmark &&
         (opts === undefined || (typeof opts === 'object' && opts !== null && Object.keys(opts).every((k) => k === 'force'))) &&
         (opts?.force ?? false) === (body.force ?? false),
+      );
+    }
+    // #5260: the page the door was signed for, read after an attachment id, and the rows it was signed to take.
+    case 'exportAttachmentTextPlatform': {
+      const opts = args[1] as { maxBytes?: unknown } | undefined;
+      const asked = query.get('maxBytes');
+      return held(
+        args.length <= 2 &&
+        (args[0] ?? null) === (query.get('after') || null) &&
+        (opts === undefined ||
+          (typeof opts === 'object' && opts !== null && Object.keys(opts).every((k) => k === 'maxBytes') &&
+            (opts.maxBytes === undefined ? asked === null : String(opts.maxBytes) === asked))),
+      );
+    }
+    case 'takeAttachmentTextPlatform': {
+      const opts = args[1] as Record<string, unknown> | undefined;
+      return held(
+        args.length === 2 &&
+        same(args[0], body.rows) &&
+        opts !== undefined && opts !== null && typeof opts === 'object' &&
+        Object.keys(opts).every((k) => k === 'first' || k === 'last' || k === 'expect') &&
+        opts.first === body.first &&
+        opts.last === body.last &&
+        same(opts.expect, body.expect),
       );
     }
     case 'importDumpChecked':
@@ -501,8 +536,11 @@ export async function admitSignedPlatform(input: {
   // The route the door received the call on, and whether it may reach this method. The path is read
   // off the signed target, which the verifier below holds to the envelope's digest.
   let path: string;
+  let query: URLSearchParams;
   try {
-    path = new URL(proof.target, 'https://door.invalid').pathname;
+    const target = new URL(proof.target, 'https://door.invalid');
+    path = target.pathname;
+    query = target.searchParams;
   } catch {
     return refuse('route');
   }
@@ -522,7 +560,7 @@ export async function admitSignedPlatform(input: {
   }
   if (body.tenantId !== undefined && body.tenantId !== lines.tenantId) return refuse('call');
   if (body.scopeId !== undefined && body.scopeId !== serves.scopeId) return refuse('call');
-  const args = signedArguments(input.method, input.args, body, serves.scopeId);
+  const args = signedArguments(input.method, input.args, body, serves.scopeId, query);
   if (args === null) return refuse('call');
   let wire: WireRefusalReason | undefined;
   const verdict = await verifyWireEnvelope({

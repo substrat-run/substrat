@@ -116,6 +116,7 @@ An app that does not serve it still works: each read is then made by its own rou
 | `/query` | Holds the answers and the pending writes | `@tanstack/query-core` |
 | `/lit` | `live`, `act` | `lit` |
 | `/react` | `useLive`, `act` | `react` |
+| `/source-upload` | `uploadSourceFile` and `createSourceUploadQueue`: a file to the customer's own storage, in parts, from the browser ([how](/concepts/files-at-source#sending-the-file-from-the-browser)) | nothing |
 
 Each dependency is an optional peer, so an app installs those it uses. `start` takes any `Store`, so
 another cache can take the place of `/query` without a change in a page.

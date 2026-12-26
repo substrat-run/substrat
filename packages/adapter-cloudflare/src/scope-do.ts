@@ -308,6 +308,7 @@ import {
   enqueueAttachmentText,
   reconcileAttachmentText,
   readAttachmentTextPage,
+  ATTACHMENT_TEXT_TAKE_MAX_ROWS,
   takeAttachmentTextPage,
   attachmentTextCensus,
   type AttachmentTextCarryPage,
@@ -1819,8 +1820,9 @@ type ImportDumpOptions = {
   /**
    * Track B: a scope class move only (`copyAndSeal`). The scope's attachment text goes with the move
    * (`takeAttachmentTextPage`, after the load), so the load queues no extraction for the attachments
-   * it brings back: it only drops the text of attachments it did not. Absent (a restore, a fork, a
-   * carry) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
+   * it brings back: it only drops the text of attachments it did not. #5260: so does a carry onto
+   * another script, whose text pages end with a take that queues what no row stood for. Absent (a
+   * restore, a fork) ⇒ the load re-queues extraction as before (`reconcileAttachmentText`).
    */
   carriesAttachmentText?: boolean;
 };
@@ -1894,6 +1896,12 @@ type LoadOpened = {
  * serves nothing (`ensureMigrations`): its tables hold part of a scope.
  */
 const STAGED_LOAD_KEY = 'substrat:staged-load';
+/**
+ * The scope class move's token a stage was opened under (`stagePage`), beside the stage it names: a
+ * stage a superseded move or rollback opened is one a later claim may replace. Key-value storage, so
+ * no table changes; dropped with the stage.
+ */
+const STAGE_FENCE_KEY = 'substrat:stage-fence';
 type StagedLoadState = {
   /** The stage the rows come from: a step naming another begins again. */
   stageId: string;
@@ -13827,6 +13835,7 @@ function scopeClass(
         keepPermissionFlags,
         onObjects,
         movedPeerCap,
+        carriesAttachmentText,
       }: ImportDumpOptions = {},
       stageId?: string,
     ): Promise<SwitchedOff[]> {
@@ -13888,7 +13897,7 @@ function scopeClass(
             objects,
             destScopeId,
             opened,
-            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected },
+            { sourceScopeId, exact, loadStamp, markCopy, provisionedFor, switchOff, onRolesProjected, carriesAttachmentText },
             repair,
             directory,
             stageId,
@@ -14352,7 +14361,7 @@ function scopeClass(
           const held = this.stageHead();
           // A page 0 that already opened this stage is a retry, answered below as one.
           if (seq === 0 && held?.stageId !== stageId) {
-            if (held) {
+            if (held && !this.supersededStage(held.stageId, transitionFence)) {
               // beginTransfer mints stage IDs as ULIDs. A stage from an older caller with a
               // non-ULID ID cannot prove it has expired, so only its owner may discard it.
               let openedAt: number;
@@ -14366,6 +14375,7 @@ function scopeClass(
             this.dropStage();
             for (const ddl of STAGE_TABLES_DDL) this.sql.exec(ddl);
             this.sql.exec(`INSERT INTO _substrat_stage (stage_id, next_seq) VALUES (?, 0)`, stageId);
+            if (transitionFence !== undefined) this.ctx.storage.kv.put(STAGE_FENCE_KEY, { stageId, fence: transitionFence });
           }
           const head = this.stageHead();
           if (head?.stageId !== stageId) throw substratError('precondition_failed', STAGE_GONE);
@@ -14803,8 +14813,25 @@ function scopeClass(
       return row ? { stageId: row.stage_id, nextSeq: Number(row.next_seq) } : null;
     }
 
-    /** Drop every staging table (#2450). Inside the caller's transaction. */
+    /**
+     * Whether the stage `stageId` was opened by a scope class move or rollback a later claim superseded,
+     * judged for a page 0 under `fence`, already admitted (`admitTransitionFence`): opened under an older
+     * token, so its run's every later write here is refused and nothing can continue it. A run stopped
+     * between staging page 0 and its first progress record leaves one no record names, which would hold
+     * every next rollback off for the stage's whole age-out. Never one the live claim opened (the same
+     * token), one opened with no token (a copy job's), or one whose load in pieces has begun.
+     */
+    private supersededStage(stageId: string, fence: number | undefined): boolean {
+      if (fence === undefined) return false;
+      const kv = this.ctx.storage.kv;
+      const opened = kv.get<{ stageId: string; fence: number }>(STAGE_FENCE_KEY);
+      if (opened?.stageId !== stageId || !(opened.fence < fence)) return false;
+      return kv.get<StagedLoadState>(STAGED_LOAD_KEY)?.stageId !== stageId;
+    }
+
+    /** Drop every staging table (#2450), and the token its stage was opened under. Inside the caller's transaction. */
     private dropStage(): void {
+      this.ctx.storage.kv.delete(STAGE_FENCE_KEY);
       const names = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '${STAGE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
@@ -15090,6 +15117,47 @@ function scopeClass(
           return { taken, marker: this.loadMarker() };
         }),
       );
+    }
+
+    /**
+     * #5260: `exportAttachmentTextPage` as the control plane's carry onto another script asks for it
+     * (`/internal/attachment-text`), a method of its own so a supervisor can hold it to the control
+     * plane's signature (`PLATFORM_SIGNED_SCOPE_CALLS`) without holding a move's own calls. A page is
+     * at most `SCOPE_DUMP_PAGE_MAX_BYTES`, whatever is asked.
+     */
+    exportAttachmentTextPlatform(after: string | null, opts: { maxBytes?: number } = {}): Promise<DoReply<AttachmentTextCarryPage>> {
+      const maxBytes = opts.maxBytes;
+      return this.exportAttachmentTextPage(after, {
+        maxBytes: maxBytes === undefined ? SCOPE_DUMP_PAGE_MAX_BYTES : Math.min(maxBytes, SCOPE_DUMP_PAGE_MAX_BYTES),
+      });
+    }
+
+    /**
+     * #5260: `takeAttachmentTextPage` as that carry takes a page: always verified against the digests,
+     * and at most `ATTACHMENT_TEXT_TAKE_MAX_ROWS` rows (a page the export can serve is never more).
+     */
+    takeAttachmentTextPlatform(
+      rows: readonly AttachmentTextCarryRow[],
+      opts: { first: boolean; last: boolean; expect?: LoadMarker },
+    ): Promise<DoReply<{ refused: 'changed' } | { taken: number; queued?: number; marker: LoadMarker }>> {
+      return replyOf(() => {
+        if (rows.length > ATTACHMENT_TEXT_TAKE_MAX_ROWS) {
+          throw substratError('validation_failed', `a page of attachment text holds at most ${ATTACHMENT_TEXT_TAKE_MAX_ROWS} rows`);
+        }
+        return this.revision.transactionSync(() => {
+          const now = this.loadMarker();
+          const { expect } = opts;
+          if (expect !== undefined && (now.loadStamp !== expect.loadStamp || now.revision !== expect.revision)) {
+            return { refused: 'changed' as const };
+          }
+          const spine = doSpineSql(this.sql);
+          const taken = takeAttachmentTextPage(spine, rows, opts.first, { verified: true });
+          // What no carried row stood for is extracted here, as a load that carried nothing would; and a
+          // row left pending whose run finished here meanwhile, which nothing else would extract again.
+          const queued = opts.last ? reconcileAttachmentText(spine, ulid, new Date().toISOString(), { orphans: true }).queued : undefined;
+          return { taken, ...(queued === undefined ? {} : { queued }), marker: this.loadMarker() };
+        });
+      });
     }
 
     /** The record of the class is the object form's: a facet's storage holds no other class. */

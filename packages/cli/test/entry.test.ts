@@ -201,6 +201,33 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).host).toBe('./host.js');
   });
 
+  // #4532 (D-96 step 6): the master half of the MCP chain, the register a module of the app's own exports.
+  const declareMcpApps = (source: string) => {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    pkg.substrat.entry.mcpApps = 'src/mcp-apps.ts';
+    write(root, 'package.json', JSON.stringify(pkg));
+    write(root, 'src/mcp-apps.ts', source);
+  };
+
+  it('passes the MCP apps register to the emitter (#4532)', async () => {
+    declareMcpApps('export function mcpAppRoutes() { return []; }\n');
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).mcpApps).toBe('./mcp-apps.js');
+  });
+
+  it('refuses an MCP apps module exporting no mcpAppRoutes (#4532)', async () => {
+    declareMcpApps('export const routes = [];\n');
+    pinEmitter(root, '9.9.9', RENDER_CONFIG);
+    await expect(emitEntry(root)).rejects.toThrow(/substrat\.entry\.mcpApps names src\/mcp-apps\.ts, which exports no mcpAppRoutes function/);
+  });
+
+  it('refuses a pinned emitter that would drop the MCP apps register (#4532)', async () => {
+    declareMcpApps('export function mcpAppRoutes() { return []; }\n');
+    pinEmitter(root, '0.1.0', 'export function renderEntry() { return "// no apps\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/model-emit 0\.1\.0 does not render substrat\.entry\.mcpApps/);
+  });
+
   it.each([
     ['passes the record key, its roles exported as SERVICE_ROLES', "['member']", null],
     ['refuses a provision module exporting no SERVICE_ROLES', null, /export SERVICE_ROLES/],

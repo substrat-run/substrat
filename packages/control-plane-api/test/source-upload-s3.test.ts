@@ -26,6 +26,8 @@ import { parseS3Xml } from '../src/s3-xml.js';
  * method or another length is refused here as it would be there.
  */
 const NOW = Date.parse('2026-12-25T12:00:00Z');
+/** A clock off the whole second, as production's is: a whole-second clock hid a link whose expiry disagreed with its own X-Amz-Date. */
+const NOW_MS = NOW + 437;
 const SECRET = 'S3CR3T/k+ey-0123456789abcdefABCDEF';
 const TOKEN = 'session/token+1';
 const KEY_ID = 'AKIDPLATFORM';
@@ -199,7 +201,7 @@ function calls(mode: Mode = {}, over: Partial<PlatformS3Target> = {}) {
   const host = t.urlStyle === 'path' ? 'files.example.net' : 'archive.files.example.net';
   const s3 = new SigningS3(host, t.urlStyle === 'path' ? '/archive/' : '/', mode);
   const uses: PlatformS3Use[] = [];
-  const platform = platformS3UploadCalls(t, { fetch: s3.fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
+  const platform = platformS3UploadCalls(t, { fetch: s3.fetch, platformDomains: PLATFORM, now: () => NOW_MS, onUse: (u) => void uses.push(u) });
   const call = <C extends SourceUploadCall>(request: C) => platform.call(request as Extract<SourceUploadCall, { op: C['op'] }>);
   return { s3, uses, call };
 }
@@ -226,6 +228,22 @@ describe('the five calls, made and signed by the platform', () => {
     const done = await call({ op: 'complete', key, uploadId: 'up/1+x', parts: [1, 2, 3].map((number) => ({ number, etag: `"p${number}"` })), ifNoneMatch: true });
     expect(done).toEqual({ ok: true, answer: { ok: true, resolved: { itemId: 'in box/Ärger + 100%.mov', path: key, size: 12 * MiB, contentType: 'video/mp4', etag: '"mp-3"' } } });
     expect(s3.seen.find((r) => r.method === 'POST' && r.url.includes('uploadId'))!.headers['if-none-match']).toBe('*');
+  });
+
+  it.each([
+    ['a part', 'up/1+x'],
+    ['a single PUT', null],
+  ] as const)('signs %s and answers its expiry from one instant, floored to the second, on a clock with milliseconds', async (_, uploadId) => {
+    const { call } = calls();
+    const key = 'team/a.bin';
+    const signed = await call({ op: 'parts', key, uploadId, contentType: 'application/pdf', parts: [{ number: 1, size: 10 }], expiresInSeconds: 300, ifNoneMatch: uploadId === null });
+    if (!signed.ok || !signed.answer.ok) throw new Error('no link');
+    const link = signed.answer.parts[0]!;
+    expect(new URL(link.url).searchParams.get('X-Amz-Date')).toBe('20261225T120000Z');
+    expect(link.expiresAt).toBe('2026-12-25T12:05:00.000Z');
+    const expect_ = { typedHost: 'files.example.net', urlStyle: 'path', bucket: 'archive', key, now: NOW_MS, expiresInSeconds: 300, answeredExpiresAt: link.expiresAt } as const;
+    const judged = uploadId === null ? judgeSourceUploadLink(link.url, { ...expect_, kind: 'put', ifNoneMatch: true }) : judgeSourceUploadLink(link.url, { ...expect_, kind: 'part', partNumber: 1, uploadId });
+    expect(judged).toMatchObject({ ok: true, expiresAt: link.expiresAt });
   });
 
   it('binds the method and the length into a link: the server refuses it for GET, DELETE or another length', async () => {
@@ -348,50 +366,61 @@ const SCOPE = '01JZ0000000000000000SCP001' as ScopeId;
 const SESSION = '01JZ0000000000000000SES001';
 const LIMITS: ProviderUploadLimits = { singlePutMaxBytes: 5 * 1024 * MiB, partMinBytes: 5 * MiB, partMaxBytes: 5 * 1024 * MiB, maxParts: 10_000, maxObjectBytes: 1024 * MiB, uniformParts: true };
 
+/**
+ * The relay over the platform's own signer and an S3 that verifies every signature. The clock is off the
+ * whole second and moves 137 ms at every read, signer and relay alike, as a production clock does.
+ */
+function relayOnPlatform() {
+  let t = NOW_MS;
+  const clock = () => (t += 137);
+  const s3 = new SigningS3('files.example.net', '/archive/');
+  const uses: PlatformS3Use[] = [];
+  const state = new Map<string, unknown>();
+  const settled: SourceUploadSettleBody['event'][] = [];
+  const landed: FileSourceChange[] = [];
+  const host = {
+    admin: {
+      getScopeRecord: async () => ({ id: SCOPE, tenantId: TENANT, vertical: 'files', status: 'active', kind: 'install', forkedFrom: null }),
+      connectionReach: async () => 'none',
+      listConnections: async () => [{ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null } as unknown as Connection],
+      getConnectorState: async (_c: string, key: string) => state.get(key) ?? null,
+      putConnectorState: async (_c: string, key: string, value: unknown) => void (value === null ? state.delete(key) : state.set(key, value)),
+      listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    },
+  } as unknown as ScopeHost;
+  const platform = platformS3UploadCalls(target(), { fetch: s3.fetch, platformDomains: PLATFORM, now: clock, onUse: (u) => void uses.push(u) });
+  const prepared: SourceUploadPrepared = {
+    ok: true,
+    binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
+    mode: 'read-write',
+    presign: { scheme: 's3-sigv4', urlStyle: 'path', signing: { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 't', region: 'r' } },
+    upload: { limits: LIMITS, conditionalCreate: true },
+    typedHost: 'files.example.net',
+    call: (request) => platform.call(request),
+    land: async (change) => void landed.push(change),
+  };
+  const redeemed: SourceUploadRedeemed = {
+    sessionId: SESSION, step: 'start', mintedBy: 'P1', sessionMintedBy: 'P1', entity: { entityType: 'folder', entityId: 'f1' }, size: 0, contentType: 'video/mp4', conflict: 'fail', maxBytes: 50 * 1024 * MiB, plan: null,
+  };
+  const options = {
+    proven: true,
+    redeem: async (_: unknown, body: { step: SourceUploadStep; target?: { size: number } }) => ({ ...redeemed, step: body.step, ...(body.target ? { size: body.target.size } : {}) }),
+    settle: async (_: unknown, body: SourceUploadSettleBody) => void settled.push(body.event),
+    uploader: async () => prepared,
+    now: clock,
+  };
+  const common = { tenantId: TENANT, scopeId: SCOPE, proof: 'sbsu_' + 'A'.repeat(43), connectionId: 'conn-1', sessionId: SESSION };
+  const step = <S extends SourceUploadStep>(s: S, more: Record<string, unknown> = {}) => relaySourceUpload(host, platformActorId.parse('01JZ0000000000000000ACT001'), s, { ...common, ...more }, options as never);
+  const problems: string[] = [];
+  const tryStep = async (p: Promise<unknown>) => p.catch((e: unknown) => void problems.push(JSON.stringify(e, Object.getOwnPropertyNames(e as object))));
+  return { s3, uses, state, settled, landed, step, problems, tryStep };
+}
+
 describe('the relay on the platform-signed calls (the relay does not change)', () => {
   it('starts, signs, resumes and completes a multipart upload, lands it, and leaves the secret in no log, problem, use, event or row', async () => {
     const logged: string[] = [];
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => void logged.push(JSON.stringify(a))));
-    const s3 = new SigningS3('files.example.net', '/archive/');
-    const uses: PlatformS3Use[] = [];
-    const state = new Map<string, unknown>();
-    const settled: SourceUploadSettleBody['event'][] = [];
-    const landed: FileSourceChange[] = [];
-    const host = {
-      admin: {
-        getScopeRecord: async () => ({ id: SCOPE, tenantId: TENANT, vertical: 'files', status: 'active', kind: 'install', forkedFrom: null }),
-        connectionReach: async () => 'none',
-        listConnections: async () => [{ id: 'conn-1', tenantId: TENANT, vertical: 'files', provider: 'acme.files', status: 'active', ownerScopeId: null, externalAccountRef: null } as unknown as Connection],
-        getConnectorState: async (_c: string, key: string) => state.get(key) ?? null,
-        putConnectorState: async (_c: string, key: string, value: unknown) => void (value === null ? state.delete(key) : state.set(key, value)),
-        listConnectorState: async (_c: string, prefix: string) => [...state].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })),
-      },
-    } as unknown as ScopeHost;
-    const platform = platformS3UploadCalls(target(), { fetch: s3.fetch, platformDomains: PLATFORM, now: () => NOW, onUse: (u) => void uses.push(u) });
-    const prepared: SourceUploadPrepared = {
-      ok: true,
-      binding: { scopeId: SCOPE, operation: 'files/land', permission: 'files:land', options: { fileSourceRoot: { bucket: 'archive', prefix: 'team' } }, declared: {}, boundAt: '2026-12-01T00:00:00.000Z' } as never,
-      mode: 'read-write',
-      presign: { scheme: 's3-sigv4', urlStyle: 'path', signing: { accessKeyId: 'k', secretAccessKey: 's', sessionToken: 't', region: 'r' } },
-      upload: { limits: LIMITS, conditionalCreate: true },
-      typedHost: 'files.example.net',
-      call: (request) => platform.call(request),
-      land: async (change) => void landed.push(change),
-    };
-    const redeemed: SourceUploadRedeemed = {
-      sessionId: SESSION, step: 'start', mintedBy: 'P1', sessionMintedBy: 'P1', entity: { entityType: 'folder', entityId: 'f1' }, size: 0, contentType: 'video/mp4', conflict: 'fail', maxBytes: 50 * 1024 * MiB, plan: null,
-    };
-    const options = {
-      proven: true,
-      redeem: async (_: unknown, body: { step: SourceUploadStep; target?: { size: number } }) => ({ ...redeemed, step: body.step, ...(body.target ? { size: body.target.size } : {}) }),
-      settle: async (_: unknown, body: SourceUploadSettleBody) => void settled.push(body.event),
-      uploader: async () => prepared,
-      now: () => NOW,
-    };
-    const common = { tenantId: TENANT, scopeId: SCOPE, proof: 'sbsu_' + 'A'.repeat(43), connectionId: 'conn-1', sessionId: SESSION };
-    const step = <S extends SourceUploadStep>(s: S, more: Record<string, unknown> = {}) => relaySourceUpload(host, platformActorId.parse('01JZ0000000000000000ACT001'), s, { ...common, ...more }, options as never);
-    const problems: string[] = [];
-    const tryStep = async (p: Promise<unknown>) => p.catch((e: unknown) => void problems.push(JSON.stringify(e, Object.getOwnPropertyNames(e as object))));
+    const { s3, uses, state, settled, landed, step, problems, tryStep } = relayOnPlatform();
 
     const size = 40 * MiB;
     const started = await step('start', { target: { directory: 'clips', name: 'a.mov', size, contentType: 'video/mp4', conflict: 'fail' } });
@@ -419,5 +448,25 @@ describe('the relay on the platform-signed calls (the relay does not change)', (
     const wire = JSON.stringify(s3.seen);
     expect(wire).not.toContain(SECRET);
     expect(wire).not.toContain(encodeURIComponent(SECRET));
+  });
+
+  it('runs a single PUT through status and complete, and aborts a multipart upload, on the same clock', async () => {
+    const { s3, settled, landed, step } = relayOnPlatform();
+    expect(await step('start', { target: { directory: 'clips', name: 'b.pdf', size: 10, contentType: 'application/pdf', conflict: 'fail' } })).toMatchObject({ plan: { kind: 'single' } });
+    const [link] = (await step('parts', { parts: [{ number: 1 }] })).links;
+    expect(await step('status')).toEqual({ kind: 'single', present: false });
+    expect(await s3.browser('PUT', link!.url, link!.headers, 10)).toBe(200);
+    expect(await step('status')).toEqual({ kind: 'single', present: true });
+    expect(await step('complete')).toEqual({ itemId: 'clips/b.pdf' });
+    expect(landed).toMatchObject([{ change: 'upsert', itemId: 'clips/b.pdf', size: 10 }]);
+
+    const other = { sessionId: '01JZ0000000000000000SES002' };
+    await step('start', { ...other, target: { directory: 'clips', name: 'c.mov', size: 40 * MiB, contentType: 'video/mp4', conflict: 'fail' } });
+    const parts = (await step('parts', { ...other, parts: [{ number: 1 }] })).links;
+    expect(await s3.browser('PUT', parts[0]!.url, parts[0]!.headers, 16 * MiB)).toBe(200);
+    expect(s3.uploads.size).toBe(1);
+    await step('abort', other);
+    expect(s3.uploads.size).toBe(0);
+    expect(settled.at(-1)).toMatchObject({ kind: 'ended', outcome: 'aborted' });
   });
 });
