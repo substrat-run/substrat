@@ -210,6 +210,20 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect(await host.admin.getScopeRecord(staff, t, s)).toBeUndefined();
   });
 
+  it('an archive that asks for its copy first takes it while the app serves, and a copy it cannot take leaves the app serving', async () => {
+    const t = await team();
+    const s = await install(t);
+    refuses = () => true;
+    const refused = await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+    expect(await list(t, s)).toHaveLength(0);
+    refuses = () => false;
+    expect((await call(`/tenants/${t}/scopes/${s}/archive`, 'POST', { backup: true })).status).toBe(200);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('archived');
+    expect(await list(t, s)).toHaveLength(1);
+  });
+
   it('a reap whose ends cannot be filed is not finished, and asking again ends every copy', async () => {
     const t = await team();
     const s = await install(t);

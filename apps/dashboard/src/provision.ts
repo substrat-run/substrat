@@ -26,7 +26,7 @@ import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@s
 import { invitesModule } from '@substrat-run/engine-invites';
 import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
-import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
+import { ControlPlaneError, TenantNarrowedControlPlane, keptServingRefusal, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
 import {
   INSTALL_STEPS,
@@ -621,6 +621,12 @@ export async function deprovisionApp(
      * walks apps that still exist, so it cannot clear this one afterwards.
      */
     mcpIssuerScopeId?: ScopeId;
+    /**
+     * Ask the plane for the app's backup before the archive (a delete that will wipe the data): a
+     * backup that cannot be taken stops the delete with the app serving, its record, names and
+     * sign-in as they were.
+     */
+    backupFirst?: boolean;
   },
 ): Promise<void> {
   // 1. Authorize + record, in the caller's own dashboard scope — the "can they?" half,
@@ -642,10 +648,13 @@ export async function deprovisionApp(
     // would be skipped and the delete would answer done over an app still serving.
     if (listed.entries.length > 0) {
       const cur = await readArchivable(input.controlPlane, input.appScopeId);
-      early = await archiveConnected(input.controlPlane, input.appScopeId, cur).then(
+      early = await archiveConnected(input.controlPlane, input.appScopeId, cur, input.backupFirst).then(
         () => ({}),
         (e: unknown) => {
           if (isInstallBound(e)) throw e;
+          // Refused for want of the copy: nothing was archived, so the record stays too.
+          const kept = input.backupFirst ? keptServingRefusal(e) : null;
+          if (kept) throw new ControlPlaneError((e as ControlPlaneError).status, kept, undefined, { body: (e as ControlPlaneError).body });
           return { failed: e };
         },
       );
@@ -698,7 +707,7 @@ export async function deprovisionApp(
   //    forever. Skip the transition when it no longer applies, but still release any
   //    hostname rows an earlier attempt left bound (unbind is itself idempotent).
   if (input.controlPlane) {
-    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId));
+    if (early === null) await archiveConnected(input.controlPlane, input.appScopeId, await readArchivable(input.controlPlane, input.appScopeId), input.backupFirst);
     else if ('failed' in early) throw early.failed;
     await input.controlPlane.unbindScopeHostnames(input.appScopeId);
   } else {
@@ -719,9 +728,9 @@ export async function deprovisionApp(
  * exception: archiving it also turns its sign-in client off, and a repeat finishes what an attempt
  * could not. Before the hostname goes, since that client still sends people there.
  */
-async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead): Promise<void> {
+async function archiveConnected(cp: TenantNarrowedControlPlane, appScopeId: ScopeId, cur: ScopeRead, backupFirst?: boolean): Promise<void> {
   const unfinished = cur?.status === 'archived' && (await cp.listVerticals()).some((v) => v.slug === cur.vertical && v.builtForScope);
-  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId);
+  if (cur && (ARCHIVABLE_STATUSES.has(cur.status) || unfinished)) await cp.archiveScope(appScopeId, backupFirst ? { backup: true } : undefined);
 }
 
 type ScopeRead = Awaited<ReturnType<TenantNarrowedControlPlane['scopeStatus']>>;
@@ -799,7 +808,7 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  * (or never in the directory) is not reaped again.
  */
 export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprovisionApp>[1]): Promise<string | null> {
-  await deprovisionApp(host, input);
+  await deprovisionApp(host, { ...input, backupFirst: true });
   const { tenantId } = input.node;
   if (input.controlPlane) {
     try {
