@@ -7,6 +7,16 @@
 #
 # Base: cloudflare/sandbox — pinned to the @cloudflare/sandbox SDK version in
 # apps/builder/package.json; the two MUST move together.
+#
+# The install comes before the sources (apps/builder/src/install-inputs.mjs): only the lockfile,
+# the workspace file, every package.json and the bins checked in as files are in front of it. The
+# install is the image's largest layer by far, and a build reading its cache from the image the
+# last deploy pushed (tools/builder-deploy.sh) reuses it whenever those inputs are unchanged, so
+# the registry already holds it and the push carries only the layers from `COPY . .` on.
+FROM docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c28c390fd5706d42ef70fb669e275248e7b AS install-inputs
+COPY . /context
+RUN node /context/apps/builder/src/install-inputs.mjs /context /inputs
+
 FROM docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c28c390fd5706d42ef70fb669e275248e7b
 
 # The repo pins pnpm@10.10.0 via packageManager. The sandbox base image ships
@@ -14,17 +24,23 @@ FROM docker.io/cloudflare/sandbox:0.12.14@sha256:b8175e89ae5efd83987ffd5056f57c2
 RUN npm install -g pnpm@10.10.0
 
 WORKDIR /workspace/substrat
+
+# Warm node_modules (native modules built for linux/amd64 here — the one thing mode A can never
+# verify, §3.1), from the install inputs alone. The copy is keyed on their content, so it and the
+# install are reused from the cache while they are unchanged.
+COPY --from=install-inputs /inputs/ ./
+RUN pnpm install --frozen-lockfile
+
 COPY . .
 
 # The held files (#4196): every file of this checkout kept by content at /workspace/held, before
-# install and build can change one, so a push names a file the image holds instead of sending it.
-# The deploy writes the index of the same checkout beside the worker (apps/builder cf:deploy).
+# the build can change one, so a push names a file the image holds instead of sending it. The
+# install above wrote only under node_modules, which the store skips, and `COPY . .` laid every
+# checkout file down after it. The deploy writes the index of the same checkout beside the worker
+# (apps/builder cf:deploy).
 RUN node apps/builder/src/held-store.mjs store /workspace/substrat /workspace/held
 
-# Warm everything: node_modules (native modules built for linux/amd64 here —
-# the one thing mode A can never verify, §3.1) and every package's dist, so the
-# tier-1 gates and the generated apps' dev servers start instantly.
-RUN pnpm install --frozen-lockfile
+# Every package's dist, so the tier-1 gates and the generated apps' dev servers start instantly.
 RUN pnpm -r build
 
 # The model phase precedes a project's package manifest. Published project deps

@@ -155,10 +155,12 @@ jobs:
       # stopped after 8 minutes, with its docker child, and only a stopped try is tried once more,
       # a minute later. A deploy failing for any other reason fails at once
       # (tools/deploy-try-twice.sh says why the second try is safe). The step's own limit
-      # is the backstop if the script itself hangs.
+      # is the backstop if the script itself hangs. The image is built and pushed by
+      # tools/builder-deploy.sh, reading its cache from the image the last deploy pushed, and the
+      # deploy names it by digest.
       - name: Deploy builder studio
         if: steps.gate.outputs.release == 'true'
-        run: bash tools/deploy-try-twice.sh 480 pnpm --filter @substrat-run/builder cf:deploy
+        run: bash tools/deploy-try-twice.sh 480 bash tools/builder-deploy.sh prod
         timeout-minutes: 20
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
