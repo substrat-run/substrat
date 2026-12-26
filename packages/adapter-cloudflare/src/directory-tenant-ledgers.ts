@@ -158,8 +158,14 @@ export function recordOpsFailureIn(store: TouchStore, row: OpsFailureRow, only: 
  * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). While the scope's newest such row
  * is younger than this, a pulse writes nothing, so an adapter that pulses on every pass of a window (two,
  * two minutes apart) writes one row a window. Not longer: with one pass in a window and that pass missed, a
- * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence
- * (`test/sweep-pulse-rule.test.ts` holds it with the real constants).
+ * ten-minute window plus a threshold over ten leaves a gap of thirty minutes, which is silence.
+ *
+ * What holds, and what does not (`test/sweep-pulse-rule.test.ts`, passes drifting as the real sweeper's do,
+ * 120 s plus the pass's own length): with no pass missed, a live scope's newest row is at most about 21
+ * minutes old; with ONE pass missed, about 29.8, which is 0.2 minutes under the thirty the dashboard allowed
+ * and so 2.2 under the thirty-two it allows since this rule (one pass more). Two missed passes can reach
+ * silence, as they can without the rule, but it brings that tail nearer: that is the narrower margin the
+ * rule costs, and it is the owner's to accept.
  */
 export const PULSE_ROW_REFRESH_MS = 8 * 60_000;
 
