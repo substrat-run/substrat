@@ -1,5 +1,12 @@
 # @substrat-run/attachment-extractors
 
+## 0.2.164
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
 ## 0.2.163
 
 ### Patch Changes

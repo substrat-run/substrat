@@ -111,7 +111,8 @@ jobs:
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
           corner cold_app_build '^(demos/[^/]+/package\.json$|demos/[^/]+/app/|packages/[^/]+/(package\.json|tsconfig[^/]*\.json)$|apps/builder/src/(build-runner|workspace-build)\.ts$|tools/cold-app-build\.mts$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
-          # On main, deploy-test builds and checks the builder image itself; this job is the PR's.
+          # On a push it is skipped on purpose, a builder.Dockerfile change included: deploy-test builds the same
+          # image and checks it before pushing it (tools/builder-deploy.sh), so this job is the PR's only.
           # The image installs only some members, so it also runs on a change to what the image check's
           # step 5 bundles (tools/builder-image-corner.test.mjs holds this pattern to that list).
           if [ "$EVENT" = "pull_request" ]; then
@@ -1232,7 +1233,9 @@ jobs:
   deploy-test:
     needs: test
     # A push, not the nightly run: that one tests main again, it deploys nothing new.
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
+    # `test` is the verdict, and a corner job it needs (builder-image) is skipped on every push. An `if:`
+    # with no status function gets success(), which a skipped ancestor fails, so the check is written out.
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.TEST_ENV_READY == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency: deploy-test # never overlap two test deploys

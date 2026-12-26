@@ -1,5 +1,19 @@
 # @substrat-run/control-plane-api
 
+## 0.303.0
+
+### Minor Changes
+
+- 7ad47f4: The plugin-hosts read also answers `installs`: every plugin install short of reaped, bound to a host or not, which a delete's export prompt judges by.
+
+### Patch Changes
+
+- 9f4b999: Starting a multipart upload reads the storage's answer by what it holds, not by the name of its root: status 200, XML the platform's reader takes, a root that is not an error, and exactly one `UploadId` child (printable ASCII without a space, 1 to 1024 characters), and no `Part`, `Upload` or `IsTruncated` child. An S3-compatible server that names the root `InitiateMultipartUpload` now starts an upload; an `Error` root under 200 is refused (a refused credential as such, any other code as unreachable), and anything else is still refused as not S3's.
+- 2ffdc79: A storage connection whose last use failed (status `error`) still serves read links, processing, uploads and the mode door, and its open uploads are still ended; only a withdrawn connection is refused. The next good use sets it active again, as before.
+- 2fba41e: A credential refusal the storage's error body names, at the start or the completion of a multipart upload, is recorded as a failed use of the connection with a fixed text, as a refused credential's status already was, so it no longer notes a connection in error as healthy. The answer to the caller is unchanged.
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
 ## 0.302.0
 
 ### Minor Changes
