@@ -1,0 +1,173 @@
+/**
+ * Track B (`scope-facet-move.ts`, scope-facets.md §6): a move pins the supervisor's tenant, so a scope
+ * that is idle when it moves runs its due work with nobody calling it. Until the tenant is pinned the
+ * supervisor refuses the facet's calls to the sweeper, and only an invocation pinned it, so such a scope
+ * ran no purge and no schedule until something called it. The move pins from its own record: the tenant
+ * it read from the source's receipt, which its load held the copy to, on the load's final step, before
+ * the route points at the facet. A scope moved before that is pinned by the sweeper's next pass, which
+ * names the tenant its roster holds for each schedule it reads (`dueScheduleGate`) and leaves the work to
+ * the scope's alarm, which can then ask the sweeper again.
+ */
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
+import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { DUE_MODULE_ID } from '../../contract-tests/dist/schedule-due-module.js';
+import { PURGE_ALARM_KEY, type PurgeAlarmState } from '../src/scope-do.js';
+import { SCOPE_SWEEPER_NAME, type ScopeSweeperDo } from '../src/scope-sweeper-do.js';
+import { PIN_OWNER_ROLE, PIN_ROLES } from './fixture/pin-module.js';
+import { pinHost, type PinEnv } from './fixture/worker.js';
+
+const e = env as unknown as PinEnv;
+const owner = principalId.parse(ulid());
+/** The app that runs both classes: every call goes where the record says. */
+const routed = pinHost(e.PIN_OBJECT_SCOPE, e.PIN_SCOPE);
+const sweeper = () => e.PIN_SWEEPER.get(e.PIN_SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
+const supervisor = (s: ScopeId) => e.PIN_SCOPE.get(e.PIN_SCOPE.idFromName(s));
+const objectDo = (s: ScopeId) => e.PIN_OBJECT_SCOPE.get(e.PIN_OBJECT_SCOPE.idFromName(s));
+const objectSql = (s: ScopeId, q: string, ...params: unknown[]) =>
+  runInDurableObject(objectDo(s), (_i, state) => state.storage.sql.exec(q, ...params).toArray());
+const facetSql = (s: ScopeId, q: string, ...params: unknown[]) =>
+  (supervisor(s) as unknown as { fixtureSql(q: string, p: unknown[]): Promise<Record<string, unknown>[]> }).fixtureSql(q, params);
+const pinned = (s: ScopeId) =>
+  runInDurableObject(supervisor(s), (_i, state) =>
+    (state.storage.sql.exec(`SELECT value FROM _substrat_supervisor WHERE key = 'tenant'`).toArray()[0]?.['value'] as string | undefined) ?? null,
+  );
+/** What a quiet scope runs by itself: whether its binned bin is gone, and how often its reminder fired. */
+const done = async (s: ScopeId) => ({
+  bins: Number((await facetSql(s, 'SELECT COUNT(*) AS n FROM fixture_bins'))[0]!['n']),
+  fires: Number((await facetSql(s, `SELECT fires FROM due_reminders WHERE id = 'r'`))[0]!['fires']),
+});
+/** What an alarm or a move's wake does shortly: on a busy machine, later than `waitFor`'s own second. */
+const eventually = (seen: () => unknown) => vi.waitFor(seen, { timeout: 10_000, interval: 50 });
+
+/**
+ * An object-form scope as it runs today, its alarm holding a purge and a `due: 'event'` schedule, both
+ * due, and then left alone: its alarm unset, so nothing runs them before the move. On the sweeper's roster.
+ */
+async function quietScope(): Promise<{ t: TenantId; s: ScopeId }> {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await routed.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PIN_ROLES, ownerRoleKey: PIN_OWNER_ROLE });
+  await sweeper().noteScope(t, s);
+  // Held while it is set up, so the object form's alarm runs nothing of it.
+  const hold = (notBefore: number | undefined) =>
+    runInDurableObject(objectDo(s), async (_i, state) => {
+      const { notBefore: _n, ...held } = (await state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY)) ?? ({ tenantId: t, scopeId: s } as PurgeAlarmState);
+      await state.storage.put(PURGE_ALARM_KEY, { ...held, tenantId: t, scopeId: s, ...(notBefore !== undefined ? { notBefore } : {}) } satisfies PurgeAlarmState);
+      await state.storage.deleteAlarm();
+    });
+  await hold(Date.now() + 86_400_000);
+  // A pass hands the scope's `due: 'event'` schedule to its alarm.
+  await routed.runDueSchedules(DUE_MODULE_ID as never, t, s, { alarmRunsPurges: true, alarmRunsDue: true });
+  const scope = await routed.getScope(owner, t, s);
+  await scope.invoke('bins/add', { binId: 'b' });
+  await scope.invoke('bins/trash', { binId: 'b' });
+  await scope.invoke('due/add', { id: 'r', at: new Date(Date.now() - 1_000).toISOString() });
+  // The bin past its horizon, as the clock would put it.
+  await objectSql(s, `INSERT INTO _substrat_state_moves (entity_type, entity_id) VALUES ('bin', 'b')`);
+  await objectSql(s, 'UPDATE fixture_bins SET _substrat_trashed_at = ? WHERE id = ?', new Date(Date.now() - 3 * 86_400_000).toISOString(), 'b');
+  await objectSql(s, `DELETE FROM _substrat_state_moves WHERE entity_type = 'bin' AND entity_id = 'b'`);
+  await hold(undefined);
+  expect(await runInDurableObject(objectDo(s), (_i, state) => state.storage.get<PurgeAlarmState>(PURGE_ALARM_KEY))).toMatchObject({ schedules: true });
+  return { t, s };
+}
+
+/**
+ * Count the supervisor's own writes from here on, per table: each statement's rows (index entries
+ * included) under its table, each key a `put` or `delete` touches under `kv`, each alarm set or deleted
+ * under `alarm`. Installed on the object's own storage, so the writes later calls make are counted.
+ */
+const TALLY = Symbol.for('substrat.test.pin-tally');
+const tallied = (s: ScopeId) =>
+  runInDurableObject(supervisor(s), (_i, state) => {
+    const tally: Record<string, number> = {};
+    (globalThis as Record<symbol, Record<string, number>>)[TALLY] = tally;
+    const add = (table: string, n: number) => {
+      if (n > 0) tally[table] = (tally[table] ?? 0) + n;
+    };
+    const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const sqlApi = state.storage.sql as unknown as { exec: (q: string, ...b: unknown[]) => { rowsWritten: number } };
+    const exec = sqlApi.exec.bind(sqlApi);
+    sqlApi.exec = (q, ...b) => {
+      const cursor = exec(q, ...b);
+      const table = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+(\w+)/i.exec(q)?.[1];
+      if (table) queueMicrotask(() => add(table, cursor.rowsWritten));
+      return cursor;
+    };
+    for (const method of ['put', 'delete', 'setAlarm', 'deleteAlarm'] as const) {
+      const original = storage[method]!.bind(state.storage);
+      storage[method] = (key: unknown, ...rest: unknown[]) => {
+        const alarm = method === 'setAlarm' || method === 'deleteAlarm';
+        add(alarm ? 'alarm' : 'kv', alarm || typeof key === 'string' ? 1 : Array.isArray(key) ? key.length : Object.keys(key as object).length);
+        return original(key, ...rest);
+      };
+    }
+  });
+const tallyOf = () => ({ ...(globalThis as Record<symbol, Record<string, number>>)[TALLY] });
+
+describe('a move pins the supervisor\'s tenant (Track B, scope-facets.md §6)', () => {
+  it('an idle scope moved with a purge and a schedule due runs both, with nobody calling it', async () => {
+    const { t, s } = await quietScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect(await pinned(s)).toBe(t);
+    // Nothing calls the scope: the move's own wake runs its alarm, which asks the sweeper.
+    await eventually(async () => expect(await done(s)).toEqual({ bins: 0, fires: 1 }));
+  });
+
+  it('a rollback and a second move leave the pin as it was', async () => {
+    const { t, s } = await quietScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    await routed.rollbackScopeFromFacetLocal(s);
+    expect(await routed.scopeClassLocal(s)).toBe('object');
+    expect(await pinned(s)).toBe(t);
+    await routed.moveScopeIntoFacetLocal(s);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect(await pinned(s)).toBe(t);
+  });
+
+  it('a scope moved before a move pinned its tenant is pinned by the sweeper\'s next pass, and its alarm then runs its due work', async () => {
+    const { t, s } = await quietScope();
+    await routed.moveScopeIntoFacetLocal(s);
+    // The move's own wake runs what is due first, so the reminder below is the only work left.
+    await eventually(async () => expect(await done(s)).toEqual({ bins: 0, fires: 1 }));
+    // The moved-out object form's alarm is silenced: it asks the same sweeper, which would pin the tenant
+    // the same way the pass does, and this test is about the pass.
+    await runInDurableObject(objectDo(s), (_i, state) => state.storage.deleteAlarm());
+    // As a move before this one left it: no tenant pinned, and its alarm's sweeper calls refused.
+    await runInDurableObject(supervisor(s), async (_i, state) => {
+      state.storage.sql.exec(`DELETE FROM _substrat_supervisor WHERE key = 'tenant'`);
+      await state.storage.deleteAlarm();
+    });
+    await runInDurableObject(supervisor(s), (_i, state) => state.abort('pin test: forget the cached pin')).catch(() => undefined);
+    // The reminder due again, and its schedule with it, as an operation's `scheduleDue` would make it.
+    const at = new Date(Date.now() - 1_000).toISOString();
+    await facetSql(s, `UPDATE due_reminders SET fired_at = NULL, fires = 0, at = ?`, at);
+    await facetSql(s, `UPDATE _substrat_schedule_state SET due_at = ? WHERE schedule_op = 'due/fire'`, at);
+    await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + 86_400_000));
+    await runDurableObjectAlarm(supervisor(s));
+    expect(await pinned(s)).toBeNull();
+    expect((await done(s)).fires).toBe(0);
+    // The sweeper's pass names the tenant its roster holds; the facet's receipt agrees, so it pins.
+    // The budget: the pin is one row of `_substrat_supervisor` (2 with its index entry), written by the first
+    // pass and never again. The rest is the supervisor's two alarm writes for each call it forwards (nine
+    // on this pass), which the pin does not change.
+    await tallied(s);
+    const outcome = await sweeper().sweepNow();
+    const first = tallyOf();
+    expect('error' in outcome ? outcome.error : null).toBeNull();
+    expect(await pinned(s)).toBe(t);
+    await tallied(s);
+    await sweeper().sweepNow();
+    expect({ first, second: tallyOf() }).toEqual({ first: { _substrat_supervisor: 2, alarm: 18 }, second: { alarm: 18 } });
+    // The refused run left the alarm to ask again after the cadence (an hour): that hour passes, as the
+    // clock would, and the alarm now reaches the sweeper.
+    const probe = supervisor(s) as unknown as { fixtureGet(k: string): Promise<unknown>; fixturePut(k: string, v: unknown): Promise<void> };
+    const { notBefore: _n, untilPass: _u, ...waited } = (await probe.fixtureGet(PURGE_ALARM_KEY)) as PurgeAlarmState;
+    await probe.fixturePut(PURGE_ALARM_KEY, waited satisfies PurgeAlarmState);
+    await runInDurableObject(supervisor(s), (_i, state) => state.storage.setAlarm(Date.now() + 86_400_000));
+    await runDurableObjectAlarm(supervisor(s));
+    await eventually(async () => expect((await done(s)).fires).toBe(1));
+  });
+});
