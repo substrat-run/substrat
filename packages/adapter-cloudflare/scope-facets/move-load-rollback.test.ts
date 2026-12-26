@@ -16,6 +16,7 @@ import {
   definiteMoveFailure,
   FACET_MOVE_KEY,
   FACET_ROUTE_BACK_PENDING,
+  FACET_ROUTE_BACK_WAIT_MS,
   FACET_MOVE_MAX_STALLS,
   FacetMoveError,
   FacetMovePaused,
@@ -469,8 +470,11 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
       scopeId: s, tenantId: t, from: side(e.SCOPE, s), to: side(e.OBJECT_SCOPE, s), toClass: 'object', fence,
       onProgress: async (p) => void (await objectStub(s).noteFacetRollback(fence, p)),
     });
-    // A call meanwhile waits for the run holding the claim to move the route, and is refused in words saying so.
+    // A call meanwhile waits for the run holding the claim to move the route, at most the production bound, and is
+    // refused in words saying so (the one test that waits that bound out).
+    const asked = Date.now();
     await expect(count(routed, t, s)).rejects.toThrow(FACET_ROUTE_BACK_PENDING);
+    expect(Date.now() - asked).toBeGreaterThanOrEqual(FACET_ROUTE_BACK_WAIT_MS);
     // Recording its load armed the object form's wake for when its claim lapses; a wake before that leaves
     // the route to the run that holds the claim.
     const lease = await runInDurableObject(stub, async (_i, state) => (await state.storage.get<{ until: number }>(SCOPE_TRANSITION_KEY))!.until);
