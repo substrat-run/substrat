@@ -42,10 +42,10 @@ const put = (db: DatabaseSync, r: Row): void =>
   void db
     .prepare('INSERT INTO _substrat_outbox (id, type, entity_type, entity_id, caused_by, drained_at, entity_seq) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(r.id, r.type ?? 'x.happened', 'thing', r.entity ?? 'a', r.causedBy ?? null, r.drainedAt === undefined ? OLD : r.drainedAt, r.seq ?? null);
-const deliver = (db: DatabaseSync, eventId: string, module: string, outcome: { error?: string; due?: string } = {}): void =>
+const deliver = (db: DatabaseSync, eventId: string, module: string, outcome: { error?: string; due?: string; at?: string } = {}): void =>
   void db
     .prepare('INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, error, next_attempt_at) VALUES (?, ?, ?, ?, ?)')
-    .run(eventId, module, OLD, outcome.error ?? null, outcome.due ?? null);
+    .run(eventId, module, outcome.at ?? OLD, outcome.error ?? null, outcome.due ?? null);
 const ids = (db: DatabaseSync): string[] =>
   (db.prepare('SELECT id FROM _substrat_outbox ORDER BY id').all() as { id: string }[]).map((r) => r.id);
 
@@ -69,6 +69,45 @@ describe('pruneDrainedOutbox (#1334)', () => {
     deliver(taken.db, T, 'mine');
     expect(pruneDrainedOutbox(taken.sql, { ...base, subscribers: [{ deliveryId: 'mine', eventType: 'x.happened' }] })).toBe(1);
     expect(taken.db.prepare('SELECT COUNT(*) AS n FROM _substrat_deliveries').get()).toEqual({ n: 0 });
+  });
+
+  it('keeps the retry material of a delivery that has not succeeded, whatever list the caller names, until it is past its retention', () => {
+    // BEFORE is 2026-02-01: a delivery last tried inside the 14 days before it is held, an older one is not.
+    const near = '2026-01-25T00:00:00.000Z';
+    const far = '2026-01-10T00:00:00.000Z';
+    const outcomes: [string, { error?: string; due?: string }, boolean][] = [
+      ['pending', { due: '2026-01-26T00:00:00.000Z' }, true],
+      ['dead-lettered', { error: 'gave up' }, true],
+      ['delivered', {}, false],
+    ];
+    for (const [label, outcome, kept] of outcomes) {
+      const s = world();
+      deliver(s.db, T, 'executor:gone', { ...outcome, at: near });
+      expect(pruneDrainedOutbox(s.sql, base), `${label} inside the bound`).toBe(kept ? 0 : 1);
+      expect(ids(s.db).includes(T), label).toBe(kept);
+    }
+    // Past the bound a removed executor's rows go, with their journal, so the outbox does not grow for ever.
+    for (const outcome of [{ due: '2026-01-11T00:00:00.000Z' }, { error: 'gave up' }]) {
+      const gone = world();
+      deliver(gone.db, T, 'executor:gone', { ...outcome, at: far });
+      expect(pruneDrainedOutbox(gone.sql, base)).toBe(1);
+      expect(gone.db.prepare('SELECT COUNT(*) AS n FROM _substrat_deliveries').get()).toEqual({ n: 0 });
+    }
+    // The named list still decides what it did: a listed executor that has not succeeded keeps its row past the bound.
+    const listed = world();
+    deliver(listed.db, T, 'executor:live', { error: 'gave up', at: far });
+    expect(pruneDrainedOutbox(listed.sql, { ...base, subscribers: [{ deliveryId: 'executor:live', eventType: 'x.happened' }] })).toBe(0);
+  });
+
+  it('looks a row\'s deliveries up by the table\'s own key', () => {
+    const { db } = store();
+    const plan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT 1 FROM _substrat_deliveries r
+          WHERE r.event_id = ? AND (r.next_attempt_at IS NOT NULL OR r.error IS NOT NULL) AND r.delivered_at >= ?`,
+      )
+      .all('E05', OLD) as { detail: string }[];
+    expect(plan.map((r) => r.detail).join(' ')).toMatch(/SEARCH r USING (COVERING )?INDEX sqlite_autoindex_/);
   });
 
   it('with a delivery broker bound (K-74), prunes a row it has acknowledged', () => {
