@@ -246,32 +246,92 @@ describe('a run', () => {
   });
 });
 
-describe('which steps an undo counts as open (F)', () => {
-  // Settled only when the record proves it: never began a create, done, found and dealt with, or looked up and absent through the settle time.
-  const old = (w: World) => new Date(w.clock.t - 2 * SETTLE.ms).toISOString();
-  const STATES: [string, (w: World) => Partial<StepRecord>, boolean][] = [
-    ['never tried', () => ({ status: 'waiting', attempts: 0 }), false],
-    ['failed before any create', () => ({ status: 'waiting', attempts: 1, error: 'the provider answered http-500' }), false],
-    ['creating', (w) => ({ status: 'creating', attempts: 1, failedCreates: 1, since: old(w), absentLists: 0 }), true],
-    ['uncertain, not yet absent from enough lists', (w) => ({ status: 'uncertain', attempts: 1, failedCreates: 1, since: old(w), absentLists: 1 }), true],
-    ['uncertain, absent through the settle time', (w) => ({ status: 'uncertain', attempts: 2, failedCreates: 1, since: old(w), absentLists: SETTLE.lists }), false],
-    ['refused at the cap', (w) => ({ status: 'refused', attempts: 4, failedCreates: UNCERTAIN_CAP, since: old(w), absentLists: 1, error: 'capped' }), true],
-    ['refused without a create', () => ({ status: 'refused', attempts: 1, error: 'the price list does not price it' }), false],
-    ['waiting again after creates', (w) => ({ status: 'waiting', attempts: 3, failedCreates: 2, since: old(w) }), true],
-    ['done', () => ({ status: 'done', attempts: 1, id: 'st-1' }), false],
-    ['found and dealt with by an undo', (w) => ({ status: 'uncertain', attempts: 1, failedCreates: 1, since: old(w), absentLists: 0, accounted: true }), false],
+describe('which steps an undo counts as open (F, G)', () => {
+  // Settled only when the record proves it: never began a create, done, found and dealt with, or looked up and absent
+  // through the settle time. Every record here is the one the run (or an undo) wrote against the fake, never typed in,
+  // save the last row: a damaged record, which the code must answer in words too.
+  const STORAGE = resourceName(RUN, 'storage');
+  const toStorage = async (w: World) => {
+    w.begin();
+    await drive(w, stepDone('check'));
+  };
+  /** Advance the stored record once, the clock moving `ms` after. */
+  const step = async (w: World, ms = 1_000, deps: RunDeps = w.deps) => {
+    await advance(w.store.get(RUN)!, deps);
+    w.clock.t += ms;
+  };
+  const STATES: [string, (w: World) => Promise<void>, boolean][] = [
+    ['never tried', toStorage, false],
+    ['failed before any create (its list failed)', async (w) => {
+      await toStorage(w);
+      w.cloud.failOnce.add('list:storage');
+      await step(w);
+    }, false],
+    ['creating (the process ended mid-create)', async (w) => {
+      await toStorage(w);
+      // The create never answers: the run is left where the process ended, its `creating` record stored.
+      void advance(w.store.get(RUN)!, { ...w.deps, provider: { ...w.provider, create: () => new Promise<never>(() => undefined) } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }, true],
+    ['uncertain, not yet absent from enough lists', async (w) => {
+      await toStorage(w);
+      w.cloud.failOnce.add(`create:${STORAGE}`);
+      await step(w);
+      await step(w);
+    }, true],
+    ['uncertain, absent from enough lists, then the settle time passed', async (w) => {
+      await toStorage(w);
+      w.cloud.failOnce.add(`create:${STORAGE}`);
+      for (let i = 0; i <= SETTLE.lists; i++) await step(w);
+    }, false],
+    ['refused at the cap', async (w) => {
+      await toStorage(w);
+      w.cloud.failAlways.add(`create:${STORAGE}`);
+      await drive(w);
+      // The refusal keeps when the last create began: an undo waits out the settle time as for any other unsure step.
+      w.stop();
+      await expect(w.undoing(w.undoDeps(NEW_TOKEN), { acceptUnaccounted: true })).rejects.toThrow(/may still show what it made until/);
+    }, true],
+    ['refused without a create (the check refused)', async (w) => {
+      w.live.push(OTHER);
+      w.begin();
+      await drive(w);
+    }, false],
+    ['done', async (w) => {
+      w.begin();
+      await drive(w, stepDone('storage'));
+    }, false],
+    ['found and dealt with by an earlier undo', async (w) => {
+      await toStorage(w);
+      w.cloud.failOnce.add(`create:${STORAGE}`);
+      await step(w);
+      w.stop();
+      w.clock.t += 2 * SETTLE.ms;
+      w.cloud.plant({ kind: 'storage', id: 'st-0', name: STORAGE, labels: { [RUN_LABEL]: RUN } });
+      expect(await w.undoing(w.undoDeps(), { deleteBucket: true })).toMatchObject({ accounted: ['storage'], remaining: [] });
+    }, false],
+    ['damaged: uncertain and registering with no since', async (w) => {
+      const started = startRun(RUN, form);
+      const damaged = (s: StepRecord): StepRecord =>
+        s.key === 'storage' ? { key: s.key, status: 'uncertain', attempts: 1, failedCreates: 1, absentLists: 0 }
+        : s.key === 'register' ? { key: s.key, status: 'registering', attempts: 1 } : s;
+      w.store.set(RUN, { ...started, steps: started.steps.map(damaged) });
+    }, true],
   ];
-  for (const [state, step, open] of STATES) {
+  for (const [state, reach, open] of STATES) {
     for (const listed of [true, false]) {
       it(`${state}, ${listed ? 'listed' : 'not listed'}: ${open ? 'open' : 'settled'}`, async () => {
         const w = world();
-        const started = startRun(RUN, form);
-        const record = stopRun({ ...started, steps: started.steps.map((s) => (s.key === 'storage' ? { key: s.key, attempts: 0, ...step(w) } as StepRecord : s)) }, 'a person asked');
+        await reach(w);
+        const record = w.stop();
+        w.clock.t += 2 * SETTLE.ms;
         expect(stepOpen(record.steps.find((s) => s.key === 'storage')!, new Date(w.clock.t), SETTLE)).toBe(open);
-        if (listed) w.cloud.plant({ kind: 'storage', id: 'st-1', name: resourceName(RUN, 'storage'), labels: { [RUN_LABEL]: RUN } });
-        w.store.set(RUN, record);
-        if (open && !listed) await expect(w.undoing(w.undoDeps(), { deleteBucket: true })).rejects.toThrow(/may have made something no list shows/);
-        const out = await w.undoing(w.undoDeps(), { deleteBucket: true, acceptUnaccounted: true });
+        const made = w.cloud.count('storage', RUN) > 0;
+        if (listed && !made) w.cloud.plant({ kind: 'storage', id: 'st-1', name: STORAGE, labels: { [RUN_LABEL]: RUN } });
+        if (!listed && made) for (const r of await w.provider.labelled('storage', RUN)) await w.provider.remove('storage', r.id);
+        const deps = w.undoDeps(NEW_TOKEN);
+        if (open && !listed) await expect(w.undoing(deps, { deleteBucket: true })).rejects.toThrow(/may have made something no list shows/);
+        const out = await w.undoing(deps, { deleteBucket: true, acceptUnaccounted: true });
         expect(out).toMatchObject({
           unaccounted: open && !listed ? ['storage'] : [],
           accounted: open && listed ? ['storage'] : [],
