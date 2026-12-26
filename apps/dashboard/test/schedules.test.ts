@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SweepRunEntry } from '@substrat-run/contracts';
-import { SWEEP_WINDOW_MINUTES, deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from '../src/schedules.js';
+import { SWEEP_PASS_MINUTES, SWEEP_WINDOW_MINUTES, deriveFreshnessHealth, deriveScheduleHealth, lastScopeSweepAt } from '../src/schedules.js';
 
 /**
  * The verdict table (#1232). Pure over its inputs, so every boundary the panel
@@ -50,7 +50,9 @@ describe('deriveFreshnessHealth — the verdicts (#1272)', () => {
 
   it("sweeper-silent replaces the verdict — a stopped evaluator is never the expectation's fault", () => {
     expect(one([row(min(40), 'failed', min(26 * 60))], null)[0]!.health).toBe('sweeper-silent');
-    expect(one([row(min(40), 'ok', min(60))], iso(min(2 * SWEEP_WINDOW_MINUTES + 1)))[0]!.health).toBe(
+    // The threshold is two windows and one pass: a minute inside it is not silent, a minute past it is.
+    expect(one([row(min(40), 'ok', min(60))], iso(min(2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES - 1)))[0]!.health).not.toBe('sweeper-silent');
+    expect(one([row(min(40), 'ok', min(60))], iso(min(2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES + 1)))[0]!.health).toBe(
       'sweeper-silent',
     );
   });
@@ -132,7 +134,8 @@ describe('deriveScheduleHealth — the verdicts', () => {
     // The same rows that read 'overdue' above, but no sweep row of ANY outcome for
     // two windows: the loop stopped, and blaming the schedule would send the
     // operator to exactly the wrong place.
-    expect(one(60, [run(min(200))], iso(min(2 * SWEEP_WINDOW_MINUTES + 1))).health).toBe('sweeper-silent');
+    expect(one(60, [run(min(200))], iso(min(2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES - 1))).health).toBe('overdue');
+    expect(one(60, [run(min(200))], iso(min(2 * SWEEP_WINDOW_MINUTES + SWEEP_PASS_MINUTES + 1))).health).toBe('sweeper-silent');
     expect(one(60, [run(min(30))], null).health).toBe('sweeper-silent');
   });
 
