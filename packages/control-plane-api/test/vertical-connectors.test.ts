@@ -360,6 +360,15 @@ describe('vertical-defined connectors — the platform side', () => {
       if (!whole) expect(await stateAt(a, 'cursor')).toBe(`${a}-moved`);
     });
 
+    it('finds no credential for a suspended tenant, so its connector is not called whatever its scope says', async () => {
+      realTargets = true;
+      await bind(a);
+      await host.admin.setTenantStatus(staff, t, 'suspended');
+      expect(await host.admin.openConnection(t, SLUG, PROVIDER)).toBeFalsy();
+      expect((await verticalConnectorScopeSync(deps())(host, row, a)).outcome).toBe('failed');
+      expect(calls).toEqual([]);
+    });
+
     it.each(['suspended', 'archived'] as const)('refuses a %s scope in the lifecycle gate\'s words, and an active one beside it', async (status) => {
       realTargets = true;
       await host.admin.suspendScope(staff, t, a);
