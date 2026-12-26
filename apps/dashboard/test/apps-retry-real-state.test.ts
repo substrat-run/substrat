@@ -235,4 +235,26 @@ describe('Retry judges the app by what its scope really is', () => {
     expect(steps.find((x) => x.step === 'identity')).toMatchObject({ status: 'failed' });
     expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'failed']]);
   });
+
+  it('a sign-in saved on a row whose deletion has begun records nothing and does not make the app active', async () => {
+    const id = await failedAfter([{ step: 'directory', status: 'done' }, { step: 'provision', status: 'done' }, { step: 'activate', status: 'done' }, { step: 'hostname', status: 'done' }, { step: 'identity', status: 'failed' }], { deleting: true });
+    await host.admin.bindHostname(staff, { hostname: 'first-desk.global.substrat.run', tenantId: tenant, scopeId: id, surface: 'app', region: null, canonical: true });
+    await host.admin.setHostnameStatus(staff, 'first-desk.global.substrat.run', 'active');
+    const secret = 'test-tenant-token-secret';
+    const withVertical = createControlPlaneApi({
+      host, authenticate: serviceTokenAuth(SERVICE_TOKEN, staff), authenticateTenantService: tenantTokenAuth(secret, staff), tenantTokenSecret: secret,
+      verticals: { [slug]: { configureInstance: async () => ({}) } as unknown as VerticalClient },
+    });
+    env.CONTROL_PLANE_SVC = { fetch: (url: string | URL | Request, init?: RequestInit) => withVertical.request(new URL(String(url)).pathname.replace(/^\/api/, '') + new URL(String(url)).search, init) };
+    const saved = await app.request(`/api/teams/${tenant}/apps/${id}/auth`, {
+      method: 'PUT', headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ choice: { source: 'external', issuer: 'https://issuer.example', clientId: 'client-1', clientSecret: 'shh' } }),
+    }, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(await saved.json()).toMatchObject({ delivered: true });
+    await Promise.allSettled(background);
+    const steps = await walkAll(dash, 'dashboard/install-steps', { appScopeId: id });
+    expect(steps.find((x) => x.step === 'identity')).toMatchObject({ status: 'failed' });
+    expect((await appsOf()).map((a) => [a.app_scope_id, a.status])).toEqual([[id, 'failed']]);
+  });
 });
