@@ -322,9 +322,9 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
         const tag = `p${count}-${killAfter ?? 'free'}`;
         const names = Array.from({ length: count }, (_, i) => `${tag}-${i}`);
         const par = async <T>(items: string[], width: number, work: (s: string) => Promise<T>) => {
-          const out: T[] = [];
+          const out: T[] = new Array(items.length);
           let next = 0;
-          await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) { const k = items[next++]!; out.push(await work(k)); } }));
+          await Promise.all(Array.from({ length: width }, async () => { while (next < items.length) { const i = next++; out[i] = await work(items[i]!); } }));
           return out;
         };
         await par(names, 50, (k) => obj(a, k, 'hit', 60_000));
@@ -343,7 +343,7 @@ describe.skipIf(!haveMinio)('two nodes of the region bundle in cluster mode', ()
         const exitMs = exitAt - t0;
         const after = await par(names, 50, async (k) => { try { return (JSON.parse((await obj(b, k, 'hit', 90_000)).text) as { hits: number }).hits; } catch { return -1; } });
         const ms = lat.map((l) => l.ms).sort((x, y) => x - y);
-        note(`(b2) ${count} objects ${killAfter === null ? 'free' : `killed at ${killAfter}`}`, { exitMs, killed, allAnsweredMs: answeredMs, failed: lat.filter((l) => !l.ok).length, over5s: ms.filter((m) => m > 5000).length, over10s: ms.filter((m) => m > 10_000).length, over19s: ms.filter((m) => m > 19_000).length, p50: ms[Math.floor(ms.length / 2)], p99: ms[Math.floor(ms.length * 0.99)], max: ms.at(-1), lostWrites: after.filter((h) => h < 3).length });
+        note(`(b2) ${count} objects ${killAfter === null ? 'free' : `killed at ${killAfter}`}`, { exitMs, killed, allAnsweredMs: answeredMs, failed: lat.filter((l) => !l.ok).length, over5s: ms.filter((m) => m > 5000).length, over10s: ms.filter((m) => m > 10_000).length, over19s: ms.filter((m) => m > 19_000).length, p50: ms[Math.floor(ms.length / 2)], p99: ms[Math.floor(ms.length * 0.99)], max: ms.at(-1), acknowledgedButLost: lat.filter((l, i) => l.ok && after[i]! < 3).length, failedButLanded: lat.filter((l, i) => !l.ok && after[i] === 3).length, failedNotLanded: lat.filter((l, i) => !l.ok && after[i] === 2).length, unreadAfter: after.filter((h) => h < 0).length });
         await settle(a);
       }, 400_000);
     }
