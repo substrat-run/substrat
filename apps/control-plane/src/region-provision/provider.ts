@@ -1,48 +1,61 @@
 /**
- * The few calls a region's provisioning run makes of a cloud provider (#4646), behind one interface:
- * the provider's client implements it in a later PR, the tests' fake implements it now. Nothing here
- * calls a provider, holds a key or costs anything.
+ * The calls a region's provisioning run makes of a cloud provider (#4646), behind one interface, shaped
+ * by what the provider's API offers: the provider's client implements it in a later PR, the tests' fake
+ * implements it now. Nothing here calls a provider, holds a key or costs anything.
  *
- * Every resource a run creates carries the run's label (`RUN_LABEL` = the run's id) and a name derived
- * from the run and the step alone, so a run that lost the answer to a create can still find what it made,
- * and an undo can find everything it made without trusting its own record.
+ * Only some kinds take labels: a server, a private network and an object storage service. Those carry
+ * the run's label (`RUN_LABEL` = the run's id) and are found by it. The rest have no label, and are
+ * found through what holds them: a bucket and a user by their name inside the object storage service the
+ * run made, an access key (which has no name either) by its id under its user, a disk by its server.
+ * Firewall rules are not a resource at all: they are a server's whole list, replaced in one call.
  */
 export const RUN_LABEL = 'substrat-run';
 
-export type ResourceKind = 'storage' | 'bucket' | 'user' | 'access-key' | 'network' | 'server' | 'firewall';
-
-/** What a resource is billed as while it exists: price-list items and their quantities. */
-export interface BillingLine {
-  readonly item: string;
-  readonly quantity: number;
-}
+export type LabelledKind = 'network' | 'server' | 'storage';
+export type ChildKind = 'bucket' | 'user' | 'access-key' | 'disk';
+export type ResourceKind = LabelledKind | ChildKind;
+export const LABELLED_KINDS: readonly LabelledKind[] = ['network', 'server', 'storage'];
 
 export interface Resource {
   readonly kind: ResourceKind;
   readonly id: string;
+  /** The name it was given; an access key has none (''). */
   readonly name: string;
+  /** A labelled kind's labels; `{}` for a kind that takes none. */
   readonly labels: Readonly<Record<string, string>>;
-  /** The resource it belongs to: a bucket's storage, a user's storage, a key's user, a firewall's server. */
+  /** What holds it: a bucket's and a user's storage, a key's user, a disk's server, a server's network. */
   readonly parent?: string;
-  readonly billing: readonly BillingLine[];
   /** Object storage's `https://` endpoint, where the region's bucket is reached. */
   readonly endpoint?: string;
+  /** A server's plan, as the provider reports it. */
+  readonly plan?: string;
+  /** A disk's size in GB. */
+  readonly sizeGb?: number;
 }
 
 export interface ResourceSpec {
-  readonly kind: ResourceKind;
+  readonly kind: Exclude<ResourceKind, 'disk'>;
+  /** The run's name for it; an access key takes none (''). */
   readonly name: string;
-  readonly labels: Readonly<Record<string, string>>;
+  /** Only a labelled kind takes them. */
+  readonly labels?: Readonly<Record<string, string>>;
   readonly parent?: string;
-  readonly billing: readonly BillingLine[];
   /** What the provider needs beyond the name: a server's zone, plan, disk and network, a user's access. */
   readonly config: Readonly<Record<string, string | number>>;
 }
 
+export interface FirewallRule {
+  readonly direction: 'in' | 'out';
+  readonly action: 'accept' | 'drop';
+  readonly protocol?: 'tcp' | 'udp' | 'icmp';
+  /** Accept only from the region's private network. */
+  readonly from?: 'private-network';
+}
+
 /**
- * A provider's price list as it states it. `taxIncluded` is the list's own statement; a `month` price is a
- * monthly minimum (object storage), an `hour` price is charged by the hour. `hoursPerMonth` is the
- * provider's month, so a monthly figure is the one its bill shows.
+ * A price list as the provider states it. `taxIncluded` is the list's own statement; a `month` price is a
+ * monthly minimum, an `hour` price is charged by the hour. `hoursPerMonth` is the provider's month, so a
+ * monthly figure is the one its bill shows.
  */
 export interface PriceList {
   readonly currency: string;
@@ -55,52 +68,101 @@ export interface CloudProvider {
   /** The provider's name as the fleet registry records it: a label. */
   readonly id: string;
   prices(zone: string): Promise<PriceList>;
-  list(kind: ResourceKind): Promise<readonly Resource[]>;
+  /** A labelled kind's resources carrying `RUN_LABEL` = `runId`. Where the provider's list cannot filter by label, the client does. */
+  labelled(kind: LabelledKind, runId: string): Promise<readonly Resource[]>;
+  /** What one resource holds: a storage's buckets or users, a user's access keys, a server's disks. */
+  children(kind: ChildKind, parent: string): Promise<readonly Resource[]>;
   /** An access key's secret is in the answer to its create and nowhere else, ever. */
   create(spec: ResourceSpec): Promise<Resource & { readonly secret?: string }>;
-  remove(kind: ResourceKind, id: string): Promise<void>;
+  /** Replace a server's firewall rules with these, as one list: repeating it changes nothing. */
+  setFirewall(serverId: string, rules: readonly FirewallRule[]): Promise<void>;
+  /** Stop a server; resolves once it is stopped. */
+  stopServer(id: string): Promise<void>;
+  /**
+   * Remove a resource and what it holds: a server (stopped first) with its disks, an object storage
+   * service with its buckets, users and keys, a user with its keys.
+   */
+  remove(kind: Exclude<ResourceKind, 'disk'>, id: string): Promise<void>;
   /** Revoke the token the client was made with, or say it can only expire. */
   revokeToken(): Promise<'revoked' | 'expires'>;
 }
 
-/** A provider's failure, its message cleaned of the token. It carries no cause: a cause could hold the token. */
+/**
+ * A provider's failure, as a short code (`http-409`, `timeout`, `unauthorized`) and nothing else: no
+ * provider text, no cause. A provider's own words could hold the token or a secret, and are never kept.
+ */
 export class ProviderError extends Error {
   override name = 'ProviderError';
+  constructor(readonly code: string) {
+    super(`the provider answered ${code}`);
+  }
 }
 
-const redact = (text: string, secrets: readonly string[]): string =>
-  secrets.reduce((out, secret) => (secret ? out.split(secret).join('[redacted]') : out), text);
+const SAFE_CODE = /^[a-z0-9-]{1,40}$/;
+const codeOf = (error: unknown): string =>
+  error instanceof ProviderError && SAFE_CODE.test(error.code) ? error.code : 'failed';
 
-const redactDeep = <T>(value: T, secrets: readonly string[]): T => {
-  if (typeof value === 'string') return redact(value, secrets) as T;
-  if (Array.isArray(value)) return value.map((v) => redactDeep(v, secrets)) as T;
+/**
+ * The base64 runs that hold `secret` whatever precedes it (a Basic credential is `base64(user:token)`):
+ * one per byte alignment, keeping only the characters no neighbouring byte can change.
+ */
+function base64Forms(secret: string): string[] {
+  const forms: string[] = [];
+  for (let pad = 0; pad < 3; pad++) {
+    let encoded: string;
+    try {
+      encoded = btoa('x'.repeat(pad) + secret);
+    } catch {
+      return forms; // not Latin-1: no base64 form of it is sent either
+    }
+    const bits = 8 * (pad + secret.length);
+    forms.push(encoded.slice(Math.ceil((8 * pad) / 6), Math.floor((bits - 6) / 6) + 1));
+  }
+  return forms;
+}
+
+const formsOf = (secret: string): string[] => [secret, ...base64Forms(secret)].filter((s) => s.length >= 8);
+
+const contains = (text: string, forms: readonly string[]): boolean => {
+  const lower = text.toLowerCase();
+  return forms.some((f) => text.includes(f) || lower.includes(f.toLowerCase()));
+};
+
+const redact = (text: string, forms: readonly string[]): string => (contains(text, forms) ? '[redacted]' : text);
+
+const redactDeep = <T>(value: T, forms: readonly string[]): T => {
+  if (typeof value === 'string') return redact(value, forms) as T;
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, forms)) as T;
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v, secrets)])) as T;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k, forms), redactDeep(v, forms)])) as T;
   }
   return value;
 };
 
 /**
- * The provider as the run sees it: the token it was made with appears in no error and no answer, even
- * when the provider echoes it back. The run is handed only this, never the token, so nothing it records
- * or logs can hold it.
+ * The provider as the run sees it. A failure is a `ProviderError` carrying a code only; an answer that
+ * repeats the token anywhere (a value, a key, another case, base64) has that string replaced whole. The
+ * run is handed only this, never the token, so nothing it records or logs can hold it.
  */
 export function guardedProvider(provider: CloudProvider, token: string): CloudProvider {
-  const secrets = [token];
+  const forms = formsOf(token);
   const guard = async <T>(call: () => Promise<T>): Promise<T> => {
     let out: T;
     try {
       out = await call();
     } catch (error) {
-      throw new ProviderError(redact(error instanceof Error ? error.message : String(error), secrets));
+      throw new ProviderError(codeOf(error));
     }
-    return redactDeep(out, secrets);
+    return redactDeep(out, forms);
   };
   return {
     id: provider.id,
     prices: (zone) => guard(() => provider.prices(zone)),
-    list: (kind) => guard(() => provider.list(kind)),
+    labelled: (kind, runId) => guard(() => provider.labelled(kind, runId)),
+    children: (kind, parent) => guard(() => provider.children(kind, parent)),
     create: (spec) => guard(() => provider.create(spec)),
+    setFirewall: (serverId, rules) => guard(() => provider.setFirewall(serverId, rules)),
+    stopServer: (id) => guard(() => provider.stopServer(id)),
     remove: (kind, id) => guard(() => provider.remove(kind, id)),
     revokeToken: () => guard(() => provider.revokeToken()),
   };
