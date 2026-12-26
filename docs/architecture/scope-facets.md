@@ -185,7 +185,7 @@ The first run of the order written here (steps 4 to 6, in workerd only,
 [spikes/scope-facet-move](../../spikes/scope-facet-move/README.md)) found the copy and the check
 sound, the read-only old object nonexistent, and the rollback landing in the scope's own object. The
 move below is built in that corrected order, off by default, and shown in local workerd
-(`scope-facets/move.test.ts`).
+(`scope-facets/move.test.ts` and `move-load-rollback.test.ts`).
 
 **Turning it on, fresh scopes only.** What is built is the per-app switch: steps 1 to 3. The
 generated entry opts in with `substrat.entry.scopes: "supervised"` (`renderEntry`'s `supervisor`,
@@ -535,7 +535,7 @@ addressed it on to the object form, which serves the scope whole. A whole load r
 and a first step for another stage begins again over it. A stage lost from under a paused load refuses the
 next step, and the copy starts again from the first page. The facet's copy is marked before the first
 step, so the wipe a withdrawal, a failed or abandoned try, an erasure or a deletion runs reaches a load
-left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`): pauses between pieces
+left part done, as it reaches a whole one. Shown in local workerd (`move.test.ts`, `move-load-rollback.test.ts`): pauses between pieces
 with the facet refusing, evictions after the first step, after a piece and after the last, a part-done load
 wiped by a withdrawal, an erasure and a deletion, a lost stage, and a child table loaded before its
 parent, with a dangling row refused by the check and the part done wiped by the platform's failed move.
@@ -565,7 +565,7 @@ unsealed, and a facet already sealed toward the object form hands the scope to t
 wiped. The platform's rollback wipes it when it fails; an erasure and a deletion of a moved scope wipe it
 first, in the object form, before the facet runs them (neither is sent under a moved hint), and are
 refused with nothing changed while another transition holds the scope. Shown in local workerd
-(`move.test.ts`): pauses between pieces with the object form refusing, the platform's driver evicted at
+(`move-load-rollback.test.ts`): pauses between pieces with the object form refusing, the platform's driver evicted at
 every boundary of the copy and the load (recorded or not), after the work is taken and after the facet's
 seal, with writes in the facet during the copy and between the runs, each continued by the next rollback
 with nothing lost or doubled; a part-done load wiped, erased and deleted; a facet sealed toward the object
@@ -597,7 +597,7 @@ fresh progress, which carries none. Past `FACET_MOVE_MAX_STALLS` (3) runs from t
 not continued: the platform's rollback gives up readably, which wipes its copy in the object form while the
 facet serves (a facet sealed toward that copy is not given up: the rollback moves its route), and a wake
 ends its paused copy and counts a failed attempt, which wipes its copy in the facet while the object form
-serves and tries again from the start after its backoff. Shown in local workerd (`move.test.ts`).
+serves and tries again from the start after its backoff. Shown in local workerd (`move-load-rollback.test.ts`).
 
 ## 7. What is not built, and what is not measured
 
