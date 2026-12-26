@@ -1,0 +1,66 @@
+/**
+ * What the region's app egress can reach, judged by the runtime (#4648): private, loopback, link-local and
+ * metadata addresses, IPv6 and mapped forms among them, are refused when the connection is made, and a
+ * redirect's next hop is a new connection judged the same way. Nothing here resolves a name of ours.
+ * A name that changes its answer is not tested: it rests on workerd's schema, which filters the addresses
+ * a lookup returns. See vitest.egress-network.config.ts.
+ */
+import { env } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+
+const refused = (net: Fetcher, url: string, redirect: RequestRedirect = 'manual') =>
+  net.fetch(url, { redirect }).then(
+    (r) => `answered ${r.status}`,
+    (e: unknown) => String(e),
+  );
+
+describe('the app egress network service (allow public only)', () => {
+  it.each([
+    'http://127.0.0.1/',
+    'http://[::1]/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://[::ffff:7f00:1]/',
+    'http://localhost/',
+    'http://10.0.0.1/',
+    'http://192.168.1.1/',
+    'http://172.16.0.1/',
+    'http://100.64.0.1/',
+    'http://169.254.169.254/',
+    'http://[::ffff:169.254.169.254]/',
+    'http://[::ffff:10.0.0.1]/',
+    'http://[fe80::1]/',
+    'http://[fd00:ec2::254]/',
+    'http://2130706433/',
+    'http://0x7f.1/',
+  ])('refuses %s at connect', async (url) => {
+    expect(await refused(env.NET_PUBLIC, url)).toMatch(/not allowed/);
+  });
+
+  it('the cases above are refused by the rule, not by nothing listening: with loopback allowed, the same server answers', async () => {
+    expect(await refused(env.NET_LOOPBACK, `http://127.0.0.1:${env.LOOPBACK_PORT}/`)).toBe('answered 200');
+    expect(await refused(env.NET_PUBLIC, `http://127.0.0.1:${env.LOOPBACK_PORT}/`)).toMatch(/not allowed/);
+  });
+
+  it.each(['http://169.254.169.254/', 'http://[::1]:1/', 'http://[::ffff:10.0.0.1]/'])(
+    'a redirect to %s is refused at its second hop',
+    async (next) => {
+      const first = `http://127.0.0.1:${env.LOOPBACK_PORT}/r/${encodeURIComponent(next)}`;
+      expect(await refused(env.NET_LOOPBACK, first, 'manual')).toBe('answered 302');
+      expect(await refused(env.NET_LOOPBACK, first, 'follow')).toMatch(/not allowed/);
+    },
+  );
+});
+
+describe('the real RegionEgress entrypoint over that network service', () => {
+  it('a declared, allowed host that names the machine itself still gets no connection', async () => {
+    const response = await env.EGRESS.fetch('https://localhost/');
+    expect(response.status).toBe(502);
+    await response.text();
+  });
+
+  it('an undeclared host is refused by the policy before any connection', async () => {
+    const response = await env.EGRESS.fetch('https://models.example.com/');
+    expect(response.status).toBe(403);
+    await response.text();
+  });
+});

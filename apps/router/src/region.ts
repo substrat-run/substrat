@@ -8,18 +8,18 @@ import { directoryEntry, receiveDirectory, regionalEntries, regionHealth, type D
 export { DirectoryPublisher } from './region-directory.js';
 export { RateLimitDO } from './celld.js';
 export { RegionEgress } from './region-egress.js';
-import { REGION_EGRESS_ON, egressAllowOf, type EgressProps } from './region-egress.js';
+import { egressAllowOf, regionEgressOutbound, type EgressEnv, type EgressProps } from './region-egress.js';
 
 // Replaced only in a signed fleet build. Never mix a partial fleet with manual KV releases.
 declare const __REGION_RELEASES__: Record<string, string>;
 
-interface RegionEnv extends DirectoryEnv {
+interface RegionEnv extends DirectoryEnv, EgressEnv {
   RELEASES: KVNamespace;
   LOADER: WorkerLoader;
   APPS: DurableObjectNamespace<AppSupervisor>;
   RATE_LIMIT_DO: Env['RATE_LIMIT_DO'];
   RATE_LIMITS: string;
-  /** `on`: an app's outbound is the region's egress policy; anything else, and it has none (#4648). */
+  /** `on`: an app's outbound is the region's egress policy (needs `EGRESS_NET` too); anything else, and it has none (#4648). */
   REGION_EGRESS?: string;
   /** The hosts this region lets an app reach, comma-separated; none by default. */
   REGION_EGRESS_HOSTS?: string;
@@ -253,10 +253,9 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
                 RegionalIssuer(options: { props: { tenant: string } }): Fetcher;
               }).RegionalIssuer({ props: { tenant } }),
             } : {}),
-            globalOutbound: this.env.REGION_EGRESS === REGION_EGRESS_ON
-              ? (this.ctx.exports as unknown as { RegionEgress(options: { props: EgressProps }): Fetcher })
-                  .RegionEgress({ props: { app, tenant, hosts: hosts ?? null, allow: egressAllowOf(this.env.REGION_EGRESS_HOSTS) } })
-              : null,
+            globalOutbound: regionEgressOutbound(this.env, () =>
+              (this.ctx.exports as unknown as { RegionEgress(options: { props: EgressProps }): Fetcher })
+                .RegionEgress({ props: { app, tenant, hosts: hosts ?? null, allow: egressAllowOf(this.env.REGION_EGRESS_HOSTS) } })),
           };
         });
         return { class: worker.getDurableObjectClass('AppFacet') };

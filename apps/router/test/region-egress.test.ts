@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { AppSupervisor, RegionEgress } from '../src/region.js';
 import { egressAllowOf, egressRefusal } from '../src/region-egress.js';
 
@@ -11,10 +11,9 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-afterEach(() => vi.unstubAllGlobals());
-
 const props = { app: 'todo', tenant: 'team-a', hosts: ['models.example.com', 'files.example.com'], allow: egressAllowOf(' Models.Example.com ,other.example.com') };
-const entry = () => new RegionEgress({ props } as never, {});
+const net = (fetchImpl: (r: Request) => Promise<Response>) => ({ fetch: fetchImpl });
+const entry = (fetchImpl: (r: Request) => Promise<Response>) => new RegionEgress({ props } as never, { EGRESS_NET: net(fetchImpl) as never });
 
 it.each([
   ['https://models.example.com/v1/chat?q=1', null],
@@ -44,11 +43,10 @@ it('refuses before any fetch, answers a redirect unfollowed, and logs the host o
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   const fetchMock = vi.fn(async (request: Request) =>
     new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/' } }));
-  vi.stubGlobal('fetch', fetchMock);
-  const refused = await entry().fetch(new Request('https://files.example.com/secret/path?token=abc'));
+  const refused = await entry(fetchMock).fetch(new Request('https://files.example.com/secret/path?token=abc'));
   expect(refused.status).toBe(403);
   expect(fetchMock).not.toHaveBeenCalled();
-  const redirected = await entry().fetch(new Request('https://models.example.com/v1/x?token=abc'));
+  const redirected = await entry(fetchMock).fetch(new Request('https://models.example.com/v1/x?token=abc'));
   expect(redirected.status).toBe(302); // handed back, so the app's next call is judged as a new one
   expect(fetchMock.mock.calls[0]![0].redirect).toBe('manual');
   const lines = log.mock.calls.map(([line]) => String(line));
@@ -58,6 +56,18 @@ it('refuses before any fetch, answers a redirect unfollowed, and logs the host o
   ]);
   for (const l of lines) expect(l).not.toMatch(/token|secret|\/v1/);
   log.mockRestore();
+});
+
+it.each([[''], [' '], ['models.example.com,'], ['models.example.com,,x.example.com'], ['*.example.com'], ['https://models.example.com'],
+  ['models.example.com:443'], ['models.example.com/path'], ['127.0.0.1'], ['[::1]'], ['localhost'], [undefined]])(
+  'a region list that is empty or has one unreadable entry closes everything: %j',
+  (value) => {
+    expect(egressAllowOf(value)).toEqual([]);
+  },
+);
+
+it('a readable region list is kept whole, folded to lower case', () => {
+  expect(egressAllowOf(' Models.Example.com , api.eu.example.org ')).toEqual(['models.example.com', 'api.eu.example.org']);
 });
 
 it('an app is handed the egress only behind the switch, carrying its own declared hosts', async () => {
@@ -78,7 +88,14 @@ it('an app is handed the egress only behind the switch, carrying its own declare
   const off = await run({});
   expect(off.code.globalOutbound).toBeNull();
   expect(off.stub).not.toHaveBeenCalled();
-  const on = await run({ REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: 'models.example.com' });
+  // The switch without the app's own network service starts no egress, and says so once; never the default network.
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  const unbound = await run({ REGION_EGRESS: 'on', REGION_EGRESS_HOSTS: 'models.example.com' });
+  expect(unbound.code.globalOutbound).toBeNull();
+  expect(unbound.stub).not.toHaveBeenCalled();
+  expect(log.mock.calls.map(([l]) => JSON.parse(String(l)))).toEqual([{ event: 'region_egress_unavailable', reason: 'EGRESS_NET is not bound' }]);
+  log.mockRestore();
+  const on = await run({ REGION_EGRESS: 'on', EGRESS_NET: {}, REGION_EGRESS_HOSTS: 'models.example.com' });
   expect(on.stub).toHaveBeenCalledWith({ props: { app: 'todo', tenant: 't', hosts: ['models.example.com'], allow: ['models.example.com'] } });
   expect(on.code.globalOutbound).toBeTruthy();
   expect(on.code.env).not.toHaveProperty('REGION_EGRESS_HOSTS');
