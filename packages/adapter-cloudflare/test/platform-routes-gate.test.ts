@@ -62,6 +62,11 @@ describe('the control plane routes the supervisor holds', () => {
     expect(internalRoutes(false)).toEqual(routes);
   });
 
+  it("holds a staff read to exactly one method, a read that keeps no nonce: the call signs no statement, so a second would open it too", () => {
+    expect(PLATFORM_SIGNED_SCOPE_CALLS['/internal/staff-read/:name']).toEqual(['introspectQueryIfHeldPlatform']);
+    expect(Object.values(PLATFORM_READ_TWINS)).toContain('introspectQueryIfHeldPlatform');
+  });
+
   it('names only routes that are registered, and holds none of those it names', () => {
     for (const r of [...held, ...named]) expect(routes, r).toContain(r);
     for (const r of named) expect(held.has(r), r).toBe(false);
