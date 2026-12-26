@@ -726,22 +726,31 @@ const PlatformDrainKickBase = defineKickCoalescerDO<Env>({
  * scope on record and active, its tenant, its version, its kind, its delivery) on ONE record, read at its
  * start, for its whole budget (`PLATFORM_DRAIN_KICK_BUDGET_MS`, minutes, across its rounds). A record
  * carried from the door is older than that one by at most this bound, a few seconds against those
- * minutes, which is the race the run already has with a scope archived, re-pinned or moved while it runs,
- * and the one an inline drain (`drainScopeAnswer` without a drain object) has always had. Its tenant is
- * still read by the run itself. A record past the bound, a run the coalescer starts again for what was
- * left (the first run took the record; only a kick since can have carried another, under the same bound),
- * and a return the object makes later on its own (`returns` > 0) read the record afresh. Memory only: the run in another instance, after an eviction, finds
+ * minutes, which is the race the run already has with a scope archived, suspended, re-pinned or moved (to
+ * its facets, or to another script) while it runs, by a path that kicks nothing, and the one an inline drain
+ * (`drainScopeAnswer` without a drain object) has always had. Its tenant is still read by the run itself.
+ *
+ * Only a run whose NEWEST kick carried a record takes one: a kick without a record (the warm-up after a
+ * promote re-pins the install, a connection upsert, a redriven delivery) clears what an earlier kick
+ * carried, since it was sent to be served by a fresh read. A record past the bound and a run the coalescer
+ * starts again for what was left (the first run took the record) read afresh. A return the object makes on
+ * its own reads afresh from its second on (`returns` > 0); the first return is passed 0, and so takes a
+ * record only a kick carried within the bound, which is that kick's own. Memory only: the run in another instance, after an eviction, finds
  * nothing and reads, as before. The bound is `CARRIED_RECORD_MS`.
  */
 
 /** By drain object (`kickCoalescerName`): the record its last kick carried, and when the kick handed it over (in the door's request, just after its read). */
 const carriedRecords = new Map<string, { rec: Scope; at: number }>();
 
-/** Kept only for the scope the kick names, and only while young; older entries go as a new one comes. */
+/**
+ * Kept only for the scope the kick names, and only while young; older entries go as a new one comes. A kick
+ * that carries no record (or one for another scope) clears the one an earlier kick left.
+ */
 function carryRecord(t: TenantId, s: ScopeId, known: Scope | undefined, now: number): void {
   for (const [key, held] of carriedRecords) if (now - held.at > CARRIED_RECORD_MS) carriedRecords.delete(key);
-  if (!known || known.tenantId !== t || known.id !== s) return;
-  carriedRecords.set(kickCoalescerName(t, s), { rec: known, at: now });
+  const key = kickCoalescerName(t, s);
+  if (!known || known.tenantId !== t || known.id !== s) carriedRecords.delete(key);
+  else carriedRecords.set(key, { rec: known, at: now });
 }
 
 /** The carried record, taken (never left for a second run), when the run is a kick's and the record young. */
