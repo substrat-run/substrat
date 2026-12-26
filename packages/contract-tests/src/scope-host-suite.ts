@@ -6234,6 +6234,24 @@ export function scopeHostContractSuite(
         expect((await host.admin.listSweepRuns(staff, { unit: conn })).map((r) => r.at)).toEqual([at(30), at(0)]);
       });
 
+      it('moves a scope\'s liveness pulse on instead of writing another row, until a later row of the scope\'s comes in, on both hosts', async () => {
+        const t0 = Date.now() - 3_600_000;
+        const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
+        const unit = `${s1}:${ulid()}/nightly`;
+        const base = { kind: 'schedule', unit, tenantId: t1, scopeId: s1, operation: 'acme/nightly' } as const;
+        const pulse = (min: number) => host.admin.recordSweepRun({ ...base, outcome: 'skipped', at: at(min) });
+        const times = async () => (await host.admin.listSweepRuns(staff, { unit })).map((r) => r.at);
+        await pulse(0);
+        await pulse(3); // inside the window: held
+        await pulse(9); // past it, nothing later: the row's time moves on
+        expect(await times()).toEqual([at(9)]);
+        await host.admin.recordSweepRun({ ...base, outcome: 'ok', at: at(20) }); // a real run: a later row
+        await pulse(30); // a row of its own: the newest by id must still be a pulse
+        expect(await times()).toEqual([at(30), at(20), at(9)]);
+        await pulse(40); // and from there it moves again
+        expect(await times()).toEqual([at(40), at(20), at(9)]);
+      });
+
       it('bounds the recorded error — one runaway provider body never becomes a runaway row', async () => {
         const unit = ulid();
         await host.admin.recordSweepRun({
