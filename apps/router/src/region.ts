@@ -210,7 +210,7 @@ export class AppSupervisor extends DurableObject<RegionEnv> {
 
   private async forward(request: Request): Promise<Response> {
     const { team, app, tenant, scope, release, deploymentRef, hosts, retryMs } = JSON.parse(request.headers.get('x-substrat-placement')!) as Placement;
-    const readEnv = retryMs === undefined ? this.env : { ...this.env, REGION_DIRECTORY_RETRY_MS: String(retryMs) };
+    const readEnv = retryMs === undefined ? this.env : { ...this.env, REGION_DIRECTORY_RETRY_MS: String(Math.min(retryMs, directoryRetryBudget(this.env))) };
     const forwarded = new Request(request);
     forwarded.headers.delete('x-substrat-placement');
     forwarded.headers.delete('x-substrat-config-time');
