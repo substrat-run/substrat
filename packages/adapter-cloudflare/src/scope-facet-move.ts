@@ -370,6 +370,12 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
 }
 
 /** The stop after the last failed try that copied: what happened and what a person can do. */
+/** What a person reads of a move stopped by a window its hold did not cover twice (`FacetMoveWindowOverrun`). */
+export const facetMoveOverrunDetail = (lastError: string): string =>
+  `${lastError}. No copy is left in the facet, and the scope is served by its own object, whole. Its last steps take ` +
+  'longer than its calls may be held, so a write always lands before the seal: ask again in a quiet hour, which starts ' +
+  'the count afresh, or withdraw the move';
+
 export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
   (stalledTwice
     ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
@@ -426,6 +432,8 @@ export interface FacetMoveCopyProgress {
   text?: { after: string } | { done: true };
   /** Times this try has copied again from the start, carried across its pauses (`FACET_MOVE_MAX_RESTARTS`). */
   restarts?: number;
+  /** Seals this try's window refused after its hold ran out by its own bound, carried across its pauses (`FacetMoveWindowOverrun`). */
+  overruns?: number;
   /** The load's rows are all in: it takes rounds of the capture's changes (`applyLoadedChanges`). */
   rowsIn?: true;
   /** Rounds of changes applied to the load so far. */
@@ -728,6 +736,26 @@ export class FacetMoveStalled extends Error {
   }
 }
 
+/**
+ * A window (the last steps from the hold to the seal) that took longer than the source's calls may be held, the
+ * second time in one move: the hold ran out by its own bound, the calls went in, and a write refused the seal. A
+ * window does not get shorter by copying again, so the move stops here rather than copy the scope again and again.
+ */
+export class FacetMoveWindowOverrun extends Error {
+  /** Said in each copy again it causes and in the stop, so a later try can tell (`was`). */
+  static readonly MARK = " ms the app's calls may be held";
+  constructor(readonly tookMs: number, readonly boundMs: number) {
+    super(`${FacetMoveWindowOverrun.reason(tookMs, boundMs)}, a second time; the move stopped, and the source still serves the scope, whole`);
+  }
+  static reason(tookMs: number, boundMs: number): string {
+    return `the last step took ${tookMs} ms, longer than the ${boundMs}${FacetMoveWindowOverrun.MARK}`;
+  }
+  /** Whether a recorded error says a window outlasted its hold: the try before this one ended on one. */
+  static was(lastError: string | undefined): boolean {
+    return lastError?.includes(FacetMoveWindowOverrun.MARK) === true;
+  }
+}
+
 /** How long the paused copy of `registration` has gone without getting further at `now`, ms; 0 with none paused or no clock yet. */
 export const facetMoveStalledFor = (registration: FacetMoveRegistration, now: number): number =>
   registration.copy && registration.progressAt ? Math.max(0, now - Date.parse(registration.progressAt)) : 0;
@@ -1026,6 +1054,11 @@ export interface CopyAndSealInput {
    * facet, at the supervisor's on a rollback (`holdCalls`, `CallDoor` on both). Absent or 0: no hold.
    */
   holdCallsMs?: number;
+  /**
+   * The try before this one ended on a window that outlasted its hold (`FacetMoveWindowOverrun.was`): this try's
+   * first such window then stops it. Absent: the try counts its own.
+   */
+  overranBefore?: boolean;
   /** The rows the source's capture may log while a move follows it (`CAPTURE_FOLLOW_MAX_ROWS` at the source). Absent: that. */
   followMaxRows?: number;
   /**
@@ -1158,6 +1191,8 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
 
   async function attemptCopies(): Promise<CopyAndSealAnswer> {
     let restarts = input.resume?.restarts ?? 0;
+    /** Windows this try's hold did not cover (`FacetMoveWindowOverrun`): the second stops the move. */
+    let overruns = input.resume?.overruns ?? (input.overranBefore ? 1 : 0);
     /** Why this try takes the frozen load, once it does; never cleared, so a try falls back at most once. */
     let frozenWhy: string | null = input.resume?.frozen ?? null;
     /** The attempt copies again from the start, unless this try has done so as often as it may. */
@@ -1182,11 +1217,29 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
       // again). While it stands the source's alarm runs nothing (decision (a), `CallDoor.unlessHeld`).
       const holdId = ulid();
       let holdUntil = 0;
+      let heldFrom = 0;
       const holdCalls = async (): Promise<void> => {
         const ms = input.holdCallsMs ?? 0;
         if (ms <= 0 || (restarts === 0 && frozenWhy !== null) || holdUntil !== 0 || !from.holdCalls) return;
         const asked = Date.now();
         holdUntil = (await from.holdCalls(holdId, ms)).held ? asked + ms : -1;
+        heldFrom = asked;
+      };
+      /**
+       * A write that refused this attempt's seal, judged: one let in because the hold ran out by its own bound is a
+       * window too long for it, and the second in a move stops the move (`FacetMoveWindowOverrun`); any other (no
+       * hold, or a write the hold did not cover before its bound) copies again as before.
+       */
+      const refusedBy = (reason: string): void => {
+        if (holdUntil > 0 && Date.now() >= holdUntil) {
+          const took = Date.now() - heldFrom;
+          const bound = holdUntil - heldFrom;
+          overruns++;
+          if (overruns >= 2) throw new FacetMoveWindowOverrun(took, bound);
+          copyAgain(`${FacetMoveWindowOverrun.reason(took, bound)} (${reason})`);
+          return;
+        }
+        copyAgain(reason);
       };
       try {
         if (input.beforeAttempt) await input.beforeAttempt();
@@ -1262,6 +1315,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           ...(loadedAs ? { loaded: loadedAs } : {}),
           ...(loadedAs && text ? { text } : {}),
           ...(restarts > 0 ? { restarts } : {}),
+          ...(overruns > 0 ? { overruns } : {}),
           ...(rowsIn ? { rowsIn: true as const } : {}),
           ...(rounds > 0 ? { rounds } : {}),
           ...(caughtUp ? { caughtUp: true as const } : {}),
@@ -1566,7 +1620,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
         if (!checksAgree(a, b)) {
           // A write after the final batch is a reason to copy again; anything else is a fault.
           if (a.revision !== revision) {
-            copyAgain(`a write landed after the final batch (${checkDiff(a, b)})`);
+            refusedBy(`a write landed after the final batch (${checkDiff(a, b)})`);
             continue;
           }
           // D-83: a peer cap seated since the load opened moves no row a round carries: the next copy takes it.
@@ -1613,7 +1667,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           if (input.afterSeal) await input.afterSeal();
           sealedAs = { attempt, pages, batches, check: b, ...(frozenWhy !== null ? { frozen: frozenWhy } : {}) };
         } else {
-          copyAgain('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
+          refusedBy('a write landed after the final batch (or a mark as a copy, or a lifecycle delivery), so the fenced tombstone was refused');
         }
       } finally {
         if (holdUntil > 0) await settle(() => from.releaseCalls?.(holdId));

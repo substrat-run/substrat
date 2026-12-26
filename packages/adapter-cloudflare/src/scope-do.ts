@@ -499,6 +499,7 @@ import {
   FACET_MOVE_MAX_STALLS,
   FACET_MOVE_STALL_MS,
   FacetMoveStalled,
+  FacetMoveWindowOverrun,
   facetMoveStalledFor,
   noteFacetMoveStopped,
   FACET_ROLLBACK_KEY,
@@ -530,6 +531,7 @@ import {
   FACET_MOVE_MAX_COPIED_TRIES,
   FACET_MOVE_OBJECT_LIMIT_BYTES,
   facetMoveSizeRefusal,
+  facetMoveOverrunDetail,
   facetMoveTriesDetail,
   facetMoveProgressOf,
   type FacetMoveStopped,
@@ -17330,6 +17332,8 @@ function scopeClass(
           from: this as unknown as FacetMoveSide,
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
+          // A try that ended on a window its hold did not cover makes this try's first such window the stop.
+          ...(FacetMoveWindowOverrun.was(registration.lastError) ? { overranBefore: true } : {}),
           fence: claimed.fence,
           keepCopying: () => Date.now() < copyUntil,
           // Recorded at every boundary, not only at a pause: a wake evicted between two steps leaves the
@@ -17377,8 +17381,12 @@ function scopeClass(
         const lastError = err instanceof Error ? err.message : String(err);
         // A stall right after a stall stops the move: the try from the start got stuck again.
         const stalledTwice = err instanceof FacetMoveStalled && FacetMoveStalled.was(registration.lastError);
-        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice;
-        const stopped = stop ? await this.facetMoveStopped('tries', facetMoveTriesDetail(copiedTries, lastError, stalledTwice)) : undefined;
+        // A window its hold did not cover a second time: copying again would not make it shorter, so it stops now.
+        const overran = err instanceof FacetMoveWindowOverrun;
+        const stop = copiedTries >= FACET_MOVE_MAX_COPIED_TRIES || stalledTwice || overran;
+        const stopped = stop
+          ? await this.facetMoveStopped('tries', overran ? facetMoveOverrunDetail(lastError) : facetMoveTriesDetail(copiedTries, lastError, stalledTwice))
+          : undefined;
         const recorded = this.putWakeRegistration(claim, registration, {
           ...rest,
           attempts,

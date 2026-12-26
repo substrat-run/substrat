@@ -6,7 +6,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { SCOPE_COPY_LEASE_MS } from '@substrat-run/kernel';
-import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
+import { copyAndSeal, FACET_MOVE_MAX_WINDOWS, FacetMovePaused, FacetMoveWindowOverrun, type FacetMoveCopyProgress, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { CAPTURE_REFUSALS } from '@substrat-run/contracts';
 import { unwrapReply } from '../src/do-reply.js';
 import { OUTBOX_PRUNE_ALARM_KEY } from '../src/outbox-prune-alarm.js';
@@ -505,4 +505,62 @@ it.each([
   // One socket an attempt, and one ask in all: the next attempt's pass finds the version asked and writes nothing.
   expect(sockets).toHaveLength(attempts);
   expect(new Set(asked).size).toBe(1);
+});
+
+it('stops the move after two copies whose last steps outlast the hold, with both numbers, and the source whole', async () => {
+  const { t, s } = await existingScope();
+  const holdMs = 50;
+  const from = bound(side(e.OBJECT_SCOPE, s));
+  const to = bound(side(e.SCOPE, s));
+  // In every attempt a write is sent once the calls are held, and the last steps take three times the hold's bound:
+  // the hold runs out by itself, the write goes in, and it lands before the seal.
+  const hold = from.holdCalls!.bind(from);
+  const writes: Promise<unknown>[] = [];
+  from.holdCalls = async (id, ms) => {
+    const held = await hold(id, ms);
+    writes.push(invoke(routed, t, s, 'facets/touch', { noteId: `held-${writes.length}` }));
+    return held;
+  };
+  const take = to.takeScopeWorkState.bind(to);
+  to.takeScopeWorkState = async (...args) => {
+    await new Promise((r) => setTimeout(r, 3 * holdMs));
+    return take(...args);
+  };
+  let attempts = 0;
+  const stopped = await copyAndSeal({
+    scopeId: s, tenantId: t, from, to, toClass: 'supervised', holdCallsMs: holdMs,
+    beforeAttempt: async () => void attempts++,
+  }).then(() => expect.unreachable('sealed'), (err: unknown) => err);
+  await Promise.all(writes);
+  expect(stopped).toBeInstanceOf(FacetMoveWindowOverrun);
+  const overrun = stopped as FacetMoveWindowOverrun;
+  expect([attempts, overrun.boundMs]).toEqual([2, holdMs]);
+  expect(overrun.tookMs).toBeGreaterThanOrEqual(3 * holdMs);
+  expect(overrun.message).toContain(`the last step took ${overrun.tookMs} ms, longer than the ${holdMs} ms the app's calls may be held`);
+  // Never sealed, so the source serves on, with every write in it.
+  expect(await routed.scopeClassLocal(s)).toBe('object');
+  expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).carriedAwayTo).toBeNull();
+  expect(unwrapReply(await side(e.OBJECT_SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows).toBe(2 + attempts);
+});
+
+it('copies again as before when a write the hold did not hold lands before its bound, however often', async () => {
+  const { t, s } = await existingScope();
+  const source = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  const to = bound(side(e.SCOPE, s));
+  // In two attempts, just before the seal and well inside the bound, a write reaches the source past its door:
+  // two ordinary copies again, where two windows its hold did not cover would have stopped the move.
+  const take = to.takeScopeWorkState.bind(to);
+  let written = 0;
+  to.takeScopeWorkState = async (...args) => {
+    if (written < 2) {
+      const id = `past-the-door-${++written}`;
+      await runInDurableObject(source, (instance) => {
+        (instance as unknown as { sql: { exec(q: string, ...a: unknown[]): unknown } }).sql.exec('INSERT INTO fixture_notes (id, n) VALUES (?, 1)', id);
+      });
+    }
+    return take(...args);
+  };
+  const sealed = await copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised', holdCallsMs: 5_000 });
+  expect(sealed).toMatchObject({ attempt: 3 });
+  expect(unwrapReply(await side(e.SCOPE, s).moveCheck()).tables.find((x) => x.name === 'fixture_notes')?.rows).toBe(4);
 });
