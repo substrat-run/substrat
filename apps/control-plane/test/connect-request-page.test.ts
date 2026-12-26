@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
+import type { SourceUploadWithdrawal } from '@substrat-run/control-plane-api';
 import { connectRequestResponse } from '../src/connect-request-page.js';
 import { connectorOAuthClientsOf, connectorOAuthResponse } from '../src/connector-oauth.js';
 import {
@@ -234,5 +235,55 @@ describe('the credential form’s upload question', () => {
     expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read' }, { requestId, token }).text()).toContain('The app may only read the folder.');
     // M1: the key is stored and the request settled; setting read-write then failed, and the page says so.
     expect(await connectCredentialResponse({ kind: 'stored', location: null, upload: 'read', uploadNotSet: true }, { requestId, token }).text()).toContain('Uploads could not be allowed just now');
+  });
+});
+
+/**
+ * #4315 (A2): before the app has connected its folder, the form shows the options the app sent, whole and as the
+ * app's words, and the page after a yes says the choice waits 10 minutes for exactly that folder and can be taken
+ * back from this browser.
+ */
+describe('the credential form’s question before the folder is connected', () => {
+  const requestId = ulid();
+  const token = 'd'.repeat(32);
+
+  it('shows every option escaped, as the app’s words, with read checked and its own answer field', async () => {
+    const html = await connectCredentialResponse(
+      {
+        kind: 'form',
+        provider: 'acme.files',
+        label: 'Files',
+        fields: [{ key: 'key', label: 'Key', secret: true }],
+        firstUpload: { lines: ['bucket: "<box>"', 'n: 1'], conditionalCreate: true, mayAllowUploads: true, minutes: 10 },
+      },
+      { requestId, token },
+    ).text();
+    expect(html).toContain('the app’s own words for the folder');
+    expect(html).toContain('<code>bucket: &quot;&lt;box&gt;&quot;</code>');
+    expect(html).toContain('<code>n: 1</code>');
+    expect(html).toContain('name="_upload_first" value="read" checked');
+    expect(html).not.toContain('name="_upload"');
+    expect(html).toContain('within 10 minutes');
+  });
+
+  it('pairs the page after a yes with this browser and offers to take it back', async () => {
+    const res = connectCredentialResponse({ kind: 'stored', location: null, upload: 'read', uploadPending: { adoptBefore: '2026-12-26T10:10:00.000Z' } }, { requestId, token });
+    expect(res.headers.get('set-cookie')).toContain(`=${token};`);
+    expect(res.headers.get('referrer-policy')).toBe('strict-origin');
+    const html = await res.text();
+    expect(html).toContain('Uploads open only if the app connects exactly the folder you were shown within 10 minutes; otherwise it stays read only.');
+    expect(html).toContain(`name="_token" value="${token}"`);
+    expect(html).toMatch(/name="_action" value="withdraw-upload"/);
+  });
+
+  it('says what taking the choice back came to', async () => {
+    const said = async (withdrawn: SourceUploadWithdrawal) => connectCredentialResponse({ kind: 'stored', location: null, withdrawn }, { requestId, token }).text();
+    expect(await said('cleared')).toContain('Uploads will not be allowed');
+    expect(await said('stopped')).toContain('It is read only now.');
+    expect(await said('read')).toContain('connected the folder read only');
+    expect(await said('allowed')).toContain('The app may upload to the folder.');
+    expect(await said('failed')).toContain('could not be read or changed just now');
+    // "Not allowed" only for a mode read back or written as read.
+    for (const w of ['allowed', 'nothing', 'failed'] as const) expect(await said(w)).not.toMatch(/not allowed|not be allowed|read only now/i);
   });
 });
