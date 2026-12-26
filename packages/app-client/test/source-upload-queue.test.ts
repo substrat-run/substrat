@@ -317,7 +317,7 @@ describe('the queue', () => {
       const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1 });
       queue.add(sized(1, 'k'), flaky);
       const next = queue.add(sized(1, 'n'), noSteps);
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(20_000);
       expect(calls).toBe(3);
       expect(next.state).toBe('uploading');
@@ -335,7 +335,7 @@ describe('the queue', () => {
       const done = queue.add(sized(1, 'd'), noSteps);
       const refused = queue.add(sized(1, 'k'), slow);
       m.running.get('d')?.resolve();
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(0);
       queue.clearEnded();
       expect(queue.uploads).toEqual([refused]);
@@ -357,7 +357,7 @@ describe('the queue', () => {
       const queue = createSourceUploadQueue({ upload: m.upload, maxOpen: 1, abortTimeoutMs: Number.NaN });
       queue.add(sized(1, 'k'), hung);
       queue.add(sized(1, 'n'), noSteps);
-      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_item_exists', sessionId: 's-k', resumable: false }));
+      m.running.get('k')?.reject(new SourceUploadError('refused', 'taken', { reason: 'source_upload_too_large', sessionId: 's-k', resumable: false }));
       await vi.advanceTimersByTimeAsync(9999);
       expect(m.started).toEqual(['k']);
       await vi.advanceTimersByTimeAsync(2);
