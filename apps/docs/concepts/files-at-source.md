@@ -281,7 +281,10 @@ return { ...proof, folder: { directory: pathOf(folder), name } };
 A refusal is `source_upload_folder_changed`. It happens before the storage is asked, and the session stays
 open with its parts, so the person's bytes are not thrown away: the app decides, and may call the `abort`
 step to end it. The browser helper ends that upload `refused`, once (never retried), with the session still
-resumable. The same refusal answers an upload whose binding's root no longer holds its key.
+resumable. The same refusal answers an upload whose binding's root no longer holds its key (the prefix is compared; an upload
+whose binding moved to another bucket with the same prefix is refused by the storage, which does not know it, and
+nothing is written). Adopt the `folder` with the platform release that carries this check: an older platform
+refuses a completion it does not know the field of.
 
 Declare each of the five operations `mcp: false`: an upload proof is for the browser's own session, and
 the MCP surface can neither start, continue nor complete an upload. Each operation checks its own key;

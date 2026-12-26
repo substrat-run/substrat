@@ -484,10 +484,13 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
       const w = world({ s3: { conditionalCreate: true, uniformParts: true } });
       await w.start({ size: 40 * MiB });
       for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
+      const asked = w.s3.calls.length;
       for (const folder of [{ directory: 'clips-moved', name: 'a.mov' }, { directory: 'clips', name: 'b.mov' }, { directory: '../x', name: 'a.mov' }]) {
         expect(await reasonOf(w.step('complete', { folder }))).toBe('source_upload_folder_changed');
       }
-      expect([w.s3.count('complete'), w.s3.count('abort'), ended(w), w.record() !== undefined]).toEqual([0, 0, [], true]);
+      // Not one call to the provider: no listing, no HEAD, no completion, no abort.
+      expect(w.s3.calls.length).toBe(asked);
+      expect([ended(w), w.record() !== undefined]).toEqual([[], true]);
       // The same session still completes into the folder it was started for.
       expect(await w.step('complete', { folder: FOLDER })).toEqual({ itemId: 'clips/a.mov' });
     });
@@ -507,8 +510,13 @@ describe('relaySourceUpload: refusals (§5.11)', () => {
       await w.start({ size: 40 * MiB });
       for (const [n, s] of [[1, 16 * MiB], [2, 16 * MiB], [3, 8 * MiB]] as const) w.s3.uploadPart('team/clips/a.mov', n, s);
       root.prefix = 'other';
+      const asked = w.s3.calls.length;
       expect(await reasonOf(w.step('complete'))).toBe('source_upload_folder_changed');
-      expect([w.s3.count('complete'), ended(w), w.record() !== undefined]).toEqual([0, [], true]);
+      expect(w.s3.calls.length).toBe(asked);
+      expect([ended(w), w.record() !== undefined]).toEqual([[], true]);
+      // The upload can still be ended, with the key it was started under, whatever the root is now.
+      await w.step('abort');
+      expect([w.s3.count('abort'), w.record()]).toEqual([1, undefined]);
     });
   });
 
