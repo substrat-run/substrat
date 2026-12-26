@@ -1,5 +1,16 @@
 # @substrat-run/cli
 
+## 0.108.1
+
+### Patch Changes
+
+- 7f3eedc: A promote that did not move an install onto the new version, because the install's script serves a copy marked as carried away, now finishes and says so: `PromoteResult` carries `installsNotMoved`, and `substrat promote` prints one line per such install. The version is live and the other installs moved.
+- 6ab4155: A promote refused after the serve (an export break holding one install back) now also prints the installs it left behind for a marked copy, in the words a live promote uses, and `substrat push --json` names them under `installsNotMoved`.
+- Updated dependencies [4cc6657]
+- Updated dependencies [9b3aad2]
+- Updated dependencies [2d0d332]
+  - @substrat-run/contracts@0.288.0
+
 ## 0.108.0
 
 ### Minor Changes
