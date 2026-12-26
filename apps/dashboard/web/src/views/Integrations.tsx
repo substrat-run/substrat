@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { Button, Checkbox, Dialog, Input, RadioGroup, Select, Textarea } from '@substrat-run/ui/wa';
 import {
   api,
@@ -1044,6 +1045,13 @@ function ConnectDialog({
                 Checked with {provider.name} before it is stored, then sealed in the connection vault — apps use it,
                 never see it.{rotate ? ' Rotating keeps the same connection; every grant on it survives.' : ''}
               </>
+            )}
+            {/* #4315 (D1): a new key for an app's own connector sets every folder it opened for uploads back to read. */}
+            {rotate && isVerticalConnectorProvider(provider.provider) && (
+              <div style={{ marginTop: 6 }}>
+                Connecting again sets every folder of this connection to read only, in other spaces too. Uploads are
+                allowed again from the app’s own key form, or from the connection’s details here.
+              </div>
             )}
           </div>
         </div>

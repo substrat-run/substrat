@@ -1862,6 +1862,15 @@ export const SWEEP_RUNS_KIND = 'sweep-runs';
 export const MAX_PENDING_SWEEP_RUNS = 8;
 
 /**
+ * How long a scope may hold back a schedule's idle ok runs (`idle` on a sweep-runs entry) after the
+ * last row it filed for that schedule: at most one row per this window per schedule while nothing
+ * changes. Under the dashboard's readers, which take a schedule's last run and the sweeper's liveness
+ * from these rows: overdue is judged at the last row plus the cadence plus `SWEEP_WINDOW_MINUTES`, and
+ * silence at 32 minutes, so a row at least this often, plus a pass, keeps both true.
+ */
+export const SWEEP_IDLE_HOLD_MS = 10 * 60_000;
+
+/**
  * How long a freshness verdict may go unrecorded before the evaluator writes a
  * heartbeat row even though nothing changed (#1232). Freshness writes on CHANGE,
  * not per pass — its steady state is `ok`, so per-pass rows would flood the strip
@@ -1913,6 +1922,13 @@ export const sweepRunsPayload = z.object({
           observedAt: instant.nullable().optional(),
           error: z.string().nullable().optional(),
           elapsedMs: z.number().int().nonnegative().nullable().optional(),
+          /**
+           * A schedule run that went ok and did nothing: emitted no event and asked the platform for
+           * nothing. The scope that files the report may hold it back instead of filing a row for each
+           * (`SWEEP_IDLE_HOLD_MS`). Only the sender's word to the scope: the scope removes it before the
+           * report is filed, so a control plane never sees it.
+           */
+          idle: z.literal(true).optional(),
         })
         .superRefine((e, ctx) => {
           // The identity field follows the kind: a schedule entry names its
