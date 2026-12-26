@@ -399,6 +399,8 @@ export interface PurgePass {
    * take the alarm's call (`ScheduleTick.alarmRunsPurges`) is answered this way.
    */
   byAlarm?: true;
+  /** K-69: with `byAlarm`, the scope's alarm work was already overdue and the alarm unset or later: this pass re-armed it. */
+  overdue?: true;
   /**
    * #2440: platform requests the purges that committed enqueued, when a scope that runs the purges
    * out of the caller's sight reports them (the Durable Object does; the SQLite host counts through
