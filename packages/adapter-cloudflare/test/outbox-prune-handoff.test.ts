@@ -28,12 +28,14 @@ const host = purgeDueHost(env.PURGE_DUE_SCOPE);
 const tenant = tenantId.parse(ulid());
 const owner = principalId.parse(ulid());
 
-const suspend = async (s: ScopeId): Promise<void> => {
+/** The lifecycle the platform delivers to the scope: here, one that is not `active`. */
+const deliver = (scope: 'suspended' | 'archived') => async (s: ScopeId): Promise<void> => {
   await (scopeDo(s) as unknown as { setLifecycle(next: unknown, tenant?: unknown): Promise<unknown> }).setLifecycle(
-    { scope: 'suspended', tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope: 99, tenant: 0 } },
+    { scope, tenant: 'active', at: new Date().toISOString(), revision: { epoch: 1, scope: 99, tenant: 0 } },
     tenant,
   );
 };
+const suspend = deliver('suspended');
 interface HandOffScope {
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
   takeOutboxPruneHandOff(versionId: string, leaseMs: number, drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<OutboxPruneHandOffAnswer>;
@@ -186,6 +188,8 @@ describe("the pass hands a scope its outbox prune, and the scope's alarm deletes
     expect(await take(s)).toMatchObject({ handedOver: false, reason: expect.stringMatching(/scope not active/) });
     expect(await handOffOf(s)).toBeUndefined();
   });
+
+  it('deletes nothing once the scope is archived', () => deletesNothingAfter([['archived', deliver('archived')]]));
 
   // The copy refuses the call outright, as it refuses every write: the pass reads a failed call, keeps the
   // scope behind for the day, and its landing is a load, which holds no hand-over (the restore case above).
