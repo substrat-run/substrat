@@ -940,4 +940,55 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect([await routed.scopeClassLocal(s), await count(routed, t, s)]).toEqual(['supervised', 2]);
   });
 
+  it('takes turns with an erasure: a move woken during it copies nothing, and lands with the erased rows after', async () => {
+    const { t, s } = await existingScope();
+    await markSubject(s);
+    await register(s);
+    // Held after the facet is reached and before the redaction: the gap a move could copy unredacted rows in.
+    const inside = await holdIn(s, 'redactSubjectHeld');
+    const erasing = routed.redactSubjectLocal(s, 'person-a');
+    const open = await inside();
+    // The move's wake meanwhile is refused: it opens no copy, counts no try, and the facet holds nothing.
+    await wake(s);
+    expect([await noStage(e.OBJECT_SCOPE, s), await facetNotes(s), await routed.scopeClassLocal(s)]).toEqual([0, 0, 'object']);
+    expect((await routed.facetMoveStateLocal(s)).registration).toMatchObject({ attempts: 0 });
+    await open();
+    expect(await erasing).not.toHaveProperty('failure');
+    // The next wake moves the scope, with person-a's payload already cleared.
+    await wake(s);
+    expect(await routed.scopeClassLocal(s)).toBe('supervised');
+    expect([await count(routed, t, s), await subjectPayloads(e.SCOPE, s)]).toEqual([2, [null]]);
+  });
+
+  it('takes turns with a deletion: a move woken during it starts no copy', async () => {
+    const { t, s } = await existingScope();
+    await register(s);
+    // Held after the deletion wiped the facet and before it deletes the storage: a copy started here would
+    // outlive the scope in the facet.
+    const inside = await holdIn(s, 'deleteAll', 'storage');
+    const deleting = routed.deleteScopeLocal(s, t);
+    const open = await inside();
+    await wake(s);
+    expect([await noStage(e.OBJECT_SCOPE, s), await facetNotes(s), await routed.scopeClassLocal(s)]).toEqual([0, 0, 'object']);
+    await open();
+    await deleting;
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    expect([await facetNotes(s), await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())]).toEqual([0, null]);
+  });
+
+  it('frees the move when an erasure fails: the claim goes with it, and the next wake moves the scope', async () => {
+    const { t, s } = await existingScope();
+    await register(s);
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    await runInDurableObject(stub, (instance) => {
+      (instance as unknown as { redactSubjectHeld(): Promise<unknown> }).redactSubjectHeld = async () => {
+        throw new Error('the redaction failed');
+      };
+    });
+    await expect(routed.redactSubjectLocal(s, 'person-a')).rejects.toThrow(/the redaction failed/);
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.get(SCOPE_TRANSITION_KEY))).toBeUndefined();
+    await wake(s);
+    expect([await routed.scopeClassLocal(s), await count(routed, t, s)]).toEqual(['supervised', 2]);
+  });
+
 });
