@@ -119,7 +119,7 @@ export async function bootWorld(bridges: number, limits: Partial<Limits>): Promi
         keyPath: join(dir, 'k.pem'),
         signingJwk,
         allowPrivateNetwork: true,
-        config: { node: name, keyId, listeners: { [String(port)]: { name: 'imap-load', target } }, allowedTargetHosts: ['127.0.0.1'], allowLoopbackHttp: true, limits },
+        config: { node: name, keyId, listeners: { [String(port)]: { name: 'imap-load', target, signInSignal: 'none' } }, allowedTargetHosts: ['127.0.0.1'], allowLoopbackHttp: true, limits },
       }),
       lines,
       WRAP,

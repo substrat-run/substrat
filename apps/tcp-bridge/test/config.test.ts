@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { configProblems, type BridgeConfig } from '../src/config.js';
 import { generateNodeKey, renderFirewall, writeBridge, type BridgeFiles } from '../scripts/config.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'tcp-bridge-config-'));
@@ -78,5 +79,34 @@ describe('the trial backend', () => {
     expect(pkg.devDependencies).not.toHaveProperty('wrangler');
     for (const f of ['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'])
       expect(existsSync(join(root, 'trial-backend', f)), f).toBe(false);
+  });
+});
+
+describe('a configuration out of range is refused, never read as no limit', () => {
+  const base: BridgeConfig = { node: 'n', keyId: 'k', listeners: { '993': { name: 'imap', target: 'https://app.example/' } }, allowedTargetHosts: [] };
+  const withListener = (v: unknown): BridgeConfig => ({ ...base, listeners: { '993': { name: 'imap', target: 'https://app.example/', signInSignal: v as 'none' } } });
+  const withLimit = (k: string, v: unknown): BridgeConfig => ({ ...base, limits: { [k]: v } as BridgeConfig['limits'] });
+
+  it('accepts the defaults and the two settings', () => {
+    expect(configProblems(base)).toEqual([]);
+    expect(configProblems(withListener('required'))).toEqual([]);
+    expect(configProblems(withListener('none'))).toEqual([]);
+    expect(configProblems(withLimit('preAuthShare', 1))).toEqual([]);
+  });
+
+  it.each([['Required'], ['off'], [''], [true], [0], [null]])('refuses signInSignal %j', (v) => {
+    expect(configProblems(withListener(v))).toEqual([expect.stringContaining('signInSignal')]);
+    expect(() => writeBridge(join(dir, 'x'), { ...files('127.0.0.1:19995'), config: withListener(v) })).toThrow(/signInSignal/);
+  });
+
+  it.each([
+    ['preAuthShare', 0], ['preAuthShare', -0.1], ['preAuthShare', 1.5], ['preAuthShare', NaN], ['preAuthShare', Infinity], ['preAuthShare', '0.25'], ['preAuthShare', null],
+    ['preAuthGroupShare', 0], ['preAuthGroupShare', 2], ['preAuthGroupShare', NaN],
+    ['perPrefix', 0], ['perPrefix', 1.5], ['perPrefix', -1], ['perPrefix', '800'],
+    ['newPerPrefixPerMinute', 0], ['newPerPrefixPerMinute', NaN],
+    ['bufferBudget', 0], ['bufferBudget', Infinity], ['bufferBudget', 1.5],
+  ])('refuses %s = %j', (k, v) => {
+    expect(configProblems(withLimit(k as string, v))).toEqual([expect.stringContaining(`limits.${k}`)]);
+    expect(() => writeBridge(join(dir, 'y'), { ...files('127.0.0.1:19996'), config: withLimit(k as string, v) })).toThrow(/refused/);
   });
 });

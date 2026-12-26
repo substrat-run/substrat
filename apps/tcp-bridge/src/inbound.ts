@@ -64,6 +64,14 @@ export interface Inbound<S> extends InboundInfo {
   hold(): void;
   release(): void;
 
+  /**
+   * The client has signed in. Tells the host, which tells the bridge, so a connection that never
+   * signs in counts against the share the node keeps for those (`preAuthShare`, RFC §7). Optional,
+   * and a no-op where there is no bridge to tell, or the bridge did not offer the signal
+   * (`x-bridge-features`). Call it once, right after a sign-in succeeds and before its OK is written.
+   */
+  signedIn?(): void;
+
   /** Delivers what the app publishes to `topic` to the handler's `notify`. */
   subscribe(topic: string): Promise<void>;
   unsubscribe(topic: string): Promise<void>;
@@ -85,6 +93,16 @@ export interface InboundHandler<S> {
   notify(c: Inbound<S>, topic: string, payload: unknown): Promise<void>;
   /** The deadline set with `deadline()` has passed. */
   timeout(c: Inbound<S>): Promise<void>;
+  /**
+   * The connection has ended, for whatever cause: `reason` is `peer` (the client or the bridge
+   * closed, an idle limit, a reset, a bridge restart), `error`, or what `close()` was given. Optional.
+   * A host calls it **at most once** per connection, after the last event, and writes made in it go
+   * nowhere. It is not a guarantee: if the object holding the connection is lost (the host dies, a
+   * node is cut off) no host is left to call it. So anything a handler counts from it, such as a
+   * session per account, is a claim that needs an expiry of its own, renewed while the connection is
+   * alive, and must not wait for this call alone to be released.
+   */
+  closed?(c: Inbound<S>, reason: string): Promise<void>;
 }
 
 export type HandlerFactory<S> = () => InboundHandler<S>;

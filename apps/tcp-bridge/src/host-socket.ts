@@ -159,6 +159,11 @@ export async function serveSocket<S>(socket: Socket, o: SocketHostOptions<S>): P
   } finally {
     clearInterval(poll);
     shut(closeReason);
+    try {
+      await handler.closed?.(c, closeReason);
+    } catch (e) {
+      log({ event: 'inbound-error', via: 'connect', connection: info.id, error: `closed: ${e instanceof Error ? e.name : 'unknown'}` });
+    }
     log({ event: 'inbound-close', via: 'connect', connection: info.id, reason: closeReason });
   }
 }
