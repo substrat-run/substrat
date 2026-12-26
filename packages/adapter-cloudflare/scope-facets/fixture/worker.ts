@@ -53,6 +53,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
   /** The same, switch on, whose wake copies one small page of a move and pauses (`ObjectScopePagedDO`). */
   OBJECT_SCOPE_PAGED: DurableObjectNamespace;
+  /** The same, switch on, whose wake's claim is leased for a moment (`ObjectScopeShortLeaseDO`). */
+  OBJECT_SCOPE_SHORT_LEASE: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
@@ -151,6 +153,17 @@ export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions
  * one wake.
  */
 export class ObjectScopePagedDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { budgetMs: 0, maxBytes: 512 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * The object form whose wake copies 512-byte pages under a transition claim leased for a moment
+ * (`move-wake-reset.test.ts`): a wake reset in the middle of its copy leaves a claim that lapses within
+ * the test, as a wake's own lease lapses in production.
+ */
+export class ObjectScopeShortLeaseDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { maxBytes: 512, claimLeaseMs: 300 } }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
