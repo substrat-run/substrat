@@ -4,8 +4,8 @@ import { Badge, Button, Card, Dialog, Input, Table } from '../components';
 import type { Api } from '../lib/api';
 import {
   entityOfInput,
-  holdersOf,
-  holdersSql,
+  readHolders,
+  singleFlight,
   confirmLines,
   lapsed,
   revokeRequestOf,
@@ -49,28 +49,21 @@ export function EntityGrantsCard({
   const [confirming, setConfirming] = useState<Holder | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; line: string } | null>(null);
-  // A ref guards a double click, which a `useState` flag cannot.
-  const revoking = useRef(false);
+  // A double click is dropped by a guard that holds across renders, which a `useState` flag cannot.
+  const once = useRef(singleFlight());
 
   const named = entityOfInput(entityType, entityId);
 
-  async function load(entity: EntityRef): Promise<boolean> {
+  async function load(entity: EntityRef): Promise<void> {
     setShown({ kind: 'loading' });
-    try {
-      const read = await api.queryScope(scope.tenantId, scope.id, { sql: holdersSql(entity) });
-      setShown({ kind: 'ready', entity, holders: holdersOf(read), truncated: read.truncated || read.rows.length >= HOLDERS_LIMIT, readAt: new Date().toISOString() });
-      return true;
-    } catch (e) {
-      setShown({ kind: 'error', message: e instanceof Error ? e.message : 'The grants could not be read.' });
-      return false;
-    }
+    setShown(await readHolders(api, scope, entity));
   }
 
   async function confirmRevoke() {
-    if (!confirming || shown.kind !== 'ready' || revoking.current) return;
+    if (!confirming || shown.kind !== 'ready') return;
     const request = revokeRequestOf(confirming, shown.entity);
     if (!request) return;
-    revoking.current = true;
+    await once.current(async () => {
     setBusy(true);
     const name = `${request.permission} · ${request.principalId} · ${request.entity.entityType}:${request.entity.entityId}`;
     try {
@@ -87,9 +80,9 @@ export function EntityGrantsCard({
         onToast(done.answer?.changed ? 'Grant taken back' : 'Nothing to take back', name, done.answer?.changed ? 'success' : undefined);
       }
     } finally {
-      revoking.current = false;
       setBusy(false);
     }
+    });
   }
 
   const now = new Date().toISOString();

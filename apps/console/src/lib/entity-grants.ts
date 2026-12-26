@@ -88,12 +88,15 @@ export function revokeRequestOf(
 }
 
 /** What the confirmation says, in the operator's terms. */
-export function confirmLines(holder: Holder, entity: EntityRef, scopeSlug: string): { title: string; description: string } {
+export function confirmLines(holder: Holder, entity: EntityRef, scopeSlug: string, now: string = new Date().toISOString()): { title: string; description: string } {
   const what = `${entity.entityType}:${entity.entityId}`;
   return {
     title: `Take ${holder.permission} on ${what} back?`,
     description:
       `${holder.principal ?? holder.subject} loses ${holder.permission} on ${what} in ${scopeSlug} at once. ` +
+      (holder.expiresAt !== null && holder.expiresAt <= now
+        ? `This grant has lapsed (${holder.expiresAt}) and holds nothing now; taking it back removes the row, which a later grant would revive. `
+        : '') +
       'Only this one grant goes: a role they hold, or the same key on another record, stays. ' +
       'It is written to the admin log, and the app can give it again. If the app was deployed before this door ' +
       'existed, nothing is revoked and you are told so.',
@@ -138,9 +141,50 @@ export function recordedLine(r: RecordedRevoke): string {
   return `Recorded as refused: no live grant of it was held, so nothing changed, ${when}.`;
 }
 
-/** A failure that proves nothing was changed: the route said no, or said the app cannot take the revoke yet. */
+/**
+ * The control plane's own refusals, which are raised before anything is written (or, `unavailable`, for an app
+ * that predates the route, where the host revokes nothing). They carry a problem code. A status the control
+ * plane relayed from the app (a 409, a 429, a 503 after the app acted) is typed `about:blank` and has none: the
+ * host leaves that intent open because the revoke may have landed, so it is never proof.
+ */
+const REFUSED_BEFORE_THE_WRITE: readonly string[] = ['unavailable', 'forbidden', 'unauthorized', 'not_found', 'validation_failed'];
+
+/** A failure that proves nothing was changed: the control plane's own refusal, not a status relayed from the app. */
 export const provesNothingChanged = (e: unknown): boolean =>
-  e instanceof ControlPlaneError && (e.status === 501 || e.status === 503 || (e.status >= 400 && e.status < 500));
+  e instanceof ControlPlaneError && e.problemCode !== undefined && REFUSED_BEFORE_THE_WRITE.includes(e.problemCode);
+
+/** What reading one entity's holders came to: the list, or the refusal, never a refusal drawn as an empty list. */
+export type HoldersRead =
+  | { kind: 'ready'; entity: EntityRef; holders: Holder[]; truncated: boolean; readAt: string }
+  | { kind: 'error'; message: string };
+
+export async function readHolders(
+  api: { queryScope: Api['queryScope'] },
+  scope: { tenantId: Scope['tenantId']; id: Scope['id'] },
+  entity: EntityRef,
+  clock: () => number = Date.now,
+): Promise<HoldersRead> {
+  try {
+    const read = await api.queryScope(scope.tenantId, scope.id, { sql: holdersSql(entity) });
+    return { kind: 'ready', entity, holders: holdersOf(read), truncated: read.truncated || read.rows.length >= HOLDERS_LIMIT, readAt: new Date(clock()).toISOString() };
+  } catch (e) {
+    return { kind: 'error', message: e instanceof Error ? e.message : 'The grants could not be read.' };
+  }
+}
+
+/** Runs one job at a time: a call made while one is running is dropped (a double click), not queued. */
+export function singleFlight(): <T>(job: () => Promise<T>) => Promise<T | undefined> {
+  let running = false;
+  return async (job) => {
+    if (running) return undefined;
+    running = true;
+    try {
+      return await job();
+    } finally {
+      running = false;
+    }
+  };
+}
 
 /** What one revoke came to: the route's answer or failure, and the admin log's own row of it. */
 export interface TakeBack {

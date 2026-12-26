@@ -7,6 +7,9 @@ import {
   entityOfInput,
   holdersOf,
   holdersSql,
+  HOLDERS_LIMIT,
+  readHolders,
+  singleFlight,
   recordedLine,
   recordedRevoke,
   revokeRequestOf,
@@ -41,6 +44,8 @@ describe('the console door on one record’s grants (#4586)', () => {
     expect('reason' in entityOfInput('list', 'a b')).toBe(true);
     expect(sql).toContain("relation LIKE 'granted:%' AND revoked_at IS NULL");
     expect(sql.length).toBeLessThan(10_000);
+    // The cut is the statement's own, not left to the route's cap.
+    expect(sql).toContain(`LIMIT ${HOLDERS_LIMIT}`);
   });
 
   it('lists holders, and offers the take-back only for a person’s grant', () => {
@@ -63,6 +68,9 @@ describe('the console door on one record’s grants (#4586)', () => {
     expect(description).toMatch(/Only this one grant goes/);
     expect(description).toMatch(/admin log/);
     expect(description).toMatch(/nothing is revoked and you are told so/);
+    expect(description).not.toMatch(/lapsed/);
+    const [gone] = holdersOf(result([[`principal:${person}`, 'granted:todo:read', '2020-01-01T00:00:00.000Z']]));
+    expect(confirmLines(gone!, entity, 'main', '2026-12-26T00:00:00.000Z').description).toMatch(/has lapsed \(2020-01-01T00:00:00.000Z\) and holds nothing/);
   });
 
   it('finds the outcome row of this revoke, and not its intent, another person’s, another key’s or an older one', () => {
@@ -72,11 +80,13 @@ describe('the console door on one record’s grants (#4586)', () => {
       row('L5', 'intent'),
       row('L4', 'applied', { principalId: other }),
       row('L3', 'applied', { permission: 'todo:write' }),
+      row('L3b', 'applied', { entity: { entityType: 'list', entityId: 'ANOTHERLIST' } }),
+      row('L3c', 'applied', { entity: { entityType: 'note', entityId: entity.entityId } }),
       row('L2', 'applied', {}, '2026-12-26T09:00:00.000Z'),
       row('L1', 'applied', { changed: true }),
     ];
     expect(recordedRevoke(log, request, since)).toMatchObject({ id: 'L1', phase: 'applied', changed: true });
-    expect(recordedRevoke(log.slice(0, 4), request, since)).toBeNull();
+    expect(recordedRevoke(log.slice(0, 6), request, since)).toBeNull();
     expect(recordedLine(recordedRevoke([row('R', 'refused', { changed: false })], request, since)!)).toMatch(/Recorded as refused: no live grant of it was held, so nothing changed/);
     expect(recordedLine(recordedRevoke([row('R', 'refused', { error: 'the app predates it' })], request, since)!)).toMatch(/refused: the app predates it. Nothing was revoked/);
   });
@@ -102,17 +112,59 @@ describe('the console door on one record’s grants (#4586)', () => {
       expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Nothing changed: no live grant of it was held\. Recorded as refused/) });
     });
 
-    it('says refused, never changed, for an app that predates the route (503), and for the route’s own refusals', async () => {
-      const app = new ControlPlaneError(503, 'the app serving scope s predates the staff revoke — push the app again. Nothing was revoked.');
+    const problem = (status: number, code: string, message: string) =>
+      new ControlPlaneError(status, message, undefined, { body: JSON.stringify({ type: 'about:blank', title: message, status, code }) });
+
+    it('says refused, never changed, for the control plane’s own refusals: an app that predates the route, and a no before the write', async () => {
+      const app = problem(503, 'unavailable', 'the app serving scope s predates the staff revoke — push the app again. Nothing was revoked.');
       const done = await takeBack(apiOf(async () => Promise.reject(app), [row('L1', 'refused', { error: 'predates' })]), scope, request, now);
       expect(takeBackSays(done)).toMatchObject({ ok: false, unknown: false, line: expect.stringMatching(/^Refused: the app serving scope s predates.*Recorded as refused: predates/) });
-      expect(takeBackSays(await takeBack(apiOf(async () => Promise.reject(new ControlPlaneError(404, 'unknown scope')), []), scope, request, now)).unknown).toBe(false);
+      for (const [status, code] of [[404, 'not_found'], [403, 'forbidden'], [422, 'validation_failed']] as const) {
+        expect(takeBackSays(await takeBack(apiOf(async () => Promise.reject(problem(status, code, 'no')), []), scope, request, now)).unknown).toBe(false);
+      }
+    });
+
+    it('does not call a status relayed from the app a refusal: it carries no problem code, and the revoke may have landed', async () => {
+      for (const status of [503, 409, 429, 400, 501]) {
+        const relayed = new ControlPlaneError(status, 'app said so');
+        const says = takeBackSays(await takeBack(apiOf(async () => Promise.reject(relayed), []), scope, request, now));
+        expect(says).toMatchObject({ ok: false, unknown: true, line: expect.stringMatching(/^Not confirmed: app said so\./) });
+      }
     });
 
     it('does not claim an outcome for a call whose answer was lost, and says the list is the evidence', async () => {
       const lost = await takeBack(apiOf(async () => Promise.reject(new ControlPlaneError(502, 'bad gateway')), new Error('log down')), scope, request, now);
       expect(takeBackSays(lost)).toEqual({ ok: false, unknown: true, line: expect.stringMatching(/^Not confirmed: bad gateway\..*The admin log has no outcome row for it/) });
     });
+  });
+
+  it('shows a refused read of the holders as a refusal, never as nobody holding anything', async () => {
+    const refused = await readHolders({ queryScope: (async () => Promise.reject(new ControlPlaneError(403, 'You may not run SQL here.'))) as never }, scope, entity);
+    expect(refused).toEqual({ kind: 'error', message: 'You may not run SQL here.' });
+    const empty = await readHolders({ queryScope: (async () => result([])) as never }, scope, entity);
+    expect(empty).toMatchObject({ kind: 'ready', holders: [], truncated: false });
+    // A full page says it was cut.
+    const full = await readHolders({ queryScope: (async () => result(Array.from({ length: HOLDERS_LIMIT }, (_, i) => [`principal:${person}`, `granted:k:${i}`, null]))) as never }, scope, entity);
+    expect(full).toMatchObject({ kind: 'ready', truncated: true });
+  });
+
+  it('drops a second click made while a revoke is running, and takes the next one after', async () => {
+    const once = singleFlight();
+    let release!: () => void;
+    let runs = 0;
+    const job = () => {
+      runs++;
+      return new Promise<string>((resolve) => (release = () => resolve('done')));
+    };
+    const first = once(job);
+    expect(await once(job)).toBeUndefined();
+    release();
+    expect(await first).toBe('done');
+    expect(runs).toBe(1);
+    const next = once(job);
+    release();
+    expect(await next).toBe('done');
+    expect(runs).toBe(2);
   });
 
   it('draws the card with its two fields and nothing it has not read', () => {
