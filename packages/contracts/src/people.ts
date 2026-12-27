@@ -195,6 +195,8 @@ export type PersonLogins = z.infer<typeof personLogins>;
  * - `nothing-declared`: it ran, and the version declares no erasure of its own: the event payloads,
  *   the key and the tombstone were written, and no row of the app's own tables was looked at. Never
  *   reported as `erased`.
+ *   Both carry `note`, the same words the master's status carries beside `done`, read from the app's own receipt, so
+ *   a line that reads done also says what was kept in that app's scope.
  * - `owed`: not yet, for `reason`, of `kind` (the app runs no people door, the door has not answered, or the erasure
  *   did not land). The platform keeps it and tries again until it lands; it blocks no other app's erasure.
  *
@@ -207,11 +209,22 @@ export const dependentOwnData = z.discriminatedUnion('outcome', [
     /** Rows of the app's own tables blanked or deleted, its hooks' included. Zero on a re-run. */
     rowsErased: z.number().int().nonnegative(),
     keyDestroyed: z.boolean(),
+    /** Scope store records, platform intents and job runs erased under the person's id. Absent when none, and on a line from before it. */
+    alsoErased: z.number().int().positive().optional(),
+    /**
+     * `shredStatusNoteOf` over the app's own receipt: what done covers in the app's scope, that some records are kept
+     * there, and why its file events were not counted when they were not. Absent on a line written before it.
+     */
+    note: z.string().optional(),
   }),
   z.object({
     outcome: z.literal('nothing-declared'),
     eventsRedacted: z.number().int().nonnegative(),
     keyDestroyed: z.boolean(),
+    /** As on `erased`. */
+    alsoErased: z.number().int().positive().optional(),
+    /** As on `erased`. */
+    note: z.string().optional(),
   }),
   z.object({
     outcome: z.literal('owed'),

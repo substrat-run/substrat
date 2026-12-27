@@ -486,6 +486,12 @@ export const READS = [
     paths: /^examples\/environment-recorded\/recordings\//,
     suite: 'packages/control-plane-api/test/environment-recorded-fixture.test.ts',
   },
+  // The environment-signing fixture's module and model, run against the Scrive mock through the real dispatch (D-83).
+  {
+    reader: '@substrat-run/connector-scrive',
+    paths: /^examples\/environment-signing\/(spec|src|public)\//,
+    suite: 'connectors/scrive/test/environment-signing-fixture.test.ts',
+  },
   // D-88's not-billable mark: every place that judges a payer asks contracts' one rule, listed by file.
   {
     reader: '@substrat-run/contracts',

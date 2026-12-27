@@ -626,21 +626,22 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
         if (!(err instanceof FacetMovePaused)) throw err;
         progress = err.progress;
         phases.push(
-          progress.text ? 'text' : progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.loading ? 'loading' : progress.cursor === null ? 'paged' : 'paging',
+          progress.loaded ? 'loaded' : progress.caughtUp ? 'caught up' : progress.rounds ? 'round' : progress.text ? 'text' : progress.loading ? 'loading' : progress.cursor === null ? 'paged' : 'paging',
         );
         // Until the route moves, the scope reads whole where it is served.
         expect(await count(routed, t, s)).toBe(2);
       }
     }
     // The load's steps (its first and its rows, then after the round that catches up its check and its last)
-    // pause in between too, and so does the attachment text the move carries after the load (one page: the
-    // scope holds none).
+    // pause in between too, and so does the attachment text the move takes into the load once its rows are in,
+    // before the rounds (one page: the scope holds none).
     expect(phases[0]).toBe('paged');
-    const caught = phases.indexOf('caught up');
-    expect(caught).toBeGreaterThan(1);
-    expect(phases.slice(1, caught).every((p) => p === 'loading')).toBe(true);
-    expect(phases.slice(caught, -2).every((p) => p === 'caught up') && phases.length - caught > 3).toBe(true);
-    expect(phases.slice(-2)).toEqual(['loaded', 'text']);
+    const text = phases.indexOf('text');
+    expect(text).toBeGreaterThan(1);
+    expect(phases.slice(1, text).every((p) => p === 'loading')).toBe(true);
+    expect(phases[text + 1]).toBe('caught up');
+    expect(phases.slice(text + 1, -1).every((p) => p === 'caught up') && phases.length - text > 3).toBe(true);
+    expect(phases.at(-1)).toBe('loaded');
     expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
     expect(await count(routed, t, s)).toBe(2);
   });

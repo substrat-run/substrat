@@ -686,6 +686,7 @@ export {
   queueAttachmentTextBackfill,
   readAttachmentText,
   readAttachmentTextPage,
+  readAttachmentTextRows,
   readAttachmentTextRecheckPage,
   reconcileAttachmentText,
   recordAttachmentText,
@@ -867,6 +868,8 @@ export {
   SECURE_DELETE_MIN_SQLITE,
 } from './module-erasure.js';
 export { readSubjectPage } from './subject-access.js';
+// A kernel-written file event's subject; both adapters classify through it.
+export { actingPersonOf, fileEventClassified, type FileEventSubjectSource } from './file-event-subject.js';
 export {
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
@@ -1871,6 +1874,7 @@ export {
   crossVerticalHealth,
   NO_BINDING,
   CONNECTOR_SWEEP_SCOPES_INACTIVE,
+  LAKE_SEAL_KEY_MISSING,
 } from './platform-sweep.js';
 export { SWEEP_REPEAT, type SweepRepeatEntry, type SweepRepeatNewest, type SweepRepeatRule } from './sweep-repeat.js';
 export { readSweepMarker, type SweepMarker, type SweepMarkerRead } from './connector-sweep-marker.js';

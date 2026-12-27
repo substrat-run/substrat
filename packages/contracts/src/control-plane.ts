@@ -758,11 +758,21 @@ export const SHRED_STATUS_UNKNOWN_NOTE =
   '(the newest 20 restores are named)';
 
 /**
+ * What the status says when the person's receipts at the scope were read back to the page cap without reaching one: the
+ * record further back was not read, so whether an erasure ran there is not known (its gap runs from `null` to the oldest
+ * row read).
+ */
+export const shredStatusUnreadNoteOf = (rows: number): string =>
+  `no erasure of this person at this scope is in the newest ${rows} erasure rows of the scope, and the record was not read further back, so this record cannot say whether one ran before them`;
+
+/**
  * One erasure's status: owed (with its row), done (with the receipt the admin log holds), neither, or
  * `unknown`: neither is recorded, and the directory was restored from a copy, so an erasure asked in a
  * gap between a copy and its restore (`gaps`, newest first; `from` null where the restore named no copy
  * time) is not in the record. Only gaps that close after the scope's own provision are named: a scope
- * provisioned after a restore answers `none`. The gaps are the fleet's restore times, for staff only: the
+ * provisioned after a restore answers `none`. Also `unknown`, never `none`, when the scope's erasure rows were read back
+ * to the page cap without reaching one of the person: a gap from `null` to the oldest row read
+ * (`shredStatusUnreadNoteOf`). The gaps are the fleet's restore times, for staff only: the
  * route is staff's, and they are not for a tenant or builder door.
  */
 /**
@@ -773,12 +783,19 @@ export const SHRED_STATUS_UNKNOWN_NOTE =
 export const subjectShredStillOwed = z.object({
   forks: z.array(scopeId),
   dependents: z.array(z.object({ vertical: verticalSlug, scopeId })),
-  /** K-63: each dependent scope whose own data about the person is still owed. Absent on an answer from before it. */
+  /**
+   * K-63: every other scope of the tenant the person's erasure is still owed at, beyond this scope's forks: the dependent
+   * apps' own data, their forks, and any other erasure of the person not landed yet. Read from the owed-erasure ledger by
+   * subject, so it holds after a directory restore. Absent when there is none, and on an answer from before it.
+   */
   ownData: z.array(scopeId).optional(),
   /**
-   * K-63: each app further down the chain whose line says `not-found`: nothing was found there under the person's id,
-   * which the app between may have replaced with one of its own, so the erasure there is not confirmed. Nothing is
-   * retried for it; the status is never `done` while one is named. Absent when there is none.
+   * K-63: each dependent app where the erasure of the person is not confirmed. Its line says `not-found` (nothing was
+   * found there under the person's id, which the app between may have replaced with one of its own), or its own data
+   * is not known to be erased: no receipt of an erasure there since its newest door row that erased the person, and no
+   * owed row, while its scope is still installed. A line from before dependents' own data was erased is such a line;
+   * asking the erasure again erases it. Nothing is retried for it; the status is never `done` while one is named.
+   * Absent when there is none.
    */
   unconfirmed: z.array(scopeId).optional(),
   /**
@@ -790,6 +807,13 @@ export const subjectShredStillOwed = z.object({
   notReached: z.array(dependentNotReached).optional(),
   /** K-63: the installs could not be read, so the status cannot tell what was left out; never `done` while present. */
   notReachedUnread: z.string().min(1).optional(),
+  /**
+   * K-63: the admin record the answer rests on (this scope's erasure rows, the tenant's rows of the apps that take their
+   * people from it, a dependent scope's erasure rows) was read back page by page to the page cap without reaching the
+   * time the answer needs, so what the erasure leaves open is not known in full: what was not read, in words. Never
+   * `done` while present. Absent when every read reached its time.
+   */
+  recordUnread: z.string().min(1).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 
@@ -800,10 +824,14 @@ export const SHRED_STATUS_ERASED_NOTE =
 
 export const subjectShredStatus = z.discriminatedUnion('state', [
   z.object({ state: z.literal('owed'), owed: owedErasure }),
-  /** Done here and nothing left open: no fork of the scope and no dependent app is still owed it, unconfirmed or not reached. */
-  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt }),
-  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. */
-  z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed }),
+  /**
+   * Done here and nothing left open: no fork of the scope and no dependent app is still owed it, unconfirmed or not
+   * reached. `note` (`shredStatusNoteOf`): what done covers and that some records are kept, with why the file events
+   * were not counted when they were not. Optional only so a status read before it parses.
+   */
+  z.object({ state: z.literal('done'), at: instant, receipt: subjectShredReceipt, note: z.string().optional() }),
+  /** Done at this scope, with `stillOwed` naming the forks and dependent apps it is still owed at, or not confirmed at. `note` as on `done`. */
+  z.object({ state: z.literal('done-here'), at: instant, receipt: subjectShredReceipt, stillOwed: subjectShredStillOwed, note: z.string().optional() }),
   /** No receipt in the record, but the key is a tombstone: erased, receipt lost. `stillOwed` as on `done-here`. */
   z.object({ state: z.literal('erased'), receipt: z.null(), note: z.string(), stillOwed: subjectShredStillOwed }),
   z.object({ state: z.literal('none') }),

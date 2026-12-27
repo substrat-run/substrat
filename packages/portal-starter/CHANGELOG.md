@@ -1,5 +1,13 @@
 # @substrat-run/portal-starter
 
+## 0.1.106
+
+### Patch Changes
+
+- Updated dependencies [fbced3b]
+  - @substrat-run/app-client@0.3.2
+  - @substrat-run/elements@0.14.13
+
 ## 0.1.105
 
 ### Patch Changes

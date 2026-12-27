@@ -505,10 +505,42 @@ export const scopeDumpChanges = z.object({
    */
   counts: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).optional(),
   /**
+   * Asked with `counts`, beside them: the scope's attachment text rows per status and the bytes indexed, at the same
+   * revision. A move that follows the text compares it with its load's there, so its window reads no text. Absent
+   * from a source built before it.
+   */
+  attachmentTextCensus: z
+    .object({ byStatus: z.record(z.string(), z.number().int().nonnegative()), bodyBytes: z.number().int().nonnegative() })
+    .optional(),
+  /**
    * On a followed batch: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`) at `revision`, which no dump
    * row carries. A round sets the load's to it, so ids the source has used and deleted are never handed out again.
    */
   sequences: z.array(z.object({ name: z.string(), seq: z.number().int() })).optional(),
+  /**
+   * On a followed batch: the scope's attachment text rows its capture logged as changed (scope-facets.md §6), apart
+   * from `tables`, since no dump carries them. `rows` are the rows held now, each with its rowid; `deleted` the rowids
+   * no longer held. A move that follows the text applies them to its load; absent from a source built before it.
+   */
+  attachmentText: z
+    .object({
+      rows: z.array(
+        z.object({
+          rid: z.number().int(),
+          attachmentId: z.string(),
+          status: z.enum(['pending', 'indexed', 'empty', 'unsupported', 'failed']),
+          extractor: z.string().nullable(),
+          body: z.string().nullable(),
+          bodyBytes: z.number().int().nullable(),
+          truncated: z.boolean(),
+          detail: z.string().nullable(),
+          updatedAt: z.string(),
+          sha256: z.string().nullable().optional(),
+        }),
+      ),
+      deleted: z.array(z.number().int()),
+    })
+    .optional(),
 });
 export type ScopeDumpChanges = z.infer<typeof scopeDumpChanges>;
 

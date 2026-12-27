@@ -364,6 +364,32 @@ describe('finding dependents never drops a scope it cannot place (K-63)', () => 
     }
   });
 
+  it('names, in each reason, the install whose past link the chain reaches it only through', async () => {
+    // todo → an uninstalled notes → board → ticket0, while the live notes takes its people from zed.
+    const [b0, b1, c, d] = [0, 1, 2, 3].map(() => scopeId.parse(ulid()));
+    const scopes = [
+      scope({ id: b0, vertical: 'notes', status: 'reaped', servingRef: null, verticalVersionId: 'v-b0' }),
+      scope({ id: b1, vertical: 'notes', servingRef: null, verticalVersionId: 'v-b1' }),
+      scope({ id: c, vertical: 'board', servingRef: null, verticalVersionId: 'v-c' }),
+      scope({ id: d, vertical: 'ticket0', servingRef: null, verticalVersionId: 'v-d' }),
+    ];
+    const masterOf: Record<string, string> = { 'v-b0': 'todo', 'v-b1': 'zed', 'v-c': 'notes', 'v-d': 'board' };
+    const out: DependentNotReached[] = [];
+    await dependentsOf({
+      listScopes: async () => scopes,
+      getTenant: async () => undefined,
+      verticalServing: async (_a: unknown, vertical: string) => ({ ref: `${vertical}-new`, versionId: 'none', doClasses: [], migrationTag: null }),
+      listVersions: async () => [],
+      versionManifest: async (_a: unknown, _s: string, id: string) => JSON.stringify(masterOf[id] ? { people: { master: masterOf[id] } } : {}),
+    } as never, staff, master, out);
+    expect(out.map((l) => l.scopeId).sort()).toEqual([c, d].sort());
+    for (const line of out) {
+      expect(line.reason).toContain(`a past link of notes (scope ${b0}:`);
+      expect(line.reason).toContain('a live install of notes takes them from zed');
+      expect(line.reason).not.toContain('a live install of board');
+    }
+  });
+
   it('skips a scope never bound to a version: no door has run there', async () => {
     expect(await dependentsOf(admin([scope({ servingRef: null, verticalVersionId: null })], ['v-old', 'v-new']), staff, master)).toEqual([]);
   });

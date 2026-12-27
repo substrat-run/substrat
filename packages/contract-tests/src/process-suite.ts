@@ -686,7 +686,8 @@ export function processContractSuite(
       const approvalAfter = after.find((e) => String(e.subjectId) === signer)!;
       expect(shape(approvalAfter)).toEqual({ actor: signer, piiClass: 'pseudonymous', subjectId: signer, erased: true });
       expect(shape(approvalAfter)).toEqual(shape(await noted()));
-      expect(after.filter((e) => String(e.subjectId) === starter && e.payload != null)).toHaveLength(2);
+      // The starter's two step records, and the run's end, which names the person who started a process.
+      expect(after.filter((e) => String(e.subjectId) === starter && e.payload != null).map((e) => e.type).sort()).toEqual(['job.run-ended', 'job.step-recorded', 'job.step-recorded']);
       expect((await ledger(s, runId)).find((r) => r.step === ':approval:sign')?.result).toContain('_substratRedacted');
     });
 
@@ -730,7 +731,10 @@ export function processContractSuite(
       expect(await writesOf(s)).toEqual([[starter, null], [{ system: PROCESS_MODULE_ID }, null]]);
 
       await host.admin.shredSubject(staff, t, s, dataSubjectId.parse(starter));
-      expect((await runEvents(s, runId)).filter((e) => String(e.subjectId) === starter).map((e) => e.payload ?? null)).toEqual([null, null]);
+      // The step records about the starter, and the run's end (its error text can be about them).
+      expect((await runEvents(s, runId)).filter((e) => String(e.subjectId) === starter).map((e) => [e.type, e.payload ?? null])).toEqual([
+        ['job.step-recorded', null], ['job.step-recorded', null], ['job.run-ended', null],
+      ]);
       expect((await ledger(s, runId)).find((r) => r.step === ':compensated:draft')?.result).toContain('_substratRedacted');
     });
 
