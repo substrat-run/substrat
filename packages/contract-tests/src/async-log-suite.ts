@@ -208,6 +208,12 @@ export function asyncLogContractSuite(adapterName: string, makeFixture: () => Pr
       const report = await host.runDueSchedules(ASYNC_MODULE, t, s);
       expect(report.fired).toBe(1);
       expect(report.failed).toBe(1);
+      // The tick emits an event, so it did something: not `idle`, and its sweep row is never held back.
+      expect(report.runs).toEqual([
+        { operation: 'asynclog/tick', outcome: 'ok' },
+        { operation: 'asynclog/tick-fails', outcome: 'failed' },
+      ]);
+      expect(report.idleRuns).toBeUndefined();
       const ok = fixture.lines().find((l) => l.kind === 'schedule' && l.scopeId === s && l.operation === 'asynclog/tick');
       expect(ok).toMatchObject({
         kind: 'schedule',

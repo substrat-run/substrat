@@ -30,8 +30,10 @@
  * cap (`PLATFORM_REQUEST_HOLD_CEILING`), counted `crowded`: `ctx.requestPlatform` refuses at the
  * cap, and a hold must not be what fills it.
  *
- * The pass's walk is unchanged in this phase: replacing it with the safety net's query over a due
- * index is the next PR, once the `rescued` counts have been watched.
+ * The pass's walk is unchanged in this phase. The due index it would be replaced by is noted and
+ * compared behind `INTENT_DRAIN_NET=compare` (#3540, `intent-drain-net.ts` in control-plane-api): each
+ * selected scope's drain object notes its oldest pending intent, and the pass logs what a read of the
+ * index would have found beside its walk. Replacing the walk (`on`) waits on that comparison.
  */
 
 /**

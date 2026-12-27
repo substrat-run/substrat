@@ -88,9 +88,14 @@ the switch unset the facet has no network and the gate hears nothing.
 
 The isolate id is `(release, tenant, app)`. Two tenants never share an isolate. The facet is the
 app's code, so the tenant in that id never comes from it alone. The supervisor pins the tenant once,
-from the tenant argument of `invoke`, which the platform resolved before the call. It pins it only
-when the facet's receipt (the tenant the scope was provisioned for, returned with the reply) names
-the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
+from a tenant the platform names in a call it forwards: the tenant argument of `invoke`, which the
+platform resolved before the call; the tenant a move read from the source's own receipt, on the load's
+final step (`loadStagedStep`, forwarded like `invoke` by code in the script's own isolate), which the
+load held the copy to, so a scope that is idle when it moves is pinned before the route points at the
+facet; and the tenant the sweeper's
+roster holds, on its pass's schedule read (`dueScheduleGate`), so a scope moved before a move pinned is
+pinned by its next pass. It pins it only when the facet's receipt (the tenant the scope was provisioned
+for, returned with the reply) names the same tenant. Until then, and whenever the two disagree, the id carries the object's own id in the
 tenant's place (`unbound-<object id>`), which shares with no other scope. A pinned tenant never
 moves, whatever the facet claims later.
 
@@ -319,7 +324,7 @@ in the object form: the facet answers that it is sealed toward the object form a
 from then on refuses a tombstone under a lower one. The facet's tombstone names the load it hands the scope to
 (`CarriedAway.loaded`), and the route moves back only to a whole store holding that load: never to a tombstone or
 an empty object (`no-rows`), a copy still loading (`loading`) or another load (`other-load`), each refusal saying
-in words what state the scope is left in (`ROUTE_BACK_STATE`). A stage left beside the load is dropped. A tombstone
+in words what state the scope is left in (`ROUTE_BACK_STATE`). The platform's call answers such a refusal `conflict` with the reason `facet_route_refused` (a superseded one stays a plain refusal), and the scope's move state shows it to staff, read live while the facet is sealed toward the object form and the route has not moved back (`routeBack`). A route the scope's own wake moves (a move on its wake, a seal finished before its record, a rollback's route moved back after its seal) is seen in that state read, not in the admin log: the object form keeps the last one (`lastWakeRoute`: to which class, when, by the wake), and a move or rollback by the platform's call, which the admin log records, clears it. The read leaves it out where it is not known, as from an older adapter, so its absence never says that no wake moved the route. A stage left beside the load is dropped. A tombstone
 written before it names no load, so there the whole store is the only check, as it was.
 
 **A move started by the scope's own wake** (K-69: register once, perform when the scope wakes). The
@@ -351,7 +356,16 @@ hour. The progress of a wave shows it as `stopped`. A script built on an older a
 know `stopped`: on the scope's next alarm of any kind (the alarm is shared) it tries the move again, on its old
 backoff and without this bound, and a request there arms it again too. So the rule is: withdraw a stopped move
 before promoting a version built on an older adapter. Moves are off unless the switch is on, so this concerns
-only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
+only an app the platform moves scopes for. Shown in local workerd (`move-try-bound.test.ts`). A paused copy
+that gets no further is a failed try too. Each page boundary writes `progressAt` on the registration, and a wake
+that finds its paused copy unchanged for `FACET_MOVE_STALL_MS` (15 minutes, ten times the wake's 90 s lease) ends
+the copy, wipes what the facet holds and backs off. The clock runs only while a copy is paused, never during a
+backoff. A record from before the clock starts it at the first wake that reads it. A second stall in a row stops the
+move (`tries`, its detail saying so). Each stop writes one `facet-move-stopped` error line with the reason, the
+scope's size, the tries and the last error, never a row. A wake after the stop writes nothing. And a registered move
+that no alarm covers is armed by the next call into the object (`migrate`), so a lost alarm delays a move but does
+not strand it. With the switch off a call arms nothing, as the wake would run nothing; the registration stays, and the
+first call after the switch is on again arms it. Shown in local workerd (`move-stall.test.ts`). The alarm is shared (live expiry, the scope's wake, a handoff retry), so a wake before the
 backoff's deadline (its last try plus the backoff its attempts earned) copies nothing: it arms for the
 deadline and the alarm's ordinary work runs. A move whose run stopped after its seal and before its
 record is finished by the next wake: under a fresh claim it writes the record, settles the owed move
@@ -362,6 +376,30 @@ its own load into the object replaces the seal there, and the record is what kee
 facet until the rollback moves it back itself. An object a facet serves does no alarm work of its own. Inert unless
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
+
+**A rollback run by the scope's own wakes.** A rollback that does not fit one platform call is registered on
+the moved scope instead (`requestFacetRollbackLocal`), as a key-value record in its object form
+(`FACET_ROLLBACK_REQUEST_KEY`: when it was asked, the move it undoes, its tries, its last error, its stop), and
+run by that object's wakes as a move is: each wake copies from the facet into the object form for its budget,
+pauses at a boundary and records how far it came (`FACET_ROLLBACK_KEY`), and the next continues; the facet's
+seal and the route back end it, and the route back drops the record. The claim a wake takes is marked as a
+wake's. The rollback's seal is the facet's tombstone, in another object than the claim, so every new holder of
+the claim (a wake, the platform's call, a withdrawal, an erasure or a deletion) first asks the facet
+(`fenceRollback`), which answers in one step that it is sealed toward the object form already, or admits the
+holder's token, after which a tombstone under a lower one is refused. A withdrawal
+(`withdrawFacetRollbackLocal`) and an erasure or a deletion take the scope from a wake at once with the next
+token, rather than wait out its lease. Before the seal a withdrawal wipes the copy in the object form and drops
+the record, and an erasure or a deletion wipes the copy and keeps the record, so the next wake copies from the
+start. From the seal on a withdrawal is refused `sealed`, and an erasure or a deletion moves the route back to
+the copy, which is the scope, before it runs. A wake never pauses while it holds the scope's calls. A try that
+fails waits out the move's backoff, and after `FACET_MOVE_MAX_COPIED_TRIES` failed tries that copied the
+rollback stops by itself (`stopped` on the record). The platform's single rollback call is refused while one is
+registered, and fences the facet when it claims. The record names the move it undoes (the class record's `since`
+and `under`): one whose move is no longer routed, and one found while the object form serves the scope again,
+is dropped by the next wake. A script built on an older adapter never reads the record, so the rollback does not
+run there and the facet goes on serving the scope; withdraw a registered rollback before promoting such a
+version. No wake runs the rollback without the supervisor class bound, and nothing registers one in any
+environment. Shown in local workerd (`rollback-wakes.test.ts`).
 
 **The platform's reach on a deployed app.** The uploader writes `SUBSTRAT_SCOPE_FACET_MOVE=on` only on a
 script that ships the facet and binds the supervisor class beside the object form, and only for an app
@@ -483,7 +521,17 @@ pass (under a moved hint, and without one: the object form answers "moved" and t
 supervisor's door, once, before the direct call that remains for a second "moved"). The move's own calls are
 made by name, past the door. A rollback moves the route back before it ends the hold (`afterSeal`), since until
 the record moves the object form still sends a call to the facet, which is sealed now and would refuse it; a
-held call then runs in the object form. Before this the way back held nothing, and in TEST a
+held call then runs in the object form. A call the bound lets in before the route is back is not sent to the
+sealed facet. The supervisor answers it "moved", and the route asks the object form a second time
+(`routeBack`, on `serveCall` and `serveSigned` alike): there, finding the facet sealed toward its copy and the
+record still naming the facet, the object form finishes the route back as the scope's next wake would
+(`routeSealedRollback`, the same function: its own transition claim, the seal checked, the route fenced and only to
+the load the seal names), or waits once for the run holding the claim to move it, at most
+`FACET_ROUTE_BACK_WAIT_MS` (500 ms), and serves the call only once the route is back. A call that waited that long is refused
+as unavailable, to be sent again; one whose route back is refused is refused as a conflict, as it waits for
+the rollback to land again. Either way it says so, and ran nowhere. Only that second ask does any
+of this, so a call to a moved scope that is not mid-rollback pays nothing for it
+(`rollback-route-on-call.test.ts`, `busy-rollback.test.ts`). Before this the way back held nothing, and in TEST a
 rollback under writes every ~50 ms was refused three attempts running. Neither door holds the scope's alarm
 or a schedule's sweep, in either direction: they are not the route's calls, and they come too seldom to make
 three attempts in a row copy again; the fence still refuses one that lands. An erasure or a deletion sent to a
@@ -512,7 +560,11 @@ wipes what is still marked); a wake whose try fails wipes it once its claim is r
 platform's own move when it throws. An erasure and a deletion end a paused copy's capture and stage (the
 copy then starts again) and wipe a marked copy first, and are refused, with nothing changed, while a move
 or a rollback holds the scope or when the facet moved under the wipe, so they are retried rather than
-finish with a copy they never reached. A scope that was never moved is not asked: nothing is marked, and
+finish with a copy they never reached. An erasure and a move take turns: the erasure (and a deletion) holds the
+scope's transition claim from before the wipe until its own work is done (the redaction and the broker's, or the
+deletion), and lets it go when it fails too, so a registered move's wake that runs meanwhile (an erasure's own call arms it) is refused, copies
+nothing, and moves the scope after, erased. One that dies holding it frees it when the claim's lease lapses
+(15 minutes). A deletion also drops the scope's alarm. A scope that was never moved is not asked: nothing is marked, and
 its facet is never created. Shown in local workerd (`move.test.ts`): withdrawal, a wake that gives up, the
 platform's failed move, erasure, deletion, and a facet that serves, sealed or recorded, left whole.
 
@@ -658,7 +710,7 @@ serves and tries again from the start after its backoff. Shown in local workerd 
 
   Each request is checked against the tenant the supervisor pinned (§2) and the scope its object is
   named for, and refused when it names another, or when no tenant is pinned yet. Until the
-  platform's first `invoke` pins it, a facet's handoff, kick and sweep are refused like any failure
+  platform's first call that pins it (§2), a facet's handoff, kick and sweep are refused like any failure
   of theirs: the handoff keeps its retry, and the pass covers the rest.
 
   The broker's environment is pinned the same way, and never taken from the facet. When the control

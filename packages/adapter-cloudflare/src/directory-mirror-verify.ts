@@ -31,7 +31,9 @@
  */
 import { REGISTRY_OWNER, tenantOwnerOf } from '@substrat-run/kernel';
 import {
+  MIRROR_OBJECT_OWN_ROWS,
   MIRRORED_TABLES,
+  NOT_MIRRORED,
   mirrorKeyColumns,
   mirrorKeySql,
   mirrorKeyTermSql,
@@ -76,13 +78,15 @@ export interface MirrorCompareResult {
   parked: string[];
   /** The object held more rows in the range than one answer carries. */
   truncated: boolean;
+  /** The copies of this table 3c's ranges removed in the object, by its own count (absent: none, or an older build). */
+  removed?: number;
 }
 
 /** Rows of a range the object reads at most, so a range a restore left full of extras stays bounded. */
 export const MIRROR_COMPARE_MAX_ROWS = 1_000;
 
 /** Rows an object writes itself and the directory never sends: a restored object mints its own epoch (D-78). */
-const OBJECT_OWN_ROWS: Readonly<Record<string, string>> = { lifecycle_revisions: `t."subject" = 'directory:epoch'` };
+const OBJECT_OWN_ROWS = MIRROR_OBJECT_OWN_ROWS;
 
 /** The object's half: its rows of the request's range, digested and compared. */
 export async function compareMirrorRange(sql: SqlStorage, req: MirrorCompareRequest): Promise<MirrorCompareResult> {
@@ -194,6 +198,16 @@ export interface VerifyTally {
   truncated: number;
   /** The first differences, for staff: which table, which key, which kind. */
   sample: { table: string; key: string; kind: DifferenceKind }[];
+  /**
+   * Keys the object holds beyond the directory's, per table: what a refill's removal (3c's `ranges`) is read
+   * against, one run before and one after. Absent from a tally an older build wrote.
+   */
+  extraByTable?: Record<string, number>;
+  /**
+   * The copies 3c's ranges removed in the object, per table, by the object's own count as its answers gave it
+   * (`directory_mirror_removed`): the number staff read, never a sum of the backfill's answers.
+   */
+  removedByTable?: Record<string, number>;
   /** The read model fed from the objects: entries compared, how many differ, which. Null until the rows verify. */
   entries: { checked: number; differ: number; inFlight: boolean; sample: string[]; truncated: boolean } | null;
   /** The backfill had filled this owner when its comparison started (null: the backfill is not on). */
@@ -209,6 +223,8 @@ export interface VerifyOwner {
   result: (VerifyTally & { verified: boolean }) | null;
   /** The comparison in progress in the current run, if this owner's is not finished: as the last pass left it. */
   inProgress: VerifyTally | null;
+  /** Tables an object may hold an old copy of that no comparison reads: never "equal" (`RETIRED_MIRROR_ROUTES`). */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 /** An owner's last finished comparison (`DirectoryVerify.receiptOf`). */
@@ -234,6 +250,8 @@ export interface VerifyStatus {
   errored: number;
   /** The next run starts no earlier than this. */
   nextRunAt: string | null;
+  /** Tables no comparison reads, whatever an object holds of them (`RETIRED_MIRROR_ROUTES`). */
+  notMirrored: readonly { table: string; reason: string }[];
 }
 
 interface RunRow {
@@ -287,7 +305,7 @@ const previousTenantOf = (sql: SqlStorage, tenantId: string): string =>
 const tenantPrefix = tenantOwnerOf('');
 
 const emptyTally = (filled: boolean | null): VerifyTally => ({
-  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], entries: null, filled, error: null,
+  rows: 0, missing: 0, extra: 0, differs: 0, inFlight: 0, truncated: 0, sample: [], extraByTable: {}, removedByTable: {}, entries: null, filled, error: null,
 });
 
 const verified = (t: VerifyTally): boolean =>
@@ -424,6 +442,8 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     const answer = await this.options.sender.compare(owner, { table, after: row.after, upTo, rows: [...digests].map(([key, digest]) => ({ key, digest })) });
     tally.rows += page.changes.length;
     if (answer.truncated) tally.truncated += 1;
+    // Every range of a table answers the same count: set, never added.
+    if (answer.removed) (tally.removedByTable ??= {})[table] = answer.removed;
     const queued = this.queued(owner, table);
     const parked = new Set(answer.parked);
     const named: { key: string; kind: DifferenceKind }[] = [
@@ -440,6 +460,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
         continue;
       }
       tally[kind] += 1;
+      if (kind === 'extra') (tally.extraByTable ??= {})[table] = (tally.extraByTable[table] ?? 0) + 1;
       if (tally.sample.length < SAMPLE_MAX) tally.sample.push({ table, key, kind });
     }
     return { ord: page.ord, after: tableDone ? null : page.after, done: page.done };
@@ -657,6 +678,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       differing: Number(counts.differing ?? 0),
       errored: Number(counts.errored ?? 0),
       nextRunAt: next === null ? null : this.iso(next),
+      notMirrored: NOT_MIRRORED,
     };
   }
 
@@ -697,6 +719,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       checkedAt: r.checked_at,
       result: r.result === null ? null : (JSON.parse(r.result) as VerifyOwner['result']),
       inProgress: run && run.current === r.owner ? (JSON.parse(r.tally) as VerifyTally) : null,
+      notMirrored: NOT_MIRRORED,
     }));
   }
 }

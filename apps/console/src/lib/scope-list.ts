@@ -218,7 +218,6 @@ export function scopeExpiry(scope: Scope, retention: PlatformRetention | null): 
   const archive = retentionReapDueAt(scope, days ?? undefined);
   const first = [copy, archive].filter((at): at is string => at !== null).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   if (!first) return retention.archivedScopeDays === null ? 'No archive expiry set' : 'Archive date unknown';
-  if (archive && retention.archivedScopeDays === 0) return 'Eligible for erasure at the next sweep';
   return `Eligible for erasure from ${sayMoment(first)}`;
 }
 
@@ -246,4 +245,15 @@ export async function readLastUse(api: Pick<Api, 'readRequestRollup'>, now: Date
     if (row.requests > 0 && row.day > (newest.get(row.scopeId) ?? '')) newest.set(row.scopeId, row.day);
   }
   return newest;
+}
+
+/**
+ * What the archive dialog says of the retention window: the real one, and that its erase takes no copy. `null` is a
+ * platform that sets none; `undefined` is a read that has not answered (or failed), which says nothing of the window.
+ */
+export function archiveWindowNote(days: number | null | undefined): string {
+  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, with no copy taken first.';
+  return days !== null
+    ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
+    : 'This platform sets no window: an archived scope is kept until it is reaped by hand.';
 }

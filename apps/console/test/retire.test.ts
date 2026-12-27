@@ -27,6 +27,18 @@ describe('retireScope', () => {
     expect(await run({ forkedFrom: 'P' }, false)).toEqual(['unbind a', 'unbind b', 'delete']);
   });
 
+  it('asks for the copy with the archive, so the copy is taken while the app still serves', async () => {
+    const asked: unknown[] = [];
+    const plane = {
+      archiveScope: async (_t: string, _s: string, opts?: unknown) => void asked.push(opts),
+      unbindHostname: async () => undefined,
+      reapScope: async () => undefined,
+      deleteScope: async () => undefined,
+    } as unknown as Parameters<typeof retireScope>[0];
+    await retireScope(plane, { id: 'S', tenantId: 'T', forkedFrom: null } as unknown as Scope, { archived: false, hostnames: [] });
+    expect(asked).toEqual([{ backup: true }]);
+  });
+
   it('a retire that failed after its archive is retried from the scopes read again, so it is not archived twice', async () => {
     const calls: string[] = [];
     let status = 'active';

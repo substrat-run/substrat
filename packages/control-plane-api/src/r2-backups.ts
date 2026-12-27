@@ -14,6 +14,7 @@ import type { DirectoryCopyReferenceSummary, DrainedEvent } from '@substrat-run/
 import {
   directoryCopyReferenceSummary,
   directoryCopyReferenceTable,
+  directoryCopyTableSize,
   directoryDump,
   mergeDumpPages,
   scopeDump,
@@ -22,6 +23,7 @@ import {
   scopeDumpTable,
   z,
   type DirectoryBackup,
+  type DirectoryCopyTableSize,
   type DirectoryDump,
   type ScopeBackup,
   type ScopeDumpTable,
@@ -361,6 +363,9 @@ function directoryPageKey(capturedAt: string, stageId: string, seq: number): str
 
 const DIRECTORY_PREFIX = 'directory/';
 
+/** The bytes of a directory page's frame around its tables: `{"tables":[` and `]}`. */
+const PAGE_FRAME_BYTES = 13;
+
 /**
  * How old a copy's pages must be, with no manifest, before a commit sweeps them (#2868). A copy cut
  * off mid-write (its invocation's limits, an eviction) never reaches `discard`, and a pageful
@@ -380,6 +385,7 @@ const directoryManifest = z.object({
   tables: z.number().int().nonnegative(),
   bookmark: z.string().min(1).optional(),
   reference: directoryCopyReferenceSummary.optional(),
+  tableSizes: z.array(directoryCopyTableSize).optional(),
 });
 
 const directoryPage = z.object({ tables: z.array(scopeDumpTable) });
@@ -395,6 +401,7 @@ const directoryAttempt = z.object({
       byReference: z.enum(['off', 'verify', 'on']),
       stageId: z.string().min(1),
       sizes: z.array(z.number().int().nonnegative()).min(1),
+      tableSizes: z.array(directoryCopyTableSize).optional(),
       next: z.string().min(1),
       tables: z.array(z.string()),
       reference: z.array(directoryCopyReferenceTable).optional(),
@@ -452,15 +459,34 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
       // #3422: a copy resumed in a later pass keeps writing under its own stage, after its pages.
       const stageId = resume?.stageId ?? crypto.randomUUID();
       const sizes: number[] = [...(resume?.sizes ?? [])];
+      // Each table's rows and stored bytes, summed over the pages: one entry a table, however many pages. A copy
+      // resumed from a pause that carried none is not measured at all, rather than measured in part.
+      const measured: Map<string, { rows: number; bytes: number }> | null =
+        resume && !resume.tableSizes ? null : new Map((resume?.tableSizes ?? []).map((t) => [t.table, { rows: t.rows, bytes: t.bytes }]));
+      const tableSizes = (): DirectoryCopyTableSize[] | undefined =>
+        measured ? [...measured].map(([table, m]) => ({ table, rows: m.rows, bytes: m.bytes })) : undefined;
       return {
-        stage: () => ({ stageId, sizes: [...sizes] }),
+        stage: () => ({ stageId, sizes: [...sizes], ...(measured ? { tableSizes: tableSizes()! } : {}) }),
 
         async put(seq, tables) {
-          const body = JSON.stringify({ tables });
+          // The page is serialized once, a table at a time, so each table's bytes come with it. The body is the
+          // same text `JSON.stringify({ tables })` writes. The parts and the joined body are held together until the
+          // put, about twice one page's text at the peak: bounded by the host's page size, never by the copy's.
+          const parts = tables.map((t) => JSON.stringify(t));
+          const body = `{"tables":[${parts.join(',')}]}`;
           await r2.put(directoryPageKey(capturedAt, stageId, seq), body, {
             httpMetadata: { contentType: 'application/json' },
           });
-          sizes[seq] = byteLength(body);
+          const partBytes = parts.map(byteLength);
+          sizes[seq] = PAGE_FRAME_BYTES + partBytes.reduce((a, b) => a + b, 0) + Math.max(0, parts.length - 1);
+          if (measured) {
+            tables.forEach((t, i) => {
+              const m = measured.get(t.name) ?? { rows: 0, bytes: 0 };
+              m.rows += t.rows.length;
+              m.bytes += partBytes[i]!;
+              measured.set(t.name, m);
+            });
+          }
         },
 
         async discard() {
@@ -473,7 +499,8 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
           for (let seq = 0; seq < entries; seq++) {
             if (sizes[seq] === undefined) throw new Error(`directory backup page ${seq} of ${entries} was never written`);
           }
-          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}) });
+          const sized = tableSizes();
+          const body = JSON.stringify({ capturedAt, format: 'paged', stageId, entries, tables, ...(bookmark ? { bookmark } : {}), ...(reference ? { reference } : {}), ...(sized ? { tableSizes: sized } : {}) });
           const size = byteLength(body) + sizes.slice(0, entries).reduce((a, b) => a + b, 0);
           await r2.put(directoryKey(capturedAt), body, {
             httpMetadata: { contentType: 'application/json' },
@@ -544,6 +571,14 @@ export function createR2DirectoryBackupStore(bucket: unknown): DirectoryBackupSt
       }
       // The pages joined into one dump: for a reader that wants the whole copy. A restore reads `pages` instead (#3494).
       return { capturedAt, tables: mergeDumpPages(pages) };
+    },
+
+    async tableSizes({ capturedAt }) {
+      const obj = await r2.get(directoryKey(capturedAt));
+      if (!obj) return null;
+      const raw: unknown = JSON.parse(await obj.text());
+      if ((raw as { format?: unknown } | null)?.format !== 'paged') return null;
+      return directoryManifest.parse(raw).tableSizes ?? null;
     },
 
     async pages({ capturedAt }) {

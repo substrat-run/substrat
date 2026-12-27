@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, FacetMoveRunProgress, FacetRouteBackHeld, FacetRouteByWake, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof, SourceReadRedeemBody, SourceReadRedeemed, SourceReadSettleBody, SourceUploadRedeemBody, SourceUploadRedeemed, SourceUploadSettleBody } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -330,6 +330,7 @@ import {
   outboundOfManifestJson,
   SCOPE_GATE_REASONS,
   substratError,
+  FACET_ROUTE_REFUSED,
   MODULE_OBJECTS_NOT_CARRIED,
   type ModuleObjectsRecord,
   errorCodeOf,
@@ -674,6 +675,7 @@ import {
   type UndrainedEvents,
   type UndrainedRead,
   type OutboxSubscriber,
+  type OutboxPruneAlarmAnswer,
   outboxSubscribersOf,
   pruneInputOf,
   type SwitchOutcome,
@@ -923,8 +925,11 @@ import {
   type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveRequestAnswer,
-  type FacetMoveSide,
   type FacetRollbackFence,
+  type FacetRollbackRequest,
+  type FacetRollbackRequestAnswer,
+  type FacetRollbackWithdrawn,
+  type FacetMoveSide,
   type RouteBackRefusal,
   ROUTE_BACK_STATE,
   type ScopeClass,
@@ -1844,6 +1849,7 @@ export interface ControlPlaneStub {
   redactSubjectText(target: SubjectTextTarget): Promise<void>;
   listOpsFailures(query: OpsFailureQuery): Promise<OpsFailureEntry[]>;
   recordSweepRun(row: SweepRunRow): Promise<void>;
+  recordSweepPulses(input: { carrierScopeId: string; vertical: string | null; version: string | null; at: string; requestedAt: string; pulses: { scopeId: string; operation: string }[] }): Promise<{ held: number }>;
   listSweepRuns(query: SweepRunQuery): Promise<SweepRunEntry[]>;
   listIssues(query: IssueQuery): Promise<unknown[]>;
   /** #1632: the telemetry retentions, run by the scheduled pass — `telemetryRetentionStatements`. */
@@ -2626,13 +2632,19 @@ interface ScopeStubRpc {
   /** Track B: serve a scope this object holds nothing of from the facet (`newScopes`). */
   beginSupervisedHere(): Promise<{ class: ScopeClass }>;
   /** Track B: move the route, once the side it leaves is sealed. */
-  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
+  setScopeClassHere(to: ScopeClass, fence?: number, sealedLoad?: LoadMarker, by?: 'wake'): Promise<{ class: ScopeClass } | { refused: RouteBackRefusal }>;
   /** Track B: the facet's answer to a rollback's new claim holder (`FacetRollbackFence`). */
   fenceRollback(fence: number): Promise<FacetRollbackFence>;
   /** Track B: register a move the scope's own wake runs. */
   requestFacetMove(scopeId: string): Promise<FacetMoveRequestAnswer>;
+  /** Track B: register a rollback the scope's own wakes run. */
+  requestFacetRollback(scopeId: string): Promise<FacetRollbackRequestAnswer>;
+  /** Track B: withdraw a rollback by wakes before the facet's seal. */
+  withdrawFacetRollback(): Promise<FacetRollbackWithdrawn>;
+  /** Track B: the rollback by wakes registered on the scope, or null. */
+  facetRollbackRequested(): Promise<FacetRollbackRequest | null>;
   /** Track B: the class serving the scope, and a move registered on it. */
-  facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }>;
+  facetMoveState(opts?: { wakeRoute?: boolean }): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }>;
   /** Track B: withdraw a move registered on the scope, under way included, before its seal. */
   withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' | 'sealed' }>;
   /** Track B: wipe the unserved copy a move left in the facet, never a facet that serves. */
@@ -3035,6 +3047,13 @@ interface ScopeStubRpc {
   markEventsDrained(eventIds: readonly string[], at: string): Promise<number>;
   /** #1334: the retention prune; executors are the coordinator's to name. */
   pruneDrainedEvents(drainedBefore: string, limit: number, executors: readonly OutboxSubscriber[], due?: boolean): Promise<number>;
+  /** #3540: the same prune, with the scope's alarm prune judged beside it and nothing more deleted. */
+  pruneDrainedEventsCompared(
+    drainedBefore: string,
+    limit: number,
+    executors: readonly OutboxSubscriber[],
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }>;
   /** #1705: the producer's release, decided by the DO's own registered exports. */
   /** #2029: `door`, the consumer peer's door — pinned to its gate's instance, or held off. */
   exportedEventsRead(
@@ -5429,6 +5448,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * Whether this host's report carries a script's list of idle scopes (`pulses`): it does when the
+   * `sweepRunsPayload` it parses with names it. Every adapter published before the list parses a report with
+   * a schema that strips the key without a word, so a sweeper that sent the list through such a host would
+   * name nobody but the one scope whose own entry rides in the report. The sweeper asks (`ScopeSweepHost`).
+   */
+  get carriesSweepPulses(): boolean {
+    return sweepReportCarriesPulses(sweepRunsPayload);
+  }
+
+  /**
    * #1232: hand one pass's schedule outcomes to the scope's own intent journal —
    * the CP-less deployment's only road to `_substrat_sweep_runs`. Null = the
    * journal is full and the report was deliberately dropped, never queued late.
@@ -6596,9 +6625,30 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.scopeStub(scopeId).pruneDrainedEvents(drainedBefore, limit, this.executorSubscribers(), due);
   }
 
+  /**
+   * #3540: `pruneDrainedEventsLocal` for a pass that compares (`LAKE_PASS_NET=compare`): the same prune,
+   * and what the scope's own alarm would prune beside it, judged with nothing more deleted.
+   */
+  async pruneDrainedEventsComparedLocal(
+    scopeId: ScopeId,
+    drainedBefore: string,
+    limit: number,
+    due?: boolean,
+  ): Promise<{ pruned: number; alarm: OutboxPruneAlarmAnswer }> {
+    return this.scopeStub(scopeId).pruneDrainedEventsCompared(drainedBefore, limit, this.executorSubscribers(), due);
+  }
+
   /** The executors an outbox row waits on before it may be pruned (#1334); the DO adds its consumers. */
   private executorSubscribers(): OutboxSubscriber[] {
     return outboxSubscribersOf([], this.executors);
+  }
+
+  /**
+   * #3540: the same executors, for a scope's own alarm to judge its prune with (`ScopeSweepHost`): the
+   * scope cannot name them itself, and a prune that missed one would take a row it has not delivered.
+   */
+  outboxExecutorSubscribers(): OutboxSubscriber[] {
+    return this.executorSubscribers();
   }
 
   /**
@@ -9586,6 +9636,8 @@ export class CloudflareScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -9670,6 +9722,9 @@ export class CloudflareScopeHost implements ScopeHost {
           latenessMs: byDate === undefined && lastRun === null ? null : Math.max(0, now - dueAt),
           ...(emitted ? { emitted } : {}),
         });
+        // An ok run that emitted nothing and asked for nothing: its report may be held back and counted.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
         report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // #1288: 'schedule', whatever this operation happens to be called — including
@@ -14714,8 +14769,10 @@ export class CloudflareScopeHost implements ScopeHost {
           observed_at: entry.observedAt ?? null,
           platform_requests: entry.platformRequests == null ? null : JSON.stringify(entry.platformRequests),
           at: entry.at ?? new Date().toISOString(),
+          ...(entry.mayRepeat === true ? { may_repeat: true } : {}),
         });
       },
+      recordSweepPulses: async (input) => this.cp.recordSweepPulses(input),
       listSweepRuns: async (actor, filter?: SweepRunFilter): Promise<SweepRunEntry[]> => {
         const rows = await this.cp.listSweepRuns({
           kind: filter?.kind,
@@ -15820,7 +15877,7 @@ export class CloudflareScopeHost implements ScopeHost {
   async moveScopeIntoFacetLocal(
     scopeId: ScopeId,
     /** `holdCallsMs`: how long a try that copied again holds the scope's calls at its seal (default `FACET_MOVE_CALL_HOLD_MS`, 0: never). */
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number } = {},
+    opts: { maxBytes?: number; holdCallsMs?: number } = {},
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     const to = this.supervisedStub(scopeId, 'a move into a facet');
     const from = this.objectFormStub(scopeId);
@@ -15840,10 +15897,12 @@ export class CloudflareScopeHost implements ScopeHost {
     scopeId: ScopeId,
     from: ScopeStubRpc,
     to: ScopeStubRpc,
-    opts: { tenantId?: TenantId; maxBytes?: number; holdCallsMs?: number },
+    opts: { maxBytes?: number; holdCallsMs?: number },
   ): Promise<{ class: 'supervised' } & CopyAndSealAnswer> {
     return this.underTransition(scopeId, from, 'supervised', async (beforeAttempt, fence) => {
-      const tenantId = opts.tenantId ?? ((await from.sweepFenceFacts()).tenant as TenantId | null);
+      // The tenant is the source's own provision receipt, never a caller's: the copy's receipt is held to it,
+      // and the move's final step pins it in the supervisor (scope-facets.md §2).
+      const tenantId = (await from.sweepFenceFacts()).tenant as TenantId | null;
       if (!tenantId) throw substratError('precondition_failed', `scope ${scopeId} has no provision receipt to move under; nothing was moved`);
       const sealed = await copyAndSeal({
         scopeId,
@@ -15881,6 +15940,10 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<{ class: 'object' } & CopyAndSealAnswer> {
     const from = this.supervisedStub(scopeId, 'a rollback out of a facet');
     const to = this.objectFormStub(scopeId);
+    // A rollback by wakes registered on the scope runs it: this call would only race it for the claim.
+    if (await to.facetRollbackRequested()) {
+      throw substratError('conflict', `scope ${scopeId} has a rollback by its own wakes registered; withdraw it first, or let it run`);
+    }
     try {
       return await this.underTransition(scopeId, to, 'object', async (beforeAttempt, fence) => {
         // Shown to the facet before anything else touches it: from here on a holder whose lease lapsed
@@ -15909,7 +15972,13 @@ export class CloudflareScopeHost implements ScopeHost {
           // Only to the load the facet's seal names.
           const sealedLoad = unwrapReply(await (from as unknown as FacetMoveSide).moveCheck()).carriedAwayLoaded;
           const routed = await to.setScopeClassHere('object', fence, sealedLoad);
-          if ('refused' in routed) throw new FacetMoveError(`the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`);
+          if ('refused' in routed) {
+            const said = `the facet was sealed but the route did not move back (${routed.refused}): ${ROUTE_BACK_STATE[routed.refused]}`;
+            // A later holder took the scope over: its own run moves the route.
+            if (routed.refused === 'superseded') throw new FacetMoveError(said);
+            // Served by neither until a person acts: its own reason, which the state read explains (`routeBack`).
+            throw substratError('conflict', said, { reason: FACET_ROUTE_REFUSED });
+          }
           routedBack = true;
         };
         const sealed = await copyAndSeal({
@@ -15994,9 +16063,23 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.objectFormStub(scopeId).requestFacetMove(scopeId);
   }
 
+  /** Register a rollback this moved scope's own wakes run, for a scope whose rollback does not fit one call. */
+  async requestFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackRequestAnswer> {
+    return this.objectFormStub(scopeId).requestFacetRollback(scopeId);
+  }
+
+  /** Withdraw a rollback by wakes before the facet's seal; the facet goes on serving the scope. */
+  async withdrawFacetRollbackLocal(scopeId: ScopeId): Promise<FacetRollbackWithdrawn> {
+    return this.objectFormStub(scopeId).withdrawFacetRollback();
+  }
+
   /** Where one scope's move stands: the class serving it, and a move still owed. */
-  async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress }> {
-    return this.objectFormStub(scopeId).facetMoveState();
+  async facetMoveStateLocal(
+    scopeId: ScopeId,
+    /** `wakeRoute`: also the route's last move by the scope's own wake, which the staff read shows. */
+    opts: { wakeRoute?: boolean } = {},
+  ): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null; progress?: FacetMoveRunProgress; routeBack?: FacetRouteBackHeld; lastWakeRoute?: FacetRouteByWake }> {
+    return this.objectFormStub(scopeId).facetMoveState(opts);
   }
 
   /** Withdraw a move registered on one scope, under way included, before its seal (a paused or stopped wave). */
@@ -18509,3 +18592,6 @@ function modelUsageEntryOf(r: ModelUsageRow): ModelUsageEntry {
   });
 }
 
+
+/** Whether a sweep-runs schema keeps `pulses` (a schema from before the list strips it). */
+export const sweepReportCarriesPulses = (schema: { shape: Record<string, unknown> }): boolean => 'pulses' in schema.shape;
