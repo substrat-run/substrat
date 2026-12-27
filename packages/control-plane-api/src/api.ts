@@ -2601,6 +2601,39 @@ const SPINE_DATA_TABLES: ReadonlySet<string> = new Set(['_substrat_migrations', 
 const holdsScopeData = (tables: readonly { name: string; rows: readonly unknown[] }[]): boolean =>
   tables.some((t) => t.rows.length > 0 && (!t.name.startsWith('_substrat_') || SPINE_DATA_TABLES.has(t.name)));
 
+/**
+ * The newest copy of `scope` taken since it was archived (and by `until`) that holds its data: the
+ * whole of it, as a scope archived takes no more writes. Nothing ever ran in a scope with no version,
+ * so an empty copy is the whole of that one. A copy that did not finish is listed by no store.
+ */
+export async function wholeCopySinceArchive(
+  store: Pick<ScopeBackupStore, 'list' | 'get'>,
+  tenantId: TenantId,
+  scope: Pick<Scope, 'id' | 'archivedAt' | 'verticalVersionId'>,
+  until?: string,
+  /** An earlier try of a reap marked the scope's stores (or `until` is that mark): its ended copy may be the only one left. */
+  marked = until !== undefined,
+  /**
+   * `SCOPE_BACKUP_RETENTION_DAYS`, when set: the age prune deletes a copy at that age whatever end a reap gave it, so
+   * a copy counts only if it is still there 30 days on (`capturedAt` + the window reaches past `now` + 30 days).
+   */
+  pruneAfterDays?: number,
+): Promise<ScopeBackup | null> {
+  const since = scope.archivedAt;
+  if (!since) return null;
+  const key = { tenantId, scopeId: scope.id };
+  // A copy with an end of its own stands only while it would outlast the end a reap gives (30 days; K-79, K-84).
+  const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
+  const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts) && (pruneAfterDays === undefined || Date.parse(b.capturedAt) + pruneAfterDays * 86_400_000 >= Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
+  const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
+  if (!newest || !held) return null;
+  if (scope.verticalVersionId === null) return newest;
+  for (let at = 0; at < held.entries; at++) {
+    if (holdsScopeData((await held.entry(at)).tables)) return newest;
+  }
+  return null;
+}
+
 /** What a copy taken for a reap, or for an archive that asks for it first, says when it refuses. */
 type CopyFor = 'reap' | 'archive';
 const copyRefusal: Record<CopyFor, { not: string; notLower: string; without: string }> = {
@@ -12462,19 +12495,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const backupSinceArchive = async (tenantId: TenantId, scope: Scope, until?: string, marked = until !== undefined): Promise<ScopeBackup | null> => {
     const store = options.scopeBackups;
-    const since = scope.archivedAt;
-    if (!store || !since) return null;
-    const key = { tenantId, scopeId: scope.id };
-    const outlasts = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS - 60_000).toISOString();
-    const newest = (await store.list(key)).filter((b) => b.capturedAt >= since && (until === undefined || b.capturedAt <= until) && (marked || b.expiresAt === undefined || b.expiresAt >= outlasts)).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1))[0];
-    const held = newest && (await store.get({ ...key, capturedAt: newest.capturedAt }));
-    if (!newest || !held) return null;
-    // Nothing ever ran in it, so an empty copy is the whole of it, as the backup itself judges (`refuseEmpty`).
-    if (scope.verticalVersionId === null) return newest;
-    for (let at = 0; at < held.entries; at++) {
-      if (holdsScopeData((await held.entry(at)).tables)) return newest;
-    }
-    return null;
+    return store ? wholeCopySinceArchive(store, tenantId, scope, until, marked) : null;
   };
 
   /**
