@@ -1227,6 +1227,16 @@ const platformObjectRecorder = {
 };
 const withPlatformRecorder = (env: unknown) => ({ ...(env as object), PLATFORM_OBJECT_WORK: platformObjectRecorder });
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A delivery broker whose script binds the scope-work dataset, as an app's does — broker-object-work.test.ts. */
+export class MeteredBrokerDO extends defineDeliveryBrokerDO({ receiver: () => ({ async deliver() {} }) }) {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, { ...(env as object), SUBSTRAT_SCOPE_WORK: platformObjectRecorder } as never);
+  }
+  /** The delivery pass the alarm would run, driven by the suite. */
+  async drive(): Promise<void> {
+    await this.alarm();
+  }
+}
 class ProbeBase extends DurableObject {
   protected objectWork: PlatformObjectWork | undefined;
   protected table(): SqlStorage {

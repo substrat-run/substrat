@@ -131,6 +131,7 @@
       { "name": "METERED_SCOPE", "class_name": "MeteredScopeDO" },
       // The control plane's own objects' rows per method — platform-object-work.test.ts.
       { "name": "METER_PROBE", "class_name": "MeterProbeDO" },
+      { "name": "METERED_BROKER", "class_name": "MeteredBrokerDO" },
       { "name": "UNBOUND_PROBE", "class_name": "UnboundProbeDO" },
       { "name": "METERED_REGISTRY", "class_name": "MeteredRegistryDO" },
       { "name": "METERED_CP", "class_name": "MeteredControlPlaneDO" },
@@ -442,6 +443,10 @@
     {
       "tag": "v59",
       "new_sqlite_classes": ["ErasureCursorScopeDO"]
+    },
+    {
+      "tag": "v60",
+      "new_sqlite_classes": ["MeteredBrokerDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
