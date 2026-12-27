@@ -308,7 +308,7 @@ describe('attachment text follows the rounds, out of the window', () => {
     expect(await search(e.SCOPE, t, s, 'zebrafish')).toEqual([]);
   });
 
-  it('takes the text again into the next attempt when an erasure owed under the hold ends the capture', async () => {
+  it('takes the text again into the next attempt, from its first page, when an erasure owed under the hold ends the capture', async () => {
     const { t, s, ids } = await scopeWithAttachments();
     const before = await objectFormText(s);
     const from = bound(side(e.OBJECT_SCOPE, s));
@@ -324,6 +324,11 @@ describe('attachment text follows the rounds, out of the window', () => {
           (instance as unknown as { oweErasures(subjects: string[], stage: undefined): void }).oweErasures(['person-x'], undefined);
           await (instance as unknown as { alarm(): Promise<void> }).alarm();
         });
+        // And one text row gone at the source: the first attempt's stage held it, so only a load that starts the
+        // target's text afresh (its first page) serves the source's text.
+        await runInDurableObject(objectStub(s), async (_i, state) => {
+          state.storage.sql.exec('DELETE FROM _substrat_search__attachment_text WHERE attachment_id = ?', ids[0]);
+        });
       }
       return out;
     };
@@ -335,8 +340,8 @@ describe('attachment text follows the rounds, out of the window', () => {
     expect(calls.slice(firstRelease + 1)).toContain('load takes');
     expect(calls).not.toContain('window takes');
     await setClass(s, 'supervised');
-    expect(await sideText(e.SCOPE, s)).toEqual(textOf(before.text));
-    expect(await search(e.SCOPE, t, s, 'zebrafish')).toEqual(ids);
+    expect(await sideText(e.SCOPE, s)).toEqual(textOf(before.text.filter((r) => r.attachment_id !== ids[0])));
+    expect(await search(e.SCOPE, t, s, 'zebrafish')).toEqual(ids.slice(1));
   });
 
   it('takes the text the same way on a rollback, into the object form, its index finding the new text and not the old', async () => {
