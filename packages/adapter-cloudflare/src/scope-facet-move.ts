@@ -369,13 +369,13 @@ export function facetMoveSizeRefusal(bytes: number, limitBytes: number): string 
   );
 }
 
-/** The stop after the last failed try that copied: what happened and what a person can do. */
 /** What a person reads of a move stopped by a window its hold did not cover twice (`FacetMoveWindowOverrun`). */
 export const facetMoveOverrunDetail = (lastError: string): string =>
   `${lastError}. No copy is left in the facet, and the scope is served by its own object, whole. Its last steps take ` +
   'longer than its calls may be held, so a write always lands before the seal: ask again in a quiet hour, which starts ' +
   'the count afresh, or withdraw the move';
 
+/** The stop after the last failed try that copied: what happened and what a person can do. */
 export const facetMoveTriesDetail = (tries: number, lastError: string, stalledTwice = false): string =>
   (stalledTwice
     ? `the move's paused copy got no further for ${Math.round(FACET_MOVE_STALL_MS / 60_000)} minutes in two tries in a row, and it stopped by itself (last: ${lastError}). No copy is left in the facet, and `
@@ -965,8 +965,9 @@ class CopyBehind extends Error {}
 /** A try that cannot follow the source round by round: the next attempt takes it frozen, once (`frozen`). */
 class FallBackFrozen extends Error {}
 /**
- * The source ended the capture a try follows: an erasure a load left owing ran on it (they are never deferred by the
- * held calls), and ended every capture so a copy restarts from the scope as erased. The next attempt copies again.
+ * The source no longer holds the capture a try follows: an erasure ran on it (one a load left owing is never deferred
+ * by the held calls, and ends every capture), the capture idled out, or a load replaced the store. The next attempt
+ * copies again.
  */
 class CaptureEnded extends Error {}
 
@@ -1686,7 +1687,7 @@ export async function copyAndSeal(input: CopyAndSealInput): Promise<CopyAndSealA
           continue;
         }
         if (ended) {
-          copyAgain(`${ended}: an erasure ran on it, so the copy starts again from the scope as erased`);
+          copyAgain(`${ended} (an erasure ran, it idled out, or a load replaced the store); the copy starts again`);
           continue;
         }
         if (fellBack) {

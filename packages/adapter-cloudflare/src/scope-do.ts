@@ -16573,7 +16573,6 @@ function scopeClass(
       });
     }
 
-    /** S5: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`), which no dump row carries. Reads only. */
     /**
      * S5: set this store's AUTOINCREMENT counters (`sqlite_sequence`) to a source's, for the tables `loaded` names
      * alone, so ids the source used and deleted are never handed out again. Inside the caller's transaction.
@@ -16587,6 +16586,7 @@ function scopeClass(
       }
     }
 
+    /** S5: each dumped AUTOINCREMENT table's counter (`sqlite_sequence`), which no dump row carries. Reads only. */
     private dumpSequences(defs: { name: string }[]): { name: string; seq: number }[] {
       if (!this.hasTable('sqlite_sequence')) return [];
       const dumped = new Set(defs.map((d) => d.name));
