@@ -7107,7 +7107,12 @@ function scopeClass(
      * broker handoff retries (K-74), and the purge alarm (#3540) asks for the purges its bins have
      * made due. Each re-arms for what it has next, earliest wins.
      */
-    async alarm(): Promise<void> {
+    async alarm(info?: { isRetry?: boolean }): Promise<void> {
+      // The runtime runs an alarm again when its run did not finish (the object was reset inside it, or its isolate was
+      // ended where no catch sees it, as at the CPU limit), and drops it after a few retries. A retry arms the next look
+      // first, so a scope whose alarm ends that way again and again is never left to the runtime's cap: the alarm it sets
+      // is a new one, whose own retries start over (the supervisor does the same, `isRetry`). A first run writes nothing.
+      if (info?.isRetry === true && runtime === 'object') await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       // Track B (`scope-facet-move.ts`): an object whose scope a facet serves does no work of its
       // own, and a move registered on this scope runs first, on this wake.
       // Only in an app that binds the supervisor class beside this one: everywhere else, unchanged.

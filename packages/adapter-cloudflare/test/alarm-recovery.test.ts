@@ -83,6 +83,22 @@ describe('a step of the alarm that throws arms its own recovery', () => {
     expect(kept?.retries).toBe(3);
   });
 
+  it('a retried alarm arms the next look before its steps, so a run the runtime keeps ending is never dropped; a first run writes nothing', async () => {
+    const { stub } = await provision(wakeHost, env.WAKE_SCOPE);
+    const before = Date.now();
+    const first = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.deleteAlarm();
+      await (instance as unknown as { alarm(info: { isRetry: boolean }): Promise<void> }).alarm({ isRetry: false });
+      return state.storage.getAlarm();
+    });
+    expect(first).toBeNull();
+    const retried = await runInDurableObject(stub, async (instance, state) => {
+      await (instance as unknown as { alarm(info: { isRetry: boolean }): Promise<void> }).alarm({ isRetry: true });
+      return state.storage.getAlarm();
+    });
+    expect(retried).toBeGreaterThanOrEqual(before + 14 * 60_000);
+  });
+
   it('A4: the alarm prune, when it cannot judge, is asked again within the day', async () => {
     const { s, stub } = await provision(wakeHost, env.WAKE_SCOPE);
     await failing(stub, 'alarmPruneSubscribers');
