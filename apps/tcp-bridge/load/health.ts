@@ -9,7 +9,9 @@ export interface Health {
 export async function readHealth(port: number, timeoutMs = 5000): Promise<Health | null> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
-    return (await r.json()) as Health;
+    if (!r.ok) return null;
+    const h = (await r.json()) as Partial<Health> | null;
+    return h && typeof h.open === 'number' ? (h as Health) : null;
   } catch {
     return null;
   }

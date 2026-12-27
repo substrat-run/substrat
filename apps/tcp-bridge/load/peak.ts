@@ -5,6 +5,8 @@
  */
 export class Peak {
   max = 0;
+  /** Readings that failed for a reason other than the process being gone. */
+  missed = 0;
   /** Samplers not stopped yet. */
   static live = new Set<Peak>();
   private t: ReturnType<typeof setInterval>;
@@ -16,9 +18,12 @@ export class Peak {
     this.t = setInterval(() => {
       try {
         this.max = Math.max(this.max, read(pid));
-      } catch {
-        // The process is gone (ENOENT on /proc/<pid>/status): what was seen stands, and nothing more is read.
-        this.end();
+      } catch (e) {
+        // The process is gone (ENOENT on /proc/<pid>/status, ESRCH): what was seen stands, and nothing more is read.
+        // Any other error costs this reading only, and is counted.
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ESRCH') this.end();
+        else this.missed++;
       }
     }, everyMs);
     this.t.unref();

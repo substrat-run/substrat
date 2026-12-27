@@ -33,6 +33,8 @@ describe('the memory-rounds verdict', () => {
 
   it('fails socket and kernel memory that does not return, and connections left open', () => {
     expect(judge(rounds(() => 110, {}, (r) => ({ closed: scope({ sockMB: r > 4 ? 12 : 5 }) })), READERS)).toEqual(expect.arrayContaining([expect.stringContaining('settled sock memory in round 5')]));
+    // A node that did not answer /health after the close is no evidence it was clean: the round is a problem, not a pass.
+    expect(judge(rounds(() => 110, {}, (r) => ({ open: r === 6 ? undefined : 20 })), READERS)).toEqual([expect.stringContaining('open count missing in round 6')]);
     expect(judge(rounds(() => 110, {}, (r) => ({ open: r === 6 ? 25 : 20 })), READERS)).toEqual([expect.stringContaining('25 connections open after the close in round 6')]);
   });
 

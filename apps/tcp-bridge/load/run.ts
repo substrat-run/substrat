@@ -679,6 +679,7 @@ async function readers(): Promise<void> {
       healthMisses,
       bridgeRssMB: r1(s.rssMB),
       bridgePeakMB: peak.stop(),
+      peakReadsMissed: peak.missed,
       backendRssMB: r1(sample(world.backend.pid).rssMB),
       healthyClients: healthy.length,
       healthyStillOpen: healthy.filter((c) => !c.closed).length,
@@ -693,8 +694,9 @@ async function readers(): Promise<void> {
     await sleep(20_000);
     // What stays after everything is closed: memory the process keeps, not memory in use. A level is acceptable across rounds, a rise is not.
     const closed = readScope(node.pid);
-    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: (await wide())?.open ?? null, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
-    figures.push({ round, wave, closed, open: (await wide())?.open, keptOpen: healthy.length });
+    const openAfter = (await wide())?.open;
+    record({ round, afterClose: { bridgeRssMB: r1(sample(node.pid, true).rssMB), open: openAfter ?? null, kernel: kernelNet(), bridgeRegions: regions(node.pid), scope: closed ?? 'unreadable' } });
+    figures.push({ round, wave, closed, open: openAfter, keptOpen: healthy.length });
   }
   await closeAll(healthy);
   // The verdict, from the bridge's own scope: a run that cannot read it, or has fewer than eight rounds, fails rather than passing.

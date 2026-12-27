@@ -74,7 +74,7 @@ export interface RoundFigures {
   wave?: Scope;
   /** After everything is closed and the node has settled. */
   closed?: Scope;
-  /** Connections the bridge counts open after the close, and how many the run keeps open on purpose. */
+  /** Connections the bridge counts open after the close (undefined: /health did not answer, which `judge` reports), and how many the run keeps open on purpose. */
   open?: number;
   keptOpen?: number;
 }
@@ -131,7 +131,8 @@ export function judge(rounds: RoundFigures[], readers: number): string[] {
   for (const r of used) {
     for (const k of ['sockMB', 'kernelMB'] as const)
       if (r.closed![k] - base[k] > RULE.settledMB) out.push(`settled ${k.replace('MB', '')} memory in round ${r.round} is ${Math.round((r.closed![k] - base[k]) * 10) / 10} MB over round ${RULE.from}'s (allowed ${RULE.settledMB})`);
-    if (r.open !== undefined && r.keptOpen !== undefined && r.open !== r.keptOpen) out.push(`${r.open} connections open after the close in round ${r.round}, ${r.keptOpen} expected`);
+    if (r.open === undefined) out.push(`open count missing in round ${r.round}: the bridge did not answer /health, so the round is not judged`);
+    else if (r.keptOpen !== undefined && r.open !== r.keptOpen) out.push(`${r.open} connections open after the close in round ${r.round}, ${r.keptOpen} expected`);
   }
   return out;
 }
