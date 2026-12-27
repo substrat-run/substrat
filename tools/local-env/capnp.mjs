@@ -36,7 +36,7 @@ function networkService(n) {
  *   come from the environment; with `workerJs`: a bundle the caller made (a suite whose entry needs its own bundling rules) written
  *   in place of the one `cfg.main` would give; `internet`: what the worker's own network reaches, `local` alone by default;
  *   `secrets`: names read from the instance's environment at start (`fromEnvironment`), never written to this file;
- *   `networks`: named network services bound to the worker under their name (`allow` must be ["public"], `deny` the region's other nodes' addresses, on top of EGRESS_DENY)
+ *   `networks`: named network services bound to the worker under their name (`allow` must be ["public"], `deny` the region's private range and, in a proof, its other nodes' addresses, on top of EGRESS_DENY)
  * @returns {Promise<string>} the path of `config.capnp`
  */
 export async function writeCapnp(cfg, dir, opts = {}) {
