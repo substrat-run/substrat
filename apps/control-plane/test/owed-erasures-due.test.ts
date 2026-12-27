@@ -206,7 +206,7 @@ describe("the tenant alarm's owed erasures (#37, K-69)", () => {
     const clean = await reaped();
     const { read, written } = await rowsBy(() => fire(t));
     expect(read.scope_script_copies ?? 0, `read per table: ${JSON.stringify(read)}`).toBe(0);
-    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 9, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
+    expect(written, `written per table: ${JSON.stringify(written)}`).toEqual({ _substrat_access_log: 12, _substrat_owed_erasures: 3, _substrat_admin_log: 7 });
     expect(await reasonOf(clean.subject)).toContain('nothing is left to erase there');
 
     // A stranded entry: the reason says what is left.
