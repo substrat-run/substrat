@@ -7,7 +7,7 @@
  * plane, which is also where masking and the audit happen.
  */
 import { z } from 'zod';
-import { scopeHistoryEntry } from './events.js';
+import { piiClass, scopeHistoryEntry } from './events.js';
 import { subjectErasureMode, unreachedEntity } from './subject-erasure.js';
 
 /**
@@ -46,9 +46,74 @@ export const subjectRecords = z.object({
 export type SubjectRecords = z.infer<typeof subjectRecords>;
 
 /**
- * One page of `readSubject`. Each source is walked in turn, the events first and then each
- * declared entity, until the page's budget is spent; `nextCursor` resumes where it stopped and is
- * null once every source is exhausted. Opaque to the caller.
+ * A file event on one of the subject's own records that is not keyed to them: one written before file
+ * events were classified (`piiClass: 'none'`), or one classified to another person a record names
+ * first. Read whole, as an event keyed to the subject is: the record is theirs.
+ */
+export const subjectRecordFileEvent = subjectEvent.extend({ via: z.literal('record') });
+
+/**
+ * A file event that names the subject (as the file's uploader, or a link's minter or revoker) on a
+ * record that is not theirs, and is not keyed to them. Only the subject's own act and the file's own
+ * facts: the event, its time, the subject's part in it, the file, and the record's TYPE. Never the
+ * other record's id, its row, its other files or who else acted on it.
+ */
+export const subjectNamedFileEvent = z.object({
+  via: z.literal('named'),
+  id: z.string().min(1),
+  type: z.string().min(1),
+  occurredAt: z.string().min(1),
+  /** The record's type only: its id is the other person's record, and is not shown. */
+  entityType: z.string().min(1),
+  onAnotherRecord: z.literal(true),
+  /** What the subject did. */
+  role: z.enum(['uploader', 'minter', 'revoker']),
+  /** The file's own facts as the event recorded them; `attachmentId` only while the file is still held. */
+  file: z.object({
+    attachmentId: z.string().min(1).optional(),
+    filename: z.string().optional(),
+    contentType: z.string().optional(),
+    size: z.number().optional(),
+    sha256: z.string().optional(),
+  }),
+  piiClass,
+  /**
+   * `file-name`: the file name is data the subject gave, and it can also name the person whose record
+   * it is on. Staff judge it before the package reaches the subject (Art. 15(4)).
+   */
+  review: z.literal('file-name').optional(),
+});
+
+export const subjectFileEvent = z.discriminatedUnion('via', [subjectRecordFileEvent, subjectNamedFileEvent]);
+export type SubjectFileEvent = z.infer<typeof subjectFileEvent>;
+
+/**
+ * How far one of the read's bounded walks got on this page. A walk reads at most a host's number of
+ * rows a page (`SUBJECT_SCAN_ROWS_DEFAULT`), whatever they hold, so a page with few or no entries is
+ * not the end: only `done` is.
+ *
+ * - `record-files`: the subject's records, each asked for its file events. `reached` is the record
+ *   type the walk was in when the page ended.
+ * - `named-files`: every file event in the scope, oldest first per type, matched against the subject.
+ *   `reached` is the event type, and `reachedAt` the time of the last event read.
+ */
+export const subjectScan = z.object({
+  source: z.enum(['record-files', 'named-files']),
+  rowsRead: z.number().int().nonnegative(),
+  done: z.boolean(),
+  reached: z.string().min(1).optional(),
+  reachedAt: z.string().min(1).optional(),
+});
+export type SubjectScan = z.infer<typeof subjectScan>;
+
+/** The rows one bounded walk reads at most on a page, unless the host is given another number. */
+export const SUBJECT_SCAN_ROWS_DEFAULT = 500;
+
+/**
+ * One page of `readSubject`. Each source is walked in turn, the events first, then each declared
+ * entity, then the file events on the person's records and the file events naming them, until the
+ * page's budget is spent; `nextCursor` resumes where it stopped and is null once every source is
+ * exhausted. Opaque to the caller, and a cursor an earlier version issued still resumes.
  *
  * `unreachedEntities` is the list a shred receipt names (an entity with erasable fields and no
  * subject link). `hookEntities` are the entities erasure reaches only through a module's
@@ -60,6 +125,14 @@ export const subjectReadPage = z.object({
   records: z.array(subjectRecords),
   unreachedEntities: z.array(unreachedEntity),
   hookEntities: z.array(unreachedEntity),
+  /**
+   * File events that are the subject's and not keyed to them: on their records (`via: 'record'`), or
+   * naming them on a record that is not theirs (`via: 'named'`). Read after the records. Absent from a
+   * page an older kernel produced, which did not read them.
+   */
+  fileEvents: z.array(subjectFileEvent).optional(),
+  /** How far each bounded walk this page touched got. Absent when it touched none. */
+  scans: z.array(subjectScan).optional(),
   nextCursor: z.string().min(1).nullable(),
 });
 export type SubjectReadPage = z.infer<typeof subjectReadPage>;
@@ -112,6 +185,8 @@ export const subjectAccessReceipt = z.object({
   residencyExempt: z.boolean(),
   events: z.number().int().nonnegative(),
   erasedEvents: z.number().int().nonnegative(),
+  /** The file events the package carries that are the subject's and not keyed to them. Absent from a receipt written before they were read. */
+  fileEvents: z.number().int().nonnegative().optional(),
   records: z.array(accessedEntityCount),
   /** The scope stores read. Empty: a scope with a store is refused until a driver can answer. */
   stores: z.array(z.object({ binding: z.string().min(1), rows: z.number().int().nonnegative() })),

@@ -25,26 +25,46 @@
  * in scan order, and each listing says which (`paging`), so the package can state it.
  */
 import {
+  ATTACHMENT_ADDED,
+  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
+  ATTACHMENT_REMOVED,
+  ATTACHMENT_UPLOAD_LINK_REDEEMED,
+  ATTACHMENT_UPLOAD_LINK_REVOKED,
   SUBJECT_READ_PAGE_DEFAULT,
   SUBJECT_READ_PAGE_MAX,
+  SUBJECT_SCAN_ROWS_DEFAULT,
   substratError,
   type SubjectEvent,
+  type SubjectFileEvent,
+  type SubjectScan,
   type SubjectReadPage,
   type SubjectReadRequest,
   type SubjectRecords,
   type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { base64UrlToBytes, bytesToBase64Url } from '@substrat-run/contracts/scope-store-envelope';
-import { erasureColumnOf, erasureTableOf, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
+import { erasureColumnOf, erasureTableOf, FILE_EVENT_TYPES, subjectMatchOf, type ModuleErasurePlan } from './module-erasure.js';
 import type { ScopedSql } from './scope-host.js';
-import { readSubjectEvents } from './timeline.js';
+import { readSubjectEvents, SUBJECT_EVENT_COLUMNS, subjectEventOfRow, type SubjectEventRow } from './timeline.js';
 
 /** Where an entity's rows resume: after a primary key, or after `offset` rows in scan order. */
 type RowPosition = { key: readonly KeyValue[] } | { offset: number };
 type KeyValue = string | number;
 
-/** Where a page resumes: in the events after an id, or in the `entity`th declared entity at `at` (its start when absent). */
-type SubjectCursor = { source: 'events'; after?: string } | { source: 'records'; entity: number; at?: RowPosition };
+/**
+ * Where a page resumes: in the events after an id; in the `entity`th declared entity at `at` (its start
+ * when absent); in the file events of the `entity`th entity's records, after record `key` or, with
+ * `after`, inside that record after the outbox id `after` (`RECORD_START` before its first); or in the
+ * scope's file events of the `type`th type after the event at `at` (occurred_at, id).
+ */
+type SubjectCursor =
+  | { source: 'events'; after?: string }
+  | { source: 'records'; entity: number; at?: RowPosition }
+  | { source: 'record-files'; entity: number; key?: KeyValue[]; after?: string }
+  | { source: 'named-files'; type: number; at?: [string, string] };
+
+/** The `after` of a record whose file events are not read yet: below every outbox id. */
+const RECORD_START = '0';
 
 // Web-standard globals the kernel's lib does not declare (as in `sweep-budget.ts`).
 declare const TextDecoder: new () => { decode(input: Uint8Array): string };
@@ -53,6 +73,8 @@ declare const TextEncoder: new () => { encode(input: string): Uint8Array };
 const EVENTS_CURSOR = /^e:(.+)$/;
 const OFFSET_CURSOR = /^r:(\d{1,6}):(\d{1,9})$/;
 const KEY_CURSOR = /^r:(\d{1,6}):k:([A-Za-z0-9_-]{1,4096})$/;
+const RECORD_FILES_CURSOR = /^a:(\d{1,6})(?::k:([A-Za-z0-9_-]{1,4096})(?::e:([0-9A-Z]{1,26}))?)?$/;
+const NAMED_FILES_CURSOR = /^b:(\d{1,2})(?::([A-Za-z0-9_-]{1,1024}))?$/;
 
 const notACursor = () =>
   substratError('validation_failed', 'readSubject: not a cursor this read issued', { reason: 'subject_cursor' });
@@ -83,8 +105,34 @@ function parseCursor(cursor: string | undefined): SubjectCursor {
   }
   const keyed = KEY_CURSOR.exec(cursor);
   if (keyed) return { source: 'records', entity: Number(keyed[1]), at: { key: parseKey(keyed[2]!) } };
+  const files = RECORD_FILES_CURSOR.exec(cursor);
+  if (files) {
+    return {
+      source: 'record-files',
+      entity: Number(files[1]),
+      ...(files[2] ? { key: parseKey(files[2]) } : {}),
+      ...(files[3] ? { after: files[3] } : {}),
+    };
+  }
+  const named = NAMED_FILES_CURSOR.exec(cursor);
+  if (named) {
+    const type = Number(named[1]);
+    if (type > FILE_EVENT_TYPES.length) throw notACursor();
+    if (!named[2]) return { source: 'named-files', type };
+    const at = parseKey(named[2]);
+    if (at.length !== 2 || !at.every((v) => typeof v === 'string')) throw notACursor();
+    return { source: 'named-files', type, at: at as [string, string] };
+  }
   throw notACursor();
 }
+
+const encodeKey = (key: readonly KeyValue[]): string => bytesToBase64Url(new TextEncoder().encode(JSON.stringify(key)));
+
+const recordFilesCursor = (entity: number, key?: readonly KeyValue[], after?: string): string =>
+  key === undefined ? `a:${entity}` : `a:${entity}:k:${encodeKey(key)}${after === undefined ? '' : `:e:${after}`}`;
+
+const namedFilesCursor = (type: number, at?: readonly [string, string]): string =>
+  at === undefined ? `b:${type}` : `b:${type}:${encodeKey(at)}`;
 
 const recordsCursor = (entity: number, at: RowPosition): string =>
   'offset' in at
@@ -126,6 +174,207 @@ function unreachedOf(plans: readonly ModuleErasurePlan[]): Pick<SubjectReadPage,
   return { unreachedEntities, hookEntities };
 }
 
+const FILE_TYPES_SQL = FILE_EVENT_TYPES.map((t) => `'${t}'`).join(', ');
+
+/** The entity a file event's record is an instance of, when it is declared with a single-column key. */
+function keyedEntityOf(entities: ReturnType<typeof readableEntities>, entityType: string) {
+  return entities.find(({ entity }) => entity.entityType === entityType && entity.primaryKey?.length === 1)?.entity;
+}
+
+/**
+ * (a) The file events on the subject's own records that are not keyed to them. The subject's rows are
+ * walked in key order, one at a time, and each record's events in id order on the outbox's entity index;
+ * the type and the subject are matched outside each read, so the records and events read, whatever they
+ * hold, are what the walk counts against `scanRows`. An entity with no single-column key is not walked:
+ * its rows cannot be matched to an event's entity id.
+ */
+function readRecordFiles(
+  sql: Pick<ScopedSql, 'query'>,
+  entities: ReturnType<typeof readableEntities>,
+  subjectId: string,
+  from: Extract<SubjectCursor, { source: 'record-files' }>,
+  budget: number,
+  scanRows: number,
+): { entries: SubjectFileEvent[]; scan: SubjectScan; next: string | null } {
+  const entries: SubjectFileEvent[] = [];
+  let rowsRead = 0;
+  let { entity: index, key, after } = from;
+  let reached: string | undefined;
+  const stop = () => ({
+    entries,
+    scan: { source: 'record-files' as const, rowsRead, done: false, ...(reached ? { reached } : {}) },
+    next: recordFilesCursor(index, key, after),
+  });
+  if (after !== undefined && key === undefined) throw notACursor();
+  while (index < entities.length) {
+    const { entity } = entities[index]!;
+    const primaryKey = entity.primaryKey;
+    if (primaryKey?.length !== 1) {
+      if (key !== undefined) throw notACursor();
+      index += 1;
+      continue;
+    }
+    reached = entity.entityType;
+    if (key !== undefined && key.length !== 1) throw notACursor();
+    if (key !== undefined && after !== undefined) {
+      // The record in hand: its events after `after`, at most what the walk may still read.
+      const id = String(key[0]);
+      for (;;) {
+        if (budget === 0 || rowsRead >= scanRows) return stop();
+        const room = scanRows - rowsRead;
+        const rows: (SubjectEventRow & { subject_id: string | null })[] = sql.query(
+          `SELECT ${SUBJECT_EVENT_COLUMNS} FROM _substrat_outbox
+            WHERE entity_type = ? AND entity_id = ? AND id > ? ORDER BY id LIMIT ?`,
+          [entity.entityType, id, after as string, room],
+        );
+        rowsRead += rows.length;
+        for (const row of rows) {
+          after = row.id;
+          if (!FILE_EVENT_TYPES.includes(row.type) || row.subject_id === subjectId) continue;
+          entries.push({ ...subjectEventOfRow(row), via: 'record' });
+          budget -= 1;
+          if (budget === 0 && row !== rows[rows.length - 1]) return stop();
+        }
+        if (rows.length < room) break;
+      }
+      after = undefined;
+    }
+    if (budget === 0 || rowsRead >= scanRows) return stop();
+    const column = erasureColumnOf(primaryKey[0]!);
+    const { where, params } = subjectMatchOf(entity, subjectId);
+    const [row] = sql.query<Record<string, unknown>>(
+      `SELECT ${column} AS k FROM main.${erasureTableOf(entity)} WHERE ${where}${key === undefined ? '' : ` AND ${column} > ?`} ORDER BY ${column} LIMIT 1`,
+      [...params, ...(key ?? [])],
+    );
+    if (!row) {
+      index += 1;
+      key = undefined;
+      continue;
+    }
+    rowsRead += 1;
+    key = keyOf(entity.entityType, { k: row['k'] }, ['k']);
+    after = RECORD_START;
+  }
+  return { entries, scan: { source: 'record-files', rowsRead, done: true }, next: null };
+}
+
+/** The subject's part in a file event, read off its payload: uploader, minter or revoker. */
+function roleOf(type: string, payload: Record<string, unknown>, subjectId: string): 'uploader' | 'minter' | 'revoker' | null {
+  if (type === ATTACHMENT_ADDED || type === ATTACHMENT_REMOVED) {
+    const file = payload['attachment'] as { createdBy?: unknown } | undefined;
+    return file?.createdBy === subjectId ? 'uploader' : null;
+  }
+  if (type === ATTACHMENT_UPLOAD_LINK_REVOKED || type === ATTACHMENT_DOWNLOAD_LINK_REVOKED) {
+    return payload['revokedBy'] === subjectId ? 'revoker' : null;
+  }
+  return payload['mintedBy'] === subjectId ? 'minter' : null;
+}
+
+/** The file's own facts in a file event's payload, never the record it is on. */
+function fileFactsOf(type: string, payload: Record<string, unknown>) {
+  const pick = (from: Record<string, unknown> | undefined) => {
+    const out: { attachmentId?: string; filename?: string; contentType?: string; size?: number; sha256?: string } = {};
+    if (!from) return out;
+    if (typeof from['id'] === 'string') out.attachmentId = from['id'];
+    if (typeof from['attachmentId'] === 'string') out.attachmentId = from['attachmentId'];
+    if (typeof from['filename'] === 'string') out.filename = from['filename'];
+    if (typeof from['contentType'] === 'string') out.contentType = from['contentType'];
+    if (typeof from['size'] === 'number') out.size = from['size'];
+    if (typeof from['sha256'] === 'string') out.sha256 = from['sha256'];
+    return out;
+  };
+  return type === ATTACHMENT_ADDED || type === ATTACHMENT_REMOVED
+    ? pick(payload['attachment'] as Record<string, unknown> | undefined)
+    : type === ATTACHMENT_UPLOAD_LINK_REDEEMED
+      ? pick(payload)
+      : pick({ attachmentId: payload['attachmentId'], filename: payload['filename'] });
+}
+
+/**
+ * (b) The file events that name the subject as uploader, minter or revoker and are not keyed to them,
+ * on a record that is not theirs (one that is, (a) lists). No index finds them: the id is in the
+ * payload. So the scope's file events are walked type by type on `_substrat_outbox_type_at (type,
+ * occurred_at)`, oldest first, at most `scanRows` rows a page whatever they hold, and matched outside
+ * the read. That index is what keeps this walk a seek: dropping it turns every page into a scan of the
+ * outbox.
+ */
+function readNamedFiles(
+  sql: Pick<ScopedSql, 'query'>,
+  entities: ReturnType<typeof readableEntities>,
+  subjectId: string,
+  from: Extract<SubjectCursor, { source: 'named-files' }>,
+  budget: number,
+  scanRows: number,
+): { entries: SubjectFileEvent[]; scan: SubjectScan; next: string | null } {
+  const entries: SubjectFileEvent[] = [];
+  let rowsRead = 0;
+  let { type: index, at } = from;
+  const scanned = (done: boolean): SubjectScan => ({
+    source: 'named-files',
+    rowsRead,
+    done,
+    ...(!done && index < FILE_EVENT_TYPES.length ? { reached: FILE_EVENT_TYPES[index]! } : {}),
+    ...(!done && at ? { reachedAt: at[0] } : {}),
+  });
+  const theirs = (entityType: string, entityId: string): boolean => {
+    const entity = keyedEntityOf(entities, entityType);
+    if (!entity) return false;
+    const { where, params } = subjectMatchOf(entity, subjectId);
+    return sql.query(
+      `SELECT 1 FROM main.${erasureTableOf(entity)} WHERE ${erasureColumnOf(entity.primaryKey![0]!)} = ? AND ${where} LIMIT 1`,
+      [entityId, ...params],
+    ).length > 0;
+  };
+  const held = (attachmentId: string) =>
+    sql.query('SELECT 1 FROM _substrat_attachments WHERE id = ? LIMIT 1', [attachmentId]).length > 0;
+  while (index < FILE_EVENT_TYPES.length) {
+    if (budget === 0 || rowsRead >= scanRows) return { entries, scan: scanned(false), next: namedFilesCursor(index, at) };
+    const type = FILE_EVENT_TYPES[index]!;
+    const room = scanRows - rowsRead;
+    const rows = sql.query<{ id: string; occurred_at: string; entity_type: string; entity_id: string; pii_class: string; subject_id: string | null; payload: string | null }>(
+      `SELECT id, occurred_at, entity_type, entity_id, pii_class, subject_id, payload FROM _substrat_outbox
+        WHERE type = ?${at ? ' AND occurred_at >= ? AND (occurred_at > ? OR id > ?)' : ''}
+        ORDER BY occurred_at, id LIMIT ?`,
+      at ? [type, at[0], at[0], at[1], room] : [type, room],
+    );
+    rowsRead += rows.length;
+    for (const row of rows) {
+      at = [row.occurred_at, row.id];
+      if (row.subject_id === subjectId || row.payload === null) continue;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(row.payload);
+      } catch {
+        continue;
+      }
+      if (payload === null || typeof payload !== 'object') continue;
+      const role = roleOf(type, payload as Record<string, unknown>, subjectId);
+      if (role === null || theirs(row.entity_type, row.entity_id)) continue;
+      const file = fileFactsOf(type, payload as Record<string, unknown>);
+      if (file.attachmentId !== undefined && !held(file.attachmentId)) delete file.attachmentId;
+      entries.push({
+        via: 'named',
+        id: row.id,
+        type,
+        occurredAt: row.occurred_at,
+        entityType: row.entity_type,
+        onAnotherRecord: true,
+        role,
+        file,
+        piiClass: row.pii_class as SubjectFileEvent['piiClass'],
+        ...(file.filename ? { review: 'file-name' as const } : {}),
+      });
+      budget -= 1;
+      if (budget === 0 && row !== rows[rows.length - 1]) return { entries, scan: scanned(false), next: namedFilesCursor(index, at) };
+    }
+    if (rows.length < room) {
+      index += 1;
+      at = undefined;
+    }
+  }
+  return { entries, scan: scanned(true), next: null };
+}
+
 /**
  * One page of what this scope holds about `subjectId`. `sql` is the kernel's own handle on the
  * scope, never module code's; the caller runs this inside one read so the page is consistent, and
@@ -136,8 +385,11 @@ export function readSubjectPage(input: {
   readonly plans: readonly ModuleErasurePlan[];
   readonly subjectId: string;
   readonly page?: SubjectReadRequest;
+  /** The rows each bounded walk reads at most on this page (`SUBJECT_SCAN_ROWS_DEFAULT`). */
+  readonly scanRows?: number;
 }): SubjectReadPage {
   const { sql, plans, subjectId } = input;
+  const scanRows = Math.max(1, Math.floor(input.scanRows ?? SUBJECT_SCAN_ROWS_DEFAULT) || 1);
   const limit = Math.min(Math.max(Math.floor(input.page?.limit ?? SUBJECT_READ_PAGE_DEFAULT) || 1, 1), SUBJECT_READ_PAGE_MAX);
   let cursor = parseCursor(input.page?.cursor);
   const entities = readableEntities(plans);
@@ -224,7 +476,38 @@ export function readSubjectPage(input: {
       index += 1;
       at = undefined;
     }
+    if (nextCursor === null) cursor = { source: 'record-files', entity: 0 };
   }
 
-  return { events, records, ...unreachedOf(plans), nextCursor };
+  const fileEvents: SubjectFileEvent[] = [];
+  const scans: SubjectScan[] = [];
+  if (cursor.source === 'record-files' && nextCursor === null) {
+    if (budget === 0) nextCursor = recordFilesCursor(cursor.entity, cursor.key, cursor.after);
+    else {
+      const read = readRecordFiles(sql, entities, subjectId, cursor, budget, scanRows);
+      fileEvents.push(...read.entries);
+      scans.push(read.scan);
+      budget -= read.entries.length;
+      if (read.next !== null) nextCursor = read.next;
+      else cursor = { source: 'named-files', type: 0 };
+    }
+  }
+  if (cursor.source === 'named-files' && nextCursor === null) {
+    if (budget === 0) nextCursor = namedFilesCursor(cursor.type, cursor.at);
+    else {
+      const read = readNamedFiles(sql, entities, subjectId, cursor, budget, scanRows);
+      fileEvents.push(...read.entries);
+      scans.push(read.scan);
+      if (read.next !== null) nextCursor = read.next;
+    }
+  }
+
+  return {
+    events,
+    records,
+    ...unreachedOf(plans),
+    ...(fileEvents.length > 0 || scans.length > 0 ? { fileEvents } : {}),
+    ...(scans.length > 0 ? { scans } : {}),
+    nextCursor,
+  };
 }

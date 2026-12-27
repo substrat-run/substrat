@@ -7,7 +7,8 @@ import { readSubjectPage, type ModuleErasurePlan } from '@substrat-run/kernel';
  * `readSubjectPage`'s record paging (#3303) against a real table, for the two shapes the contract
  * suite's module does not have: a composite primary key (the row-value seek) and a manifest derived
  * before the erasure declaration carried the key (the offset fallback, which the page must name).
- * The walk starts at the records cursor `r:0:0`, so no outbox is needed.
+ * The walk starts at the records cursor `r:0:0`; after the records it walks the outbox's file events,
+ * so the fixture holds an empty outbox with the columns that walk reads.
  */
 describe('subject access record paging (#3303)', () => {
   const WHO = '01JZ000000000000000000SUBJ';
@@ -17,7 +18,9 @@ describe('subject access record paging (#3303)', () => {
     // Inserted out of key order, so scan order and key order differ.
     db.exec(`CREATE TABLE visits (day TEXT NOT NULL, seq INTEGER NOT NULL, guest TEXT, note TEXT, PRIMARY KEY (day, seq));
       INSERT INTO visits VALUES ('2026-02-01', 1, '${WHO}', 'c'), ('2026-01-01', 2, '${WHO}', 'b'), ('2026-01-01', 1, '${WHO}', 'a'),
-        ('2026-01-01', 3, 'someone-else', 'x');`);
+        ('2026-01-01', 3, 'someone-else', 'x');
+      CREATE TABLE _substrat_outbox (id TEXT PRIMARY KEY, type TEXT, occurred_at TEXT, entity_type TEXT, entity_id TEXT,
+        pii_class TEXT, subject_id TEXT, payload TEXT);`);
     const entity: EntityErasure = {
       entityType: 'visit',
       table: 'visits',

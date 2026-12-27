@@ -10,15 +10,30 @@
  * masked exports use, with a fresh salt per package, so the same colleague reads as the same token
  * across rows and events. The kind of actor stays visible. Event payloads and erasable fields are
  * returned as recorded: they are the subject's, and the controller reviews the package before
- * anything reaches the person.
+ * anything reaches the person. One exception: a file event names the people who uploaded, minted or
+ * revoked (`attachment.createdBy`, `mintedBy`, `revokedBy`), and a colleague named there is masked
+ * with the same token as their actor, or the payload would give back the id the envelope masks.
+ *
+ * **Files on another person's record.** A file event that names the subject on a record that is not
+ * theirs reaches the package as the read gives it: their act, the file's facts and the record's type,
+ * never its id. Its file name is marked `review: 'file-name'`, for the controller to judge before the
+ * package is handed over (Art. 15(4)).
  */
-import type {
-  Actor,
-  SubjectAccessReceipt,
-  SubjectEvent,
-  SubjectReadPage,
-  SubjectRecords,
-  UnreachedEntity,
+import {
+  ATTACHMENT_ADDED,
+  ATTACHMENT_DOWNLOAD_LINK_MINTED,
+  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
+  ATTACHMENT_REMOVED,
+  ATTACHMENT_UPLOAD_LINK_MINTED,
+  ATTACHMENT_UPLOAD_LINK_REDEEMED,
+  ATTACHMENT_UPLOAD_LINK_REVOKED,
+  type Actor,
+  type SubjectAccessReceipt,
+  type SubjectEvent,
+  type SubjectFileEvent,
+  type SubjectReadPage,
+  type SubjectRecords,
+  type UnreachedEntity,
 } from '@substrat-run/contracts';
 import { createPseudonymizer, type Pseudonymizer } from './pseudonymize.js';
 
@@ -67,6 +82,14 @@ export interface PackageEvent {
   erased: boolean;
 }
 
+/**
+ * A file event that is the subject's and not keyed to them: on their record (`record`, read whole and
+ * masked as an event is), or naming them on another's (`named`, as the read gives it).
+ */
+export type PackageFileEvent =
+  | (PackageEvent & { via: 'record' })
+  | Extract<SubjectFileEvent, { via: 'named' }>;
+
 export interface PackageRecords {
   module: string;
   entityType: string;
@@ -92,6 +115,7 @@ export interface SubjectAccessPackage {
   reference: string;
   events: PackageEvent[];
   records: PackageRecords[];
+  fileEvents: PackageFileEvent[];
   bindings: never[];
   stores: never[];
   categories: { entities: { entityType: string; fields: string[] }[]; events: string[] };
@@ -123,9 +147,11 @@ const idIn = (v: unknown): string | null => (v === null || v === undefined ? nul
 /** Fold the pages: events in order, each entity's rows concatenated under its first listing. */
 function fold(pages: readonly SubjectReadPage[]) {
   const events: SubjectEvent[] = [];
+  const fileEvents: SubjectFileEvent[] = [];
   const records = new Map<string, SubjectRecords>();
   for (const page of pages) {
     events.push(...page.events);
+    fileEvents.push(...(page.fileEvents ?? []));
     for (const r of page.records) {
       const key = JSON.stringify([r.module, r.entityType]);
       const held = records.get(key);
@@ -136,6 +162,7 @@ function fold(pages: readonly SubjectReadPage[]) {
   const first = pages[0];
   return {
     events,
+    fileEvents,
     records: [...records.values()],
     unreachedEntities: first?.unreachedEntities ?? [],
     hookEntities: first?.hookEntities ?? [],
@@ -150,6 +177,43 @@ function actorOf(actor: Actor, subjectId: string, mask: Pseudonymizer): PackageA
   if ('connection' in actor) return { kind: 'connector' };
   if ('capability' in actor) return { kind: 'capability' };
   return { kind: 'app' };
+}
+
+const FILE_EVENT_TYPES = new Set<string>([
+  ATTACHMENT_ADDED,
+  ATTACHMENT_REMOVED,
+  ATTACHMENT_UPLOAD_LINK_MINTED,
+  ATTACHMENT_UPLOAD_LINK_REDEEMED,
+  ATTACHMENT_UPLOAD_LINK_REVOKED,
+  ATTACHMENT_DOWNLOAD_LINK_MINTED,
+  ATTACHMENT_DOWNLOAD_LINK_REVOKED,
+]);
+
+/**
+ * The people a file event's payload names, where it names them: the file's uploader, a link's minter
+ * and revoker. A person's id is a bare string; a module's upload records `{"system": …}` as text, which
+ * names no person and is left alone.
+ */
+function filePeopleOf(type: string, payload: unknown): { at: Record<string, unknown>; key: string; id: string }[] {
+  if (!FILE_EVENT_TYPES.has(type) || payload === null || typeof payload !== 'object') return [];
+  const p = payload as Record<string, unknown>;
+  const places: [Record<string, unknown> | undefined, string][] = [
+    [p['attachment'] as Record<string, unknown> | undefined, 'createdBy'],
+    [p, 'mintedBy'],
+    [p, 'revokedBy'],
+  ];
+  return places.flatMap(([at, key]) => {
+    const id = at?.[key];
+    return at && typeof id === 'string' && !id.startsWith('{') ? [{ at, key, id }] : [];
+  });
+}
+
+/** A file event's payload with every person it names other than the subject masked; any other payload as it is. */
+function maskedPayload(type: string, payload: unknown, subjectId: string, mask: Pseudonymizer): unknown {
+  if (filePeopleOf(type, payload).every((x) => x.id === subjectId)) return payload;
+  const copy = structuredClone(payload);
+  for (const x of filePeopleOf(type, copy)) if (x.id !== subjectId) x.at[x.key] = mask.valueFor('external_id', x.id);
+  return copy;
 }
 
 /** Assemble the package and its receipt from the pages one request read. */
@@ -171,7 +235,11 @@ export async function assembleSubjectAccess(
       }
     }
   }
-  for (const e of folded.events) if (typeof e.actor === 'string' && e.actor !== subjectId) others.add(e.actor);
+  const recordFiles = folded.fileEvents.filter((e): e is Extract<SubjectFileEvent, { via: 'record' }> => e.via === 'record');
+  for (const e of [...folded.events, ...recordFiles]) {
+    if (typeof e.actor === 'string' && e.actor !== subjectId) others.add(e.actor);
+    for (const x of filePeopleOf(e.type, e.payload)) if (x.id !== subjectId) others.add(x.id);
+  }
   await mask.prepare(others);
 
   const records: PackageRecords[] = folded.records.map((r) => {
@@ -197,7 +265,7 @@ export async function assembleSubjectAccess(
     };
   });
 
-  const events: PackageEvent[] = folded.events.map((e) => ({
+  const packageEvent = (e: SubjectEvent): PackageEvent => ({
     id: e.id,
     type: e.type,
     occurredAt: e.occurredAt,
@@ -205,9 +273,13 @@ export async function assembleSubjectAccess(
     entity: e.entity,
     actor: actorOf(e.actor, subjectId, mask),
     piiClass: e.piiClass,
-    payload: e.payload,
+    payload: maskedPayload(e.type, e.payload, subjectId, mask),
     erased: e.erased,
-  }));
+  });
+  const events: PackageEvent[] = folded.events.map(packageEvent);
+  const fileEvents: PackageFileEvent[] = folded.fileEvents.map((e) =>
+    e.via === 'record' ? { ...packageEvent(e), via: 'record' as const } : e,
+  );
 
   // Derived, never written: the erasable fields of each entity that returned rows, and the classes
   // of the events returned.
@@ -230,6 +302,7 @@ export async function assembleSubjectAccess(
     reference: input.reference,
     events,
     records,
+    fileEvents,
     bindings: [],
     stores: [],
     categories,
@@ -246,6 +319,7 @@ export async function assembleSubjectAccess(
     residencyExempt,
     events: events.length,
     erasedEvents: events.filter((e) => e.erased).length,
+    fileEvents: fileEvents.length,
     records: records.map((r) => ({ module: r.module, entityType: r.entityType, rows: r.rows.length })),
     stores: [],
     unreachedEntities: folded.unreachedEntities,
@@ -283,6 +357,15 @@ export function renderSubjectAccessHtml(pkg: SubjectAccessPackage): string {
         `<td>${cell(e.actor.kind)}</td><td>${e.erased ? '<em>erased</em>' : cell(e.payload)}</td></tr>`,
     )
     .join('');
+  const fileRows = pkg.fileEvents
+    .map((e) =>
+      e.via === 'record'
+        ? `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entity.entityType)}</td>` +
+          `<td>${cell(e.actor.kind)}</td><td>${e.erased ? '<em>erased</em>' : cell(e.payload)}</td></tr>`
+        : `<tr><td>${cell(e.occurredAt)}</td><td>${cell(e.type)}</td><td>${cell(e.entityType)} (not your record)</td>` +
+          `<td>${cell(`you, as ${e.role}`)}</td><td>${cell(e.file)}</td></tr>`,
+    )
+    .join('');
   const unreached = pkg.unreached.entities.map((u) => `<li>${escapeHtml(u.entityType)}</li>`).join('');
   const storage = pkg.storage.map((s) => `<li><strong>${escapeHtml(s.copy)}</strong>: ${escapeHtml(s.retention)}</li>`).join('');
   return `<!doctype html>
@@ -300,6 +383,11 @@ th{background:#f5f5f7}.none{color:#86868b}h1{font-size:1.5rem}h2{margin-top:2rem
     pkg.events.length
       ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th></tr></thead><tbody>${events}</tbody></table>`
       : '<p>No events.</p>'
+  }
+<h2>Files</h2>${
+    pkg.fileEvents.length
+      ? `<table><thead><tr><th>When</th><th>What</th><th>About</th><th>By</th><th>Recorded</th></tr></thead><tbody>${fileRows}</tbody></table>`
+      : '<p>No file events beyond those above.</p>'
   }
 <h2>Categories of data</h2><p>${escapeHtml(pkg.categories.entities.map((c) => `${c.entityType}: ${c.fields.join(', ')}`).join('; ') || 'No records.')}</p>
 <p>Events: ${escapeHtml(pkg.categories.events.join(', ') || 'none')}.</p>

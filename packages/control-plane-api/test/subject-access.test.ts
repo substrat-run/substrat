@@ -14,10 +14,11 @@ import {
   scopeId,
   tenantId,
   type SubjectAccessReceipt,
+  type SubjectReadPage,
   z,
 } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, VerticalClient } from '../src/index.js';
-import type { SubjectAccessPackage } from '../src/subject-access.js';
+import { assembleSubjectAccess, renderSubjectAccessHtml, type SubjectAccessPackage } from '../src/subject-access.js';
 
 /**
  * Subject access end to end (D-74): the route assembles one person's package from the read, masks
@@ -212,5 +213,45 @@ describe('subject access (D-74)', () => {
       expect((await ask(body)).status).toBe(400);
     }
     expect(await host.admin.auditLog(staff, { tenantId: t, action: 'subjectAccess' })).toHaveLength(before);
+  });
+});
+
+describe('the subject access package carries file events (D-74)', () => {
+  const who = dataSubjectId.parse(ulid());
+  const colleague = principalId.parse(ulid());
+  const at = '2026-12-01T00:00:00.000Z';
+  const fileAdded = (entityId: string, createdBy: string, subjectId: string | null) => ({
+    id: ulid(), type: 'attachment.added', occurredAt: at, operation: null, entity: { entityType: 'udoc', entityId },
+    actor: colleague, piiClass: subjectId ? 'direct' : 'none', subjectId, payload: { attachment: { id: ulid(), filename: 'scan.pdf', createdBy } },
+    erased: false,
+  });
+  const page = (part: Partial<SubjectReadPage>): SubjectReadPage =>
+    ({ events: [], records: [], unreachedEntities: [], hookEntities: [], nextCursor: null, ...part }) as SubjectReadPage;
+
+  it("masks a colleague a file event names as their actor is masked, and carries the subject's acts on another's record as read", async () => {
+    const named = {
+      via: 'named', id: ulid(), type: 'attachment.added', occurredAt: at, entityType: 'udoc', onAnotherRecord: true, role: 'uploader',
+      file: { filename: 'theirs.pdf' }, piiClass: 'direct', review: 'file-name',
+    } as const;
+    const { package: pkg, receipt } = await assembleSubjectAccess({
+      tenantId: 't', scopeId: 's', subjectId: who, jurisdiction: 'global', vertical: { slug: null, versionId: null }, generatedAt: at,
+      reference: 'DSAR-1', salt: 'salt',
+      pages: [
+        // On the subject's record, uploaded by a colleague: keyed to the subject, and an older one keyed to nobody.
+        page({ events: [fileAdded('mine', colleague, who)] as never, nextCursor: 'e:x' }),
+        page({ fileEvents: [{ ...fileAdded('mine', colleague, null), via: 'record' }, named] as never }),
+      ],
+    });
+    const token = pkg.events[0]!.actor.ref;
+    expect(pkg.events[0]!.payload).toEqual({ attachment: expect.objectContaining({ createdBy: token }) });
+    expect(pkg.fileEvents).toEqual([
+      expect.objectContaining({ via: 'record', actor: { kind: 'person', ref: token }, payload: { attachment: expect.objectContaining({ createdBy: token }) } }),
+      named,
+    ]);
+    expect(JSON.stringify(pkg)).not.toContain(colleague);
+    expect(receipt.fileEvents).toBe(2);
+    const html = renderSubjectAccessHtml(pkg);
+    expect(html).toContain('<h2>Files</h2>');
+    expect(html).toContain('udoc (not your record)');
   });
 });

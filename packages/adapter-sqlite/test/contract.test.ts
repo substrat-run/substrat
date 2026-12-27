@@ -42,6 +42,7 @@ import {
   type OrphanSweepFixture,
   attachmentBytesContractSuite,
   fileEventSubjectContractSuite,
+  subjectFileAccessContractSuite,
   attachmentRefusalContractSuite,
   entityRequirementContractSuite,
   systemAttachmentRemoveContractSuite,
@@ -1000,6 +1001,7 @@ attachmentBytesContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // A kernel-written file event's subject: the record's person, else the person who acted.
 fileEventSubjectContractSuite('adapter-sqlite', attachmentHostFixture);
+subjectFileAccessContractSuite('adapter-sqlite', attachmentHostFixture);
 
 // #1575: attachment text — extraction, the FTS5 index and the search gate on node SQLite.
 attachmentTextContractSuite('adapter-sqlite', async (options = {}) => {
