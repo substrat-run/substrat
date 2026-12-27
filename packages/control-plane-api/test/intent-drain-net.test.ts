@@ -210,6 +210,18 @@ describe('the drain object’s note', () => {
     await expect(noteScopeDue(hung.store, hung.index, r, at, { timeoutMs: 5 })).rejects.toThrow('did not answer within 5 ms');
     expect(hung.kept.has(SCOPE_DUE_NOTED_KEY)).toBe(false);
   });
+
+  it('sends a clear decided from a read under that read’s stamp, and one a newer note holds against leaves the newer note remembered', async () => {
+    const r = ref();
+    const at = Date.parse('2026-12-26T08:00:00.000Z');
+    const stamps: number[] = [];
+    const held = world({ answer: 'stale' });
+    const index: ScopeDueIndex = { noteScope: async (ref, stamp, oldestAt) => (stamps.push(stamp), held.index.noteScope(ref, stamp, oldestAt)) };
+    held.kept.set(SCOPE_DUE_NOTED_KEY, { oldestAt: at, script: r.script });
+    expect(await noteScopeDue(held.store, index, r, null, { force: true, decidedAt: 1234, now: () => 9999 })).toBe('stale');
+    expect(stamps).toEqual([1234]);
+    expect(held.kept.get(SCOPE_DUE_NOTED_KEY)).toEqual({ oldestAt: at, script: r.script });
+  });
 });
 
 describe('a row the walk did not reach', () => {
