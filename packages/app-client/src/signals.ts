@@ -21,6 +21,11 @@ const VERSION = 1;
 const PER_MESSAGE = 64;
 const FIRST_RETRY_MS = 1_000;
 const LAST_RETRY_MS = 60_000;
+/**
+ * A socket the scope closed with `poll` after it had opened is tried once more on the next poll tick,
+ * after up to this long at random, so pages closed together after a restart do not reopen together.
+ */
+const RETRY_SPREAD_MS = 15_000;
 
 /** What a page needs of a socket: the browser's `WebSocket` has it. */
 export interface SignalSocket {
@@ -65,6 +70,8 @@ export interface Signals {
   due(everything: boolean): (() => void)[];
   /** The tab is looked at again: a socket that gave up may try once more. */
   lookedAt(): void;
+  /** The poll interval ticked with the tab shown: a socket closed with `poll` after it opened tries once more. */
+  tick(): void;
   /**
    * Whether the app answered a batch. No socket opens before one has: an app that serves no batch
    * at `/api/reads` serves no socket there either, so it is never asked for one.
@@ -80,8 +87,11 @@ export function signalsFor(options: SignalOptions): Signals {
   let ids = 0;
   let socket: SignalSocket | undefined;
   let open = false;
-  /** Why no socket is opened now: `later` until the tab is looked at again, `never` for this page's life. */
-  let resting: 'later' | 'never' | undefined;
+  /**
+   * Why no socket is opened now: `later` until the tab is looked at again, `retry` until the next poll tick
+   * too, `never` for this page's life.
+   */
+  let resting: 'later' | 'retry' | 'never' | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let retryMs = FIRST_RETRY_MS;
   let closed = false;
@@ -161,6 +171,9 @@ export function signalsFor(options: SignalOptions): Signals {
       for (const w of byKey.values()) w.mark = undefined;
       if (closed) return;
       if (ev.code === CLOSE.reload) resting = 'never';
+      // A scope that served the socket and then could not may be back soon (a restart): its pages poll, and
+      // try once more on the next tick. A refused try rests until the tab is looked at again.
+      else if (ev.code === CLOSE.poll && opened) resting = 'retry';
       else if (ev.code === CLOSE.poll || ev.code === CLOSE.tooMany || !opened) resting = 'later';
       else if (ev.code === CLOSE.again) connect();
       else {
@@ -235,8 +248,21 @@ export function signalsFor(options: SignalOptions): Signals {
       return fns;
     },
     lookedAt() {
-      if (resting === 'later') resting = undefined;
+      if (resting === 'retry' && retry) {
+        // The try a tick queued is this one: left queued, it would end a later socket's rest early.
+        clearTimeout(retry);
+        retry = undefined;
+      }
+      if (resting === 'later' || resting === 'retry') resting = undefined;
       connect();
+    },
+    tick() {
+      if (resting !== 'retry' || retry) return;
+      retry = setTimeout(() => {
+        retry = undefined;
+        if (resting === 'retry') resting = undefined;
+        connect();
+      }, Math.random() * RETRY_SPREAD_MS);
     },
     served(answered) {
       // Once only: a batch refused once is not asked for again (`together` in the core), so neither is a

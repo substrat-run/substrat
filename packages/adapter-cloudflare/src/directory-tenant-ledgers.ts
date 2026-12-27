@@ -179,11 +179,71 @@ export function sweepRepeatHeld(store: TouchStore, row: SweepRunRow): boolean {
 }
 
 /**
+ * A scope's liveness pulse (`schedulePulseDue`) is one `skipped` schedule entry with no error, sent in the
+ * first three minutes of every ten, and what reads it is the time of the scope's newest row: the dashboard
+ * calls a sweeper silent after thirty minutes (`SWEEPER_SILENT_AFTER_MS`). The shared repeat rule
+ * (`sweepRepeatHeld`) writes nothing for a pulse inside `PULSE_ROW_REFRESH_MS` of the unit's newest row.
+ * Past it, while the app, version and operation are the same and no later row of the scope's has come in,
+ * the pulse is the row's own time moved on and not a new row. What this leaves of the pulse's history: the
+ * table keeps ONE row per scope, app and version with the time of its latest pulse (nothing reads several
+ * back: a list of runs filters on `ok` or `failed`, the chart drops skipped rows, the failure digest's
+ * watermark reads newest times); the retention is by that time, so the row lives as long as the scope
+ * pulses; the lake, which captures an update of this table as it does an insert, receives a version of the
+ * row for each move, so one id repeats there with a later time; and the per-tenant copy follows (`touched`).
+ * A later row of the scope's (a real run) ends the move: the next pulse after it is a row of its own, so a
+ * reader that takes the scope's newest row by id still finds it.
+ */
+const isPulse = (row: SweepRunRow): boolean => row.kind === 'schedule' && row.outcome === 'skipped' && row.error == null && row.scope_id != null;
+
+/**
  * One run's row, and its finding: a failed schedule (Invariant) or a stale freshness verdict (Drift).
  * Only when the row was written: a replayed drain the unique index ignored is not a second occurrence.
  */
 export function recordSweepRunIn(store: TouchStore, row: SweepRunRow, only: OnlyHere = everyRow): void {
+  // Held first, by the shared rule: a pulse inside its window writes nothing.
   if (sweepRepeatHeld(store, row)) return;
+  if (isPulse(row)) {
+    const newest = store.sql
+      .exec(
+        `SELECT id, at, tenant_id, vertical, version, operation FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit = ? AND outcome = 'skipped' AND error IS NULL ORDER BY id DESC LIMIT 1`,
+        row.unit,
+      )
+      .toArray()[0] as { id: string; at: string; tenant_id: string | null; vertical: string | null; version: string | null; operation: string | null } | undefined;
+    const age = newest ? Date.parse(row.at) - Date.parse(newest.at) : Infinity;
+    // The scope's pulse again, for the same app and version: the row it already has says so with a newer time,
+    // while no later row of the scope's has come in between.
+    // One more row's worth of index entries (`at`'s), not a new row and its five indexes, and what reads the
+    // pulse (the time of the scope's newest row) reads it from the same row, so an older reader is unaffected.
+    // Only while it is also the scope's newest schedule row by id, whatever the operation or outcome: the dashboard's
+    // liveness read takes the newest row by id, and a moved row keeps its id, so under a later run's row it would stop counting.
+    // (A schedule row's unit is `<scope>:<operation>`, so the scope's rows are one range of the unit index.)
+    // A skip scan over the scope's own units, one seek per unit, so the read costs about the number of operations the scope
+    // has, not its rows (15 at 300 and at 900, measured) and not what its tenant's other scopes wrote since this pulse's id,
+    // which a moved pulse keeps (it may be days old). Do not simplify it: the unit range with `id > ?` walks every row of
+    // the scope (id is the index's third column, and with no later row it never stops early), and the tenant's
+    // (tenant_id, id) index walks every row the tenant's other scopes wrote after the pulse.
+    const laterRow = newest
+      ? store.sql
+          .exec(
+            `WITH RECURSIVE u(unit) AS (
+               SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit >= ?1 AND unit < ?2
+               UNION ALL
+               SELECT (SELECT MIN(unit) FROM _substrat_sweep_runs WHERE kind = 'schedule' AND unit > u.unit AND unit < ?2) FROM u WHERE u.unit IS NOT NULL)
+             SELECT 1 FROM u WHERE u.unit IS NOT NULL
+               AND EXISTS (SELECT 1 FROM _substrat_sweep_runs r WHERE r.kind = 'schedule' AND r.unit = u.unit AND r.id > ?3)
+             LIMIT 1`,
+            `${row.scope_id}:`,
+            `${row.scope_id};`,
+            newest.id,
+          )
+          .toArray().length > 0
+      : true;
+    if (newest && !laterRow && age >= 0 && newest.tenant_id === row.tenant_id && newest.vertical === row.vertical && newest.version === row.version && newest.operation === row.operation) {
+      store.sql.exec(`UPDATE _substrat_sweep_runs SET at = ? WHERE id = ?`, row.at, newest.id);
+      store.touched?.(SWEEP_RUNS, [newest.id]);
+      return;
+    }
+  }
   const { rowsWritten } = store.sql.exec(
     `INSERT OR IGNORE INTO _substrat_sweep_runs
        (id, kind, unit, outcome, tenant_id, scope_id, vertical, version, operation,
@@ -273,13 +333,18 @@ type Binding = string | number;
 function pageSql(
   table: string, where: string[], params: Binding[],
   query: { since?: string; until?: string; cursor?: string; order?: 'asc' | 'desc'; limit?: number },
+  options: { windowByAt?: boolean } = {},
 ): { sql: string; params: Binding[] } {
   if (query.since) { where.push('at >= ?'); params.push(query.since); }
   if (query.until) { where.push('at < ?'); params.push(query.until); }
   // Default DESC: "last run", the recent-runs strip and the digest all read newest-first.
   const order = (query.order ?? 'desc') === 'desc' ? 'DESC' : 'ASC';
   if (query.cursor) { where.push(order === 'DESC' ? 'id < ?' : 'id > ?'); params.push(query.cursor); }
-  let sql = `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id ${order}`;
+  // `windowByAt`: a window is read through the table's index on `at`, and only its rows are sorted. Ordered
+  // by `id` as written, the planner walks the key in order to spare the sort and reads every row of the
+  // table to find the window's; the unary `+` takes the key out of that choice, and changes no order.
+  const by = options.windowByAt && (query.since || query.until) ? '+id' : 'id';
+  let sql = `SELECT * FROM ${table}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${by} ${order}`;
   if (query.limit !== undefined) { sql += ' LIMIT ?'; params.push(query.limit); }
   return { sql, params };
 }
@@ -331,7 +396,10 @@ export function listOpsFailuresIn(sql: SqlStorage, query: OpsFailureQuery, resol
     where.push(byReference.sql);
     params.push(...byReference.params);
   }
-  const page = pageSql(OPS_FAILURES, where, params, query);
+  // A tenant, a scope, an app or a fingerprint has an index that ends at `id`, so its page stops at the limit
+  // with no sort. Without one, a window is read through the index on `at`.
+  const keyed = Boolean(query.tenantId || query.scopeId || query.vertical || query.fingerprint);
+  const page = pageSql(OPS_FAILURES, where, params, query, { windowByAt: !keyed });
   return (sql.exec(page.sql, ...page.params).toArray() as unknown as OpsFailureRow[]).map((r) => ({
     id: r.id,
     actor: r.actor,

@@ -86,6 +86,13 @@ export interface ProviderSpec {
    */
   connectFlow?: 'redirect';
   /**
+   * #4315: the app connects this provider from inside itself, one connection per scope (its
+   * connector declares `connect: 'app-scope'`). The tab lists those and offers no Connect.
+   */
+  connect?: 'app-scope';
+  /** #4315: the connector takes uploads (it declares `upload`, signed with `presign.signing`), so a folder has a mode. */
+  uploads?: true;
+  /**
    * The permission keys granted to the connection on the connecting app's scope — the
    * whole authority a leaked provider token would carry, readable in the permission diff.
    */
@@ -451,6 +458,8 @@ export function verticalConnectorSpec(d: VerticalConnectorDeclaration): Provider
       ...(f.optional ? { optional: true as const } : {}),
     })),
     grants: [...d.grants],
+    ...(d.connect === 'app-scope' ? { connect: 'app-scope' as const } : {}),
+    ...(d.upload && d.presign?.signing ? { uploads: true as const } : {}),
   };
 }
 
