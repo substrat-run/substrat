@@ -93,6 +93,9 @@ describe('defineConnectors', () => {
       'acme.mailbox': def({ grants: ['documents:land'], events: ['documents.files-requested'], dispatch: async () => {}, bind: async (_, o) => o }),
     });
     expect(c.providers).toEqual([P, 'acme.mailbox']);
+    // #4315: where the app connects it is declared only when set, so a manifest without it is unchanged.
+    expect(defineConnectors({ [P]: def({ connect: 'app-scope' }) }).declarations()[0]).toMatchObject({ connect: 'app-scope' });
+    expect(c.declarations()[0]).not.toHaveProperty('connect');
     // #3376: the flag appears only when the hook does.
     expect(defineConnectors({ [P]: def({ sweep: async () => {}, sweepConnection: async () => ({ scopes: [] }) }) }).declarations()[0]).toMatchObject({ sweeps: true, sweepsConnection: true });
     expect(c.declarations()).toEqual([
