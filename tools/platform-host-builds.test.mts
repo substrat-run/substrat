@@ -4,7 +4,11 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendRow, baseProblems, bundledDigest, parseRows, recordRow, type Row } from './platform-host-builds.mts';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { appendRow, baseProblems, baseSource, bundledDigest, parseRows, recordRow, TABLE, type Row } from './platform-host-builds.mts';
 
 const D = (c: string) => c.repeat(64);
 const table = (...lines: string[]) => ['export const X = [', '  // platform-host-builds: rows', ...lines.map((l) => `  ${l},`), '  // platform-host-builds: end', '];'].join('\n');
@@ -66,4 +70,38 @@ test('the release step runs twice over unchanged bytes: each version is its own 
   assert.equal(((await recordRow(second.source, '0.1.1', never)) as { source: string }).source, second.source);
   // A build that did repeat a digest is reported, never written.
   assert.match(((await recordRow(second.source, '0.1.2', async () => rows[1]!.digest)) as { problems: string[] }).problems.join('\n'), /already recorded as 0\.1\.1/);
+});
+
+test('the base is the merge-base: a row main gained after the branch left is not a row the branch removed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phb-'));
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@example.test', '-c', 'user.name=t', ...args], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const commit = (rows: Row[], message: string) => {
+    mkdirSync(dirname(join(dir, TABLE)), { recursive: true });
+    writeFileSync(join(dir, TABLE), table(...rows.map((r) => JSON.stringify(r))));
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+  };
+  try {
+    git('init', '-q', '-b', 'main');
+    commit([A], 'a');
+    // A branch leaves main here, with the table as it was.
+    git('branch', 'pr');
+    // The release reaches main while the branch's CI runs: it adds B.
+    commit([A, B], 'release');
+    git('checkout', '-q', 'pr');
+    const rowsAt = (ref: string) => parseRows(baseSource(ref, dir)).rows;
+    // Judged against the merge-base: the branch's [A] keeps every row the base had; against main's tip it
+    // would have lost B, which is what failed an unrelated PR.
+    assert.deepEqual(rowsAt('main'), [A]);
+    assert.deepEqual(baseProblems(rowsAt('main'), [A], '0.2.0', never), []);
+    assert.match(baseProblems(parseRows(table(JSON.stringify(A), JSON.stringify(B))).rows, [A], '0.2.0', never).join('\n'), /removed or moved/, 'what the old comparison saw');
+    // A branch that really removes or edits a row the merge-base had is still refused.
+    assert.match(baseProblems(rowsAt('main'), [], '0.2.0', never).join('\n'), /removed or moved/);
+    assert.match(baseProblems(rowsAt('main'), [{ ...A, version: '0.1.9' }], '0.2.0', never).join('\n'), /changed its version/);
+    // And on a push to main, HEAD^1 is the base: the merge-base of a commit and its parent is the parent.
+    git('checkout', '-q', 'main');
+    assert.deepEqual(rowsAt('HEAD^1'), [A]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

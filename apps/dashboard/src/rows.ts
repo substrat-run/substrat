@@ -105,3 +105,10 @@ export const explanationRow = z.object({
   written_by: z.string(),
   written_at: z.string(),
 });
+
+/**
+ * A deleted app whose deletion did not finish keeps its record with `status: 'failed'` and this in
+ * `provision_result`: every pass and read that acts on active rows skips it, the list says so, and Delete
+ * finishes it. No Retry is offered or accepted for it. Set before its names and sign-in are released.
+ */
+export const DELETE_UNFINISHED = 'delete_unfinished';

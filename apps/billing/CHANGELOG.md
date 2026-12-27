@@ -1,5 +1,63 @@
 # @substrat-run/billing
 
+## 0.0.46
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [df8ed0d]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/adapter-cloudflare@0.303.0
+  - @substrat-run/vertical-host@0.303.0
+
+## 0.0.45
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [39f265a]
+- Updated dependencies [a468dc3]
+- Updated dependencies [0d18729]
+- Updated dependencies [da86dc0]
+- Updated dependencies [ee65afc]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [2ee90bf]
+- Updated dependencies [f1d77c4]
+  - @substrat-run/adapter-cloudflare@0.302.0
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+  - @substrat-run/vertical-host@0.302.0
+
+## 0.0.44
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/vertical-host@0.301.0
+
 ## 0.0.43
 
 ### Patch Changes

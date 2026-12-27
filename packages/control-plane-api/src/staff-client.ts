@@ -32,6 +32,7 @@ import type {
   DenialFilter,
   DenialSummary,
   DirectoryBackup,
+  DirectoryCopyReferenceReadout,
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
@@ -665,7 +666,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * ever deliver, because provision runs at install and never again.
    */
   reprovisionScope = (t: TenantId, s: ScopeId): Promise<ReprovisionedScope> => this.post(`/tenants/${t}/scopes/${s}/provision`);
-  archiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/archive`);
+  archiveScope = (t: TenantId, s: ScopeId, opts?: { backup?: boolean }): Promise<Scope> =>
+    this.post(`/tenants/${t}/scopes/${s}/archive`, opts);
   unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
   // directory row as a tombstone. Staff-only server-side; the console arms it behind a
@@ -726,6 +728,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // the alarm it is.
   listDirectoryBackups = (): Promise<DirectoryBackup[]> => this.call('/directory/backups');
   backupDirectory = (): Promise<DirectoryBackup> => this.post('/directory/backups');
+  /** #3389: can the last by-reference directory copy be relied on, and what is filed against it. */
+  directoryCopyReference = (): Promise<DirectoryCopyReferenceReadout> => this.call('/directory/backups/reference');
   // Hard-delete a SNAPSHOT fork (forkedFrom set): wipes its storage, hostnames, and the
   // row (unlike reap, which keeps a tombstone). Refused (409) on a non-fork primary scope.
   deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId }> =>

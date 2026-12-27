@@ -325,6 +325,33 @@ export interface PlatformDrainReport {
   paused?: number;
   /** With `paused`: when the pause that held them lapses. */
   pausedUntil?: string;
+  /**
+   * With `PlatformDrainOptions.staleAfter`: each kind whose oldest request still pending after this
+   * drain, among the rows it read, is older than that kind's threshold. Absent when none is, which is
+   * every healthy drain. Says the kind, when the oldest was requested and how many of the kind wait,
+   * never what any request carries. Nothing here was settled or dropped for being old.
+   */
+  stale?: StaleIntentKind[];
+  /**
+   * #3540, with `PlatformDrainOptions.reportOldest`: when the oldest intent this drain listed was requested, before it ran any. Read off the rows
+   * listed anyway; a row whose content did not decode is left out, since its stored time is not trusted.
+   * Absent when it listed none.
+   */
+  oldestListedAt?: string;
+  /**
+   * #3540, with `PlatformDrainOptions.reportOldest`: when the oldest intent still pending after this drain was requested, among the rows it listed
+   * (pages are read oldest first, so a row on a page it did not read is newer). Absent when none of them is.
+   */
+  oldestPendingAt?: string;
+}
+
+/** One kind of {@link PlatformDrainReport.stale}. */
+export interface StaleIntentKind {
+  kind: string;
+  /** When the oldest request of the kind still pending was requested. */
+  oldestAt: string;
+  /** How many requests of the kind the drain read and left pending; more may lie on pages it did not read. */
+  waiting: number;
 }
 
 /**
@@ -534,6 +561,17 @@ export interface PlatformDrainOptions {
    * held and nothing is asked: today's drain.
    */
   backgroundPause?: DrainBackgroundPause;
+  /**
+   * How long a request of a kind may wait, from when it was requested, before the report names its
+   * kind in `stale`. Asked only for a kind with a request still pending after the drain. Unset, nothing
+   * is judged and `stale` is never set.
+   */
+  staleAfter?: (kind: string) => number;
+  /**
+   * #3540: set `oldestListedAt` and `oldestPendingAt` on the report, read off the rows listed anyway. Unset,
+   * neither is set and the report is what it was.
+   */
+  reportOldest?: boolean;
 }
 
 /**
@@ -903,6 +941,41 @@ export async function drainScopePlatformRequests(
     }
     return before;
   };
+  // What is still pending after the drain, per kind, past the kind's threshold. Read off the rows already
+  // listed, so it costs no call; a row whose content did not decode is left out, since its stored time is
+  // not trusted and the drain refuses it anyway.
+  // #3540: the oldest listed and the oldest still pending, read off the same rows, for the due index.
+  const withOldest = (out: PlatformDrainReport): PlatformDrainReport => {
+    if (opts?.reportOldest !== true) return out;
+    let listed: string | undefined;
+    let pending: string | undefined;
+    for (const [id, e] of listedInOrder) {
+      if (e.decodeError !== undefined) continue;
+      if (listed === undefined || e.requestedAt < listed) listed = e.requestedAt;
+      if (!settledHere.has(id) && (pending === undefined || e.requestedAt < pending)) pending = e.requestedAt;
+    }
+    if (listed !== undefined) out.oldestListedAt = listed;
+    if (pending !== undefined) out.oldestPendingAt = pending;
+    return out;
+  };
+  const withStale = (out: PlatformDrainReport): PlatformDrainReport => {
+    withOldest(out);
+    const staleAfter = opts?.staleAfter;
+    if (!staleAfter) return out;
+    const byKind = new Map<string, StaleIntentKind>();
+    for (const [id, e] of listedInOrder) {
+      if (settledHere.has(id) || e.decodeError !== undefined) continue;
+      const seen = byKind.get(e.kind);
+      if (seen) {
+        seen.waiting++;
+        if (e.requestedAt < seen.oldestAt) seen.oldestAt = e.requestedAt;
+      } else byKind.set(e.kind, { kind: e.kind, oldestAt: e.requestedAt, waiting: 1 });
+    }
+    const now = clock();
+    const stale = [...byKind.values()].filter((k) => now - Date.parse(k.oldestAt) > staleAfter(k.kind));
+    if (stale.length > 0) out.stale = stale;
+    return out;
+  };
   // The work for one intent: dispatch it, and settle what its handler decided.
   const drainOne = async (request: PlatformRequestEntry, report: PlatformDrainReport): Promise<void> => {
     const id = isUndecodablePlatformRequest(request) ? platformRequestId.parse(request.id) : request.id;
@@ -968,7 +1041,7 @@ export async function drainScopePlatformRequests(
       if (after !== null && report !== undefined
         && ((opts?.deadline !== undefined && clock() >= opts.deadline) || pagesRead >= (opts?.maxPages ?? PLATFORM_DRAIN_MAX_PAGES))) {
         report.more = true;
-        return report;
+        return withStale(report);
       }
       const page = await readPage(after);
       pagesRead++;
@@ -987,9 +1060,9 @@ export async function drainScopePlatformRequests(
         // attempt and the ceiling would give up on an intent nobody tried. Rows on later pages are
         // counted from the page's total rather than read.
         if (lifecycleRefusal(ctx.lifecycle) !== null) {
-          return {
+          return withOldest({
             drained: 0, done: 0, failed: 0, pending: untried.length + Math.max(0, page.pending - listed.length), held: true, ...reported,
-          };
+          });
         }
         report = { drained: 0, done: 0, failed: 0, pending: 0, ...reported };
       } else {
@@ -1039,7 +1112,7 @@ export async function drainScopePlatformRequests(
           report.more = true;
           // They are last, so any that were listed are among what is left.
           if (pending.at(-1)!.kind === DELIVER_LOGOUT_KIND) report.logoutsFollow = true;
-          return report;
+          return withStale(report);
         }
         if (request.id !== null) tried.add(request.id);
         report.drained++;
@@ -1064,7 +1137,7 @@ export async function drainScopePlatformRequests(
       await client.routeDueDeliveries(ctx.tenantId, ctx.scopeId).catch((err: unknown) => routeDueFailed(ctx, err));
     }
   }
-  return report!;
+  return withStale(report!);
 }
 
 /**
@@ -2774,10 +2847,18 @@ export function sweepRunsHandler(deps: { host: ScopeHost }): PlatformRequestHand
         requestId: request.id,
       });
     }
+    // A script's whole liveness pulse rides in one report (`pulses`): held per scope, never as rows. The
+    // host judges which of them are this script's own; a host that cannot hold them leaves them unrecorded.
+    let held = 0;
+    const pulses = parsed.data.pulses;
+    if (pulses && pulses.length > 0 && deps.host.admin.recordSweepPulses) {
+      const at = parsed.data.entries.reduce((a, e) => (e.at > a ? e.at : a), '');
+      held = (await deps.host.admin.recordSweepPulses({ carrierScopeId: ctx.scopeId, vertical: ctx.vertical ?? null, version: parsed.data.version ?? ctx.versionId ?? null, at, requestedAt: request.requestedAt, pulses })).held;
+    }
     // #3473: the drain's own trigger while the app runs broker-live, as a connector delivery records it.
     return {
       status: 'done',
-      result: { recorded: entries.length, ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
+      result: { recorded: entries.length, ...(pulses ? { pulsed: held } : {}), ...(ctx.deliveryPath === undefined ? {} : { deliveryPath: ctx.deliveryPath }) },
     };
   };
 }

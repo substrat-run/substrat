@@ -24,9 +24,9 @@ describe('the declared operations agree with the registered ones', () => {
     expect(Object.keys(protocolOperations).sort()).toEqual(Object.keys(registered ?? {}).sort());
   });
 
-  it('declares all fourteen', () => {
+  it('declares all fifteen', () => {
     // A literal, so dropping an operation from BOTH files still fails here.
-    expect(Object.keys(protocolOperations)).toHaveLength(14);
+    expect(Object.keys(protocolOperations)).toHaveLength(15);
   });
 });
 

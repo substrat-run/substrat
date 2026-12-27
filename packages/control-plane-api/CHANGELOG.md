@@ -1,5 +1,72 @@
 # @substrat-run/control-plane-api
 
+## 0.303.0
+
+### Minor Changes
+
+- 7ad47f4: The plugin-hosts read also answers `installs`: every plugin install short of reaped, bound to a host or not, which a delete's export prompt judges by.
+
+### Patch Changes
+
+- 9f4b999: Starting a multipart upload reads the storage's answer by what it holds, not by the name of its root: status 200, XML the platform's reader takes, a root that is not an error, and exactly one `UploadId` child (printable ASCII without a space, 1 to 1024 characters), and no `Part`, `Upload` or `IsTruncated` child. An S3-compatible server that names the root `InitiateMultipartUpload` now starts an upload; an `Error` root under 200 is refused (a refused credential as such, any other code as unreachable), and anything else is still refused as not S3's.
+- 2ffdc79: A storage connection whose last use failed (status `error`) still serves read links, processing, uploads and the mode door, and its open uploads are still ended; only a withdrawn connection is refused. The next good use sets it active again, as before.
+- 2fba41e: A credential refusal the storage's error body names, at the start or the completion of a multipart upload, is recorded as a failed use of the connection with a fixed text, as a refused credential's status already was, so it no longer notes a connection in error as healthy. The answer to the caller is unchanged.
+- Updated dependencies [51781c5]
+  - @substrat-run/kernel@0.303.0
+
+## 0.302.0
+
+### Minor Changes
+
+- 565abf8: An archive may ask for the app's copy first (`{ backup: true }`): it is taken and checked while the app serves, and a copy that cannot be taken refuses the archive with the app as it was.
+- ee65afc: The tenant due index keeps one row per scope with a platform request pending (`noteScope`, `overdueScopes`, capped and oldest first), and a kick's pass is handed its object's storage. `INTENT_DRAIN_NET=compare:<apps>` notes each selected scope's oldest pending request there from its drain object and compares it with the scheduled pass's walk, which it leaves unchanged; `reportOldest` adds the oldest listed and pending request times to a drain's report.
+- f8ccb8b: kernel: `prunableOutbox`, the outbox prune's own judgement with nothing written, and the helpers a scope's alarm prune is timed and compared by (`outboxPruneHourStart`, `outboxSubscriberDigest`, `outboxPruneAlarmAnswer`).
+  adapter-cloudflare: a scope judges its outbox prune from its own alarm, once a day in its hour, and deletes nothing; `pruneDrainedEventsCompared` sets that judgement beside the pass's prune over the same rows.
+  control-plane-api: `LAKE_PASS_NET=compare:<apps>` and its pass line, and `VerticalClient.pruneDrainedEventsCompared`.
+  vertical-host: `/internal/prune-drained` answers the scope's alarm prune beside its own when asked (`alarmCompare`).
+
+### Patch Changes
+
+- f1d77c4: A connector sweep keeps its attempt as a marker in the connection's connector state instead of writing an attempt row before every sweep; a sweep that died is still written down as its attempt row, once, and waited out as before. An OK sweep that landed nothing may stand on the newest identical row for an hour (`mayRepeat` on a sweep-run entry); its times are in the marker (`readSweepMarker`), and the rule both hosts hold such an entry to is `SWEEP_REPEAT`. Keyed connector sweeps report what they landed. A sweep's `recordSweepRun` now hands back its write (`PromiseLike`), which the sweep awaits before it closes the attempt.
+- ba2d959: A version published over the API takes a deployment ref only in the form the platform derives for that app and version, and a version that names one has an id in the platform's id format (a ULID).
+- Updated dependencies [9e172b3]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [a468dc3]
+- Updated dependencies [da86dc0]
+- Updated dependencies [f8ccb8b]
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/contracts@0.291.0
+
+## 0.301.0
+
+### Minor Changes
+
+- 01a5799: The kernel names `SUBSTRAT_EXECUTOR_FIRST_DUE` and `SUBSTRAT_SWEEP_NET` and their values, and the WfP uploader binds each on the apps a control-plane setting names (`VERTICAL_EXECUTOR_FIRST_DUE`, `VERTICAL_SWEEP_NET`); unset, an upload is unchanged.
+- 2d63b53: A directory copy that reads tables by reference carries a verdict (each table's rows at the copy's instant against the rows it holds), a copy missing a referred row is refused rather than stored, and staff read the last copy's verdict and the faults filed against it at `GET /directory/backups/reference`.
+- 534597b: A platform-owned app's installs are copied before a release that changes their database, in every team, up to 20 a promote and inside one request's budget of time and pages (K-79, amended). Copies that run out of it part way are counted with the installs that get none. Past that, and for a listed app's installs or an earlier major's, which get no copy, such a release is refused (`pre_promote_no_copy`, counts only) until a person acknowledges how many installs in how many teams go without one: `acknowledge.noCopy`, `substrat promote --no-copy <installs>:<teams>`. It needs a current review, is taken only from a person's sign-in, asks again when a count grows, and the answer (`noCopyTaken`) and the audit row record it.
+- 58d3319: A platform request still pending long past the longest wait its kind is allowed is named in the drain's report (`staleAfter`, `stale`) and filed for staff once per scope and kind (`fileStaleIntents`), saying the kind, the oldest request's age and how many wait. Nothing is settled or dropped, and a drain with no such request reads and writes nothing more.
+
+### Patch Changes
+
+- 0dc54e1: A connector call resolves its target only for an active scope, as the other doors do.
+- 0b24e25: A prune of a directory data set is refused unless the lake's retention is declared (`DIRECTORY_LAKE_RETENTION_DAYS`: `none`, or days at least the window plus 30), because a pruned row then lives only in the lake.
+- 22eb489: A skipped schedule run says why it was skipped, each run by its own reason (`ScheduleRunReport.runs[].reason`), and names the full platform-request queue only for a purge deferred because it was full; a skip no reason covers writes no row. The sweeper's schedule reports have a room of their own: a scope whose module intents fill `MAX_PENDING_PLATFORM_REQUESTS` still reports how its schedules ran, and the reports no longer take places a module intent needs (`MODULE_INTENT_ROOM_SQL`, one count for both hosts). A scheduled pass's `purgeRequests` counts only the module intents its purges enqueued, not the deliveries their events route, which have a room of their own. Routed rows are told apart by more than the requester: the module count leaves out a row only when it carries the routing's requester and a `connector:` kind, and a module may not take the routing's name as its id (`assertModuleIdNotReserved`, on both hosts).
+- c05eded: The wire nonce store keeps one table keyed by `(until_s, nonce)` and reuses expired rows, so a signed call's claim writes one row instead of about 3.3; an existing store's live nonces are carried into it when the scope starts, and its old tables are left in place, unread. The kernel adds `WIRE_NONCE_LEDGER`, `WIRE_NONCE_LEGACY_TABLE_NAMES`, `carryWireNoncesIn`, `claimCarryingWireNonceIn` and `WireNonceMemo`, and deprecates `WIRE_NONCE_PURGE_BATCH`.
+- Updated dependencies [01a5799]
+- Updated dependencies [2d63b53]
+- Updated dependencies [534597b]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/control-plane-client@0.30.0
+
 ## 0.300.0
 
 ### Minor Changes

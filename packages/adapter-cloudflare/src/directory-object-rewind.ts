@@ -24,6 +24,7 @@
  * Bookmarks are off by default: without the switch, no object records one or builds the table. The
  * rewind itself needs no switch, but without a recorded bookmark only a forced one is admitted.
  */
+import { tableExists } from './table-exists.js';
 
 /** The prefix of a refusal, so the directory can tell a refusal from a failure across the hop. */
 export const DIRECTORY_OBJECT_REWIND_REFUSED = 'directory object rewind refused: ';
@@ -69,8 +70,6 @@ export async function schemaDigestOf(statements: unknown): Promise<string> {
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const tableExists = (sql: SqlStorage, name: string): boolean =>
-  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray().length > 0;
 
 /**
  * Before the object builds its schema: the bookmark of its storage as it is, when the statements it is

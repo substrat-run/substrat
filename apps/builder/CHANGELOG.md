@@ -1,5 +1,87 @@
 # @substrat-run/builder
 
+## 0.21.13
+
+### Patch Changes
+
+- Updated dependencies [51781c5]
+- Updated dependencies [df8ed0d]
+- Updated dependencies [9f4b999]
+- Updated dependencies [7ad47f4]
+- Updated dependencies [2ffdc79]
+- Updated dependencies [2fba41e]
+  - @substrat-run/kernel@0.303.0
+  - @substrat-run/adapter-cloudflare@0.303.0
+  - @substrat-run/control-plane-api@0.303.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+
+## 0.21.12
+
+### Patch Changes
+
+- Updated dependencies [9e172b3]
+- Updated dependencies [565abf8]
+- Updated dependencies [231b594]
+- Updated dependencies [f1d77c4]
+- Updated dependencies [39f265a]
+- Updated dependencies [8c0ced8]
+- Updated dependencies [a468dc3]
+- Updated dependencies [0d18729]
+- Updated dependencies [da86dc0]
+- Updated dependencies [ee65afc]
+- Updated dependencies [f8ccb8b]
+- Updated dependencies [ba2d959]
+- Updated dependencies [2ee90bf]
+- Updated dependencies [f1d77c4]
+  - @substrat-run/adapter-cloudflare@0.302.0
+  - @substrat-run/kernel@0.302.0
+  - @substrat-run/control-plane-api@0.302.0
+  - @substrat-run/cli@0.112.0
+  - @substrat-run/contracts@0.291.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.77
+  - @substrat-run/model-providers@0.9.11
+  - @substrat-run/builder-generator@0.12.113
+
+## 0.21.11
+
+### Patch Changes
+
+- Updated dependencies [b1ea25e]
+- Updated dependencies [01a5799]
+- Updated dependencies [0dc54e1]
+- Updated dependencies [2d63b53]
+- Updated dependencies [b095269]
+- Updated dependencies [134aceb]
+- Updated dependencies [d96d6b7]
+- Updated dependencies [0b24e25]
+- Updated dependencies [534597b]
+- Updated dependencies [6f91101]
+- Updated dependencies [312e42f]
+- Updated dependencies [3324fde]
+- Updated dependencies [edbf3f3]
+- Updated dependencies [22e6418]
+- Updated dependencies [947427e]
+- Updated dependencies [5eafbb8]
+- Updated dependencies [c328ce1]
+- Updated dependencies [58d3319]
+- Updated dependencies [01a5799]
+- Updated dependencies [22eb489]
+- Updated dependencies [fff305a]
+- Updated dependencies [c05eded]
+  - @substrat-run/adapter-cloudflare@0.301.0
+  - @substrat-run/kernel@0.301.0
+  - @substrat-run/control-plane-api@0.301.0
+  - @substrat-run/contracts@0.290.0
+  - @substrat-run/cli@0.111.0
+  - @substrat-run/engine-assistant@0.5.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.76
+  - @substrat-run/model-providers@0.9.10
+  - @substrat-run/builder-generator@0.12.112
+
 ## 0.21.10
 
 ### Patch Changes

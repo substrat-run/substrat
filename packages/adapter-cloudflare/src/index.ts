@@ -236,6 +236,10 @@ export {
   type KickPassOutcome,
   type KickProducer,
 } from './kick-coalescer-do.js';
+// The rows each of the control plane's objects' RPC methods read and write, as scope-work points.
+export { ASYNC_LOCAL_STORAGE_GLOBAL } from './async-local-storage-global.js';
+export { meterPlatformEntries, platformObjectWork, PLATFORM_OBJECT_KIND, PLATFORM_OBJECT_WORK_BINDING, type PlatformObjectWork } from './platform-object-work.js';
+export { ACCESS_ACTOR_CODES, ACCESS_PAIRS_MAX, ACCESS_PAIRS_ORIGIN, ACCESS_PAIRS_OVER, ACCESS_PAIRS_WINDOW_MS, ACCESS_PAIRS_WINDOW_VAR, AccessPairs, accessActorCode, platformAccessPairs } from './platform-access-pairs.js';
 // K-69, step 4.2 (#3376): one object per connection, whose alarm runs that connection's sweep.
 export {
   defineConnectionSweepDO,
@@ -271,8 +275,13 @@ export {
   TENANT_DUE_INDEX_NAME,
   TENANT_DUE_INDEX_OVERDUE_MS,
   TENANT_DUE_INDEX_PAGE,
+  SCOPE_DUE_DDL,
+  SCOPE_DUE_READ_CAP,
   type ConnectionDueOverdue,
   type ConnectionDueOverduePage,
+  type ScopeDueNoteRef,
+  type ScopeDueOverdue,
+  type ScopeDueOverduePage,
   type TenantDueIndexDo,
   type TenantDueLag,
   type TenantDueNote,
