@@ -1,4 +1,4 @@
-import { isVerticalConnectorProvider, parsePlatformBaseDomains, type PlatformActorId } from '@substrat-run/contracts';
+import { isVerticalConnectorProvider, parsePlatformBaseDomains, type PlatformActorId, type Scope } from '@substrat-run/contracts';
 import {
   resolveVerticalConnectorTarget,
   sealCredentialCandidate,
@@ -63,8 +63,17 @@ export function verticalConnectorDepsFor(
    * first bind adopts a pending choice through (`sourceUploadEndingFor`).
    */
   uploads: Pick<VerticalConnectorDeps, 'settleSourceUpload' | 'sourceModes'> = {},
+  /**
+   * The scope's record when the caller read it for this same run, which `resolve` takes for that scope
+   * instead of reading it again: the drain, which decides the run's lifecycle, kind and deployment on it
+   * already (`drainOneScope`). Another scope is read as before.
+   */
+  known?: Scope,
 ): VerticalConnectorDeps {
-  const reads = verticalConnectorReadsOf(host, actor);
+  const read = verticalConnectorReadsOf(host, actor);
+  const reads = known
+    ? { ...read, scope: (t: Scope['tenantId'], s: Scope['id']) => (t === known.tenantId && s === known.id ? Promise.resolve(known) : read.scope(t, s)) }
+    : read;
   const typedHosts = typedHostsSentBy(env);
   const box = env.CREDENTIAL_RESOLVER === 'on' ? secretBoxFor(env) : undefined;
   return {

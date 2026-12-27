@@ -7439,7 +7439,7 @@ async function drainOneScope(
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
-        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : outsideDispatchFor(env, host, kind),
+        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR, {}, rec)) : outsideDispatchFor(env, host, kind),
       ownConnectionKind: drainOwnConnectionKind(env),
       ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
