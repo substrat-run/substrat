@@ -1979,6 +1979,32 @@ const OWED_ERASURES_KEY = 'owed-erasures';
  * bookmark from before it is refused (`rewindToBookmark`), on every door into the scope.
  */
 const LAST_ERASURE_KEY = 'last-erasure-at';
+/**
+ * #37: the subjects this scope redacted lately, one key each (`<prefix><at>:<subject>`), written in the erasure's own
+ * transaction by a direct erasure and an owed pass alike, and kept `ERASURE_LOG_WINDOW_MS`. Every load owes them all
+ * in its own transaction (`loadTables`), beside the list the restore read, so each is erased again before the scope
+ * serves. In key-value storage, so no load drops it.
+ */
+const ERASURE_LOG_PREFIX = 'erasure-log:';
+/**
+ * How long a redaction stays in `ERASURE_LOG_PREFIX`: far past the time an erasure takes from its redaction to its claim.
+ * An erasure still open after it was refused at its claim or before, so it stays owed, and its retry redacts the scope
+ * again and logs it again. And one whose redaction landed while its claim still fails is in the owed ledger, which the
+ * list a restore reads includes (`listShreddedSubjects` with `owed`), so the load owes it from there.
+ */
+const ERASURE_LOG_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** How many of the log's oldest keys one erasure prunes, so its own transaction stays small. */
+const ERASURE_LOG_PRUNE = 100;
+/**
+ * Whether a load is a tombstone (`carriedAwayDump`): its meta table names the store as carried away. Walked, not
+ * `.some`: a staged load's rows are a generator (`stagedRows`), and the meta table is a handful of rows.
+ */
+function isCarriedAwayDump(tables: readonly LoadTable[]): boolean {
+  const meta = tables.find((t) => t.name === '_substrat_meta');
+  if (!meta) return false;
+  for (const row of meta.rows()) if (row[0] === CARRIED_AWAY_KEY) return true;
+  return false;
+}
 /** #37: why an erasure is refused while a rewind is armed (`redactSubject`, the owed pass). */
 const REWIND_ARMED_ERASURE = 'this scope is being rewound, so the erasure is not written to storage the rewind discards; it is tried again on the rewound scope';
 /** A page of owed subjects staged ahead of the load that owes them (`stageOwedErasures`): `<prefix><stage ulid>:<subject>`. */
@@ -12473,6 +12499,28 @@ function scopeClass(
       }
     }
 
+    /** #37: C's last-erasure mark and the log every load owes from, written in the erasure's own transaction. */
+    private markErasure(subjectId: string, at: string): void {
+      this.ctx.storage.kv.put(LAST_ERASURE_KEY, at);
+      this.logErasure(subjectId, at);
+    }
+
+    /** #37: one redaction into the log every load owes from (`ERASURE_LOG_PREFIX`), and the log's oldest keys past its window out. */
+    private logErasure(subjectId: string, at: string): void {
+      const kv = this.ctx.storage.kv;
+      kv.put(`${ERASURE_LOG_PREFIX}${at}:${subjectId}`, at);
+      const cutoff = new Date(Date.parse(at) - ERASURE_LOG_WINDOW_MS).toISOString();
+      for (const [key] of kv.list({ prefix: ERASURE_LOG_PREFIX, end: `${ERASURE_LOG_PREFIX}${cutoff}`, limit: ERASURE_LOG_PRUNE })) kv.delete(key);
+    }
+
+    /** #37: every subject the log holds inside its window, once each: what a load owes whatever list it was handed. */
+    private lateErasures(now: number): string[] {
+      const start = `${ERASURE_LOG_PREFIX}${new Date(now - ERASURE_LOG_WINDOW_MS).toISOString()}`;
+      const subjects = new Set<string>();
+      for (const [key] of this.ctx.storage.kv.list({ prefix: ERASURE_LOG_PREFIX, start })) subjects.add(key.slice(key.lastIndexOf(':') + 1));
+      return [...subjects];
+    }
+
     /**
      * Stages a page of the subjects a coming load owes (`ImportDumpOptions.owedStage`), for a list
      * longer than one call carries. Staged, a subject is owed only once the load naming the stage
@@ -12540,7 +12588,8 @@ function scopeClass(
           for (const key of page) {
             try {
               this.revision.transactionSync(() => {
-                const counts = this.redactSubjectInTransaction(key.slice(OWED_ERASURE_PREFIX.length), at);
+                const subject = key.slice(OWED_ERASURE_PREFIX.length);
+                const counts = this.redactSubjectInTransaction(subject, at, { owed: true });
                 // As a subject erasure does (#2450): the copies in flight end with it, so each restarts
                 // from the scope as erased rather than carrying rows from before.
                 this.endEveryCapture();
@@ -15012,6 +15061,10 @@ function scopeClass(
       const directory = projection && !reaped ? projection : undefined;
       const switched = await this.revision.transaction(async () => {
         try {
+          // #37: what this scope redacted lately is owed too, in the load's own run, beside the restore's list. Not by a
+          // tombstone's load (a carry's or a move's wipe): the store it leaves serves nothing and takes no write, so an
+          // owed pass there could only fail, and with it every call the object still answers.
+          if (!isCarriedAwayDump(replayable)) this.oweErasures(this.lateErasures(Date.now()), undefined);
           const opened = this.loadOpen(replayable, { fence, transitionFence, expect, resolveKept, provisionedFor, keepPermissionFlags, movedPeerCap }, stageId);
           // A whole load replaces a load begun in pieces and never finished (`loadStagedStep`).
           this.dropUnfinishedLoad(stageId);
@@ -18318,9 +18371,12 @@ function scopeClass(
     }
 
     /** The body of `redactSubject`, inside its transaction. */
-    private redactSubjectInTransaction(subjectId: string, at: string): SubjectRedactionCounts {
-      // #37: before anything else, so the mark stands or falls with the erasure's transaction.
-      this.ctx.storage.kv.put(LAST_ERASURE_KEY, at);
+    private redactSubjectInTransaction(subjectId: string, at: string, { owed = false }: { owed?: boolean } = {}): SubjectRedactionCounts {
+      // #37: before anything else, so the mark stands or falls with the erasure's transaction. An owed pass marks
+      // at the end of the same transaction, only where it changed a row, counted or not: the storage before it held
+      // the person, so it is an erasure of its own. One that found nothing leaves the real erasure's time standing,
+      // so a scope loaded often can still be rewound to an honest point after it.
+      if (!owed) this.markErasure(subjectId, at);
       // The module half first (#2068): the declared entities, then each hook, with the search
       // indexes over them under FTS5 secure-delete. The spine half follows in the same transaction.
       // #2993 part 3: the modules this scope's type runs — another type's tables are not here.
@@ -18349,7 +18405,7 @@ function scopeClass(
       }
       // A failed delivery's error text about one of those events (#1632) — keyed by event
       // id, so the outbox predicate names it. Not a copy of the event; not counted.
-      this.sql.exec(DELIVERY_ERROR_REDACTION_SQL, REDACTED_DELIVERY_NOTE, REDACTED_DELIVERY_NOTE, subjectId);
+      const deliveryErrors = this.sql.exec(DELIVERY_ERROR_REDACTION_SQL, REDACTED_DELIVERY_NOTE, REDACTED_DELIVERY_NOTE, subjectId).rowsWritten;
       const sql = doRedactionSql(this.sql);
       const intents = this.redactSubjectIntents(subjectId, at);
       // The job-run tables (#1632) — the kernel's walk, so the pure host runs the
@@ -18363,15 +18419,13 @@ function scopeClass(
       const self = scopeIdOf.safeParse(this.ctx.id.name);
       const stamp = tenant.success && self.success ? this.passStamp({ tenantId: tenant.data, scopeId: self.data }) : null;
       if (stamp) loseSettledJobPasses(this.passDb, { ...stamp, now: at });
-      return {
-        events: doomed.length,
-        intents,
-        jobRuns,
-        // The free-text copies (#1632), and the tombstoned intents the coordinator hands to
-        // the directory half. Last, so those ids include every intent tombstoned above.
-        ...redactSubjectScopeText(sql, subjectId, at),
-        vertical,
-      };
+      // The free-text copies (#1632), and the tombstoned intents the coordinator hands to
+      // the directory half. Last, so those ids include every intent tombstoned above.
+      const { sweepRunIntents, ...text } = redactSubjectScopeText(sql, subjectId, at);
+      const counts: SubjectRedactionCounts = { events: doomed.length, intents, jobRuns, ...text, vertical };
+      // #37: the owed pass's mark (above). The settled job passes are not the person's data and do not count.
+      if (owed && subjectRedactionRows(counts) + deliveryErrors + sweepRunIntents > 0) this.markErasure(subjectId, at);
+      return counts;
     }
 
     /**

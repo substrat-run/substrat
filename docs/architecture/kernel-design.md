@@ -2003,14 +2003,19 @@ twelfth once a module's own tables were, #2068):
     a fix starts over at 60 s, and logs each failed try with its count and wait; any call past the gap still tries at once. The next call, wake or
     restore finishes it. A
     mark whose load never ran is harmless: the pass over live rows already erased changes nothing.
-    A deployment built before the list existed answers without taking it, and the platform erases
-    each subject there through its erasure door after the load: that deployment loads into the
-    live scope, so the scope serves between its load and the erasure, and the receipt says
-    `erasuresAfterServing`. The stores run `substrat.erase` again; erase is idempotent, so a failed
+    A deployment built before the list existed answers without taking it; the platform then erases
+    each subject there through its erasure door right after the load, and the restore's answer counts
+    them in `erasuresAfterServing`. Promote a current version before restoring into such a deployment. The stores run `substrat.erase` again; erase is idempotent, so a failed
     call leaves the restore incomplete and the next attempt finishes it. A source in another
     tenant, or on another host, has no tombstones here. What a restore cannot reach is the backup
     file itself, sitting unread in the bucket, and a rewind, which is not a load (a rewind across an
     erasure is refused instead, limit 4).
+    Each scope logs every redaction it makes for a day (`ERASURE_LOG_WINDOW_MS`), and every load owes
+    the logged subjects in its own transaction, beside the restore's list. The direct erasure always
+    logs; a load's owed pass logs only where it changed rows, so the scope's last-erasure time stays
+    the real erasure's. An erasure that does not finish stays owed, and its retry redacts and logs
+    again. Let an erasure answer, or let the owed pass finish it, before restoring the scope it was
+    asked for.
 14. **The platform's own audit records are not reached, and the directory lake holds only a
     projection of them** (#3481). The admin log and the access log name actors and targets by id
     and are keyed by no data subject, so an erasure rewrites neither. They also hold what a writer

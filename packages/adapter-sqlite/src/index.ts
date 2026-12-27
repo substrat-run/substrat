@@ -3629,6 +3629,15 @@ export class SqliteScopeHost implements ScopeHost {
         owed_at TEXT NOT NULL,
         PRIMARY KEY (scope_id, subject_id)
       );
+      -- Additive (#37), a table of its own that no older code reads. The subjects each scope erased lately, written in the scope actor's turn right after the
+      -- erasure commits there, and owed again by every load into the scope (\`oweLateErasures\`). Kept
+      -- ERASURE_LOG_WINDOW_MS. Private host state.
+      CREATE TABLE IF NOT EXISTS private_scope_erasure_log (
+        scope_id TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (scope_id, at, subject_id)
+      );
       ${PEER_BINDINGS_DDL}
       -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
       ${APP_ENVIRONMENTS_DDL}
@@ -4289,7 +4298,7 @@ export class SqliteScopeHost implements ScopeHost {
     // tables. Ignore them entirely: neither their DDL nor their rows may set
     // a restored key epoch or make an old hidden locator valid again.
     const publicTables = dump.tables.filter((table) =>
-      !['private_continuation_keys', 'private_continuation_positions', 'private_owed_scope_erasures'].includes(table.name.toLowerCase()));
+      !['private_continuation_keys', 'private_continuation_positions', 'private_owed_scope_erasures', 'private_scope_erasure_log'].includes(table.name.toLowerCase()));
     assertReplayableDump(publicTables);
     // One transaction, foreign keys deferred to commit: the dump is ordered by table NAME
     // (which says nothing about references — a `tenants` row can name another as
@@ -4317,6 +4326,12 @@ export class SqliteScopeHost implements ScopeHost {
         scope_id: string;
         subject_id: string;
         owed_at: string;
+      }[];
+      // And each scope's recent erasures, for the same reason (#37).
+      const erasureLog = this.directory.prepare('SELECT scope_id, subject_id, at FROM private_scope_erasure_log').all() as {
+        scope_id: string;
+        subject_id: string;
+        at: string;
       }[];
       const existing = this.directory
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'`)
@@ -4347,6 +4362,8 @@ export class SqliteScopeHost implements ScopeHost {
       reapplyKeyTombstones((sql, ...params) => this.directory.prepare(sql).run(...params).changes, tombstones);
       const oweAgain = this.directory.prepare('INSERT OR IGNORE INTO private_owed_scope_erasures (scope_id, subject_id, owed_at) VALUES (?, ?, ?)');
       for (const o of owedScopeErasures) oweAgain.run(o.scope_id, o.subject_id, o.owed_at);
+      const logAgain = this.directory.prepare('INSERT OR IGNORE INTO private_scope_erasure_log (scope_id, subject_id, at) VALUES (?, ?, ?)');
+      for (const l of erasureLog) logAgain.run(l.scope_id, l.subject_id, l.at);
       // The dump's rows have landed in the rebuilt tables. Append this restore's
       // own row before commit, so a failed insert rolls the imported state back.
       this.recordAdmin(
@@ -6045,6 +6062,8 @@ export class SqliteScopeHost implements ScopeHost {
     // #2820: answers what it did with the dump's own indexes and triggers, for the restore's admin row.
     const load = db.transaction((dumped: ScopeDumpTable[]): DumpObjectsPlan => {
       beforeLoad?.();
+      // #37: what this scope erased lately is owed too, in the load's own turn, beside the restore's list.
+      this.oweLateErasures(rt);
       // Deferred foreign keys cover the WHOLE drop-then-replay, drops included.
       //
       // Two distinct FK hazards, and the second is why this cannot wrap the inserts alone:
@@ -16480,7 +16499,7 @@ export class SqliteScopeHost implements ScopeHost {
               ORDER BY name`,
           )
           .all() as { name: string; sql: string }[];
-        const privateTables = new Set(['private_continuation_keys', 'private_continuation_positions', 'private_owed_scope_erasures']);
+        const privateTables = new Set(['private_continuation_keys', 'private_continuation_positions', 'private_owed_scope_erasures', 'private_scope_erasure_log']);
         const carried = defs.filter(({ name }) => !privateTables.has(name) && !isRuntimeTable(name));
         const tables: ScopeDumpTable[] = carried.map(({ name, sql }) => {
           const stmt = this.directory.prepare(`SELECT * FROM "${name}"`).raw(true);
@@ -16713,9 +16732,11 @@ export class SqliteScopeHost implements ScopeHost {
         // And in ONE transaction (#2068): a module's `onSubjectErased` hook that throws rolls
         // the whole scope side back, the spine redaction with it, and the erasure throws
         // before the key below is touched — nothing receipts an erasure that did not happen.
-        const { redacted, intentsRedacted, jobRunsRedacted, text, vertical } = await rt.actor.turn(() =>
-          db.transaction(() => this.eraseSubjectInScope(rt, subjectId, at))(),
-        );
+        const { redacted, intentsRedacted, jobRunsRedacted, text, vertical } = await rt.actor.turn(() => {
+          const erased = db.transaction(() => this.eraseSubjectInScope(rt, subjectId, at))();
+          this.logErasure(rt.scopeId, subjectId, at);
+          return erased;
+        });
         const { idempotencyResults, intentIds } = text;
         // The directory's failure text (#1632) — a drain failure quoting one of those
         // intents, an issue's exemplar, a sweep record's error. Before the key, for the
@@ -20486,9 +20507,39 @@ export class SqliteScopeHost implements ScopeHost {
       .get(tenantId, scopeId, source, tenantId, scopeId, source) !== undefined;
   }
 
+  /**
+   * #37: one erasure into the scope's log (`private_scope_erasure_log`), in the scope actor's turn right after the
+   * erasure committed there (a rolled-back one is never logged), and the scope's entries past the window out.
+   */
+  private logErasure(scopeId: string, subjectId: string, at: string): void {
+    this.directory.prepare('INSERT OR IGNORE INTO private_scope_erasure_log (scope_id, subject_id, at) VALUES (?, ?, ?)').run(scopeId, subjectId, at);
+    const cutoff = new Date(Date.parse(at) - ERASURE_LOG_WINDOW_MS).toISOString();
+    this.directory.prepare('DELETE FROM private_scope_erasure_log WHERE scope_id = ? AND at < ?').run(scopeId, cutoff);
+  }
+
+  /**
+   * #37: every subject the scope's log holds inside the window, owed as a load's tombstones are (`oweLoadedErasures`).
+   * It writes the directory from inside the scope load's transaction, a different database, so a load that rolls back
+   * leaves these rows owed: harmless, since the pass erases a person the scope no longer holds and finds nothing.
+   */
+  private oweLateErasures(rt: ScopeRuntime): void {
+    const now = Date.now();
+    const owed = this.directory
+      .prepare(
+        `INSERT OR IGNORE INTO private_owed_scope_erasures (scope_id, subject_id, owed_at)
+         SELECT scope_id, subject_id, ? FROM private_scope_erasure_log WHERE scope_id = ? AND at >= ?`,
+      )
+      .run(new Date(now).toISOString(), rt.scopeId, new Date(now - ERASURE_LOG_WINDOW_MS).toISOString()).changes;
+    if (owed > 0) {
+      this.owesErasures(rt.scopeId);
+      this.owedScopes!.add(rt.scopeId);
+    }
+  }
+
   /** A deleted scope's owed erasures go with it: each row names a subject. */
   private forgetOwedErasures(scopeId: string): void {
     this.directory.prepare('DELETE FROM private_owed_scope_erasures WHERE scope_id = ?').run(scopeId);
+    this.directory.prepare('DELETE FROM private_scope_erasure_log WHERE scope_id = ?').run(scopeId);
     this.owedScopes?.delete(scopeId);
     this.owedFailedAt.delete(scopeId);
   }
@@ -20519,8 +20570,14 @@ export class SqliteScopeHost implements ScopeHost {
       if (owed.length === 0) break;
       for (const subjectId of owed) {
         try {
-          const r = await rt.actor.turn(() => rt.db.transaction(() => this.eraseSubjectInScope(rt, subjectId, at))());
-          if (r.redacted.changes + r.intentsRedacted + r.jobRunsRedacted + r.text.idempotencyResults + moduleRowsErased(r.vertical) > 0) brought += 1;
+          const r = await rt.actor.turn(() => {
+            const erased = rt.db.transaction(() => this.eraseSubjectInScope(rt, subjectId, at))();
+            // #37: logged only where it changed a row, counted or not (the scope before it held the person). One that found nothing
+            // leaves the log to the real erasure, so a scope loaded often does not keep its subjects owed forever.
+            if (owedErasureTouched(erased)) this.logErasure(rt.scopeId, subjectId, at);
+            return erased;
+          });
+          if (owedErasureChanged(r)) brought += 1;
         } catch (err) {
           const cause = erasureFailureClass(err);
           this.owedFailedAt.set(rt.scopeId, Date.parse(this.clock()));
@@ -21109,6 +21166,26 @@ export class SqliteScopeHost implements ScopeHost {
 
 /** How many owed subjects a scope's erasure pass reads from the directory at a time. */
 const OWED_ERASURE_PAGE = 128;
+/**
+ * #37: how long an erasure stays in a scope's log (\`private_scope_erasure_log\`). Far past the time from an erasure's
+ * redaction to its tombstone; an erasure still open after it was refused, so it stays owed, and its retry redacts the
+ * scope again and logs it again. One whose redaction landed while its tombstone is still owed is in
+ * `_substrat_owed_erasures`, which every load owes from (`oweLoadedErasures`).
+ */
+const ERASURE_LOG_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Whether an erasure changed a counted row in the scope: what the owed pass counts as brought back (#37). */
+function owedErasureChanged(r: { redacted: { changes: number }; intentsRedacted: number; jobRunsRedacted: number; text: { idempotencyResults: number }; vertical: Parameters<typeof moduleRowsErased>[0] }): boolean {
+  return r.redacted.changes + r.intentsRedacted + r.jobRunsRedacted + r.text.idempotencyResults + moduleRowsErased(r.vertical) > 0;
+}
+
+/**
+ * Whether an erasure changed any row of the person's, counted or not: what the owed pass logs (#37). Beside the counted
+ * ones, a failed delivery's error text and a queued sweep-runs entry's error. Settled job passes are not the person's data.
+ */
+function owedErasureTouched(r: Parameters<typeof owedErasureChanged>[0] & { deliveries: { changes: number }; text: { sweepRunIntents: number } }): boolean {
+  return owedErasureChanged(r) || r.deliveries.changes + r.text.sweepRunIntents > 0;
+}
 
 /** #4591: what the directory's tables are called in a read's record and the write notes. */
 const DIRECTORY_TABLES = 'directory:';
