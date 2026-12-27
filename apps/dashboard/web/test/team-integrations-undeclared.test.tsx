@@ -88,7 +88,7 @@ it('disconnects an undeclared connection no app serves any more, from the team p
   const requests = stubPlane('ok');
   await act(async () => root.render(<Integrations teamId="team-a" />));
   // Nothing on the orphan's card that would 404 for a provider with no declaration.
-  expect(buttons(container).map((b) => b.textContent?.trim())).toEqual(['Details', 'Disconnect', 'Manage', 'Disconnect']);
+  expect(buttons(container).map((b) => b.textContent?.trim())).toEqual(['Details', 'Disconnect', 'Shared apps', 'Manage', 'Disconnect']);
   act(() => root.unmount());
   root = createRoot(container);
 

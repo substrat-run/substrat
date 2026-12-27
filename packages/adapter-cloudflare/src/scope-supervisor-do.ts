@@ -1373,15 +1373,27 @@ export function defineScopeSupervisorDO(
         console.error('substrat: scope facet alarm failed; armed again', err);
       } finally {
         this.#inflight -= 1;
+        // K-69: the error of a settle that did not finish, rethrown below. The alarm that ran is spent, so a settle that
+        // threw may have left none standing; failing the run makes the runtime run it again, and that retry pre-arms first
+        // (`isRetry`), so the scope is never left without one. What the facet wanted is in `KEY_WANT_AT`, kept for it.
+        let unsettled: { readonly err: unknown } | null = null;
         try {
           // A deferred alarm did not fail: what it wanted is kept for the hold's end, which the full settle arms.
           if (!deferred) this.#note(reply);
           await this.#settleAlarm(true);
         } catch (err) {
-          console.error('substrat: scope supervisor could not settle its alarm', err);
+          console.error('substrat: scope supervisor could not settle its alarm; the runtime runs the alarm again', err);
+          unsettled = { err };
         }
-        this.#readsNote(reply);
-        await this.#catchUp();
+        try {
+          this.#readsNote(reply);
+          await this.#catchUp();
+        } catch (err) {
+          // Its own failure fails the run, as before; behind an unsettled alarm it is logged, so the settle's error is the one thrown.
+          if (unsettled === null) throw err;
+          console.error('substrat: scope supervisor could not finish its alarm after an unsettled alarm', err);
+        }
+        if (unsettled !== null) throw unsettled.err;
       }
     }
 

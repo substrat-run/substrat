@@ -16,6 +16,7 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionShares,
   ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
@@ -172,6 +173,8 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['copy_unverified', 'The backup made before the delete could not be checked against what was stored, so the app was not deleted. Try again. If it fails twice, contact Substrat support, or keep the app.'],
+  ['copy_too_large_to_check', 'The backup made before the delete is too large to be checked in one go, so the app was not deleted. Contact Substrat support, or keep the app.'],
   ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
 
@@ -720,6 +723,27 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   removeConnectionBinding(connectionId: string, scopeId: ScopeId, removedBy: string): Promise<ConnectionUnbindResult> {
     return this.call(
       `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(scopeId)}?${new URLSearchParams({ removedBy })}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /** #4823 (D-99): the scopes one of the tenant's connections is shared with. Reads only. */
+  listConnectionShares(connectionId: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares`);
+  }
+
+  /** #4823: let one scope bind the tenant's connection; the plane refuses unless `sharedBy` is the person who connected it. */
+  shareConnectionScope(connectionId: string, scopeId: ScopeId, sharedBy: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ sharedBy }),
+    });
+  }
+
+  /** #4823: end one scope's use of the tenant's connection at once: off the list, its landing key and binding taken back. */
+  unshareConnectionScope(connectionId: string, scopeId: ScopeId, unsharedBy: string): Promise<ConnectionShares & { unbound: boolean }> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}?${new URLSearchParams({ unsharedBy })}`,
       { method: 'DELETE' },
     );
   }

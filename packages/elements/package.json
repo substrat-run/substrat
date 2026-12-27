@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/elements",
-  "version": "0.14.12",
+  "version": "0.14.13",
   "description": "Substrat's web components: Lit elements on Web Awesome's free core, themed through its --wa-* tokens, with the model-bound pieces (an entity table first) a vertical drops in",
   "license": "Apache-2.0",
   "repository": {
@@ -36,6 +36,14 @@
     "./auth-gate": {
       "types": "./dist/auth-gate.d.ts",
       "default": "./dist/auth-gate.js"
+    },
+    "./entity-detail": {
+      "types": "./dist/entity-detail.d.ts",
+      "default": "./dist/entity-detail.js"
+    },
+    "./entity-detail-model": {
+      "types": "./dist/entity-detail-model.d.ts",
+      "default": "./dist/entity-detail-model.js"
     },
     "./entity-table": {
       "types": "./dist/entity-table.d.ts",

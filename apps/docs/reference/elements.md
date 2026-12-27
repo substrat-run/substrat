@@ -408,6 +408,48 @@ table.actions = [{ id: 'archive', label: 'Archive', views: ['active'], bulk: tru
 
 `EntityTableModel` is everything here except the drawing, with no DOM in it.
 
+## `<sub-entity-detail>`
+
+One record's read view: its fields as label/value pairs, the lists of child entities that belong to it
+(each an embedded [`<sub-entity-table>`](#sub-entity-table)), and the actions that can be taken on it.
+It is the table's other half and shares its parts: the same field kinds, the same formatting
+(`cellText`), the same cell markup and the table's own `RowAction`, so a value reads the same in a
+row and on its record and an action is declared once.
+
+Import `@substrat-run/elements/entity-detail`. It is not part of the package root: it adds about
+11 KiB minified (2.9 KiB gzipped) to the root import, which cannot be tree-shaken.
+
+```js
+const detail = document.querySelector('sub-entity-detail');
+detail.heading = 'Order 1042';
+detail.fields = [
+  { key: 'status', label: 'Status', kind: 'badge', tones: { open: 'success' } },
+  { key: 'total', label: 'Total', kind: 'money', currency: 'SEK', group: 'Money' },
+  { key: 'customer', label: 'Customer', href: (order) => `#/customers/${order.customerId}` },
+];
+detail.load = () => api.orders.get('1042'); // a refusal is a thrown error with `status`
+detail.actions = [{ id: 'close', label: 'Close', run: (order) => api.orders.close(order.id) }];
+detail.related = [{ id: 'lines', label: 'Lines', columns: lineColumns, source: (order) => api.orders.lines(order.id) }];
+```
+
+- `fields` take the table's `kind`s (`text`, `number`, `money`, `date`, `datetime`, `relative`, `badge`,
+  `boolean`, `code`) and `value`, `tones`, `currency`; `group` lists fields under a heading. A field's
+  `href` makes the value a link, and only a hash, a path, or a web, mail or phone address is drawn as one:
+  `javascript:`, `data:` and the like render as plain text. A table cell's `href` follows the same rule.
+- `load` is the read, called again after an action and by `reload()`; `record` shows one already read.
+- **States.** Still loading, not found (404), not allowed (403) and failed (anything else, with the
+  server's message and *Try again*) are four different things on screen. A failed re-read over a record
+  leaves the record and says so above it.
+- `actions` are the table's `RowAction`s, with `menu` and `icon` and `tone` meaning what they mean on a
+  row. A 403 says the person may not do it, a 409 or 404 reads the record again before saying it went
+  stale, and a deleted record then shows as not found. `sub-action-done` `{ action, record }` follows
+  one that ran.
+- `related` lists are `{ id, label, source(record), columns, actions?, when? }`; a list with `when`
+  returning false is left out.
+- **Words.** `labels` (a partial `EntityDetailLabels`) or `registerEntityDetailLabels('sv', {…})`.
+- `EntityDetailModel`, `detailPairs`, `groupPairs` and `relatedFor` (`/entity-detail-model`) are its
+  logic with no DOM.
+
 ## `<sub-kanban>`
 
 <ElementDemo name="kanban" />
@@ -656,6 +698,8 @@ import '@substrat-run/elements/user-menu';
 | `/user-menu` | `<sub-user-menu>`, and the `<sub-avatar>` it draws |
 | `/entity-table` | `<sub-entity-table>` |
 | `/entity-table-model` | `EntityTableModel` and the table's helpers, with no element |
+| `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
+| `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
 | `/date-input` | `<sub-date-input>` |
 | `/date-input-model` | The date input's calendar and date-reading helpers, with no element |
 | `/reference-picker` | `<sub-reference-picker>` |
