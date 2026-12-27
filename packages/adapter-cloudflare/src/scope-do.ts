@@ -8347,6 +8347,9 @@ function scopeClass(
           step,
           err,
         });
+        // A throw before the next look is stored leaves the look it held in the past and its alarm spent: the next call
+        // would heal it, a scope nobody calls waits for the pass. Asked again in a quarter of an hour, as the other steps are.
+        if (wakeDueAt(held) !== null && (step === 'kick' || step === 'store')) await this.armRecovery(Date.now() + ALARM_RECOVERY_MS);
       }
     }
 

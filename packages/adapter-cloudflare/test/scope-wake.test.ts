@@ -335,6 +335,26 @@ describe('a real scope object wakes itself (WakeScopeDO)', () => {
     expect(kicksOf(s)).toHaveLength(1);
   });
 
+  it.each(['wakeWork'] as const)('K-69: a wake that throws before it stores its next look (%s) arms a recovery for the look it held', async (method) => {
+    const s = scopeId.parse(ulid());
+    await provision(s);
+    await (await host.getScope(owner, t, s)).invoke('platform/request', { kind: 'test.wake', payload: {} });
+    await runInDurableObject(stubOf(s), (instance) => {
+      (instance as unknown as Record<string, () => never>)[method] = () => {
+        throw new Error(`${method} could not run`);
+      };
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = Date.now();
+    await fireWake(s, ['intents']);
+    const failure = errors.mock.calls.find((c) => String(c[0]).includes('scope wake failed'));
+    errors.mockRestore();
+    expect(failure?.[1]).toMatchObject({ scopeId: s, step: 'kick' });
+    // The look it held is still stored, in the past; the alarm that carried it is spent. A recovery is armed.
+    const after = await wakeOf(s);
+    expect(after.alarm).toBeGreaterThanOrEqual(before + 14 * 60_000);
+  });
+
   it('K-69: a healthy wake writes what it wrote before: the wake key once and nothing else', async () => {
     const s = scopeId.parse(ulid());
     await provision(s);
