@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SWEEP_IDLE_HOLD_MS, type SweepRunEntry } from '@substrat-run/contracts';
+import { SWEEP_IDLE_HOLD_MS, SWEEP_IDLE_HOLD_SLACK_MS, type SweepRunEntry } from '@substrat-run/contracts';
 import { SWEEP_REPEAT } from '@substrat-run/kernel';
 import { SWEEP_PASS_MINUTES, SWEEP_WINDOW_MINUTES, deriveFreshnessHealth, overdueGraceMinutes, deriveScheduleHealth, lastScopeSweepAt } from '../src/schedules.js';
 
@@ -128,8 +128,13 @@ describe('deriveScheduleHealth — the verdicts', () => {
   });
 
   it('overdue: past next-due by more than one sweep window', () => {
-    const row = one(60, [run(min(60 + SWEEP_WINDOW_MINUTES + 1))], iso(min(5)));
-    expect(row.health).toBe('overdue');
+    // A schedule that runs less often than a scope files its idle runs files every run: one window.
+    const hold = SWEEP_IDLE_HOLD_MS / 60_000;
+    expect(one(hold + 1, [run(min(hold + 1 + SWEEP_WINDOW_MINUTES + 1))], iso(min(5))).health).toBe('overdue');
+    expect(one(hold + 1, [run(min(hold + 1 + SWEEP_WINDOW_MINUTES - 1))], iso(min(5))).health).toBe('healthy');
+    // One that may be held (every cadence up to the window) has the longer grace.
+    expect(one(hold, [run(min(hold + SWEEP_WINDOW_MINUTES + 1))], iso(min(5))).health).toBe('healthy');
+    expect(one(hold, [run(min(hold + overdueGraceMinutes(hold) + 1))], iso(min(5))).health).toBe('overdue');
   });
 
   it('never-run is its own verdict, not overdue — the scheduler treats it as immediately due', () => {
@@ -168,17 +173,37 @@ describe('deriveScheduleHealth — the verdicts', () => {
     expect(one(1, [run(min(1 + grace) - 1)], iso(min(1))).health).toBe('healthy');
   });
 
-  it('holds the grace to the hold for every cadence: the newest row of a running schedule is never past it', () => {
-    // A schedule of cadence c files its first run at least SWEEP_IDLE_HOLD_MS after the last row it filed,
-    // seen up to a pass later: so the row is older than c by less than the hold plus a pass (and by the
-    // cadence once the cadence is the longer). The grace must cover that for every cadence.
+  it('holds the grace to the hold for every cadence, with the pass and run times drifting: a running schedule is never overdue', () => {
+    // The scope's rule (holdIdleRuns): a run is filed when the last filing is at least the window less a pass
+    // old, ages taken from the enqueue instants, while the row carries the PASS start (older by the time the
+    // pass took to reach the scope). Passes start two minutes apart plus their length, a run is due a cadence
+    // after the last run's start. The row is read after the drain (a pass). Cadences 1..180 minutes, jitter drawn.
     const hold = SWEEP_IDLE_HOLD_MS / 60_000;
-    for (let c = 1; c <= 3 * hold; c++) {
-      const age = Math.ceil(hold / c) * c + SWEEP_PASS_MINUTES;
-      expect(c + overdueGraceMinutes(c), `cadence ${c}`).toBeGreaterThan(Math.max(age, c + SWEEP_PASS_MINUTES));
+    const slack = SWEEP_IDLE_HOLD_SLACK_MS / 60_000;
+    for (let seed = 1; seed <= 6; seed++) {
+      let r = seed;
+      const rand = () => (r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+      for (let c = 1; c <= 180; c++) {
+        let pass = 0; // the pass start, minutes
+        let lastRunStart = -Infinity;
+        let markAt = -Infinity; // the enqueue instant of the last filing
+        let lastRowAt = 0; // `entry.at` of the last row filed
+        let worst = 0;
+        for (let i = 0; i < 400 && pass < 40 * 60; i++) {
+          pass += SWEEP_PASS_MINUTES + rand(); // the next alarm is armed when a pass ENDS
+          // a long pass or a late alarm shows in the instants, not in the cadence
+          if (pass - lastRunStart < c) continue;
+          lastRunStart = pass;
+          const enqueue = pass + rand(); // up to a minute into the pass
+          const held = enqueue - markAt < hold - slack && c <= hold;
+          if (held) continue;
+          if (markAt > -Infinity) worst = Math.max(worst, pass - lastRowAt + SWEEP_PASS_MINUTES);
+          markAt = enqueue;
+          lastRowAt = pass;
+        }
+        expect(worst, `cadence ${c}, seed ${seed}`).toBeLessThan(c + overdueGraceMinutes(c));
+      }
     }
-    // A schedule that files every run keeps the one window.
-    expect(overdueGraceMinutes(hold)).toBe(SWEEP_WINDOW_MINUTES);
   });
 });
 

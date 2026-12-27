@@ -866,6 +866,7 @@ export function defineScopeSweeperDO<Env>(
                 // The payload caps its batch; a pathological schedule count truncates
                 // rather than refusing the whole report.
                 entries: passRuns.slice(0, 64),
+                idlePulse: true,
               });
             } catch {
               // Telemetry never sinks a pass — a failed report is the next pass's to retry.
@@ -1135,7 +1136,7 @@ export async function runScopeDueWork(
   }
   if (passRuns.length > 0 && host.enqueueSweepRuns) {
     try {
-      await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64) });
+      await host.enqueueSweepRuns(s, { version: options.versionId, entries: passRuns.slice(0, 64), idlePulse: true });
     } catch {
       // Telemetry never sinks a run.
     }

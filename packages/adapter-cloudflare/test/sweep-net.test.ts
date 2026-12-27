@@ -175,6 +175,15 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
       expect(sweepNetTest().reported?.[s]?.length).toBeGreaterThan(0);
     });
 
+    it('says in the report it files for the scope that its sweeper pulses idle-only passes, so the scope may hold for the long window', async () => {
+      sweepNetTest().mode = undefined;
+      sweepNetTest().idlePulseWords = [];
+      const sweeper = sweeperOf();
+      await noted(sweeper, { schedules: report([run('ok')], [0]) });
+      await reportOf(sweeper);
+      expect(sweepNetTest().idlePulseWords).toEqual([true]);
+    });
+
     it('is not named where the pass is outside the pulse window', async () => {
       sweepNetTest().mode = undefined;
       sweepNetTest().pulse = false;

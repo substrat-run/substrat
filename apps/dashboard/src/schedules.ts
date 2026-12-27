@@ -22,13 +22,16 @@ export const SWEEP_PASS_MINUTES = 2;
 
 /**
  * How far past `lastRun.at + everyMinutes` a schedule may be before it reads overdue. One sweep window,
- * and for a schedule that runs more often than a scope files its idle ok runs (`SWEEP_IDLE_HOLD_MS`) that
- * window plus a pass and a margin: while it runs, its newest row can be that old without anything wrong.
- * A schedule that runs less often files every run, so the one window holds for it.
+ * and for a schedule that runs at least as often as a scope files its idle ok runs (`SWEEP_IDLE_HOLD_MS`)
+ * that window plus two passes and a margin: while it runs, its newest row can be that old without
+ * anything wrong (the run one window after a filing may be a pass late, and its row a drain later). A
+ * schedule that runs less often files every run, so the one window holds for it. The dashboard cannot tell
+ * an app that holds from one that does not, so a schedule that stopped while its sweeper runs is found
+ * after its cadence plus this grace, about an hour, for both.
  */
 export function overdueGraceMinutes(everyMinutes: number): number {
   const hold = SWEEP_IDLE_HOLD_MS / 60_000;
-  return everyMinutes < hold ? Math.max(SWEEP_WINDOW_MINUTES, hold + SWEEP_PASS_MINUTES + 1) : SWEEP_WINDOW_MINUTES;
+  return everyMinutes <= hold ? Math.max(SWEEP_WINDOW_MINUTES, hold + 2 * SWEEP_PASS_MINUTES + 5) : SWEEP_WINDOW_MINUTES;
 }
 
 /**
