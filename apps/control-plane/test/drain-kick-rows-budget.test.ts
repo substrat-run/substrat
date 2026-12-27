@@ -4,7 +4,8 @@
  * from the scope's drain object. At rest that is the pulse, several an hour for every scope with a
  * schedule, so each row it writes is paid that often. The door's record is carried into the run, so the
  * record is read once and the access log holds one `getScopeRecord` row for it, beside the run's own
- * `getTenant`. Counted as a Durable Object counts them, index entries included
+ * `getTenant`, which a drain that lists nothing does not read (K-73). The broker verdict the door read
+ * goes with the record, so it is read once too. Counted as a Durable Object counts them, index entries included
  * (`tools/vitest/rows-written.ts`), so a write that creeps back names its table here.
  */
 import { env, runInDurableObject } from 'cloudflare:test';
@@ -13,7 +14,7 @@ import { CloudflareScopeHost, kickCoalescerName } from '@substrat-run/adapter-cl
 import { PLATFORM_SWEEP_ACTOR } from '@substrat-run/control-plane-api';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { PlatformDrainKickDO, drainScopeAnswer, takeCarriedRecord } from '../src/worker.js';
+import { PlatformDrainKickDO, drainScopeAnswer, effectiveDeliveryOfScope, takeCarried, takeCarriedRecord, verdictKeyOf } from '../src/worker.js';
 import { CARRIED_RECORD_MS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 import { countRowsWritten } from '../../../tools/vitest/rows-written.mjs';
@@ -23,6 +24,8 @@ const t = tenantId.parse(ulid());
 let slug = '';
 /** What the scope's deployment was asked, so the run is seen reaching it. */
 const asked: string[] = [];
+/** The scope's queue holds nothing: the drain lists an empty page. */
+let emptyQueue = false;
 const host = () => new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
 const drains = Reflect.get(env, 'PLATFORM_DRAIN_KICK') as DurableObjectNamespace;
 const directory = () => env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane'));
@@ -40,7 +43,7 @@ const bindings = () => ({
     const at = new Date(Date.now() - (Date.now() % 600_000) + 1000).toISOString();
     asked.push(pathname);
     // The pulse once: a listing after it was taken finds nothing, as the scope's queue would.
-    if (pathname === '/internal/platform-requests' && asked.filter((p) => p === pathname).length > 1) {
+    if (pathname === '/internal/platform-requests' && (emptyQueue || asked.filter((p) => p === pathname).length > 1)) {
       return Response.json({ requests: [], next: null, pending: 0 });
     }
     if (pathname === '/internal/platform-requests') {
@@ -62,9 +65,31 @@ beforeAll(async () => {
   await host().admin.createTenant(staff, { id: t, slug: `t-${t.toLowerCase()}`, name: 'T' });
 });
 
-it('one kicked drain of a pulse writes its rows, per table, within budget', async () => {
+const PULSE = {
+  asked: ['/internal/platform-requests', '/internal/platform-requests/settle', '/internal/platform-requests/route-due'],
+  logged: ['getScopeRecord', 'getTenant'],
+  // The access log: two reads, three rows each (the row, its key and its index by tenant). The pulse's
+  // own sweep-run row, which is what the drain is for. The drain object's state, kept and cleared.
+  rows: { 'control-plane:_substrat_access_log': 6, 'control-plane:_substrat_sweep_runs': 6, 'kv:state': 2 },
+  verdicts: 1,
+};
+it.each([
+  // `ScopePrompts` reads the record to admit the ask, and hands it to the door.
+  ['a pulse, through the door handed the record', true, false, PULSE],
+  // The router's kick and the relay's: the door reads the record itself, once.
+  ['a pulse, through the door that reads the record', false, false, PULSE],
+  // K-73: nothing listed, so nothing to hold and no tenant read.
+  ['an empty queue', true, true, {
+    asked: ['/internal/platform-requests'],
+    logged: ['getScopeRecord'],
+    rows: { 'control-plane:_substrat_access_log': 3, 'kv:state': 2 },
+    verdicts: 1,
+  }],
+])('one kicked drain of %s writes its rows, per table, within budget', async (_name, handed, empty, expected) => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  emptyQueue = empty;
+  const verdicts = vi.spyOn(CloudflareScopeHost.prototype, 'brokerRetirementVerdict');
   // A scope of its own, so a retry starts from a scope nothing has drained.
   const s = scopeId.parse(ulid());
   await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, kind: 'served' } as never);
@@ -79,7 +104,8 @@ it('one kicked drain of a pulse writes its rows, per table, within budget', asyn
     (state.storage.sql.exec('SELECT max(id) AS id FROM _substrat_access_log').one() as { id: string | null }).id ?? '');
   try {
     // The door, as `ScopePrompts` answers it: the record read there, and the ask with it.
-    const rec = await host().admin.getScopeRecord(PLATFORM_SWEEP_ACTOR, t, s);
+    const rec = handed ? await host().admin.getScopeRecord(PLATFORM_SWEEP_ACTOR, t, s) : undefined;
+    verdicts.mockClear();
     const kicked = await drainScopeAnswer(bindings() as never, { tenantId: t, scopeId: s }, rec);
     expect(kicked.status).toBe(200);
     // The run, from the scope's drain object, as its alarm runs it.
@@ -88,20 +114,56 @@ it('one kicked drain of a pulse writes its rows, per table, within budget', asyn
     });
   } finally {
     rows.stop();
+    emptyQueue = false;
   }
+  const verdictsRead = verdicts.mock.calls.length;
+  verdicts.mockRestore();
   const logged = await runInDurableObject(directory(), (_i, state) =>
     state.storage.sql
       .exec('SELECT actor, method FROM _substrat_access_log WHERE id > ? ORDER BY id', accessFrom)
       .toArray()
       .filter((r) => r.actor === PLATFORM_SWEEP_ACTOR)
       .map((r) => r.method));
-  expect({ asked: [...new Set(asked)], logged, rows: rows.total() }).toEqual({
-    asked: ['/internal/platform-requests', '/internal/platform-requests/settle', '/internal/platform-requests/route-due'],
-    logged: ['getScopeRecord', 'getTenant'],
-    // The access log: two reads, three rows each (the row, its key and its index by tenant). The pulse's
-    // own sweep-run row, which is what the drain is for. The drain object's state, kept and cleared.
-    rows: { 'control-plane:_substrat_access_log': 6, 'control-plane:_substrat_sweep_runs': 6, 'kv:state': 2 },
+  // The door's record read is in `logged` only where the door read it; a handed record was read before it.
+  expect({ asked: [...new Set(asked)], logged, rows: rows.total(), verdicts: verdictsRead }).toEqual(expected);
+});
+
+it('a carried verdict is taken only for a record with its key, and never an unreadable one', async () => {
+  const s = scopeId.parse(ulid());
+  const rec = { ...(await host().admin.getScopeRecord(staff, t, scopeId.parse(ulid()))), tenantId: t, id: s } as never as Parameters<typeof verdictKeyOf>[0] & { id: string };
+  const key = verdictKeyOf(rec);
+  await runInDurableObject(drains.get(drains.idFromName(kickCoalescerName(t, s))), async (_i, state) => {
+    const drain = new PlatformDrainKickDO(state, bindings() as never);
+    const carried = async (verdict: { key: string; verdict: 'leaves' | 'unreadable' }) => {
+      await drain.kick(t, s, ['intents'], rec as never, verdict);
+      return takeCarried(t, s, 0, Date.now())?.verdict;
+    };
+    expect(await carried({ key, verdict: 'leaves' })).toEqual({ key, verdict: 'leaves' });
+    expect(await carried({ key: `${key}-other`, verdict: 'leaves' })).toBeUndefined();
+    expect(await carried({ key, verdict: 'unreadable' })).toBeUndefined();
+    await state.storage.deleteAll();
   });
+});
+
+it('the served version changed between door and run: the run reads its own verdict, and carries that one on', async () => {
+  const s = scopeId.parse(ulid());
+  await host().provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug, kind: 'served' } as never);
+  await host().admin.activateScope(staff, t, s);
+  const atRun = (await host().admin.getScopeRecord(staff, t, s))!;
+  // The door read the record as it was before a re-pin: another version, so another key.
+  const atDoor = { ...atRun, verticalVersionId: ulid() };
+  const verdicts = vi.spyOn(CloudflareScopeHost.prototype, 'brokerRetirementVerdict');
+  try {
+    const memo = { verdict: { key: verdictKeyOf(atDoor), verdict: 'leaves' as const } };
+    await effectiveDeliveryOfScope(bindings() as never, atRun, undefined, memo);
+    expect(verdicts).toHaveBeenCalledTimes(1);
+    expect(memo.verdict.key).toBe(verdictKeyOf(atRun));
+    // Twin: the run's record with the door's key takes the door's verdict and reads nothing.
+    await effectiveDeliveryOfScope(bindings() as never, atRun, undefined, memo);
+    expect(verdicts).toHaveBeenCalledTimes(1);
+  } finally {
+    verdicts.mockRestore();
+  }
 });
 
 it.each([
