@@ -688,7 +688,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     s: ScopeId,
     // #4696: `plan` holds the reap to what was confirmed; `releaseNames` lets it release the plan's names after its copy.
     opts: { backup?: boolean; plan?: RetirePlan; releaseNames?: true } = { backup: true },
-  ): Promise<Scope & { backup: ScopeBackup | null }> =>
+    // `storageStranded`: the directory changed, but some storage could not be reached or wiped (recorded as stranded).
+  ): Promise<Scope & { backup: ScopeBackup | null; storageStranded?: true }> =>
     this.post(`/tenants/${t}/scopes/${s}/reap`, opts);
   // Move ONE scope onto a DIFFERENT vertical lineage's serving script (#389) — the
   // update-rebind behind retiring a lineage in favour of another. Data-first with the
@@ -739,7 +740,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   directoryCopyReference = (): Promise<DirectoryCopyReferenceReadout> => this.call('/directory/backups/reference');
   // Hard-delete a SNAPSHOT fork (forkedFrom set): wipes its storage, hostnames, and the
   // row (unlike reap, which keeps a tombstone). Refused (409) on a non-fork primary scope.
-  deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId }> =>
+  // `storageStranded` as on the reap: the row is gone, but some storage could not be reached or wiped.
+  deleteScope = (t: TenantId, s: ScopeId): Promise<{ deleted: ScopeId; storageStranded?: true }> =>
     this.json('DELETE', `/tenants/${t}/scopes/${s}`);
 
   // No route DEFINES a role, by design: what a role means is the permission checkpoint.

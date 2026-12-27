@@ -8,15 +8,17 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['assistant', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
 
-/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, and `./entity-form` the date input and reference picker it draws. */
+/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
   './assistant': ['assistant'],
   './assistant-model': [],
   './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
+  './entity-detail': ['entity-detail', 'entity-table'],
+  './entity-detail-model': [],
   './entity-table': ['entity-table'],
   './entity-table-model': [],
   './kanban': ['kanban'],
@@ -89,5 +91,12 @@ describe('subpaths', () => {
   it('gives every module the root exports a subpath, so no helper forces the root import', () => {
     const modules = runtimeImports(sourceOf('index')).map((spec) => spec.replace(/\.js$/, ''));
     expect(exported).toEqual(expect.arrayContaining(modules));
+  });
+
+  it('keeps the detail view off the root, and its model clear of every element', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('entity-detail'))).toEqual([]);
+    const reached = reach('entity-detail-model');
+    expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([]);
+    expect([...reached].filter((spec) => !spec.startsWith('.') && !/^(entity-|internal\/)/.test(spec))).toEqual([]);
   });
 });

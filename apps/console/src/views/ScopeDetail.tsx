@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { retireOutcomeOf, retireOutcomeWords } from '../lib/retire';
 import type { PlatformRetention, RetirePlan } from '@substrat-run/control-plane-api/browser';
 import type { ScopeRuns } from '../lib/use-scope-run';
 import { BackupsCard } from '../patterns/BackupsCard';
@@ -219,11 +220,19 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   // scope's data. Nothing resolved ⇒ null ⇒ the DO link falls back to the list.
   const scopeNamespace = doNamespaces?.[0] ?? null;
 
-  async function run<T>(fn: () => Promise<T>, title: string, detail?: string | ((result: T) => string)) {
+  // `notClean`: words for a write that landed but is not a plain success (#5537), shown instead of `title`.
+  async function run<T>(
+    fn: () => Promise<T>,
+    title: string,
+    detail?: string | ((result: T) => string),
+    notClean?: (result: T) => { title: string; detail: string } | null,
+  ) {
     try {
       const result = await fn();
       onChanged();
-      onToast(title, typeof detail === 'function' ? detail(result) : detail);
+      const words = notClean?.(result) ?? null;
+      if (words) onToast(words.title, words.detail, 'danger');
+      else onToast(title, typeof detail === 'function' ? detail(result) : detail);
     } catch (e) {
       onToast('Refused', (e as Error).message, 'danger');
     }
@@ -559,6 +568,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                   names > 0
                     ? `${scope.slug} · ${names} hostname${names === 1 ? '' : 's'} released, Durable Object wiped`
                     : `${scope.slug} · Durable Object wiped, tombstone kept`,
+                  (answer) => retireOutcomeWords(retireOutcomeOf(answer, scope.id, 'reaped'), scope.slug),
                 );
               }
             : undefined

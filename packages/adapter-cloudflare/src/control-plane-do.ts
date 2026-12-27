@@ -10610,7 +10610,7 @@ export class ControlPlaneDO extends DurableObject {
    * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
    */
   selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
-    const cut = this.connectionCutOverTenant(id);
+    const cut = this.connectionCutOverTenant(id, audit.tenantId ?? undefined, 'selectConnectorReleaseAndAudit');
     if (cut !== null) {
       return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
         .then((r) => 'changed' in r && r.changed);
@@ -10812,7 +10812,7 @@ export class ControlPlaneDO extends DurableObject {
       }
       return this.grantConnectionGrantFirst(row, audit);
     }
-    if (this.connectionCutOverTenant(row.connectionId) !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
+    if (this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory') !== null || (!row.scopeId && this.tuplesCutOver(row.tenantId))) {
       return this.grantConnectionFirst(row, audit);
     }
     return this.ctx.storage.transactionSync(() => this.grantConnectionHere(row, this.judgedConnection(row, readConnectionIn(this.sql, row.connectionId)), audit));
@@ -10861,7 +10861,7 @@ export class ControlPlaneDO extends DurableObject {
    */
   private grantConnectionFirst(row: ConnectionGrantInput, audit: AdminEntryInput): Promise<{ vertical: string }> {
     return this.exclusive(async () => {
-      const cut = this.connectionCutOverTenant(row.connectionId);
+      const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'grantConnectionInDirectory');
       const conn = this.judgedConnection(
         row,
         cut !== null
@@ -10978,7 +10978,7 @@ export class ControlPlaneDO extends DurableObject {
         return { changed: 'changed' in r && r.changed };
       });
     }
-    const cut = this.connectionCutOverTenant(row.connectionId);
+    const cut = this.connectionCutOverTenant(row.connectionId, row.tenantId, 'revokeConnectionGrantInDirectory');
     if (cut !== null && !readConnectionIn(this.sql, row.connectionId)) {
       return this.directoryCutover!.drain(cut).then(() => {
         if (!readConnectionIn(this.sql, row.connectionId)) throw new Error(`connection not found: ${row.connectionId}`);
