@@ -14,6 +14,7 @@ import {
   principalId,
   scopeId,
   tenantId,
+  type ConnectionId,
   type DrainedEvent,
   type EntityRef,
   type ScopeId,
@@ -34,6 +35,7 @@ const host = over(true);
 const keyless = over(false);
 const staff = platformActorId.parse(ulid());
 const alice = principalId.parse(ulid());
+const bob = principalId.parse(ulid());
 const carol = dataSubjectId.parse(ulid());
 const doc = (id: string): EntityRef => ({ entityType: 'udoc', entityId: id });
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -56,7 +58,7 @@ beforeAll(async () => {
   await host.admin.grantEntitlement(staff, t, 'upl');
   await host.provisionBlobStore(staff, { tenantId: t, vertical: 'upl-vertical', binding: 'ATTACHMENTS' });
   await host.admin.defineRole(staff, t, { key: 'owner', permissions: [UPL_READ, UPL_WRITE], source: 'vertical' });
-  await host.admin.assignRole(staff, { principalId: alice, roleKey: 'owner', node: { tenantId: t, scopeId: null } });
+  for (const p of [alice, bob]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'owner', node: { tenantId: t, scopeId: null } });
 });
 
 afterAll(async () => {
@@ -122,5 +124,46 @@ describe('a classified file event, read whole and read after its erasure', () =>
     expect(file.subjectId).toBe(alice);
     expect(JSON.stringify(file)).not.toContain('sealed-name.txt');
     expect(await waiting()).toBe(0);
+  });
+
+  it("writes the same rows for a person's upload as for a connection's, and one more entry in the outbox's subject index", async () => {
+    const s = await fresh();
+    const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { all(): { name: string }[]; get(): { n: number } } } } }).runtime(t, s).db;
+    const tables = db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all().map((r) => r.name);
+    const counts = () => Object.fromEntries([
+      ...tables.map((name) => [name, db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get().n]),
+      ['_substrat_outbox_subject (index)', db.prepare(`SELECT COUNT(*) AS n FROM _substrat_outbox INDEXED BY _substrat_outbox_subject WHERE subject_id IS NOT NULL`).get().n],
+    ]) as Record<string, number>;
+    const written = async (upload: () => Promise<unknown>) => {
+      const before = counts();
+      await upload();
+      const after = counts();
+      return Object.fromEntries(Object.entries(after).map(([k, n]) => [k, n - before[k]!]).filter(([, d]) => d !== 0));
+    };
+    const conn = ulid() as ConnectionId;
+    await host.admin.createConnection(staff, { id: conn, tenantId: t, vertical: 'upl-vertical', provider: 'signer', label: 'signer', secret: { token: 'x' } });
+    await host.admin.grantToConnection(staff, { connectionId: conn, permission: UPL_WRITE, node: { tenantId: t, scopeId: s }, grantedBy: staff });
+    const body = { contentType: 'text/plain', visibility: 'internal' as const, body: bytes('hello') };
+    // A note names nobody, so a person's upload is theirs (rule 2) and a connection's is nobody's.
+    const byPerson = await written(() => upload(s, { entityType: 'unote', entityId: 'n1' }, 'a.txt'));
+    const byConnection = await written(async () => (await host.getConnectorAttachments(conn, s)).upload({ entity: { entityType: 'unote', entityId: 'n2' }, filename: 'b.txt', ...body }));
+    const { ['_substrat_outbox_subject (index)']: personIndex, ...personRows } = byPerson;
+    const { ['_substrat_outbox_subject (index)']: connectionIndex, ...connectionRows } = byConnection;
+    expect(personRows).toEqual(connectionRows);
+    expect(personRows).toMatchObject({ _substrat_attachments: 1, _substrat_outbox: 1 });
+    expect([personIndex, connectionIndex ?? 0]).toEqual([1, 0]);
+  });
+
+  it('classifies the removal of a file uploaded before file events were classified to the uploader its payload names, never the remover', async () => {
+    const s = await fresh();
+    const db = (host as unknown as { runtime(t: unknown, s: unknown): { db: { prepare(q: string): { run(...a: unknown[]): unknown; all(...a: unknown[]): unknown[] } } } }).runtime(t, s).db;
+    const file = await upload(s, { entityType: 'unote', entityId: 'old' }, 'old.txt');
+    // As an older kernel wrote it: classified to nobody.
+    db.prepare(`UPDATE _substrat_outbox SET pii_class = 'none', subject_id = NULL WHERE type = 'attachment.added' AND entity_id = 'old'`).run();
+    await (await host.attachments(bob, t, s)).remove(file.id);
+    expect(db.prepare(`SELECT type, pii_class AS piiClass, subject_id AS subjectId FROM _substrat_outbox WHERE entity_id = 'old' ORDER BY id`).all()).toEqual([
+      { type: 'attachment.added', piiClass: 'none', subjectId: null },
+      { type: 'attachment.removed', piiClass: 'direct', subjectId: alice },
+    ]);
   });
 });

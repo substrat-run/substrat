@@ -175,7 +175,8 @@ export const erasureRemainder = z.object({
   /**
    * Events the scope still holds that record a file added to or removed from one of the subject's
    * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
-   * link's minter or revoker. The erasure leaves them as written: one about a file carries its name, size,
+   * link's minter or revoker, less any recorded as the subject's own data (`pii_class` not `none`, keyed
+   * to the subject), which the erasure empties. It leaves the rest as written, older events included: one about a file carries its name, size,
    * content hash and uploader and the record it is on; one about a link carries the record and the minter
    * or revoker, and an upload link the file name it was minted for, if one was given. Counted over the events the scope holds, so events it no longer
    * keeps, and copies of them outside it, are not in the count, nor an event that does not name the subject
@@ -235,8 +236,8 @@ const files = (n: number): string => `${n} ${n === 1 ? 'file' : 'files'}`;
 
 /** What each kind of file event an erasure keeps holds, said in each sentence about them. */
 const FILE_EVENT_KINDS =
-  'An event classified to the person is emptied by the erasure and not counted here. ' +
-  "The others are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+  "An event recorded as the person's own data is emptied by the erasure and not counted here. " +
+  "Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
   "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
   'file name it was minted for, if one was given.';
 

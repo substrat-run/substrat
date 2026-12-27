@@ -36,15 +36,18 @@ or revoked. Each event is classified when it is written, in this order:
 
 1. **The record's own person.** The record the file is on is read in the same transaction. If its
    entity declares `erasure: { subjects: [...] }`, the event belongs to the first of those columns
-   that holds a person's id, in declaration order. A file on a customer's record is the customer's,
-   whoever uploaded it, staff included.
-2. **The person the event itself names**: the uploader of a file added or removed, the minter of a
-   link minted or redeemed, the revoker of a link revoked. Nothing else is looked up. When the event
-   is written by a call, that person counts only if they made the call, so a connection's id is never
-   taken for a person. A removal names its file's uploader, never the person removing it: a record
-   deleted before its file is removed names nobody, so the removal goes to the uploader. A file
-   uploaded through an upload link is written as the person who minted the link.
-3. **Nobody** (`none`) for a connection, a module acting as the system or for a consumer, a capability
+   that holds a person's id, in declaration order. A column holding something else, such as an
+   address, is skipped, and if none holds an id the next rule decides. A file on a customer's record
+   is the customer's, whoever uploaded it, staff included.
+2. **For a removal, the person its upload was classified to.** A record deleted before its file is
+   removed names nobody, so the removal follows the file's own `attachment.added`: a customer's file
+   stays the customer's.
+3. **The person the event itself names**: the uploader of a file added or removed, the minter of a
+   link minted or redeemed, the revoker of a link revoked. When the event is written by a call, that
+   person counts only if they made the call, so a connection's id is never taken for a person. A
+   removal goes to its file's uploader, never to the person removing it, who is recorded only as the
+   event's actor. A file uploaded through an upload link is written as the person who minted the link.
+4. **Nobody** (`none`) for a connection, a module acting as the system or for a consumer, a capability
    or another app.
 
 An event names one person. A record whose entity declares several subject columns gives the event to

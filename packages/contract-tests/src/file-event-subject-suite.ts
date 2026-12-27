@@ -1,7 +1,7 @@
 /**
  * Whose a kernel-written file event is (`fileEventClassified`, kernel `file-event-subject.ts`): the
  * record's first named person, else, for a removal, the person its upload was classified to, else the
- * person who acted, else nobody. A classified event is erased with its person, and a strict consumer of
+ * person the event's own payload names (the uploader, a link's minter or revoker), else nobody. A classified event is erased with its person, and a strict consumer of
  * the platform's file events reads it whole until then.
  *
  * Over `uploadLinkMod`: a `udoc` row names an owner and a reviewer, in that order, and the module's
@@ -106,13 +106,13 @@ export function fileEventSubjectContractSuite(adapterName: string, makeFixture: 
       expect((await classed('unlinked')).map((e) => e.subjectId)).toEqual([alice, alice, alice]);
     });
 
-    it("classifies a removal at its own moment: after its record is gone, to the uploader its payload names, never the remover", async () => {
+    it("classifies a removal at its own moment: after its record is gone, to the person its upload was classified to, never the remover", async () => {
       await (await as()).invoke('upl/doc', { id: 'gone', owner: carol });
       const file = await upload(doc('gone'));
       await (await as()).invoke('upl/drop-doc', { id: 'gone' });
-      // Another staff member removes it: the record names nobody now, and the payload names alice.
+      // Another staff member removes it: the record names nobody now, and its upload was carol's.
       await (await host.attachments(bob, t, s)).remove(file.id);
-      expect(await classed('gone')).toEqual([direct('attachment.added', carol), direct('attachment.removed', alice)]);
+      expect(await classed('gone')).toEqual([direct('attachment.added', carol), direct('attachment.removed', carol)]);
     });
 
     it("erases the person's file events and leaves everyone else's, after a strict consumer read them whole", async () => {

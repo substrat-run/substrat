@@ -154,6 +154,10 @@ const world = async (variant: Variant) => {
   // it, so it is never counted as kept, though it is on their record and names them.
   db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
     VALUES (?, 'attachment.added', 1, '2026-01-01', ?, ?, '{}', 'card', 'c1', 'direct', ?, ?)`).run(ulid(), t, s, who, JSON.stringify(attachment('card', 'c1', who)));
+  // One classified to another person that names them as its uploader: their erasure leaves it, so it is
+  // kept and counted.
+  db.prepare(`INSERT INTO _substrat_outbox (id, type, schema_version, occurred_at, tenant_id, scope_id, actor, entity_type, entity_id, pii_class, subject_id, payload)
+    VALUES (?, 'attachment.added', 1, '2026-01-01', ?, ?, '{}', 'card', 'c2', 'direct', ?, ?)`).run(ulid(), t, s, other, JSON.stringify(attachment('card', 'c2', who)));
   // Neither on a reached record nor naming the person, and not a file event: not counted.
   planted('attachment.download-link-minted', 'card', 'c2', { linkId: ulid(), entity: { entityType: 'card', entityId: 'c2' }, mintedBy: other });
   planted('card.updated', 'card', 'c1', { by: who });
@@ -194,7 +198,7 @@ describe('an erasure receipt says what stays in the scope', () => {
     opened.push(w.close);
     expect(w.classifiedHeld()).toBe(1);
     const receipt = await w.shred();
-    // The classified one is emptied, and only the unclassified ones are counted as kept (9 of 10 held).
+    // The classified one is emptied, and only the unclassified ones are counted as kept (10 of 11 held, one of them classified to someone else and naming them).
     expect(w.classifiedHeld()).toBe(0);
     expect(receipt.remaining).toEqual({
       attachmentsOnReached: [
@@ -204,17 +208,17 @@ describe('an erasure receipt says what stays in the scope', () => {
       notCounted: [{ module: '@test/remainder', entityType: 'rating', mode: 'custom' }],
       uploaded: { total: 2, outsideReached: 1 },
       keptText: [{ module: '@test/remainder', entityType: 'card', columns: ['notes', 'status', 'blobby', 'untyped', 'meta', 'kind', ...EXTRA.slice(0, 4)], more: 6 }],
-      attachmentEvents: 9,
+      attachmentEvents: 10,
     });
-    expect(w.fileEvents()).toBe(10);
+    expect(w.fileEvents()).toBe(11);
     expect(receipt.remainingNotes).toEqual([
       "2 files on the person's card records were kept.",
       "1 file on the person's stash records, which the erasure deleted, was kept.",
       "2 files uploaded under the person's id are kept in the scope, 1 of them on records not counted above.",
       "Text kept on the person's card records: notes, status, blobby, untyped, meta, kind, x1, x2, x3, x4 and 6 more.",
       KEPT_TEXT_RULE,
-      "9 events recording a file added to or removed from the person's records, uploaded by them, or a link to one are kept. " +
-        "An event classified to the person is emptied by the erasure and not counted here. The others are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
+      "10 events recording a file added to or removed from the person's records, uploaded by them, or a link to one are kept. " +
+        "An event recorded as the person's own data is emptied by the erasure and not counted here. Older events, and those recorded as someone else's, are kept unchanged: one recording a file added or removed holds the file's name, size, content hash and uploader " +
         "and the record it is on; one recording a link holds the record and the link's minter or revoker, and for an upload link the " +
         'file name it was minted for, if one was given. Not counted: events the scope no longer holds, copies of them outside it, ' +
         'and events that do not name the person about a record an earlier erasure deleted or on a record type named below as not counted.',
@@ -230,14 +234,14 @@ describe('an erasure receipt says what stays in the scope', () => {
     const w = await world('copyable');
     opened.push(w.close);
     const before = await w.copy();
-    expect((await w.shred()).remaining?.attachmentEvents).toBe(9);
+    expect((await w.shred()).remaining?.attachmentEvents).toBe(10);
     // The events stay, so a second erasure counts them again; the one on the deleted stash record names
     // someone else as uploader, and nothing left ties that record to the person.
-    expect((await w.shred()).remaining?.attachmentEvents).toBe(8);
+    expect((await w.shred()).remaining?.attachmentEvents).toBe(9);
     // A copy taken before the erasure is erased again as it loads (the stash record goes), and counts the same.
     await w.restore(before);
-    expect((await w.shred()).remaining?.attachmentEvents).toBe(8);
-    expect(w.fileEvents()).toBe(10);
+    expect((await w.shred()).remaining?.attachmentEvents).toBe(9);
+    expect(w.fileEvents()).toBe(11);
   });
 
   it('says a count was not made, never zero, for an entity with no single-column key', async () => {

@@ -1962,17 +1962,25 @@ the platform's audit records and the scope's own records):
     erasure. The events the kernel writes about a file (`attachment.added` and `attachment.removed`, an
     upload link minted, redeemed or revoked, and a download link minted or revoked) are classified as
     they are written (`file-event-subject.ts`): to the record's first named subject, read in the same
-    transaction, else to the person the event's own payload names (the uploader of an added or removed
+    transaction (a subject column holding something other than a person's id, such as an address, is
+    skipped), else, for a removal, to the person its upload was classified to (its `attachment.added`,
+    sought from the file's `createdAt` less a minute in the outbox's entity index, at most 256 of the
+    record's events), else to the person the event's own payload names (the uploader of an added or removed
     file, the minter of a minted or redeemed link, the revoker of a revoked one) when that is a person,
     else `none` (a connection, the system, a capability, another app). A person named by an event a
-    call writes counts only when they made the call. A removal goes to the uploader its payload names,
-    whoever removes the file, and that id is not checked: a file a connection or a capability uploaded
+    call writes counts only when they made the call. A removal never goes to the person removing the
+    file, who stands only in the actor. Past its upload's class it goes to the uploader its payload
+    names, and that id is not checked: a file a connection or a capability uploaded
     is removed under that connection's or capability's id, which no person's erasure names. A classified one is emptied
     with its person and sealed in the lake. One classified `none`, one classified to someone else, and
     one written before classification keep what they hold: a file's name, size, content hash and
     uploader and the record it is on; a link's record and its minter or revoker, and an upload link the
     file name it was minted for, if one was given. A consumer handed one erased before its delivery gets
-    no payload, and a strict parse dead-letters that delivery alone. The receipt counts the kept ones
+    no payload, and a strict parse dead-letters that delivery alone. A file event written after its
+    person's erasure, such as a file removed from their record later, is classified to them like any
+    other, and nothing empties it: its payload, the file's name included, stays in the scope, while the
+    lake gets it as `null`, the person's key being destroyed. A second erasure of the same person
+    empties it, as it empties every event classified to them that still holds a payload. The receipt counts the kept ones
     (`remaining.attachmentEvents`): those on a record the erasure reached and those naming the person
     as uploader, minter or revoker, over the events the scope still holds, and never one classified to
     the person, which the erasure empties. So neither an event the scope no longer keeps nor a copy of

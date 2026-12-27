@@ -590,7 +590,7 @@ const NOT_TEXT_TYPE = /\b(INT|INTEGER|TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT2|INT
  * file it was minted for. Each names the record it is on. One classified to the person is emptied by
  * the erasure; the erasure leaves every other as it is (`attachmentEvents`).
  */
-const FILE_EVENT_TYPES = [
+export const FILE_EVENT_TYPES: readonly string[] = [
   ATTACHMENT_ADDED,
   ATTACHMENT_REMOVED,
   ATTACHMENT_UPLOAD_LINK_MINTED,
@@ -598,7 +598,7 @@ const FILE_EVENT_TYPES = [
   ATTACHMENT_UPLOAD_LINK_REVOKED,
   ATTACHMENT_DOWNLOAD_LINK_MINTED,
   ATTACHMENT_DOWNLOAD_LINK_REVOKED,
-] as const;
+];
 
 /** Where each file event's payload names a person: the uploader, a link's minter, a link's revoker. */
 const FILE_EVENT_PEOPLE = ['$.attachment.createdBy', '$.mintedBy', '$.revokedBy'] as const;
