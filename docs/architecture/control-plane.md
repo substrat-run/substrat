@@ -325,6 +325,7 @@ reap's admin-log entry (`after.backupRef`, `null` when none was taken — "nobod
 this up" is a fact the witness states, not one an operator infers). The ordering is the
 whole guarantee: a store that throws aborts the reap with the scope intact, answered as a
 `502` that says so rather than a bare 500.
+A reap takes the copy unless the body says `backup: false`; on a plane with no backup store it is refused (`501`), and `backup: false` is what reaps there. An archive that asks for its copy first refuses in its own words: it was not archived and still serves.
 
 Three decisions worth not re-litigating:
 

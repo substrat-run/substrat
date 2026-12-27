@@ -3897,7 +3897,7 @@ describe('control-plane API', () => {
     // Unbind (the visible, reversible step) and only then does reap go through: the storage
     // wipe reaches the vertical, and the directory row SURVIVES here as a `reaped` tombstone.
     await host.admin.unbindHostname(staff, 'reap-me.example.com');
-    const reaped = await djson(`/tenants/${tR}/scopes/${sR}/reap`, 'POST');
+    const reaped = await delegated.request(`/tenants/${tR}/scopes/${sR}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: false }) });
     expect(reaped.status).toBe(200);
     expect(await reaped.json()).toMatchObject({ status: 'reaped' });
     expect(deletes).toEqual([sR]);
@@ -4110,7 +4110,7 @@ describe('control-plane API', () => {
       expect((await host.admin.getScopeRecord(staff, t, s))!.status).toBe('archived');
     });
 
-    it('backup:false is the explicit unrecoverable wipe; omitting it reaps unbacked only where no store exists', async () => {
+    it('backup:false is the explicit unrecoverable wipe; omitting it asks for a copy, which a plane with no store refuses', async () => {
       const order: string[] = [];
       const { store, committed } = fakeStore(order);
       const { t, s } = await archivedScope('opt-out-co');
@@ -4131,8 +4131,8 @@ describe('control-plane API', () => {
       expect(order).toEqual([`wipe:${s}`]);
       expect(committed).toHaveLength(0);
 
-      // And the pre-#493 caller — a bare POST with no body — still works where the
-      // platform has no store at all (self-host, embedded), rather than 501ing.
+      // A bare POST with no body asks for a copy, and a platform with no store cannot take one: it
+      // refuses, the scope stays archived, and `backup: false` is what reaps there.
       const bare = await archivedScope('legacy-caller-co');
       const noStore = createControlPlaneApi({
         host,
@@ -4143,8 +4143,16 @@ describe('control-plane API', () => {
         method: 'POST',
         headers: auth,
       });
-      expect(legacy.status).toBe(200);
-      expect(await legacy.json()).toMatchObject({ status: 'reaped', backup: null });
+      expect(legacy.status).toBe(501);
+      expect(await legacy.json()).toMatchObject({ reason: 'backup_failed' });
+      expect((await host.admin.getScopeRecord(staff, bare.t, bare.s))?.status).toBe('archived');
+      const explicit = await noStore.request(`/tenants/${bare.t}/scopes/${bare.s}/reap`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ backup: false }),
+      });
+      expect(explicit.status).toBe(200);
+      expect(await explicit.json()).toMatchObject({ status: 'reaped', backup: null });
     });
 
     it('refuses to back up a jurisdiction-pinned scope rather than move its data to the global store (K-32)', async () => {
