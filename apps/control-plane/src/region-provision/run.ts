@@ -1,4 +1,4 @@
-import { diskName, doubtsInWords, NO_TIME_SERVER, REGION_BUCKET_PREFIX, factsOf, interfacesInWords, networkRefusals, leftInWords, monthlyOf, nodeFirewall, plan, privateAddressOf, resourceName, stepsOf, stillCosting, type EarlierRun, type NodeStartKind, type PlannedStep, type ProvisionForm } from './plan.js';
+import { alsoLeft, diskName, doubtsInWords, NO_TIME_SERVER, REGION_BUCKET_PREFIX, factsOf, interfacesInWords, networkRefusals, leftInWords, monthlyOf, nodeFirewall, plan, privateAddressOf, resourceName, stepsOf, stillCosting, type EarlierRun, type NodeStartKind, type PlannedStep, type ProvisionForm } from './plan.js';
 import { CREATE_TIMEOUT_MS, LABELLED_KINDS, ProviderError, reachName, RUN_LABEL, type BucketHolds, type ChildKind, type Reach, type CloudProvider, type LabelledKind, type PriceList, type Resource, type ResourceKind, type ResourceSpec } from './provider.js';
 
 /**
@@ -1536,18 +1536,8 @@ async function undoOrCheck(record: RunRecord, deps: UndoDeps, options: UndoOptio
   const leftOver = [...kept, ...leftBilled, ...remaining].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i);
   let prices: PriceList | undefined;
   if (leftOver.length > 0) prices = await deps.provider.prices(record.form.zone).catch(() => undefined);
-  const found = leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason])));
-  // A create that was sent and whose result is not known may have made something no read shows: never "nothing
-  // billed", and no sum that could read low. Each is named with what to look for at the provider.
-  const unknownCreates = unaccounted.map((key) => {
-    const kind = kindOf(key);
-    const p = planned.find((x) => x.key === key);
-    const what = kind === 'access-key' && p?.parentKey ? `an access key of the user ${resourceName(runId, p.parentKey)}` : `a ${kind ?? key} named ${resourceName(runId, key)}`;
-    return `${what} with the label ${RUN_LABEL}=${runId}, or that name alone`;
-  });
-  const said: { words: string; monthly?: string; currency?: string } = unknownCreates.length === 0 ? found : {
-    words: `${found.words === 'Nothing billed is left.' ? '' : `${found.words} `}A create was sent and what it made is not known, so more may be billed than is said: look at the provider for ${unknownCreates.join('; ')}.`,
-  };
+  // Only a step whose create is open counts as unknown: a bucket left unproved was made and removed, and is named above.
+  const said = withUnknownCreates(leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason]))), record, open.map((s) => s.key).filter((k) => !accountedNow.includes(k)));
   const keptPriced = keptItems.map((k): KeptItem => {
     const r = kept.find((x) => x.id === k.id);
     const monthly = r ? monthlyOf(r, prices, record.form) : undefined;
@@ -1571,6 +1561,24 @@ async function undoOrCheck(record: RunRecord, deps: UndoDeps, options: UndoOptio
     ...(token === 'revoked' ? {} : { tokenExpiresAt: new Date(expires).toISOString() }),
     record: next,
   };
+}
+
+/**
+ * What is left, in words, with each create that was sent and whose result is not known (a step still open): never
+ * "nothing billed", and no sum that could read low. Each is named with what to look for at the provider; the label
+ * only for a kind that carries one.
+ */
+function withUnknownCreates(found: { words: string; monthly?: string; currency?: string }, record: RunRecord, keys: readonly string[]): { words: string; monthly?: string; currency?: string } {
+  if (keys.length === 0) return found;
+  const planned = stepsOf(record.form);
+  const look = keys.map((key) => {
+    const p = planned.find((x) => x.key === key);
+    const kind = p?.kind;
+    if (kind === 'access-key' && p?.parentKey) return `an access key of the user ${resourceName(record.runId, p.parentKey)}`;
+    const named = `a ${kind ?? key} named ${resourceName(record.runId, key)}`;
+    return kind !== undefined && (LABELLED_KINDS as readonly string[]).includes(kind) ? `${named}, with the label ${RUN_LABEL}=${record.runId} or by that name alone` : named;
+  });
+  return alsoLeft(found, `A create was sent and what it made is not known, so more may be billed than is said: look at the provider for ${look.join('; ')}.`);
 }
 
 /** What a later pass over an undo's kept things did. */
@@ -1678,7 +1686,9 @@ export async function removeKept(
 
   const leftOver = [...keptNow, ...leftBilled].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i);
   const prices = leftOver.length > 0 ? await deps.provider.prices(record.form.zone).catch(() => undefined) : undefined;
-  const said = leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason])));
+  // The undo's warning stands until its step is accounted: a pass over kept things never says less than the undo did.
+  const unknown = record.steps.filter((st) => stepOpen(st, deps.now(), UNCERTAIN_SETTLE)).map((st) => st.key);
+  const said = withUnknownCreates(leftInWords(leftOver, prices, record.form, new Map(keptItems.map((k) => [k.id, k.reason]))), record, unknown);
   const keptPriced = keptItems.map((k): KeptItem => {
     const r = keptNow.find((x) => x.id === k.id);
     const monthly = r ? monthlyOf(r, prices, record.form) : undefined;

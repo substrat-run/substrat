@@ -575,6 +575,21 @@ describe('a run', () => {
     expect(out.leftMonthly).toBeUndefined();
   });
 
+  it('a later pass over kept things still names a create whose result is not known', async () => {
+    const w = world();
+    w.cloud.failAlways.add(`create:${resourceName(RUN, 'server-1')}`);
+    w.begin();
+    await drive(w);
+    w.stop();
+    w.clock.t += 600_000;
+    const first = await w.undoing(w.undoDeps(NEW_TOKEN), { acceptUnaccounted: true, revokeAnyway: true });
+    expect(first.unaccounted).toEqual(['server-1']);
+    const out = await removeKept(w.store.get(RUN)!, first.keptItems, w.undoDeps('cloud-token-third-5e2a'), { tokenExpiresAt: new Date(w.clock.t + 3600_000).toISOString() });
+    expect(out.leftInWords).not.toBe('Nothing billed is left.');
+    expect(out.leftInWords).toContain(resourceName(RUN, 'server-1'));
+    expect(out.leftMonthly).toBeUndefined();
+  });
+
   it('refuses while another run of the region is live, so two runs cannot each pass the ceiling (finding 5)', async () => {
     const w = world();
     await advance(w.begin(RUN), w.deps);
@@ -1301,6 +1316,9 @@ describe('undo', () => {
     expect(out.left).toContainEqual(expect.objectContaining({ reason: expect.stringContaining('there is no read of one bucket') }));
     expect(out.removed.map((r) => r.kind).sort()).toEqual(['bucket', 'disk', 'disk', 'network', 'server', 'server', 'user', 'user']);
     expect(out).toMatchObject({ failed: [], remaining: [], unaccounted: ['bucket'], token: 'not-revoked' });
+    // The bucket's create was known and the bucket removed: no create is unknown, and the storage kept is priced.
+    expect(out.leftInWords).not.toContain('not known');
+    expect(out.leftInWords).toMatch(/EUR a month/);
     expect(await w.undoing(w.undoDeps(NEW_TOKEN), { deleteBucket: true, acceptUnaccounted: true, revokeAnyway: true })).toMatchObject({ token: 'revoked' });
     expect(w.cloud.resources.map((r) => r.id).sort()).toEqual(['person', storage, 'their-bucket'].sort());
   });
