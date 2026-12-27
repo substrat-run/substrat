@@ -38,11 +38,13 @@ or revoked. Each event is classified when it is written, in this order:
    entity declares `erasure: { subjects: [...] }`, the event belongs to the first of those columns
    that holds a person's id, in declaration order. A file on a customer's record is the customer's,
    whoever uploaded it, staff included.
-2. **For a removal, the person its upload was classified to**, when the record names nobody. A
-   record deleted before its file is removed names nobody, so the removal follows the upload.
-3. **The person who acted**: the uploader, the remover, or the link's minter or revoker, when that
-   is a person. A file uploaded through an upload link is written as the person who minted the link.
-4. **Nobody** (`none`) for a connection, a module acting as the system or for a consumer, a capability
+2. **The person the event itself names**: the uploader of a file added or removed, the minter of a
+   link minted or redeemed, the revoker of a link revoked. Nothing else is looked up. When the event
+   is written by a call, that person counts only if they made the call, so a connection's id is never
+   taken for a person. A removal names its file's uploader, never the person removing it: a record
+   deleted before its file is removed names nobody, so the removal goes to the uploader. A file
+   uploaded through an upload link is written as the person who minted the link.
+3. **Nobody** (`none`) for a connection, a module acting as the system or for a consumer, a capability
    or another app.
 
 An event names one person. A record whose entity declares several subject columns gives the event to

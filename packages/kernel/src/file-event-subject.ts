@@ -11,11 +11,13 @@
  * 1. **The record's own declared subject**: the first non-null of the `subjects` columns its entity
  *    declares for erasure, in declaration order, read from the row the event's entity names, in the
  *    transaction that writes the event. A file about a person's record is theirs, whoever uploaded it.
- * 2. For `attachment.removed`, when the record names none (or is gone): **the subject its
- *    `attachment.added` event was written with**, so a file's removal is classified as its upload was.
- * 3. **The person who acted**, when the call was made by a person (a principal, staff included): the
- *    uploader, the remover, or the link's minter or revoker.
- * 4. Otherwise `none`: a connection, a module acting as the system or for a consumer, a capability or
+ * 2. **The person the event's own payload names**: the uploader of an added or removed file
+ *    (`attachment.createdBy`), the minter of a minted or redeemed link (`mintedBy`), the revoker of a
+ *    revoked one (`revokedBy`). Nothing else is looked up. Written by a call, it counts only when it is
+ *    the person who made the call (a principal, staff included), so a connection's or a capability's
+ *    id is never taken for a person. A removal names its file's uploader, not the remover, and the call
+ *    that removes it cannot vouch for that: it counts when it is an id.
+ * 3. Otherwise `none`: a connection, a module acting as the system or for a consumer, a capability or
  *    another app.
  *
  * Each event is classified at its own moment: a removal after its record is deleted finds no record
@@ -92,23 +94,17 @@ export function recordSubjectOf(src: FileEventSubjectSource, entity: { entityTyp
   return null;
 }
 
-/** The subject the `attachment.added` event of one attachment was written with, or null. */
-function addedSubjectOf(src: FileEventSubjectSource, entity: { entityType: string; entityId: string }, attachmentId: string): string | null {
-  // The record's own events, on the outbox's entity index; the file's upload among them.
-  const [row] = src.sql.query<{ subject_id: string | null }>(
-    `SELECT subject_id FROM _substrat_outbox
-      WHERE entity_type = ? AND entity_id = ? AND type = ? AND subject_id IS NOT NULL
-        AND json_extract(payload, '$.attachment.id') = ?
-      ORDER BY id DESC LIMIT 1`,
-    [entity.entityType, entity.entityId, ATTACHMENT_ADDED, attachmentId],
-  );
-  return row?.subject_id ?? null;
+/** The person a file event's own payload names: its file's uploader, or its link's minter or revoker. */
+function payloadPersonOf(event: DomainEventInput): string | null {
+  const p = event.payload as { attachment?: { createdBy?: unknown }; mintedBy?: unknown; revokedBy?: unknown } | null;
+  const named =
+    event.type === ATTACHMENT_ADDED || event.type === ATTACHMENT_REMOVED
+      ? p?.attachment?.createdBy
+      : event.type === ATTACHMENT_UPLOAD_LINK_REVOKED || event.type === ATTACHMENT_DOWNLOAD_LINK_REVOKED
+        ? p?.revokedBy
+        : p?.mintedBy;
+  return typeof named === 'string' ? named : null;
 }
-
-const attachmentIdOf = (payload: unknown): string | null => {
-  const attachment = (payload as { attachment?: { id?: unknown } } | null)?.attachment;
-  return typeof attachment?.id === 'string' ? attachment.id : null;
-};
 
 /**
  * A kernel-written event, classified when it is a file event that names a person (see the file
@@ -118,11 +114,10 @@ const attachmentIdOf = (payload: unknown): string | null => {
 export function fileEventClassified(src: FileEventSubjectSource, event: DomainEventInput, actingPerson: string | null): DomainEventInput {
   if (!FILE_EVENT_TYPES.includes(event.type) || event.piiClass !== 'none') return event;
   let subject = recordSubjectOf(src, event.entity);
-  if (subject === null && event.type === ATTACHMENT_REMOVED) {
-    const id = attachmentIdOf(event.payload);
-    if (id !== null) subject = addedSubjectOf(src, event.entity, id);
+  if (subject === null) {
+    const named = payloadPersonOf(event);
+    if (named !== null && (event.type === ATTACHMENT_REMOVED || named === actingPerson)) subject = named;
   }
-  if (subject === null) subject = actingPerson;
   if (subject === null) return event;
   const parsed = dataSubjectId.safeParse(subject);
   return parsed.success ? { ...event, piiClass: 'direct', subjectId: parsed.data } : event;

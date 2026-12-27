@@ -42,6 +42,7 @@ export function fileEventSubjectContractSuite(adapterName: string, makeFixture: 
     const staff = platformActorId.parse(ulid());
     // Staff of the tenant: holds the write key everywhere. Customers are named on records only.
     const alice: PrincipalId = principalId.parse(ulid());
+    const bob: PrincipalId = principalId.parse(ulid());
     const carol = dataSubjectId.parse(ulid());
     const dave = dataSubjectId.parse(ulid());
     const doc = (id: string): EntityRef => ({ entityType: 'udoc', entityId: id });
@@ -67,6 +68,7 @@ export function fileEventSubjectContractSuite(adapterName: string, makeFixture: 
       await host.provisionBlobStore(staff, { tenantId: t, vertical: 'upl-vertical', binding: 'ATTACHMENTS' });
       await host.admin.defineRole(staff, t, { key: 'owner', permissions: [UPL_READ, UPL_WRITE], source: 'vertical' });
       await host.admin.assignRole(staff, { principalId: alice, roleKey: 'owner', node: { tenantId: t, scopeId: null } });
+      await host.admin.assignRole(staff, { principalId: bob, roleKey: 'owner', node: { tenantId: t, scopeId: null } });
     });
 
     afterAll(async () => {
@@ -104,13 +106,13 @@ export function fileEventSubjectContractSuite(adapterName: string, makeFixture: 
       expect((await classed('unlinked')).map((e) => e.subjectId)).toEqual([alice, alice, alice]);
     });
 
-    it('classifies a removal at its own moment: after its record is gone, as its upload was', async () => {
+    it("classifies a removal at its own moment: after its record is gone, to the uploader its payload names, never the remover", async () => {
       await (await as()).invoke('upl/doc', { id: 'gone', owner: carol });
       const file = await upload(doc('gone'));
       await (await as()).invoke('upl/drop-doc', { id: 'gone' });
-      await (await files()).remove(file.id);
-      // Not the remover: the record names nobody now, and the file was carol's.
-      expect(await classed('gone')).toEqual([direct('attachment.added', carol), direct('attachment.removed', carol)]);
+      // Another staff member removes it: the record names nobody now, and the payload names alice.
+      await (await host.attachments(bob, t, s)).remove(file.id);
+      expect(await classed('gone')).toEqual([direct('attachment.added', carol), direct('attachment.removed', alice)]);
     });
 
     it("erases the person's file events and leaves everyone else's, after a strict consumer read them whole", async () => {

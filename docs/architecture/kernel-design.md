@@ -1964,7 +1964,10 @@ the platform's audit records and the scope's own records):
     they are written (`file-event-subject.ts`): to the record's first named subject, read in the same
     transaction, else to the person the event's own payload names (the uploader of an added or removed
     file, the minter of a minted or redeemed link, the revoker of a revoked one) when that is a person,
-    else `none` (a connection, the system, a capability, another app). A classified one is emptied
+    else `none` (a connection, the system, a capability, another app). A person named by an event a
+    call writes counts only when they made the call. A removal goes to the uploader its payload names,
+    whoever removes the file, and that id is not checked: a file a connection or a capability uploaded
+    is removed under that connection's or capability's id, which no person's erasure names. A classified one is emptied
     with its person and sealed in the lake. One classified `none`, one classified to someone else, and
     one written before classification keep what they hold: a file's name, size, content hash and
     uploader and the record it is on; a link's record and its minter or revoker, and an upload link the
