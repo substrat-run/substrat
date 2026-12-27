@@ -8,9 +8,9 @@
 import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 
-const ELEMENTS = ['app-shell', 'assistant', 'auth-gate', 'avatar', 'date-input', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
+const ELEMENTS = ['app-shell', 'assistant', 'auth-gate', 'avatar', 'date-input', 'entity-detail', 'entity-form', 'entity-table', 'kanban', 'reference-picker', 'user-menu'];
 
-/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./app-shell` draws the user menu, and `./entity-form` the date input and reference picker it draws. */
+/** Which elements each subpath ships. `./user-menu` draws a `<sub-avatar>`, so it carries one, `./app-shell` draws the user menu, `./entity-detail` the table its related lists are, and `./entity-form` the date input and reference picker it draws. */
 const CARRIES: Record<string, string[]> = {
   './app-shell': ['app-shell', 'avatar', 'user-menu'],
   './app-shell-model': [],
@@ -19,6 +19,8 @@ const CARRIES: Record<string, string[]> = {
   './auth-gate': ['auth-gate'],
   './avatar': ['avatar'],
   './user-menu': ['avatar', 'user-menu'],
+  './entity-detail': ['entity-detail', 'entity-table'],
+  './entity-detail-model': [],
   './entity-table': ['entity-table'],
   './entity-table-model': [],
   './kanban': ['kanban'],
@@ -80,7 +82,7 @@ describe('subpaths', () => {
     expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([...elements].sort());
   });
 
-  it.each(['./app-shell-model', './assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
+  it.each(['./assistant-model', './date-input-model', './entity-form-model', './entity-table-model', './kanban-model', './reference-picker-model', './session'])('%s imports nothing, so a helper costs no element', (path) => {
     expect([...reach(path.slice(2))]).toEqual([path.slice(2)]);
   });
 
@@ -93,8 +95,19 @@ describe('subpaths', () => {
     expect(exported).toEqual(expect.arrayContaining(modules));
   });
 
+  it('has the app shell’s model reach only the shared link rule', () => {
+    expect([...reach('app-shell-model')].sort()).toEqual(['app-shell-model', 'internal/safe-href']);
+  });
+
   it('keeps the app shell off the root: only /app-shell and /app-shell-model carry it', () => {
     expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('app-shell'))).toEqual([]);
     expect(sourceOf('index')).not.toMatch(/app-shell/);
+  });
+
+  it('keeps the detail view off the root, and its model clear of every element', () => {
+    expect(runtimeImports(sourceOf('index')).filter((spec) => spec.includes('entity-detail'))).toEqual([]);
+    const reached = reach('entity-detail-model');
+    expect(ELEMENTS.filter((element) => reached.has(element))).toEqual([]);
+    expect([...reached].filter((spec) => !spec.startsWith('.') && !/^(entity-|internal\/)/.test(spec))).toEqual([]);
   });
 });

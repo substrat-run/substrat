@@ -149,6 +149,7 @@ import '@awesome.me/webawesome/dist/components/spinner/spinner.js';
 import { css, html, nothing, svg, type PropertyValues, type TemplateResult } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { LabelsController, ownWords, registerLabels } from './internal/labels.js';
+import { renderCell } from './internal/cell.js';
 import { langOf } from './internal/lang.js';
 import SubstratElement from './internal/substrat-element.js';
 import {
@@ -161,6 +162,7 @@ import {
   emptyReason,
   layoutEntries,
   moveColumn,
+  splitActions,
   toggleColumn,
   type BulkOutcome,
   type ColumnSpec,
@@ -375,9 +377,6 @@ const OWN_CLICK = 'a,button,input,select,textarea,label,summary,[role="button"],
 
 /** A column's own width. `min-width` too: the first column otherwise keeps its claim on the slack. */
 const widthOf = <T, S extends string>(c: Column<T, S>) => (c.width ? `width:${c.width};min-width:${c.width}` : nothing);
-
-/** At most this many actions show on a row; past that, the first stays and the rest go in "More". */
-const INLINE_ACTIONS = 2;
 
 /** How far a finger may wander during a long press before it is a scroll, in CSS pixels. */
 const LONG_PRESS_SLOP = 8;
@@ -1946,15 +1945,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
     if (c.mount) return html`<slot name=${slotOf(c.key, key)}></slot>`;
     if (c.render) return c.render(row);
     const cell = cellText(c, row, now, this.#l, this.#w);
-    const href = cell.blank ? null : c.href?.(row, state.query);
-    const body =
-      c.kind === 'badge' && !cell.blank
-        ? html`<wa-badge lang=${this.#l} variant=${cell.tone ?? 'neutral'} appearance="filled">${cell.text}</wa-badge>`
-        : c.kind === 'code' && !cell.blank
-          ? html`<code>${cell.text}</code>`
-          : cell.text;
-    if (href) return html`<a href=${href} title=${cell.title ?? nothing}>${body}</a>`;
-    return html`<span class=${cell.blank ? 'blank' : nothing} title=${cell.title ?? nothing}>${body}</span>`;
+    return renderCell(cell, c.kind, this.#l, cell.blank ? null : c.href?.(row, state.query));
   }
 
   #table(state: TableState<T, S>) {
@@ -2156,9 +2147,7 @@ export class SubEntityTable<T = unknown, S extends string = string> extends Subs
   }
 
   #rowActions(actions: RowAction<T>[], row: T, key: string, name: string, state: TableState<T, S>) {
-    const chosen = actions.some((a) => a.menu);
-    const inline = chosen ? actions.filter((a) => !a.menu) : actions.length <= INLINE_ACTIONS ? actions : actions.slice(0, 1);
-    const more = actions.filter((a) => !inline.includes(a));
+    const { inline, more } = splitActions(actions);
     const busy = state.busy === key;
     const blocked = state.busy !== null && !busy;
     return html`${inline.map(

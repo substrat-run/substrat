@@ -38,9 +38,9 @@ describe('the shell’s navigation', () => {
     ]);
   });
 
-  it('draws only a hash, a path or an http(s) address as a link', () => {
-    expect(['#/items', '/people', 'items', 'https://example.com/x', '//example.com'].map(safeHref)).toEqual(['#/items', '/people', 'items', 'https://example.com/x', '//example.com']);
-    expect(['javascript:alert(1)', ' JavaScript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'vbscript:x', 'mailto:a@b.c'].map(safeHref)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+  it('draws a hash, a path, an http(s), mail or phone address as a link, and nothing else', () => {
+    expect(['#/items', '/people', 'items', 'https://example.com/x', '//example.com', 'mailto:a@b.c', 'tel:+4612345'].map(safeHref)).toEqual(['#/items', '/people', 'items', 'https://example.com/x', '//example.com', 'mailto:a@b.c', 'tel:+4612345']);
+    expect(['javascript:alert(1)', ' JavaScript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'vbscript:x'].map(safeHref)).toEqual([undefined, undefined, undefined, undefined, undefined]);
   });
 
   it('matches an absolute address on the page’s own origin by its route, and never one on another origin', () => {
