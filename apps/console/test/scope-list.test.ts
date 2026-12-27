@@ -121,7 +121,6 @@ describe('scope backups and retention', () => {
     expect(backupExpiry(copy, zero)).toBe('Next sweep');
     expect(backupExpiry(copy, unset)).toBe('No expiry set');
     expect(backupExpiry(copy, null)).toBe('Unknown');
-    expect(scopeExpiry(fleet[5]!, zero)).toMatch(/next sweep/);
     expect(scopeExpiry(fleet[5]!, unset)).toMatch(/No archive expiry/);
     expect(scopeExpiry(fleet[5]!, null)).toMatch(/unknown/);
     expect(scopeExpiry(fleet[0]!, zero)).toBeNull();

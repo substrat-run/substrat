@@ -218,7 +218,6 @@ export function scopeExpiry(scope: Scope, retention: PlatformRetention | null): 
   const archive = retentionReapDueAt(scope, days ?? undefined);
   const first = [copy, archive].filter((at): at is string => at !== null).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   if (!first) return retention.archivedScopeDays === null ? 'No archive expiry set' : 'Archive date unknown';
-  if (archive && retention.archivedScopeDays === 0) return 'Eligible for erasure at the next sweep';
   return `Eligible for erasure from ${sayMoment(first)}`;
 }
 

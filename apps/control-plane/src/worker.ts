@@ -124,6 +124,7 @@ import {
   OWNED_REAP_HORIZON_MS,
   retentionReapDueAt,
   scopeRetentionDays,
+  retentionWindowDays,
   retentionCutoff,
   snapshotReapDueAt,
   tenantReapDueAt,
@@ -4055,13 +4056,21 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
 const REVIEW_ENTITLEMENT_READER = platformActorId.parse('01JZ00000000000000000000RV');
 
 /**
- * `SCOPE_RETENTION_DAYS` → the sweep's `reapArchivedAfterDays`, or `undefined` when
- * unset/blank/invalid so the kernel skips the reap phase. A non-negative integer only:
- * a garbled value must disable auto-reap, never coerce to `0` and reap everything the
- * next sweep sees. `0` is honored (reap on the first pass) — an operator can ask for it.
+ * A retention window setting (`TENANT_RETENTION_DAYS`, `SCOPE_BACKUP_RETENTION_DAYS`, `ACCESS_LOG_RETENTION_DAYS`) as
+ * a count of days, or `undefined` when unset/blank/unreadable so the kernel skips the phase. Whole decimal digits
+ * only, and not past what a date holds: a garbled value (`0x1e`, `1e1`, `+5`, `1.0`) must disable the phase, never
+ * arm a deletion. `0` is honored for these windows (reap on the first pass), as before. The archived-scope window
+ * (`SCOPE_RETENTION_DAYS`) is read by the kernel's `scopeRetentionDays`, where `0` is no window.
  */
 function parseRetentionDays(raw: string | undefined): number | undefined {
-  return parseNonNegativeInteger(raw);
+  return retentionWindowDays(raw);
+}
+
+/** A window setting that is set and not readable disables its phase; the log says which, once per pass. */
+function windowOf(setting: string, raw: string | undefined, read: (raw: string | undefined) => number | undefined): number | undefined {
+  const days = read(raw);
+  if (days === undefined && raw !== undefined && raw.trim() !== '') console.warn(JSON.stringify({ retention: 'unreadable-setting', setting }));
+  return days;
 }
 
 /**
@@ -7819,7 +7828,7 @@ export default {
         // (its storage is CP-less), then the in-process reapScope for the directory
         // transition + audit. Left unset ⇒ the kernel skips the phase, so a deployment that
         // has not chosen a retention window never auto-deletes an app's data.
-        reapArchivedAfterDays: scopeRetentionDays(env.SCOPE_RETENTION_DAYS),
+        reapArchivedAfterDays: windowOf('SCOPE_RETENTION_DAYS', env.SCOPE_RETENTION_DAYS, scopeRetentionDays),
         reapScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId),
         // The tenant reap's per-scope reap: the same, holding the tenant to `deleting` (D-71).
         reapTenantScopeFn: (tenantId, scopeId) => reapRetainedScope(retainedReapDeps, tenantId, scopeId, { whileTenantDeleting: true }),
@@ -7828,7 +7837,7 @@ export default {
         // scope's DO in its vertical deployment → reapScope), then clears the directory via
         // reapTenant — so the orchestrated per-scope wipe applies here without a separate
         // override. Left unset ⇒ the kernel skips the phase.
-        reapDeletingAfterDays: parseRetentionDays(env.TENANT_RETENTION_DAYS),
+        reapDeletingAfterDays: windowOf('TENANT_RETENTION_DAYS', env.TENANT_RETENTION_DAYS, parseRetentionDays),
         // #4379: the pass reaps a tenant itself only where no due-work object is bound; there, as for a
         // staff reap, the removal of its studio workspace is armed first, which refuses without one.
         ...(withTenantStudioEnd(env).tenantStudioEnd
@@ -8369,8 +8378,8 @@ export default {
       // must not sink the sweep, but it must be loud, because a lifecycle rule that has
       // been quietly failing is a cost leak wearing a policy's name.
       try {
-        const scopeBackupDays = parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS);
-        const accessLogDays = parseRetentionDays(env.ACCESS_LOG_RETENTION_DAYS);
+        const scopeBackupDays = windowOf('SCOPE_BACKUP_RETENTION_DAYS', env.SCOPE_BACKUP_RETENTION_DAYS, parseRetentionDays);
+        const accessLogDays = windowOf('ACCESS_LOG_RETENTION_DAYS', env.ACCESS_LOG_RETENTION_DAYS, parseRetentionDays);
         const scopeCopies =
           scopeBackupDays !== undefined && env.SCOPE_BACKUPS
             ? await pruneScopeBackups(env.SCOPE_BACKUPS, { olderThanDays: scopeBackupDays })
