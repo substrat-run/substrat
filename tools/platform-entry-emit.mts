@@ -240,6 +240,8 @@ const sweeper = await bundle(
     `  intervalMs: ${SWEEPER_INTERVAL_MS},`,
     // This sweeper ships inside the platform, whose drain reads the pulse list: the deploy order holds by construction.
     `  scriptPulse: () => true,`,
+    // K-69: under the net's `on`, a pass that would skip every scope is left out, not run every interval.
+    `  sleepToNet: true,`,
     `  versionId: (env) => env.SUBSTRAT_VERSION_ID ?? null,`,
     `  host(env) {`,
     `    const hostFor = registeredScopeSweepHost();`,

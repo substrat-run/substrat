@@ -63,7 +63,7 @@ import {
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
 import { definePlatformSweeperDO } from '../src/platform-sweeper-do.js';
-import { defineScopeSweeperDO } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_INTERVAL_MS, defineScopeSweeperDO, type ScopeSweeperDoConfig } from '../src/scope-sweeper-do.js';
 import { defineDeliveryBrokerDO, type DeliveryBrokerRelayRpc, type DeliveryBrokerRpc } from '../src/delivery-broker-do.js';
 import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/delivery-broker-platform.js';
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
@@ -1536,9 +1536,8 @@ export interface SweepNetTestState {
 export const sweepNetTest = (): SweepNetTestState =>
   ((globalThis as Record<symbol, SweepNetTestState>)[SWEEP_NET_TEST] ??= { mode: undefined, switches: {}, version: null, answers: {}, visits: {} });
 export const SWEEP_NET_TEST_INTERVAL_MS = 60_000;
-const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
-  intervalMs: 3_600_000,
-  netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS,
+const netSweeperConfig = (timing: { intervalMs: number; netIntervalMs: number; sleepToNet?: boolean }): ScopeSweeperDoConfig<{ SUBSTRAT_SWEEP_NET?: string }> => ({
+  ...timing,
   schedulePulse: () => sweepNetTest().pulse !== false,
   scriptPulse: () => sweepNetTest().scriptPulse !== false,
   pulsesPerReport: () => sweepNetTest().perReport ?? 1000,
@@ -1580,23 +1579,37 @@ const NetSweeperBase = defineScopeSweeperDO<{ SUBSTRAT_SWEEP_NET?: string }>({
     };
   },
 });
+/** The env the net sweepers read their switches from: the shared state, on every read. */
+const netSweeperEnv = (env: Record<string, never>) => ({
+  ...env,
+  get SUBSTRAT_SWEEP_NET() {
+    return sweepNetTest().mode;
+  },
+  get SUBSTRAT_EXECUTOR_FIRST_DUE() {
+    return sweepNetTest().switches.firstDue;
+  },
+  get SUBSTRAT_CADENCE_DUE() {
+    return sweepNetTest().switches.cadence;
+  },
+  get SUBSTRAT_PURGE_DUE() {
+    return sweepNetTest().switches.purge;
+  },
+});
+const NetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: 3_600_000, netIntervalMs: SWEEP_NET_TEST_INTERVAL_MS }));
 export class NetSweeperDO extends NetSweeperBase {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
-    super(ctx, {
-      ...env,
-      get SUBSTRAT_SWEEP_NET() {
-        return sweepNetTest().mode;
-      },
-      get SUBSTRAT_EXECUTOR_FIRST_DUE() {
-        return sweepNetTest().switches.firstDue;
-      },
-      get SUBSTRAT_CADENCE_DUE() {
-        return sweepNetTest().switches.cadence;
-      },
-      get SUBSTRAT_PURGE_DUE() {
-        return sweepNetTest().switches.purge;
-      },
-    });
+    super(ctx, netSweeperEnv(env));
+  }
+}
+/**
+ * K-69 (`sleepToNet`): the same fake host with the platform sweeper's timing, a two-minute gap and the
+ * twenty-minute net, and the loop sleeping to its earliest mark.
+ */
+export const SLEEP_NET_TEST_GAP_MS = 120_000;
+const SleepNetSweeperBase = defineScopeSweeperDO(netSweeperConfig({ intervalMs: SLEEP_NET_TEST_GAP_MS, netIntervalMs: SWEEP_NET_INTERVAL_MS, sleepToNet: true }));
+export class SleepNetSweeperDO extends SleepNetSweeperBase {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, netSweeperEnv(env));
   }
 }
 

@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { scopeId, sweepRunsPayload, tenantId, type ScopeId } from '@substrat-run/contracts';
 import { EXECUTOR_FIRST_DUE_BINDING as KERNEL_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM as KERNEL_FIRST_DUE_BY_ALARM, SWEEP_NET_BINDING as KERNEL_SWEEP_NET_BINDING, SWEEP_NET_MODES, ulid } from '@substrat-run/kernel';
 import { EXECUTOR_FIRST_DUE_BINDING, EXECUTOR_FIRST_DUE_BY_ALARM } from '../src/scope-do.js';
-import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, sweepNetOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
+import { SWEEP_NET_BINDING, SWEEP_NET_INTERVAL_MS, SWEEP_SLEEP_VERSION_KEY, SWEEP_NET_OPERATION, SWEEP_NET_PREFIX, SWEEP_NET_ROWS_PER_PASS, netMarkAt, netVisitAt, schedulePulseDue, sweepNetOf, type ScopeSweepOutcome, type ScopeSweepReport, type SweepNetMark } from '../src/scope-sweeper-do.js';
 import { sweepReportCarriesPulses } from '../src/host.js';
-import { SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
+import { SLEEP_NET_TEST_GAP_MS, SWEEP_NET_TEST_INTERVAL_MS, sweepNetTest, type SweepNetAnswer } from './worker.js';
 
 /**
  * K-69: the sweeper's net (`SUBSTRAT_SWEEP_NET`). Where a visit proves that the scope's own alarm holds
@@ -411,6 +411,80 @@ describe('the sweeper’s net (K-69, SUBSTRAT_SWEEP_NET)', () => {
     expect(netVisitAt(now, 20 * 60_000) % tenMinutes).toBe(0);
     // Shorter than the pulse period, it is not aligned.
     expect(netVisitAt(now, 60_000)).toBe(now + 60_000);
+  });
+});
+
+describe('the platform sweeper sleeps to its earliest net mark (K-69, sleepToNet)', () => {
+  const sleeperOf = () => env.SLEEP_NET_SWEEPER.get(env.SLEEP_NET_SWEEPER.idFromName(ulid())) as unknown as DurableObjectStub & NetSweeper & { ensureArmed(): Promise<{ armed: boolean; alarmAt: number }> };
+  const alarmOf = (stub: DurableObjectStub) => runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+  const earliest = async (stub: DurableObjectStub, ...scopes: ScopeId[]) => Math.min(...(await Promise.all(scopes.map(async (s) => (await markOf(stub, s))!.at))));
+  /** Every key a storage put or delete touches, and each alarm set, from here on, per table: `kv` and `alarm`. */
+  const tallied = (stub: DurableObjectStub) =>
+    runInDurableObject(stub, (_i, state) => {
+      const tally: Record<string, number> = {};
+      const storage = state.storage as unknown as Record<string, (...a: unknown[]) => unknown>;
+      for (const [method, table] of [['put', 'kv'], ['delete', 'kv'], ['setAlarm', 'alarm']] as const) {
+        const original = storage[method]!.bind(state.storage);
+        storage[method] = (key: unknown, ...rest: unknown[]) => {
+          tally[table] = (tally[table] ?? 0) + (table === 'alarm' || typeof key === 'string' ? 1 : Array.isArray(key) ? key.length : Object.keys(key as object).length);
+          return original(key, ...rest);
+        };
+      }
+      (globalThis as Record<symbol, unknown>)[Symbol.for(`substrat.test.sleep-tally:${state.id.toString()}`)] = tally;
+    });
+  const tallyOf = (stub: DurableObjectStub) =>
+    runInDurableObject(stub, (_i, state) => ({ ...((globalThis as Record<symbol, Record<string, number>>)[Symbol.for(`substrat.test.sleep-tally:${state.id.toString()}`)] ?? {}) }));
+
+  it('a pass after which every scope holds a mark sleeps to the earliest one; a pass that skips them all sleeps again, writing one alarm and nothing else', async () => {
+    const sweeper = sleeperOf();
+    const a = await noted(sweeper);
+    const b = await noted(sweeper);
+    const before = Date.now();
+    expect((await reportOf(sweeper)).net).toMatchObject({ proven: 2 });
+    const mark = await earliest(sweeper, a, b);
+    // A visit's mark is at the start of the pulse window ten to twenty minutes on, past the gap: the loop sleeps to it.
+    expect(mark).toBeGreaterThan(before + SLEEP_NET_TEST_GAP_MS);
+    expect(await alarmOf(sweeper)).toBe(mark);
+    expect(await runInDurableObject(sweeper, (_i, state) => state.storage.get(SWEEP_SLEEP_VERSION_KEY))).toBe('null');
+    // The budget: a pass that skips every scope writes the alarm, per table, and nothing more (the version is
+    // written once, not on every sleep).
+    await tallied(sweeper);
+    expect((await reportOf(sweeper)).net).toMatchObject({ skipped: 2, proven: 0 });
+    expect(await tallyOf(sweeper)).toEqual({ alarm: 1 });
+    expect(await alarmOf(sweeper)).toBe(mark);
+    expect(visits(a) + visits(b)).toBe(2);
+  });
+
+  it('a scope noted while the loop sleeps brings it back within the gap, and a pass that cannot mark every scope keeps the gap', async () => {
+    const sweeper = sleeperOf();
+    await noted(sweeper);
+    await reportOf(sweeper);
+    expect(await alarmOf(sweeper)).toBeGreaterThan(Date.now() + SLEEP_NET_TEST_GAP_MS);
+    // A scope whose first attempts are the pass's proves nothing, so it holds no mark.
+    await noted(sweeper, { drain: drained });
+    expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+    await reportOf(sweeper);
+    expect(await alarmOf(sweeper)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  it('after the version changed, the first call into a new instance brings the loop back within the gap', async () => {
+    const sweeper = sleeperOf();
+    await noted(sweeper);
+    await reportOf(sweeper);
+    expect(await alarmOf(sweeper)).toBeGreaterThan(Date.now() + SLEEP_NET_TEST_GAP_MS);
+    // A deploy: new code, so a new instance, under another version.
+    sweepNetTest().version = 'v2';
+    await expect(() => runInDurableObject(sweeper, (_i, state) => state.abort('a new version'))).rejects.toThrow();
+    const again = env.SLEEP_NET_SWEEPER.get(sweeper.id) as unknown as DurableObjectStub & { ensureArmed(): Promise<unknown> };
+    await again.ensureArmed();
+    expect(await alarmOf(again)).toBeLessThanOrEqual(Date.now() + SLEEP_NET_TEST_GAP_MS);
+  });
+
+  it('a sweeper not told to sleep keeps its interval, every scope marked or not', async () => {
+    const sweeper = sweeperOf();
+    await noted(sweeper);
+    await reportOf(sweeper);
+    expect(await alarmOf(sweeper)).toBeGreaterThan(Date.now() + SWEEP_NET_TEST_INTERVAL_MS);
   });
 });
 
