@@ -37,10 +37,12 @@ const VERSION_PAGE = 100;
  * through it. An app whose every install is gone from the directory altogether is no link.
  *
  * A link through the past (an uninstalled install's last version, or every version of an app whose running one cannot be
- * read) counts only while no live install of the same app names a different master: the app's people now come from
- * elsewhere, so the walk does not follow the old one. Such a link is named in `notReached` (when given) and not walked,
- * and a scope judged by its past versions further down than the master's own dependents is not reached either. The
- * master's own dependents are judged as before.
+ * read) leads on only while no live install of the same app names a different master: the app's people now come from
+ * elsewhere, so the walk does not follow the old one. A scope judged by its past further down than the master's own
+ * dependents is not taken through such a link either; one of the master's own dependents is still erased, as before,
+ * but the walk does not go on through it. Every scope that only a contradicted link leads to is named in `notReached`
+ * (when given), with its reason; a scope any link that holds leads to is reached. The result does not depend on the
+ * order the scopes are listed in.
  */
 export async function dependentsOf(
   admin: Pick<HostAdmin, 'listScopes' | 'verticalServing' | 'versionManifest' | 'listVersions' | 'getTenant'>,
@@ -103,30 +105,47 @@ export async function dependentsOf(
     if (masters.length > 0) candidates.push({ scope, masters, link: false, past: true });
   }
 
-  // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once.
-  const dependents: DependentScope[] = [];
-  const reached = new Set<string>();
-  const apps = [masterApp];
-  for (let i = 0; i < apps.length; i += 1) {
-    const app = apps[i]!;
-    for (const { scope, masters, link, past } of candidates) {
-      if (reached.has(scope.id) || scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
-      reached.add(scope.id);
-      // A past link a live install of the same app contradicts: not followed, and named.
-      const moved = past && (liveMasters.get(scope.vertical!) ?? []).some((m) => !samePeerVertical(app, m, tenantSlug));
-      if (moved && (link || i > 0)) {
-        notReached?.push({
-          vertical: scope.vertical!,
-          scopeId: scope.id,
-          via: app,
-          reason: link
-            ? `uninstalled: its last version took its people from ${app}, but a live install of ${scope.vertical} takes them from another app now, so the apps behind it were not reached through it`
-            : `its running version cannot be read and an earlier one took its people from ${app}, but a live install of ${scope.vertical} takes them from another app now, so it was not reached`,
-        });
-        continue;
+  // The chain, app by app from the master's: each app's dependents, then theirs. An app is walked once. `followPast`
+  // also follows a past link a live install contradicts, which finds everything any link leads to.
+  const walk = (followPast: boolean) => {
+    const taken: DependentScope[] = [];
+    const reached = new Set<string>();
+    const apps = [masterApp];
+    for (let i = 0; i < apps.length; i += 1) {
+      const app = apps[i]!;
+      for (const { scope, masters, link, past } of candidates) {
+        if (scope.vertical === app || !masters.some((m) => samePeerVertical(app, m, tenantSlug))) continue;
+        // A past link a live install of the same app contradicts leads nowhere through this app. A direct dependent so
+        // judged is still erased, as before: only the walk does not go on through it.
+        const moved = !followPast && past && (liveMasters.get(scope.vertical!) ?? []).some((m) => !samePeerVertical(app, m, tenantSlug));
+        if (moved && (link || i > 0)) continue;
+        // Taken once, at the first app that takes it; a scope taken already may still lead on, through a link that holds.
+        if (!reached.has(scope.id)) {
+          reached.add(scope.id);
+          if (!link) taken.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
+        }
+        if (!moved && !apps.includes(scope.vertical!)) apps.push(scope.vertical!);
       }
-      if (!link) dependents.push({ vertical: scope.vertical!, scopeId: scope.id, ...(i === 0 ? {} : { via: app }) });
-      if (!moved && !apps.includes(scope.vertical!)) apps.push(scope.vertical!);
+    }
+    return taken;
+  };
+  const dependents = walk(false);
+  // What only a contradicted past link leads to is named, never left out in silence; what any link that holds leads
+  // to is reached. An uninstalled link holds nothing itself, so it is named only through the apps behind it.
+  if (notReached) {
+    const reachedIds = new Set(dependents.map((d) => d.scopeId as string));
+    for (const d of walk(true)) {
+      if (reachedIds.has(d.scopeId)) continue;
+      const own = candidates.find((c) => c.scope.id === d.scopeId);
+      const via = d.via ?? masterApp;
+      notReached.push({
+        vertical: d.vertical,
+        scopeId: d.scopeId,
+        via,
+        reason: own?.past
+          ? `its running version cannot be read and only an earlier one took its people from ${via}, which a live install of ${d.vertical} contradicts, so it was not reached`
+          : `it takes its people from ${via}, which this chain reaches only through a past link (an uninstalled install, or a version that cannot be read) that a live install of ${via} contradicts, so it was not reached`,
+      });
     }
   }
   return dependents;
