@@ -80,27 +80,33 @@ export const nodeAddressesIncomplete = (env: EgressEnv & { REGION_EGRESS?: strin
   (env.REGION_EGRESS === REGION_EGRESS_ON || env.REGION_CLUSTER_ADDRESSES !== undefined) && clusterAddressesOfEnv(env) === null;
 
 /**
- * Whether the binding really refuses every range that must stay shut, asked once per binding (isolate) before
- * the first call: seventeen refused connects, in parallel, each answered by the runtime itself without leaving the
- * machine, so the cost is a few milliseconds once. Anything but the runtime's refusal (an answer, a closed
- * port, a timeout) for ANY address means the binding allows more than public addresses, and the whole egress
- * stays closed.
+ * Whether the binding really refuses every range that must stay shut, asked before the first call: seventeen refused
+ * connects and one per listed node address, in parallel, each answered by the runtime itself without leaving the machine,
+ * so the cost is a few milliseconds. Anything but the runtime's refusal (an answer, a closed port) for ANY address means
+ * the binding allows more than public addresses, and the whole egress stays closed. A definite answer is kept for the
+ * binding's life: every refusal is good, an address reached is closed. A probe that TIMED OUT says nothing either way: it
+ * is closed meanwhile and not kept, and asked again once `retryMs` has passed, so one slow start does not close a node
+ * until someone restarts it.
  */
-const probed = new WeakMap<object, Map<string, Promise<boolean>>>();
-export function bindingRefusesRanges(net: Fetcher, cluster: readonly string[]): Promise<boolean> {
-  const byKey = probed.get(net) ?? new Map<string, Promise<boolean>>();
+type Verdict = 'refused' | 'reached' | 'unknown';
+const probed = new WeakMap<object, Map<string, { ok: Promise<boolean>; at: number; final: boolean }>>();
+export function bindingRefusesRanges(net: Fetcher, cluster: readonly string[], retryMs = 5000, now: () => number = Date.now): Promise<boolean> {
+  const byKey = probed.get(net) ?? new Map<string, { ok: Promise<boolean>; at: number; final: boolean }>();
   probed.set(net, byKey);
   const key = cluster.join(',');
-  let answer = byKey.get(key);
-  if (!answer) {
-    answer = Promise.all([...MUST_REFUSE, ...cluster].map((address) =>
-      net.fetch(`http://${address}:1/`, { redirect: 'manual', signal: AbortSignal.timeout(2000) }).then(
-        async (r) => { await r.body?.cancel().catch(() => undefined); return false; },
-        (e: unknown) => /not allowed/.test(String(e)),
-      ))).then((all) => all.every(Boolean));
-    byKey.set(key, answer);
-  }
-  return answer;
+  const kept = byKey.get(key);
+  if (kept && (kept.final || now() - kept.at < retryMs)) return kept.ok;
+  const entry = { ok: Promise.resolve(false), at: now(), final: true };
+  entry.ok = Promise.all([...MUST_REFUSE, ...cluster].map((address): Promise<Verdict> =>
+    net.fetch(`http://${address}:1/`, { redirect: 'manual', signal: AbortSignal.timeout(2000) }).then(
+      async (r): Promise<Verdict> => { await r.body?.cancel().catch(() => undefined); return 'reached'; },
+      (e: unknown): Verdict => /not allowed/.test(String(e)) ? 'refused' : (e as { name?: string } | null)?.name === 'TimeoutError' ? 'unknown' : 'reached',
+    ))).then((all) => {
+      entry.final = all.includes('reached') || !all.includes('unknown');
+      return all.every((v) => v === 'refused');
+    });
+  byKey.set(key, entry);
+  return entry.ok;
 }
 
 /** The app's outbound in a region. Logs the host only, never a path, a query or a body. */

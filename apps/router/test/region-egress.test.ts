@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { AppSupervisor, RegionEgress } from '../src/region.js';
-import { clusterAddressesOf, egressAllowOf, egressRefusal, isPublicAddress } from '../src/region-egress.js';
+import { bindingRefusesRanges, clusterAddressesOf, egressAllowOf, egressRefusal, isPublicAddress } from '../src/region-egress.js';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class {
@@ -168,4 +168,29 @@ it('refuses a WebSocket in the region\'s own words, before any connection', asyn
   expect(response.status).toBe(403);
   expect(await response.text()).toContain('a WebSocket does not leave this region');
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('a probe that times out closes the egress for a pause and is asked again; a definite answer is kept for good', async () => {
+  const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  const refuse = () => Promise.reject(new Error('Connection to the host is not allowed'));
+  let slow = true;
+  let asked = 0;
+  const net = { fetch: () => { asked++; return slow ? Promise.reject(timeout) : refuse(); } } as unknown as Fetcher;
+  let clock = 0;
+  const ask = () => bindingRefusesRanges(net, ['203.0.113.5'], 5000, () => clock);
+  expect(await ask()).toBe(false);
+  const first = asked;
+  slow = false;
+  clock = 4999;
+  expect(await ask()).toBe(false); // still closed, and not asked again inside the pause
+  expect(asked).toBe(first);
+  clock = 5000;
+  expect(await ask()).toBe(true); // asked again, every address refused
+  const kept = asked;
+  clock = 10_000_000;
+  expect(await ask()).toBe(true);
+  expect(asked).toBe(kept); // a definite answer is never asked again
+  // An address reached (a connect that is not a refusal) is definite too: closed, kept.
+  const open = { fetch: () => Promise.reject(new Error('connect failed')) } as unknown as Fetcher;
+  expect(await bindingRefusesRanges(open, ['203.0.113.5'], 0)).toBe(false);
 });
