@@ -16091,11 +16091,15 @@ function scopeClass(
             });
             // The store's marker moves at once: a carry or a wipe that read it before this step is refused.
             this.sql.exec(`DELETE FROM _substrat_meta WHERE key = ?`, LOAD_STAMP_KEY);
-            this.sql.exec(
-              `INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`,
-              WRITE_REVISION_KEY,
-              String(Number(opened.before.revision ?? 0) + 1),
-            );
+            // Where the load keeps the source's rowids, this store's own revision row sits at a rowid no source row can
+            // hold (a negative one; SQLite hands out the next above the largest), so neither a piece nor a round, which
+            // deletes by rowid, meets it. The bump keeps a row's rowid, and the close writes the key again as an ordinary row.
+            const revision = String(Number(opened.before.revision ?? 0) + 1);
+            if (keepRowids === true) {
+              this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (rowid, key, value) VALUES (-1, ?, ?)`, WRITE_REVISION_KEY, revision);
+            } else {
+              this.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES (?, ?)`, WRITE_REVISION_KEY, revision);
+            }
             kv.put(STAGED_LOAD_KEY, {
               stageId, destScopeId, opened, phase: 'rows', table: 0, after: null,
               ...(sourceScopeId !== undefined ? { sourceScopeId } : {}),
