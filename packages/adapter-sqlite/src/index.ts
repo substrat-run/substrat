@@ -8438,10 +8438,11 @@ export class SqliteScopeHost implements ScopeHost {
       const observed = new Map<string, string>();
       for (const row of rt.db
         .prepare(
-          `SELECT type, MAX(occurred_at) AS at FROM _substrat_outbox
-            WHERE type IN (SELECT value FROM json_each(?)) GROUP BY type`,
+          `SELECT t.value AS type, (SELECT o.occurred_at FROM _substrat_outbox o WHERE o.type = t.value ORDER BY o.id DESC LIMIT 1) AS at
+             FROM json_each(?) t`,
         )
-        // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776).
+        // One JSON array, the shape the DO twin needs for its 100-parameter limit (#1776). The newest id
+        // per type, one seek each on `(type, id)`, as the DO twin reads it (where every row read is billed).
         .all(JSON.stringify(types)) as { type: string; at: string | null }[]) {
         if (row.at !== null) observed.set(row.type, row.at);
       }
@@ -8653,6 +8654,8 @@ export class SqliteScopeHost implements ScopeHost {
         const startedAt = Date.now();
         let emitted: EmittedReport | undefined;
         let failure: { error: unknown } | undefined;
+        // What this fire asked of the platform, to tell a run that did nothing (`idle`).
+        const requestsBefore = platformRequests;
         // #119, #2096: more of a purge horizon's lap is due — the schedule stays due, so the next pass continues it.
         let stillDue = false;
         try {
@@ -8721,6 +8724,9 @@ export class SqliteScopeHost implements ScopeHost {
           ...(emitted ? { emitted } : {}),
           versionId: this.versionId,
         });
+        // An ok run that emitted nothing and asked for nothing (`idle`), as the Durable Object host marks it.
+        const idle = !schedule.purge && status === 'ok' && emitted?.total === 0 && platformRequests === requestsBefore;
+        if (idle) (report.idleRuns ??= []).push(report.runs!.length);
         report.runs!.push({ operation: schedule.operation, outcome: status === 'ok' ? 'ok' : 'failed' });
         if (stillDue) continue;
         // On the scope actor (#1678): the cadence row joined whatever transaction an invoke

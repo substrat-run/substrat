@@ -73,6 +73,8 @@ import { isTerminalDispatchFailure } from './provider-error.js';
 import type { ScopeSync } from './connection-binding-relay.js';
 import { checkSourceReadHeaders, sourceHeaderCheckFact, type SourceHeaderCheckDeps } from './source-read-headers.js';
 import { endSourceUploads, type SourceUploadEndDeps } from './source-upload-relay.js';
+import { adoptSourceUploadPending } from './source-upload-pending.js';
+import type { SourceBindingModeOptions } from './source-binding-mode.js';
 import { platformS3UploadCalls } from './source-upload-s3.js';
 
 /**
@@ -165,6 +167,12 @@ export interface VerticalConnectorDeps {
    * off. It runs no check at a bind or a test. The uploads' own gate is `SOURCE_ITEM_UPLOAD`.
    */
   typedHostSender?: Omit<SourceHeaderCheckDeps, 'host'>;
+  /**
+   * #4315 (A2): the mode door's options, given where uploads are on. With them, the scope's first bind of a
+   * connector that declares uploads consumes the choice its credential form recorded before the folder was bound
+   * (`adoptSourceUploadPending`). A function, so the door's own deps can be built from these.
+   */
+  sourceModes?: () => SourceBindingModeOptions | undefined;
 }
 
 /**
@@ -966,40 +974,49 @@ async function bindScope(deps: VerticalConnectorDeps, host: ScopeHost, connectio
   let options: Record<string, unknown> = raw;
   // #4315: the connector's own words for where the binding points, if its `bind` gave them.
   let label: string | undefined;
-  if (resolved.declaration.binds) {
-    const lease = await claimStateLease(deps, connection, scopeId);
-    if (!lease) throw new Error(`another call of connection ${connection.id} is writing scope ${scopeId}'s connector state; bind again shortly`);
-    const held = heldLease(deps, lease);
-    let outcome: CallOutcome;
-    try {
+  if (!resolved.declaration.binds && Object.keys(raw).length > 0) {
+    throw new Error(`'${connection.provider}' takes no binding options (its connector declares no bind); got ${Object.keys(raw).join(', ')}`);
+  }
+  // #4315 (A2): a choice made on the credential form before this folder was bound is consumed here, so the lease
+  // covers whether the scope was bound before, the connector's answer, the binding's write and the consumption.
+  const modes = resolved.declaration.upload ? deps.sourceModes?.() : undefined;
+  const leased = resolved.declaration.binds || modes !== undefined;
+  const lease = leased ? await claimStateLease(deps, connection, scopeId) : null;
+  if (leased && !lease) throw new Error(`another call of connection ${connection.id} is writing scope ${scopeId}'s connector state; bind again shortly`);
+  let binding: VerticalConnectorBinding;
+  try {
+    const before = await host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId });
+    if (resolved.declaration.binds) {
       const through = await callThrough(deps, resolved, await openFor(deps, connection));
-      outcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
+      const outcome: CallOutcome = await applyConnectorCall(deps, connection, scopeId, through.target, {
         role: 'bind',
         provider: connection.provider,
         connection: through.connection,
         scopeId,
         options: raw,
-      }, held);
-    } finally {
-      await releaseStateLease(deps, connection, scopeId, lease);
+      }, heldLease(deps, lease!));
+      if (!outcome.ok) throw new Error(`the ${connection.provider} connector ${outcome.refused ? 'refused' : 'could not complete'} the binding: ${outcome.error}`);
+      const result = connectorBindResult.safeParse(outcome.result);
+      if (!result.success) throw new Error(`the ${connection.provider} connector answered a binding that does not read as one`);
+      options = result.data.options;
+      label = result.data.label;
     }
-    if (!outcome.ok) throw new Error(`the ${connection.provider} connector ${outcome.refused ? 'refused' : 'could not complete'} the binding: ${outcome.error}`);
-    const result = connectorBindResult.safeParse(outcome.result);
-    if (!result.success) throw new Error(`the ${connection.provider} connector answered a binding that does not read as one`);
-    options = result.data.options;
-    label = result.data.label;
-  } else if (Object.keys(raw).length > 0) {
-    throw new Error(`'${connection.provider}' takes no binding options (its connector declares no bind); got ${Object.keys(raw).join(', ')}`);
+    binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
+    await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
+    // Beside the binding, keyed to its `boundAt`; a bind without a text clears the one before.
+    await host.admin.putConnectorState(
+      connection.id,
+      sourceBindingLabelKey(scopeId),
+      label ? storedSourceBindingLabel.parse({ label, boundAt: binding.boundAt }) : null,
+      { tenantId: connection.tenantId },
+    );
+    if (modes) {
+      const adoption = await adoptSourceUploadPending(deps.host, deps.actor, modes, { connection, scopeId, binding, wasBound: before !== undefined && before !== null });
+      if (adoption !== 'none' && adoption !== 'adopted') console.warn(JSON.stringify({ event: 'source-upload-pending.read', connectionId: connection.id, why: adoption }));
+    }
+  } finally {
+    if (lease) await releaseStateLease(deps, connection, scopeId, lease);
   }
-  const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
-  await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
-  // Beside the binding, keyed to its `boundAt`; a bind without a text clears the one before.
-  await host.admin.putConnectorState(
-    connection.id,
-    sourceBindingLabelKey(scopeId),
-    label ? storedSourceBindingLabel.parse({ label, boundAt: binding.boundAt }) : null,
-    { tenantId: connection.tenantId },
-  );
   // #4315 §4.9: a connector that signs read links has its server's headers checked on the folder just bound.
   if (resolved.declaration.presign) await headerCheckThrough(deps, connection, scopeId);
   return binding;

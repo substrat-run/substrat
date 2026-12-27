@@ -1886,3 +1886,54 @@ the app itself. **Built:**
 
 **Not built here:** the dashboard's list of every scope's folders; the question at a connection's first bind;
 a choice inside a consent round. The door and the relay still build keys under `fileSourceRoot`, as before.
+
+## 23. What the folder check at completion made (§5.3)
+
+Part of #4315, with `SOURCE_ITEM_UPLOAD` still unset in every environment. **Built:** the upload completes
+only into the folder it was started for, checked at completion.
+
+- **The key is fixed at the start** (`prefix/directory/name`, §5.3), so an upload that lasts hours completes
+  at that key whatever the app's folder is called by then. A `complete` proof may now carry the folder the app
+  derives at that moment (`SourceUploadProof.folder`, `{ directory, name }`); the mount hands the platform
+  what the app's operation answered, never a value from the browser.
+- **The relay judges it before it asks the provider**: the key must be under the root the binding names now,
+  and, when a folder is named, it must be the key that folder builds (or the platform's own `rename` of it).
+  Otherwise `source_upload_folder_changed` (code `conflict`), with nothing aborted and the session and its
+  record left open: the person's bytes are not the platform's to throw away, and the app may call `abort`.
+- **No folder named behaves as before.** The root check is new for every completion: until now the key was
+  judged inside the root only after the provider had written it.
+- **What remains:** the one provider round trip between the relay's check and the provider applying the
+  completion, and an app that derives the folder from a name instead of the folder's id.
+- No migration, stored column or permission: the record is unchanged, and the field is optional on the wire.
+
+## 24. The question before the folder is connected (#4315, A2)
+
+Part of #4315, off unless `SOURCE_ITEM_UPLOAD=on`. Where it is on, this changes behaviour at release only for an
+app that sends `bindOptions`. **Built:**
+
+- **The app names what it will bind.** `connectCredentialRequest.bindOptions` (contracts `source-bind-options.ts`):
+  plain values within bounds a page shows whole (16 values, 3 deep, keys `[A-Za-z0-9_-]` up to 64 and not `__proto__`,
+  text up to 200 with nothing `reviewLine` would mark). Refused at the kernel's parse otherwise, on every host alike.
+- **The form asks.** For a connector declaring `upload` and `presign.signing`, in a primary scope, when the
+  connection keyed as the request keys it is absent or unbound here and not a tenant connection shared in (F4, F5),
+  the form shows `bindOptionsLines` and asks, with its own answer field (`_upload_first`).
+- **The pending choice** `vc:mode-pending:<scopeId>` (`storedSourceUploadPending`: request, chosen by and at,
+  `adoptBefore` = submit + 10 minutes, the options, the generation the store left or null for a create). Written
+  after the settle, on the connection the store wrote, only while it is unbound here, re-read at the store (A2-3),
+  on the same terms as §22 (B4, C2). Every submit replaces it. The page after the submit takes it back: a waiting
+  choice by compare-and-set on its own request's row; one a bind already used, by the marker the bind leaves
+  (`storedSourceUploadConsumed`: the request, whether the bind opened the folder, and `opened`, the mode row's
+  `boundAt` and `setAt` as the adoption wrote them). While the folder's mode row is still exactly that, it is set back
+  to read through the mode door; once anything has written the row since, the folder is somebody's later choice and
+  is left as it is, and the page says uploads are allowed. It reads, decides and writes under the scope's state
+  lease, the one the bind holds through its adoption, so it never falls between the adoption's steps; a lease
+  another holds answers busy, and the person presses again. A marker adopted with no `opened` answers failed. It
+  only narrows, and says "not allowed" only for a mode it read back or wrote as read.
+- **Adoption** in `bindScope`, under the scope's state lease, which now covers whether the scope was bound, the
+  connector's `bind`, the binding's write and the consumption: replaced by compare-and-set with that marker (A2-4), adopted
+  through the mode door for the binding just written only when the bind is within the window, the binding is new,
+  the generation is unchanged (C3), and both the declared and the stored options canonically equal the shown ones
+  (A2-1). A connector whose `bind` rewrites options never adopts.
+- **Release order:** the control plane first, then the kernel release that sends the field.
+- **Turning it back:** the switch off asks nothing and adopts nothing; the code before this release never reads
+  `vc:mode-pending:*`, so a waiting choice is never adopted.

@@ -536,6 +536,7 @@ export {
   createEntityStateVerbs,
   entityStateMigrations,
   ENTITY_STATE_MOVES_DDL,
+  entityStateGuardVersion,
   statefulTablesOf,
 } from './entity-state.js';
 export {
@@ -1836,6 +1837,9 @@ export {
   reapConnectionsLeftRefusal,
   retentionCutoff,
   retentionReapDueAt,
+  scopeRetentionDays,
+  retentionWindowDays,
+  MAX_RETENTION_DAYS,
   snapshotReapDueAt,
   tenantReapDueAt,
 } from './owned-reaps.js';

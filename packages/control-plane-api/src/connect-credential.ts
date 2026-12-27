@@ -14,12 +14,15 @@ import {
   scopeId as scopeIdSchema,
   tenantId as tenantIdSchema,
   instant,
+  SOURCE_UPLOAD_PENDING_MS,
+  bindOptionsLines,
   sourceBindingLabelKey,
   sourceBindingMode,
   sourceBindingRootText,
   verticalConnectorBinding,
   verticalConnectorBindingKey,
   z,
+  type Connection,
   type ConnectionId,
   type ConnectCredentialField,
   type ConnectCredentialOutcomeEvent,
@@ -42,6 +45,7 @@ import { ConnectionRelayError, TypedAddressRefused, type VerticalConnectorDeclar
 import type { PlatformRequestHandler } from './platform-drain.js';
 import { readSourceBindingMode, setSourceBindingMode, type SourceBindingModeOptions } from './source-binding-mode.js';
 import { sharedWithScope } from './connection-shares.js';
+import { withdrawSourceUploadPending, writeSourceUploadPending, type SourceUploadWithdrawal } from './source-upload-pending.js';
 import { sourceConnectionLive } from './source-connection-live.js';
 
 /**
@@ -87,6 +91,8 @@ export type ConnectCredentialAnswer =
       fields: ConnectCredentialField[];
       error?: 'missing' | 'address';
       upload?: ConnectCredentialUploadQuestion;
+      /** #4315 (A2): the question for a folder the app has not bound yet, asked about the options the app sent. */
+      firstUpload?: ConnectCredentialFirstUploadQuestion;
       /** #4315 (N1): the folder was just set to read only from this form; the request is still open. */
       notice?: 'read-only';
     }
@@ -94,7 +100,19 @@ export type ConnectCredentialAnswer =
    * `upload`: the folder's mode after this key, when the form asked (#4315). `uploadNotSet`: read-write was
    * chosen and allowed, and setting it failed after the key was stored, so the folder stays read.
    */
-  | { kind: 'stored'; location: string | null; upload?: SourceBindingMode; uploadNotSet?: true }
+  | {
+      kind: 'stored';
+      location: string | null;
+      upload?: SourceBindingMode;
+      uploadNotSet?: true;
+      /**
+       * #4315 (A2): read-write was chosen for a folder not bound yet; it opens only if the app binds exactly the options
+       * shown before this instant. The page offers to take it back.
+       */
+      uploadPending?: { adoptBefore: string };
+      /** #4315 (A2): what the page's "Do not allow uploads" came to (`SourceUploadWithdrawal`). */
+      withdrawn?: SourceUploadWithdrawal;
+    }
   | {
       kind: 'refused';
       refusal: ConnectCredentialRefusal;
@@ -121,6 +139,27 @@ export interface ConnectCredentialUploadQuestion {
   conditionalCreate: boolean;
   mayAllowUploads: boolean;
 }
+
+/**
+ * #4315 (A2): the question a form asks when the connection it stores has no binding in this scope yet and the
+ * request names the options the app will bind it with. `lines` are those options, every one shown whole as the
+ * app's words for the folder (`bindOptionsLines`); a request whose options cannot be shown so was refused when it
+ * was written. The choice waits `minutes` for the scope's first bind, and opens uploads only if that bind stores
+ * exactly these options.
+ */
+export interface ConnectCredentialFirstUploadQuestion {
+  lines: string[];
+  conditionalCreate: boolean;
+  mayAllowUploads: boolean;
+  minutes: number;
+}
+
+/**
+ * #4315 (A2): the form field the first-connection question posts. Its own, so a yes given to that question is never
+ * read as an answer to the rotation question, nor the other way round, when the folder was bound or unbound between
+ * the form and its submit: each question's answer counts only for the question shown.
+ */
+export const CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD = '_upload_first';
 
 /** The form field the upload question's binding is posted back in ({@link ConnectCredentialUploadQuestion.boundAt}). */
 export const CONNECT_CREDENTIAL_BOUND_FIELD = '_bound';
@@ -223,6 +262,8 @@ interface Located {
   label: string;
   /** The rotated connection and how its folder stands, when the form asks the upload question. */
   upload: (ConnectCredentialUploadQuestion & { connectionId: string }) | null;
+  /** #4315 (A2): the question for a folder not bound yet, asked only when `upload` is not. */
+  firstUpload: ConnectCredentialFirstUploadQuestion | null;
 }
 
 async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | ConnectCredentialAnswer> {
@@ -328,6 +369,7 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
   let fields: ConnectCredentialField[];
   const label = payload.label ?? provider;
   let uploads = false;
+  let conditionalCreate = false;
   let typedHolds = true;
   if (isVerticalConnectorProvider(provider)) {
     if (!deps.declarationOf) {
@@ -340,6 +382,7 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
     // the signing secret when it renews the connection.
     const { oauth, webhook } = found.declaration;
     uploads = Boolean(found.declaration.upload && found.declaration.presign?.signing);
+    conditionalCreate = found.declaration.upload?.conditionalCreate ?? false;
     // C2: a connector connected by a consent round keeps its token from the round, never from this form.
     typedHolds = !oauth;
     const typed = oauth && webhook ? found.declaration.fields.filter((f) => f.key === webhook.secretField) : found.declaration.fields;
@@ -374,7 +417,11 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
     uploads && deps.sourceModes && isPrimaryScope(rec)
       ? await rotatedUploadQuestion(deps, deps.sourceModes, { tenantId, scopeId, vertical: rec.vertical, provider, payload, mayAllowUploads: typedHolds })
       : null;
-  return { tenantId, scopeId, client, request, payload, person: person.data, returnTo, fields, label, upload };
+  const firstUpload =
+    uploads && deps.sourceModes && isPrimaryScope(rec) && !upload && payload.bindOptions
+      ? await firstUploadQuestion(deps, { tenantId, scopeId, vertical: rec.vertical, provider, payload, conditionalCreate, mayAllowUploads: typedHolds })
+      : null;
+  return { tenantId, scopeId, client, request, payload, person: person.data, returnTo, fields, label, upload, firstUpload };
 }
 
 /**
@@ -419,6 +466,42 @@ async function rotatedUploadQuestion(
   }
 }
 
+/**
+ * #4315 (A2): the question for a form whose connection has no binding in this scope yet, or `null`. Asked when the
+ * request names the options the app will bind with, the connection keyed as the request keys it is absent or not
+ * bound here, and it is not a tenant connection shared into this scope from another (F5). Decided again at the
+ * submit, on the connection the store wrote ({@link unboundHere}).
+ */
+async function firstUploadQuestion(
+  deps: ConnectCredentialDeps,
+  of: {
+    tenantId: TenantId;
+    scopeId: ScopeId;
+    vertical: string;
+    provider: string;
+    payload: ConnectCredentialRequest;
+    conditionalCreate: boolean;
+    mayAllowUploads: boolean;
+  },
+): Promise<ConnectCredentialFirstUploadQuestion | null> {
+  const lines = bindOptionsLines(of.payload.bindOptions);
+  if (!lines) return null;
+  const owner = of.payload.owner === 'scope' ? of.scopeId : null;
+  const rows = (await deps.host.admin.listConnections(deps.actor, { tenantId: of.tenantId, vertical: of.vertical, provider: of.provider, ownerScopeId: owner })).filter(
+    (c) => of.payload.externalAccountRef === undefined || c.externalAccountRef === of.payload.externalAccountRef,
+  );
+  if (rows.length > 1) return null;
+  if (rows.length === 1 && !(await unboundHere(deps, rows[0]!, of.scopeId))) return null;
+  return { lines, conditionalCreate: of.conditionalCreate, mayAllowUploads: of.mayAllowUploads, minutes: SOURCE_UPLOAD_PENDING_MS / 60_000 };
+}
+
+/** Whether `connection` has no binding in `scopeId` and is the scope's to answer for: not a tenant one shared in (F5). */
+async function unboundHere(deps: Pick<ConnectCredentialDeps, 'host'>, connection: Connection, scopeId: ScopeId): Promise<boolean> {
+  if (connection.ownerScopeId === null && (await sharedWithScope(deps.host, connection, scopeId))) return false;
+  const binding = await deps.host.admin.getConnectorState(connection.id, verticalConnectorBindingKey(scopeId), { tenantId: connection.tenantId });
+  return binding === undefined || binding === null;
+}
+
 const isAnswer = (v: Located | ConnectCredentialAnswer): v is ConnectCredentialAnswer => 'kind' in v;
 
 /**
@@ -431,7 +514,11 @@ export async function openConnectCredentialForm(deps: ConnectCredentialDeps, ids
   return { kind: 'form', provider: found.payload.provider, label: found.label, fields: found.fields, ...uploadOf(found) };
 }
 
-const uploadOf = (found: Located): { upload?: ConnectCredentialUploadQuestion } => {
+/** #4315 (A2): the form field value of the stored page's "Do not allow uploads". */
+export const CONNECT_CREDENTIAL_WITHDRAW_UPLOAD = 'withdraw-upload';
+
+const uploadOf = (found: Located): { upload?: ConnectCredentialUploadQuestion; firstUpload?: ConnectCredentialFirstUploadQuestion } => {
+  if (found.firstUpload) return { firstUpload: found.firstUpload };
   if (!found.upload) return {};
   const { connectionId: _id, ...question } = found.upload;
   return { upload: question };
@@ -449,6 +536,9 @@ export async function submitConnectCredentialForm(
   ids: Ids,
   values: ReadonlyMap<string, string>,
 ): Promise<ConnectCredentialAnswer> {
+  // #4315 (A2): the stored page's "Do not allow uploads". The request is spent by then, so it is not located; the
+  // page's pairing names it, and taking a choice back only ever narrows.
+  if (values.get(CONNECT_CREDENTIAL_ACTION_FIELD) === CONNECT_CREDENTIAL_WITHDRAW_UPLOAD) return withdrawUpload(deps, ids);
   const found = await locate(deps, ids);
   if (isAnswer(found)) return found;
   const { tenantId, scopeId, client, request, payload, person, returnTo, fields } = found;
@@ -574,12 +664,66 @@ export async function submitConnectCredentialForm(
     }
   }
 
+  // #4315 (A2): a folder not bound yet. Decided again here, on the connection the store wrote (A2-3): it must have
+  // no binding in this scope, and not be a tenant connection shared into it. Every submit replaces the choice the
+  // connection held for this scope; read-write is recorded only on the same terms as above (B4, C2), carrying the
+  // generation this store left (none for a connection it created; a rotation that lost its generation records
+  // nothing), and waits 10 minutes for the scope's first bind.
+  let uploadPending: { adoptBefore: string } | undefined;
+  if (found.firstUpload && deps.sourceModes && payload.bindOptions) {
+    const connection = (await deps.host.admin.listConnections(deps.actor, { tenantId })).find((c) => c.id === stored.connectionId);
+    if (connection && (await unboundHere(deps, connection, scopeId))) {
+      upload = 'read';
+      const of = { tenantId, connectionId: stored.connectionId, scopeId };
+      const chosen = sourceBindingMode.safeParse(values.get(CONNECT_CREDENTIAL_FIRST_UPLOAD_FIELD));
+      const credential = stored.credential;
+      const generationHolds = credential !== undefined && (stored.created ? credential.generation === null : credential.generation !== null);
+      try {
+        if (chosen.success && chosen.data === 'read-write' && found.firstUpload.mayAllowUploads && credential?.fresh && generationHolds) {
+          const at = (deps.now ?? Date.now)();
+          const adoptBefore = new Date(at + SOURCE_UPLOAD_PENDING_MS).toISOString();
+          await writeSourceUploadPending(deps.host, of, {
+            requestId: request.id,
+            mode: 'read-write',
+            chosenBy: person,
+            chosenAt: new Date(at).toISOString(),
+            adoptBefore,
+            bindOptions: payload.bindOptions,
+            credential: credential.generation,
+          });
+          uploadPending = { adoptBefore };
+        } else {
+          await writeSourceUploadPending(deps.host, of, null);
+        }
+      } catch (e) {
+        uploadPending = undefined;
+        if (chosen.success && chosen.data === 'read-write') uploadNotSet = true;
+        console.error(JSON.stringify({ event: 'connect-credential.upload-pending-not-set', connectionId: stored.connectionId, code: (e as { code?: unknown } | null)?.code ?? null }));
+      }
+    }
+  }
+
   return {
     kind: 'stored',
     location: returnTo ? returnWith(returnTo, null, payload.subjectRef) : null,
     ...(upload ? { upload } : {}),
     ...(uploadNotSet ? { uploadNotSet: true as const } : {}),
+    ...(uploadPending ? { uploadPending } : {}),
   };
+}
+
+/** #4315 (A2): take back the choice the request `ids.requestId` left waiting for this scope's first bind. */
+async function withdrawUpload(deps: ConnectCredentialDeps, ids: Ids): Promise<ConnectCredentialAnswer> {
+  const t = tenantIdSchema.safeParse(ids.tenantId);
+  const s = scopeIdSchema.safeParse(ids.scopeId);
+  const r = platformRequestId.safeParse(ids.requestId);
+  if (!t.success || !s.success || !r.success) return { kind: 'refused', refusal: 'connect_unknown', status: 404, location: null };
+  const rec = await deps.host.admin.getScopeRecord(deps.actor, t.data, s.data);
+  if (!rec || rec.tenantId !== t.data || !rec.vertical) return { kind: 'refused', refusal: 'connect_unknown', status: 404, location: null };
+  if (!deps.sourceModes) return { kind: 'stored', location: null, withdrawn: 'nothing' };
+  const withdrawn = await withdrawSourceUploadPending(deps.host, deps.actor, deps.sourceModes, { tenantId: t.data, vertical: rec.vertical, scopeId: s.data, requestId: r.data });
+  // Only what is known: read after a choice cleared or a folder set back; otherwise no claim about the folder's mode.
+  return { kind: 'stored', location: null, ...(withdrawn === 'cleared' || withdrawn === 'stopped' || withdrawn === 'read' ? { upload: 'read' as const } : {}), withdrawn };
 }
 
 /** What a stored credential's request ends with. */

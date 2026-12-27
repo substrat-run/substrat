@@ -142,6 +142,7 @@ A refusal is a problem document whose `reason` names one of these. None names th
 | `source_type_refused` | The type is not admitted, or is active and not named exactly |
 | `source_item_exists` | The name is taken, and the app asked `fail` |
 | `source_upload_incomplete` | At completion the parts do not match the plan; the upload stays open |
+| `source_upload_folder_changed` | At completion the folder is not the one the upload was started for; the upload stays open, and the app may abort it |
 
 ## Caps
 
@@ -217,6 +218,42 @@ dialog says so. Two new keys for one connection are written one at a time: while
 another is refused and can be tried again a moment later. If setting read-write fails after the key was
 stored, the form's answer says the folder stays read only.
 
+#### Before the folder is connected
+
+On a first connection there is no folder yet, so the form can only ask about the one the app says it will
+connect. Name it in the request: `bindOptions` holds the options your app will bind the connection with in this
+space, in the form your connector's `bind` returns them. The form shows each one whole, as the app's own words
+for the folder, and asks, with **read only** checked. A yes waits 10 minutes for the space's first bind, and the
+folder opens for uploads only if that bind is new, no other key came first, and both the options your app sends
+the bind and the options its connector stores are exactly the ones shown: the same keys, text equal character
+for character, and a number never equal to text. Anything else leaves the folder read only, and the first bind
+uses the choice up whatever it names.
+
+If your connector's `bind` rewrites the options, send them already rewritten, or the folder never opens this way.
+Say your connector's `bind` ends every folder with a slash and strips a leading one, so it is sent `prefix: '/team/in'`
+and stores `prefix: 'team/in/'`. Then the request carries the stored form:
+
+```ts
+// What bind stores, not what a person typed: no leading slash, one trailing slash.
+bindOptions: { bucket: 'box', prefix: 'team/in/' }
+```
+
+and your app binds with exactly that, `{ bucket: 'box', prefix: 'team/in/' }`. Sending `'team/in'` or
+`'/team/in/'` in either place leaves the folder read only. The same holds for a default your `bind` fills in: send
+it in both.
+
+The page after the submit says the same in one sentence and has a **Do not allow uploads** button. It only ever
+narrows: before the bind it cancels the choice; after a bind that opened the folder with it, it sets the folder back
+to read only, as long as nobody has chosen the folder's mode since. If somebody has, it changes nothing and says
+uploads are allowed, and the connection's page is where to stop them. While the app is connecting the folder, the
+page changes nothing, says so, and the button can be pressed again later; that can take up to a quarter of an hour,
+and the connection's page stops uploads without waiting.
+
+`bindOptions` takes plain values only: text up to 200 characters with no invisible or control character, finite
+numbers, true and false, in objects at most 3 deep, at most 16 values in all, keys of letters, digits, `_` and
+`-` (but not `__proto__`). A request with anything else is refused when your operation writes it, locally as on the platform, so a
+person is never shown a value cut short. Not asked in a preview, or in a space a team connection is shared into.
+
 ### What the storage key must be allowed
 
 The key the connection holds needs, on the connected prefix only: `s3:PutObject`,
@@ -281,9 +318,33 @@ const proof = await ctx.sourceItems.mintUpload({
   entity: { entityType: 'folder', entityId },
   directory: '', name, size, contentType, conflict: 'rename', // or 'fail'
 });
-// parts, status, complete, abort
+// parts, status, abort
 const proof = await ctx.sourceItems.continueUpload(sessionId, 'parts');
 ```
+
+**The upload completes only into the folder it was started for, checked at completion.** The platform builds
+the storage key once, at the start, from the `directory` and `name` you gave. An upload can last hours, and
+a folder can be renamed, or another folder can take its old name, in the meantime. So the `complete`
+operation says which folder it is completing into now, and the platform refuses unless that is the folder
+the upload was started for. The `directory` and `name` must be **derived from the folder's id** (read the
+folder by the id you started with, and build its path as you did at the start), never looked up again by the
+old name: a lookup by name finds whatever folder holds the name now, and the check then agrees with the
+wrong folder. Without it nothing is checked, and the file lands under the key it was started with.
+
+```ts
+// complete: answer the proof with the folder as it is now
+const proof = await ctx.sourceItems.continueUpload(sessionId, 'complete');
+const folder = await folderById(ctx, entityId); // by id, not by name
+return { ...proof, folder: { directory: pathOf(folder), name } };
+```
+
+A refusal is `source_upload_folder_changed`. It happens before the storage is asked, and the session stays
+open with its parts, so the person's bytes are not thrown away: the app decides, and may call the `abort`
+step to end it. The browser helper ends that upload `refused`, once (never retried), with the session still
+resumable. The same refusal answers an upload whose binding's root no longer holds its key (the prefix is compared; an upload
+whose binding moved to another bucket with the same prefix is refused by the storage, which does not know it, and
+nothing is written). Adopt the `folder` with the platform release that carries this check: an older platform
+refuses a completion it does not know the field of.
 
 Declare each of the five operations `mcp: false`: an upload proof is for the browser's own session, and
 the MCP surface can neither start, continue nor complete an upload. Each operation checks its own key;
@@ -381,7 +442,7 @@ session and spend its ceilings, and the second completion is refused. Where that
 | `source_upload_incomplete` (or a bare `conflict`) at completion | Reads `status`, sends the missing parts, completes again |
 | `rate_limited` | Ends `refused` with `retryAfterSeconds`; a started session can be resumed once the person has waited. A start refused with no session is waited out by the queue for the time the answer gives (`retryAfterSeconds`, else 5 s doubling to 60 s), at most five times |
 | `source_upload_expired`, `source_upload_refused`, `source_upload_too_large`, `source_write_refused`, `source_disconnected`, `source_credential_refused` | Ends `refused` and not resumable: the session can never continue, so the person starts again |
-| `source_name_refused`, `source_type_refused`, `source_item_exists`, `source_item_gone`, `source_presign_unsupported`, and any reason it does not know | Ends `refused`: show it to the person, nothing is retried. A session already started stays open and the error is `resumable`, with its `sessionId`, since the parts already sent are kept |
+| `source_name_refused`, `source_type_refused`, `source_item_exists`, `source_upload_folder_changed`, `source_item_gone`, `source_presign_unsupported`, and any reason it does not know | Ends `refused`: show it to the person, nothing is retried. A session already started stays open and the error is `resumable`, with its `sessionId`, since the parts already sent are kept |
 
 A `start` is never asked again after an answer it could not read, since it may have counted, and a
 `complete` whose answer was lost is not asked again, since the file may have landed: both end `failed`.
