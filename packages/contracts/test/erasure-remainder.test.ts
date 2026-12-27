@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { erasureRemainderFields, type ErasureRemainder } from '../src/index.js';
+import { erasureRemainderFields, shredStatusNoteOf, type ErasureRemainder } from '../src/index.js';
 
 const one = (files: number | null, total: number, outside: number | null): ErasureRemainder => ({
   attachmentsOnReached: [{ module: 'm', entityType: 'card', mode: 'blank', files }],
@@ -43,11 +43,31 @@ describe('the file events a remainder counts', () => {
     const notes = (n: number | null | undefined) => erasureRemainderFields([{ remaining: events(n) }]).remainingNotes;
     expect(notes(1)).toContain(
       "1 event recording a file added to or removed from the person's records, uploaded by them, or a link to one is kept unchanged, " +
-        "with the file's name, size and content hash, the uploader and the record it is on. Events the scope no longer holds, and copies of them outside it, are not counted.",
+        "with the file's name, size and content hash, the uploader and the record it is on. Not counted: events the scope no longer holds, copies of them outside it, " +
+        'and events about a record an earlier erasure deleted that do not name the person.',
     );
     expect(notes(undefined)).toContainEqual(expect.stringMatching(/deployed before the erasure counted them\. Any such event is kept unchanged, .* Push the app again/));
     expect(notes(null)).toContainEqual(expect.stringMatching(/no single-column key, or a read the count needs failed\. Any such event is kept unchanged/));
     expect(notes(0).join(' ')).not.toMatch(/event/);
+  });
+
+  it('never leaves "no file was found" standing alone when events were counted, were not counted, or the count failed', () => {
+    const empty = (attachmentEvents?: number | null): ErasureRemainder =>
+      ({ ...one(0, 0, 0), attachmentsOnReached: [], keptText: [], ...(attachmentEvents === undefined ? {} : { attachmentEvents }) });
+    for (const n of [3, null, undefined]) {
+      const notes = erasureRemainderFields([{ remaining: empty(n) }]).remainingNotes;
+      expect(notes[0]).toMatch(/^No file and no free-text column was found/);
+      expect(notes[1]).toMatch(/event/);
+    }
+    expect(erasureRemainderFields([{ remaining: empty(0) }]).remainingNotes).toEqual(['No file and no free-text column was found on the records the erasure blanked or deleted.']);
+  });
+
+  it('puts a note beside the status whenever the file events were not counted', () => {
+    expect(shredStatusNoteOf({ remaining: events(4) })).toBeUndefined();
+    expect(shredStatusNoteOf({ remaining: events(0) })).toBeUndefined();
+    expect(shredStatusNoteOf({ remaining: events(null) })).toMatch(/could not be made/);
+    expect(shredStatusNoteOf({ remaining: events(undefined) })).toMatch(/this app's version cannot count them/);
+    expect(shredStatusNoteOf({})).toMatch(/this app's version cannot count them/);
   });
 });
 

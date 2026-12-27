@@ -1952,8 +1952,11 @@ twelfth once a module's own tables were, #2068):
     link's minter, and the record it is on. The receipt counts them (`remaining.attachmentEvents`):
     those on a record the erasure reached and those naming the person as uploader, minter or
     revoker, over the events the scope still holds, so neither an event the scope no longer keeps
-    nor a copy of one outside it is in the count. The count is made by the app's own runtime, so an
-    app pushed before it existed answers without one, and its receipt says so.
+    nor a copy of one outside it is in the count. The events stay, so a later erasure, or one of a
+    restored copy, counts them again, less those about a record an earlier erasure deleted that do not
+    name the person, since nothing left ties that record to them. The count is made by the app's own
+    runtime, so an app pushed before it existed answers without one: its receipt says so, and the
+    erasure's status read puts a `note` beside `done` or `done-here` whenever the count is missing.
 12. **An erased search index needs SQLite 3.42 or later to read.** The erasure removes erased
     words from an FTS5 index's stored segments with `secure-delete`, and FTS5 then records that
     index at format version 5, which older SQLite cannot read. Every runtime that serves a

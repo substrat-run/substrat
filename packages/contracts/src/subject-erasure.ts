@@ -177,7 +177,8 @@ export const erasureRemainder = z.object({
    * records, or a link to such a file, plus those naming the subject as the file's uploader or as the
    * link's minter or revoker. The erasure leaves them as written: each carries the file's name, size and
    * content hash and the record it is on. Counted over the events the scope holds, so events it no longer
-   * keeps, and copies of them outside it, are not in the count. `null`: not counted, because a reached
+   * keeps, and copies of them outside it, are not in the count, nor an event about a record an earlier
+   * erasure deleted that does not name the subject (nothing left ties that record to them). `null`: not counted, because a reached
    * entity has no single-column key or the read failed. Absent: the app was deployed before this count.
    */
   attachmentEvents: z.number().int().nonnegative().nullable().optional(),
@@ -245,7 +246,8 @@ function fileEventNote(events: number | null | undefined): string | undefined {
       `Any such event is ${FILE_EVENT_KEPT}.`;
   }
   return `${events} ${events === 1 ? 'event' : 'events'} recording a file added to or removed from the person's records, uploaded by them, or a link to one ` +
-    `${events === 1 ? 'is' : 'are'} ${FILE_EVENT_KEPT}. Events the scope no longer holds, and copies of them outside it, are not counted.`;
+    `${events === 1 ? 'is' : 'are'} ${FILE_EVENT_KEPT}. Not counted: events the scope no longer holds, copies of them outside it, ` +
+    'and events about a record an earlier erasure deleted that do not name the person.';
 }
 
 /** A remainder in words, one sentence a line: what a receipt's `remainingNotes` carries. */
@@ -292,4 +294,17 @@ export function erasureRemainderNotes(remaining: ErasureRemainder | undefined): 
 export function erasureRemainderFields(answers: readonly { readonly remaining?: unknown }[]): { remaining?: ErasureRemainder; remainingNotes: string[] } {
   const remaining = mergeErasureRemainders(answers);
   return { ...(remaining ? { remaining } : {}), remainingNotes: erasureRemainderNotes(remaining) };
+}
+
+/**
+ * What an erasure's status says beside `done` or `done-here` when its receipt could not count the file
+ * events the erasure keeps: the app's version predates the count, or the count was not made. Undefined when
+ * they were counted (the receipt's `remainingNotes` then names them).
+ */
+export function shredStatusNoteOf(receipt: { readonly remaining?: ErasureRemainder }): string | undefined {
+  const events = receipt.remaining?.attachmentEvents;
+  if (typeof events === 'number') return undefined;
+  return events === null
+    ? 'erased, but the file events the erasure keeps were not counted: the count could not be made (the receipt\'s remainingNotes say why)'
+    : 'erased, but the file events the erasure keeps were not counted: this app\'s version cannot count them (push it again and erase again to count them)';
 }
