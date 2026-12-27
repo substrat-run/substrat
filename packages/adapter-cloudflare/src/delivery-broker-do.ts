@@ -97,6 +97,7 @@ import {
   type RelayRequest,
   type WaitRecord,
 } from '@substrat-run/kernel';
+import { meterPlatformEntries, platformObjectWork, type PlatformObjectWork } from './platform-object-work.js';
 import { analyticsBrokerSink, brokerIdsOf, brokerTelemetryDataset } from './broker-telemetry.js';
 import { brokerDeliveryLakeStream, brokerLakeStream, pipelineBrokerDeliveryEventSink, pipelineBrokerLakeSink } from './broker-lake.js';
 import { RELAY_IMPORTS_BINDING, relayEnvelope, relayImportsOf, type RelayAnswer, type RelayEnvelope } from '@substrat-run/contracts';
@@ -270,6 +271,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     private deliveryShipBlockedUntil = 0;
     /** The object's name, `brokerName(tenant, app, environment)`; in a facet, the constant its entry carries. */
     private readonly brokerName: string | undefined;
+    /** The rows each RPC entry reads and writes, as points in the scope-work dataset; none where the script binds none. */
+    readonly objectWork: PlatformObjectWork | undefined;
     /** Track B: the supervisor's handle of each call inside the facet, the newest last. Empty as an object. */
     readonly #platformCalls: BrokerPlatformHandle[] = [];
     /** Track B: how many supervised calls are inside, and the handles of those that returned meanwhile. */
@@ -284,7 +287,18 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       const env: Env =
         runtime === 'facet' ? ({ ...(objectEnv as object), platform: () => this.facetPlatform() } as Env) : objectEnv;
       this.brokerName = runtime === 'facet' ? (objectEnv as Partial<BrokerFacetEnv> | undefined)?.SUBSTRAT_BROKER_NAME : ctx.id.name;
-      const sql = ctx.storage.sql;
+      // The rows each call reads and writes, by entry, as points in the dataset the app's scopes already
+      // write to (`platform-object-work.ts`): none where the script binds none, and no row of its own.
+      // As an object only: a facet's rows are its supervisor's.
+      const ids = brokerIdsOf(this.brokerName);
+      this.objectWork = runtime === 'object'
+        ? platformObjectWork(ctx, objectEnv, 'DeliveryBrokerDO', {
+            binding: 'SUBSTRAT_SCOPE_WORK',
+            tenant: ids.tenantId || null,
+            vertical: ids.app || null,
+          })
+        : undefined;
+      const sql = this.objectWork?.sql ?? ctx.storage.sql;
       const brokerSql = {
         run: (q: string, ...params: unknown[]) => void sql.exec(q, ...params),
         all: <T>(q: string, ...params: unknown[]) => sql.exec(q, ...params).toArray() as T[],
@@ -605,5 +619,6 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     return false;
   }
 
+  meterPlatformEntries(DeliveryBrokerDO, (self) => (self as { objectWork?: PlatformObjectWork }).objectWork);
   return DeliveryBrokerDO;
 }
