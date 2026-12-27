@@ -508,3 +508,18 @@ describe('the census says whether this control plane seals lake payloads, to sta
     expect((await SELF.fetch(url)).status).toBe(401);
   });
 });
+
+describe('the read of which apps hold back which old path, to staff alone', () => {
+  const url = 'https://cp.test/api/old-build-paths';
+
+  it('answers staff one row per running version, each path counted, and is refused without a credential and on the service token', async () => {
+    expect((await SELF.fetch(url)).status).toBe(401);
+    expect((await SELF.fetch(url, { headers: { [SERVICE_TOKEN_HEADER]: 'test-service-token' } })).status).toBe(403);
+    const res = await SELF.fetch(url, { headers: { [DEV_ACTOR_HEADER]: ulid() } });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { byPath: Record<string, unknown>; versions: unknown[]; notRecorded: string[]; clear: boolean };
+    expect(Object.keys(body.byPath)).toEqual(['drain', 'unwoken', 'sweeper', 'peer-write', 'shared-credential', 'envelope-v1', 'old-spelling']);
+    expect(Array.isArray(body.versions)).toBe(true);
+    expect(body.notRecorded.length).toBeGreaterThan(0);
+  });
+});
