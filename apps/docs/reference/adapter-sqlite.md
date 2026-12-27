@@ -59,8 +59,19 @@ await host.close();
 | `readSignals` · `readSignalLimits` | off | signals for reads (`GET /api/reads` as a socket): a commit that changed a watched read's tables tells its page. The notes are this process's, so a host run as several processes leaves it off and its pages poll |
 | `containerPasses` · `passRecords` | none · off | where the passes of a job placed in a container run (`localContainerPasses(...)` runs each in this process), and whether each pass leaves a record, read back with `jobPasses`. Omitted, a container-placed job runs through the handler `registerJob` gave it |
 
-More exist for tests and unusual deployments. Three have defaults of their own; the rest are off
+More exist for tests and unusual deployments. Five have defaults of their own; the rest are off
 unless given:
+
+- `scheduleClaimMs` is how long a caller's claim on one schedule's run lasts: callers that overlap on a
+  scope run a due schedule once, and a run that hangs holds the claim no longer than this
+  (`SCHEDULE_CLAIM_MS` by default). `beforeConnectionsEnd` is work done as a connection just before it
+  ends (before a revoke, before a team is deleted, before a scope is archived), run outside any
+  transaction and bounded by `beforeConnectionsEndMs` (`BEFORE_CONNECTIONS_END_MS` by default); it never holds up or undoes the change.
+- `declaredRoles` hands the host the role definitions its code declares. While its `when()` answers
+  true, a check inside a scope resolves a role against them and not against the stored definition; a
+  check at the tenant node, and every directory unit, still read the stored one.
+  `declaredEntitlements` does the same for a tenant's entitlements, and is for the platform's own apps
+  alone, not for a pushed app.
 
 - `streamIdleTimeoutMs` is how long a streamed connector response may go without a byte before it
   errors, 30 seconds by default (`STREAM_IDLE_TIMEOUT_MS`). `attachmentTextBounds` defaults to the
@@ -102,12 +113,15 @@ indistinguishable from a real one.
 |---|---|
 | `_substrat_outbox` | stamped domain events, with the checks that authorized them (K-34) and a `drained_at` marker |
 | `_substrat_denials` | refused permission checks — recorded *outside* the transaction the denial rolled back (K-35) |
+| `_substrat_refusals` | refused state changes: the entity, the state it was in and the one attempted, the operation, the guard and the actor. Never the error's message, an input or a guard's configuration, since any of those can quote what a person typed. A row is marked `drained_at` once shipped, and rows drain rather than expire |
 | `_substrat_migrations` | the applied journal, per `(module, version)` |
 | `_substrat_tuples` | scope-local permission tuples |
 | `_substrat_deliveries` | executor delivery attempts, retries, and dead letters |
 | `_substrat_attachments` | attachment records against your entities |
 | `_substrat_platform_requests` | durable [platform intents](/concepts/platform) an app enqueued for the platform to execute |
 | `_substrat_schedule_state` | the platform sweep's gating state, one row per *unit* it sweeps, keyed `(kind, schedule_op)`: `kind = 'schedule'` for an operation keyed `module/verb` (when it last ran, how it ended), `kind = 'freshness'` for an expectation keyed `freshness:<eventType>` (when its verdict was last recorded, and what it was — nothing ran). The `kind` column is what tells the two apart, so a schedule operation that happens to be *named* `freshness:…` gets its own row rather than sharing the evaluator's |
+| `_substrat_wire_nonce_ledger` | the nonce of each signed call that changes state and that this scope accepted, so the same envelope is accepted once. One claim writes one row: it reuses the oldest row once that row's window has passed, and inserts only when every row is still live. It belongs to this store alone: a dump does not carry it, and a restore or a delete replaces it |
+| `_substrat_outbox_pruned` | the outbox prune's state, one row: the highest event id a prune ever removed, so a scope walk resumed below it refuses rather than answering with a silent hole, and where a lap stopped when it hit its cap. It travels in a dump with the outbox it describes |
 | `_substrat_idempotency` | recorded responses per `(subject, Idempotency-Key)`, with the request fingerprint that tells a replay from a reuse; pruned after 24 hours |
 | `_substrat_job_runs` | one row per long, resumable run: its status, the resume cursor the last committed pass handed forward, a counter bag, start/end and last error. Retained after the run ends — it is what says afterwards what the walk did |
 | `_substrat_job_passes` | with `passRecords`, one row per container pass: what it ran on, from when to when, and how it ended |
@@ -139,9 +153,10 @@ Beyond `getScope`, the host implements the admin-side contract the platform driv
   `getConnectorAttachments`
 - **schedules** — `registeredSchedules`, `runDueSchedules`, `getSystemScope`
 - **resumable runs** — `registerJob`, `startJobRun`, `runDueJobs`, `jobRuns`, `jobPasses`
-- **platform intents** — `listPlatformRequests`, `listPlatformRequestHistory`,
-  `settlePlatformRequest`
-- **attachments** — `attachments`
+- **platform intents** — `listPlatformRequests`, `listPlatformRequestPage`,
+  `getPendingPlatformRequest`, `listPlatformRequestHistory`, `settlePlatformRequest`
+- **attachments** — `attachments`, `getSystemAttachments`, `openDownloadLink`, `inspectUploadLink`,
+  `redeemUploadLink`, `sweepOrphanAttachments`
 
 …plus `host.admin`, the [`HostAdmin`](/reference/kernel) surface every control-plane
 operation goes through.

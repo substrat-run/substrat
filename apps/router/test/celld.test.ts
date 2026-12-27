@@ -84,13 +84,16 @@ it('pins the supervisor and code to the installation and keeps the scope databas
   expect(load.mock.calls.map(([id]) => id)).toEqual(['r1', 'r2'].map((r) => JSON.stringify(['demo', 'todo', tenant, r])));
   const code = await load.mock.calls[1]![1]();
   expect(code.modules[code.mainModule]).toBe(JSON.stringify(['todo', 'r2']));
-  expect(code.env).toEqual({});
+  // The region says what it does not offer in one plain value, and binds none of it: an app that asks
+  // whether a binding is there and degrades keeps finding it absent (#4648).
+  expect(code.env).toEqual({ SUBSTRAT_REGION_UNAVAILABLE: 'ai,files,mail,telemetry' });
+  for (const name of ['AI', 'EMAIL', 'SUBSTRAT_SCOPE_WORK', 'SUBSTRAT_BROKER_TELEMETRY']) expect(code.env).not.toHaveProperty(name);
   expect(code.globalOutbound).toBeNull();
 });
 
 it('keeps the release active until the last response chunk is delivered', async () => {
   const install = { team: 'demo', release: 'r1', deploymentRef: 'serving' };
-  const env = { ROUTES: { get: () => install } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: () => install }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const stream = new TransformStream<Uint8Array, Uint8Array>();
   const writer = stream.writable.getWriter();
@@ -120,7 +123,7 @@ it('refuses a delayed ref still installed for another scope, including on cold s
     ['install/["tenant","todo","other"]', a],
     ['install/["tenant","todo","moved"]', b],
   ]);
-  const env = { ROUTES: { get: (key: string) => rows.get(key) } } as unknown as Parameters<typeof region.fetch>[1];
+  const env = { ROUTES: { get: (key: string) => rows.get(key) }, RELEASES: { get: (key: string) => key } } as unknown as Parameters<typeof region.fetch>[1];
   const abort = vi.fn();
   const get = vi.fn(() => ({ fetch: () => new Response(null) }));
   const ctx = { facets: { get, abort } } as unknown as DurableObjectState;
@@ -148,6 +151,7 @@ it('accepts only fresh publications for this region and never falls back to cach
       get: (key: string) => JSON.parse(rows.get(key) ?? 'null'),
       put: (key: string, value: string) => rows.set(key, value),
     },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => ({ fetch: (req: Request) => new Response(req.headers.get('x-substrat-placement')) }) },
     DIRECTORY: { getByName: () => writer },
   } as unknown as Parameters<typeof region.fetch>[1];
@@ -200,6 +204,7 @@ it('confines configuration and private OIDC calls to the published installation 
   const env = {
     ...managedRegion(secret),
     ROUTES: { get: () => ({ regionId: 'west', startedAt: Date.now(), entries: [entry] }) },
+    RELEASES: { get: (key: string) => key },
     APPS: { getByName: () => supervisor },
   } as unknown as Parameters<typeof region.fetch>[1];
   const supervisor = new AppSupervisor({
@@ -317,4 +322,19 @@ it('only stages the regional seat for its own installation and local issuer', as
   entries[1]!.target.tenantId = tenantId;
   expect((await deliver()).status).toBe(204);
   expect(await fetch.mock.calls[0]![0].json()).toMatchObject({ adoption: { owner: staged.owner, ownerEmail: staged.ownerEmail } });
+});
+
+it('waits, with Retry-After, when the directory owner does not answer: a request and the health probe both', async () => {
+  const secret = crypto.randomUUID();
+  const env = {
+    REGION_ID: 'west', REGION_PLATFORM_SECRET: secret,
+    DIRECTORY: { getByName: () => ({ read: async () => { throw new Error('owner unreachable'); } }) },
+  } as unknown as Parameters<typeof region.fetch>[1];
+  const asked = await region.fetch(new Request('https://app.example.test/'), env, {} as ExecutionContext);
+  expect([asked.status, asked.headers.get('retry-after')]).toEqual([503, '1']);
+
+  const probe = await new EncryptJWT({}).setProtectedHeader({ alg: 'dir', enc: 'A256GCM' }).setAudience('west').setSubject('probe')
+    .setJti('n1').setIssuedAt().setExpirationTime('30s').encrypt(await fleetHealthKey('west', secret));
+  const health = await region.fetch(new Request('https://control.example.test/internal/region-health', { method: 'POST', body: probe, headers: { 'content-length': String(probe.length) } }), env, {} as ExecutionContext);
+  expect([health.status, health.headers.get('retry-after')]).toEqual([503, '1']);
 });

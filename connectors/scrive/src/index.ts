@@ -278,6 +278,13 @@ export interface ScriveDispatchState {
   /** Requests already recorded by a prior poll — so a re-poll is a no-op, not a double. */
   recordedRequestIds?: string[];
   /**
+   * What the last reminder came to (#5268), written only when it was not sent (`not-pending`: the document had
+   * ended at Scrive, `providerStatus` says how) or when it replaces such a note (`sent`). The reminder is an
+   * order the engine gave; this is the one place a refused one is readable, since a refusal that is a normal
+   * race settles the delivery rather than failing it.
+   */
+  lastReminder?: { at: string; outcome: 'sent' | 'not-pending'; providerStatus?: string };
+  /**
    * What the last poll could NOT record and a person has to look at (#1927): a
    * party the provider reports signed that this connector could not attribute, or
    * a pinned party the provider no longer shows. Rewritten by every poll, so it
@@ -349,6 +356,8 @@ export interface ScriveWithdrawal {
 /** The engine events that take a request set out of signing (#3127). */
 export type ScriveWithdrawalEvent = 'protocol.voided' | 'protocol.signatures-cancelled';
 const WITHDRAWAL_EVENTS: readonly ScriveWithdrawalEvent[] = ['protocol.voided', 'protocol.signatures-cancelled'];
+/** The reminder (#5268): `protocol.signatures-reminded` asks Scrive to remind the document's unsigned signatories. */
+export const SCRIVE_REMINDER_EVENT = 'protocol.signatures-reminded';
 
 /** One request a poll could not record, and why — see `ScriveDispatchState.needsAttention`. */
 export interface ScriveAttention {
@@ -565,7 +574,7 @@ function scriveAuthMethod(
   return authLevel === 'strong' ? 'se_bankid' : fallback;
 }
 
-/** The payload half of `protocol.voided` / `protocol.signatures-cancelled` this connector reads. */
+/** The payload half of `protocol.voided` / `protocol.signatures-cancelled` / `protocol.signatures-reminded` this connector reads. */
 const signingWithdrawn = z.object({ instanceId: z.string().min(1) });
 
 /**
@@ -621,6 +630,7 @@ export function scriveConnector(options: ScriveConnectorOptions): ScriveHandler 
     if ((WITHDRAWAL_EVENTS as readonly string[]).includes(event.type)) {
       return withdrawScriveDispatch(ctx, event, options.baseUrl);
     }
+    if (event.type === SCRIVE_REMINDER_EVENT) return remindScriveDispatch(ctx, event, options.baseUrl);
     return dispatch(ctx, event);
   };
 }
@@ -1069,6 +1079,58 @@ async function withdrawScriveDispatch(
   );
 }
 
+/**
+ * The `protocol.signatures-reminded` half of {@link scriveConnector} (#5268): remind the document's
+ * unsigned signatories, once.
+ *
+ * Scrive's reminder takes no signatory — it goes to **every** party who has not signed — so this
+ * reminds the instance's document as a whole; the event's list says whom the engine meant. Whether
+ * Scrive leaves out a party whose signing-order step has not begun is not stated by its documentation.
+ *
+ * - **No dispatch row**, a **withdrawn** one or **every party recorded**: nothing is sent from here or
+ *   nothing waits to sign, so there is nobody to remind. Delivered, and says so in the log.
+ * - **Scrive answers `409`** (the document is not pending: the last party signed, or it ended, between
+ *   the event and the call): a normal race, so the delivery is **settled, not failed** — retrying cannot
+ *   help. The document is read back and its status written on the ledger row as `lastReminder`, which the
+ *   activity view shows as "Last reminder"; that is how nobody-was-reminded is told from a reminder sent.
+ * - **Any other refusal (4xx), a 5xx or a transport failure** is thrown as every call here is: the platform
+ *   settles a final 4xx failed at once and retries the rest, a self-host executor retries all of them.
+ * - **A retried delivery may remind twice**: a transport failure or a lost answer after Scrive queued
+ *   the reminder is retried, and Scrive has no key to make the call repeat-safe.
+ */
+async function remindScriveDispatch(ctx: ScriveDeliveryContext, event: DomainEvent, baseUrl: string): Promise<void> {
+  const { instanceId } = signingWithdrawn.parse(event.payload);
+  const state = (await ctx.state.get(dispatchKey(instanceId))) as ScriveDispatchState | undefined;
+  if (!state || state.withdrawn) return;
+  const recorded = new Set(state.recordedRequestIds ?? []);
+  if (state.parties.length > 0 && state.parties.every((p) => recorded.has(p.requestId))) return;
+  const api = new ScriveApi(ctx, baseUrl);
+  const key = dispatchKey(instanceId);
+  /**
+   * Written onto the row as it is NOW: a callback's reconcile or a withdrawal may have written it while the
+   * provider was being called (the 409 is exactly when the last party has just signed), and the snapshot
+   * read before the call must not erase that. A row that is gone or has moved to a newer request set is
+   * not this reminder's to write.
+   */
+  const note = async (lastReminder: NonNullable<ScriveDispatchState['lastReminder']>): Promise<void> => {
+    const fresh = (await ctx.state.get(key)) as ScriveDispatchState | undefined;
+    if (!fresh || fresh.documentId !== state.documentId) return;
+    await ctx.state.put(key, { ...fresh, lastReminder });
+  };
+  try {
+    await api.remind(state.documentId);
+  } catch (err) {
+    // Scrive's 409 is a normal race (the last party signed between the event and the call): retrying cannot
+    // help and a dead letter would alert nobody usefully. Settled at once, the reason kept on the row. Any
+    // other refusal (4xx) and every 5xx or transport failure is thrown, as every call of this connector is.
+    if (!(err instanceof ScriveApiError) || err.status !== 409) throw err;
+    const doc = await api.get(state.documentId);
+    await note({ at: event.occurredAt, outcome: 'not-pending', providerStatus: doc.status });
+    return;
+  }
+  if (state.lastReminder) await note({ at: event.occurredAt, outcome: 'sent' });
+}
+
 /** The provider statuses a withdrawal settles on. Any other is retried. */
 const SETTLED_STATUSES = new Set(['canceled', 'rejected', 'timedout', 'closed']);
 
@@ -1138,14 +1200,17 @@ async function settleWithdrawal(
   } satisfies ScriveDispatchState);
 }
 
-/** Every event this connector answers: the request it sends, and the two withdrawals (#3127). */
-export const SCRIVE_EVENTS = ['protocol.signatures-requested', ...WITHDRAWAL_EVENTS] as const;
+/** Every event this connector answers: the request it sends, the two withdrawals (#3127) and the reminder (#5268). */
+export const SCRIVE_EVENTS = ['protocol.signatures-requested', ...WITHDRAWAL_EVENTS, SCRIVE_REMINDER_EVENT] as const;
 
 /**
  * The withdrawals. A tenant with no live Scrive connection has sent nothing to withdraw, so whoever
  * runs the handler ignores these when it finds no connection, rather than failing the delivery.
  */
 export const SCRIVE_WITHDRAWAL_EVENTS: readonly ScriveWithdrawalEvent[] = WITHDRAWAL_EVENTS;
+
+/** The events a tenant with no live Scrive connection ignores: the withdrawals and the reminder, which have nothing to act on there. */
+export const SCRIVE_QUIET_EVENTS: readonly string[] = [...WITHDRAWAL_EVENTS, SCRIVE_REMINDER_EVENT];
 
 /**
  * One registration per event (#3127). A host registration takes one event type, so the
@@ -1193,7 +1258,7 @@ export function scriveRegistration(options: ScriveConnectorOptions & { id?: stri
     provider: 'scrive',
     registrations: scriveRegistrations(options.id),
     retry: { ...SCRIVE_RETRY, ...options.retry },
-    quietWithout: SCRIVE_WITHDRAWAL_EVENTS,
+    quietWithout: SCRIVE_QUIET_EVENTS,
     handler: scriveConnector(options),
   };
 }
@@ -1578,10 +1643,13 @@ export async function reconcileScriveRecord(
     : undefined;
   if (changed && (!latest || latest.documentId === state.documentId)) {
     const withdrawn = state.withdrawn ?? latest?.withdrawn;
-    const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, ...rest } = state;
+    // A reminder's note (#5268) written while the provider was being read is the newer one.
+    const lastReminder = latest?.lastReminder ?? state.lastReminder;
+    const { needsAttention: _previous, sealedHeld: _held, withdrawn: _withdrawn, lastReminder: _note, ...rest } = state;
     await ctx.state.put(key, {
       ...rest,
       ...(withdrawn ? { withdrawn } : {}),
+      ...(lastReminder ? { lastReminder } : {}),
       parties,
       recordedRequestIds: [...done],
       ...(needsAttention.length ? { needsAttention } : {}),
@@ -1861,6 +1929,15 @@ export async function scriveConnectionActivity(
               : 'awaiting signature',
         })),
         { label: 'Content hash', value: state.contentHash },
+        ...(state.lastReminder
+          ? [{
+              label: 'Last reminder',
+              value:
+                state.lastReminder.outcome === 'sent'
+                  ? 'sent'
+                  : `not sent — the document was ${state.lastReminder.providerStatus ?? 'no longer pending'} at Scrive`,
+            }]
+          : []),
         // #711: which paper went out. Worth a line of its own precisely because the
         // fallback is silent otherwise — a tenant whose vertical stopped binding a
         // document would keep sending attestation sheets and nothing would say so.

@@ -94,10 +94,10 @@ describe('a route whose default is an act reads its body strictly (#1724)', () =
       expect(await statusOf(t, s)).toBe('archived');
     });
 
-    it('an empty body, or a valid one, still reaps', async () => {
+    it('an empty body is a reap that asks for a copy, which a plane with no store refuses; {"backup": false} reaps', async () => {
       const bare = await archived(t);
-      expect((await post(`/tenants/${t}/scopes/${bare}/reap`)).status).toBe(200);
-      expect(await statusOf(t, bare)).toBe('reaped');
+      expect((await post(`/tenants/${t}/scopes/${bare}/reap`)).status).toBe(501);
+      expect(await statusOf(t, bare)).toBe('archived');
       const explicit = await archived(t);
       expect((await post(`/tenants/${t}/scopes/${explicit}/reap`, '{"backup": false}')).status).toBe(200);
       expect(await statusOf(t, explicit)).toBe('reaped');

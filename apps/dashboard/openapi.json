@@ -10768,6 +10768,34 @@
                                         "additionalProperties": false
                                       }
                                     ]
+                                  },
+                                  "packages": {
+                                    "minItems": 1,
+                                    "maxItems": 4,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string",
+                                          "enum": [
+                                            "@substrat-run/kernel",
+                                            "@substrat-run/adapter-cloudflare",
+                                            "@substrat-run/vertical-host",
+                                            "@substrat-run/contracts"
+                                          ]
+                                        },
+                                        "version": {
+                                          "type": "string",
+                                          "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                        }
+                                      },
+                                      "required": [
+                                        "name",
+                                        "version"
+                                      ],
+                                      "additionalProperties": false
+                                    }
                                   }
                                 },
                                 "required": [
@@ -13574,6 +13602,91 @@
                             "required": [
                               "chosen",
                               "bound"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "perSpace": {
+                            "type": "object",
+                            "properties": {
+                              "declared": {
+                                "type": "boolean"
+                              },
+                              "details": {
+                                "type": "boolean"
+                              },
+                              "rows": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "scopeId": {
+                                      "type": "string"
+                                    },
+                                    "scopeName": {
+                                      "type": "string"
+                                    },
+                                    "mode": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "usable",
+                                        "reconnect-to-upload",
+                                        "not-usable"
+                                      ]
+                                    },
+                                    "account": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "folder": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "scopeId",
+                                    "scopeName"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "more": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "archived": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "declared",
+                              "details",
+                              "rows",
+                              "more"
                             ],
                             "additionalProperties": false
                           }
@@ -25439,6 +25552,34 @@
                                           "additionalProperties": false
                                         }
                                       ]
+                                    },
+                                    "packages": {
+                                      "minItems": 1,
+                                      "maxItems": 4,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "name": {
+                                            "type": "string",
+                                            "enum": [
+                                              "@substrat-run/kernel",
+                                              "@substrat-run/adapter-cloudflare",
+                                              "@substrat-run/vertical-host",
+                                              "@substrat-run/contracts"
+                                            ]
+                                          },
+                                          "version": {
+                                            "type": "string",
+                                            "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                          }
+                                        },
+                                        "required": [
+                                          "name",
+                                          "version"
+                                        ],
+                                        "additionalProperties": false
+                                      }
                                     }
                                   },
                                   "required": [
@@ -33892,6 +34033,9 @@
                   },
                   "confirm": {
                     "type": "string"
+                  },
+                  "exportOffered": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -33939,6 +34083,28 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "needsExport": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "canExport": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": [
@@ -38652,6 +38818,34 @@
                                                 "additionalProperties": false
                                               }
                                             ]
+                                          },
+                                          "packages": {
+                                            "minItems": 1,
+                                            "maxItems": 4,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "name": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "@substrat-run/kernel",
+                                                    "@substrat-run/adapter-cloudflare",
+                                                    "@substrat-run/vertical-host",
+                                                    "@substrat-run/contracts"
+                                                  ]
+                                                },
+                                                "version": {
+                                                  "type": "string",
+                                                  "pattern": "^\\d{1,9}\\.\\d{1,9}\\.\\d{1,9}(?:-[0-9A-Za-z.-]{1,40})?(?:\\+[0-9A-Za-z.-]{1,40})?$"
+                                                }
+                                              },
+                                              "required": [
+                                                "name",
+                                                "version"
+                                              ],
+                                              "additionalProperties": false
+                                            }
                                           }
                                         },
                                         "required": [

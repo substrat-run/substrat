@@ -204,6 +204,7 @@ export const SOURCE_UPLOAD_REFUSAL_HANDLING: Readonly<Record<string, 'retry' | '
   source_upload_incomplete: 'reconcile',
   source_upload_expired: 'restart',
   source_upload_refused: 'restart',
+  source_upload_folder_changed: 'person',
   source_write_refused: 'person',
   source_name_refused: 'person',
   source_upload_too_large: 'person',
