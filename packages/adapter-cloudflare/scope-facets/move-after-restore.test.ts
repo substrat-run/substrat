@@ -4,6 +4,7 @@
  * holds, so a source row on any rowid loads, a round that deletes by rowid never removes it, and the revision only rises.
  */
 import { expect, it } from 'vitest';
+import { runInDurableObject } from 'cloudflare:test';
 import { copyAndSeal, FACET_MOVE_CALL_HOLD_MAX_MS, type FacetMoveSide } from '../src/scope-facet-move.js';
 import { bound } from './move-sides.js';
 import { count, e, existingScope, invoke, routed, side } from './move-fixture.js';
@@ -28,12 +29,16 @@ it('moves a scope that was restored into its own object before, and moves it bac
 
 it.each([1, 2])('never lets the target revision fall while a load follows a source written before every round, restored %ix', async (times) => {
   const { t, s } = await restored(times);
+  const objectForm = () => e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+  // A source metadata row written in the first round takes the next rowid above the source's largest, which is the one the
+  // target's own revision row holds: a round deletes by rowid before it inserts, so a revision row there would go.
   const from = side(e.OBJECT_SCOPE, s);
   let writes = 0;
   const busy: FacetMoveSide = {
     ...bound(from),
     async exportDumpChanges(...args) {
       await invoke(routed, t, s, 'facets/touch', { noteId: `w${writes++}` });
+      if (writes === 1) await runInDurableObject(objectForm(), (_i, state) => void state.storage.sql.exec(`INSERT INTO _substrat_meta (key, value) VALUES ('zz-probe', 'x')`));
       return from.exportDumpChanges(...args);
     },
   };
@@ -44,7 +49,8 @@ it.each([1, 2])('never lets the target revision fall while a load follows a sour
     (to as unknown as Record<string, unknown>)[m] = async (...a: unknown[]) => {
       const out = await call(...a);
       const r = (await side(e.SCOPE, s).loadMarker()).revision;
-      if (r !== null) seen.push(Number(r));
+      expect(r).not.toBeNull();
+      seen.push(Number(r));
       return out;
     };
   }
