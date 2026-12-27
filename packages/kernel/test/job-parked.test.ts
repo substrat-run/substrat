@@ -68,7 +68,7 @@ describe('a run parked for a slot comes due by itself', () => {
     const patches: { status: string; leavesQueue?: boolean }[] = [];
     const run = async (handler: JobRegistration['handler'], admit?: JobRegistration['admit']) => {
       const mem = memoryJobStore([waiting({ next_attempt_at: null })]);
-      const store = { ...mem.store, patch: async (id: string, p: Parameters<Mem['store']['patch']>[1], owner?: string) => (patches.push(p), mem.store.patch(id, p, owner)) };
+      const store = { ...mem.store, patch: async (id: string, p: Parameters<Mem["store"]["patch"]>[1], owner: string) => (patches.push(p), mem.store.patch(id, p, owner)) };
       await drive({ ...mem, store } as Mem, T0, { handler, slots: 2, ...(admit ? { admit } : {}) });
     };
     await run(async () => { throw new Error('the store failed'); });
