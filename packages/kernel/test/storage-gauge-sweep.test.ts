@@ -172,6 +172,35 @@ describe('runPlatformSweep · storage gauge (#1524)', () => {
       expect(passes).toEqual([1, 0, 0, 1]);
     });
 
+    it('a canary scope its drain does not reach still gets its attempt, so it does not take a slot again the next pass', async () => {
+      const [unreachable, threw, waiting] = [sid(), sid(), sid()];
+      const tried: Record<string, string> = { [waiting]: ago(DAY + 1) };
+      const { host, recorded } = gaugeHost({ scopes: [unreachable, threw, waiting], tried });
+      const asked: string[][] = [];
+      const pass = async () => {
+        const seen: string[] = [];
+        const r = reader((s) => (s === unreachable ? null : s === threw ? new Error('deployment away') : 4096));
+        const report = await sweep(host, {
+          drainRetries: false,
+          drainPlatformRequestsFn: async (_t, s) => {
+            seen.push(s);
+            if (s === threw) throw new Error('deployment away');
+            return s === unreachable ? { ...drained, unreachable: true } : drained;
+          },
+          platformRequestsLeftToNet: () => true,
+          storageGauge: { read: r.read, batch: 2 },
+        });
+        for (const x of recorded.splice(0)) tried[x.scopeId] = x.readAt;
+        asked.push(seen.sort());
+        return report;
+      };
+      // The two never tried come first and take the batch; neither is reached, and both are counted and attempted.
+      expect((await pass()).platformRequestNetCanaryUnreached).toBe(2);
+      // Each now waits its day, so the next pass gets to the one that was waiting behind them.
+      await pass();
+      expect(asked).toEqual([[threw, unreachable].sort(), [waiting]]);
+    });
+
     it('walks every scope, and says why, when the attempts cannot be read or there is no gauge to time it', async () => {
       const [a, b] = [sid(), sid()];
       const { host } = gaugeHost({ scopes: [a, b] });

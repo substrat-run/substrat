@@ -5654,6 +5654,8 @@ async function compareIntentDrainNet(
   fellBack?: 'capped' | 'no-canary' | 'attempts-unread',
   /** `on`: scopes it would have left, drained this pass as the daily canary (`platformRequestNetCanary`). */
   canary?: number,
+  /** `on`: of those, the ones whose drain reached no deployment or threw (`platformRequestNetCanaryUnreached`). */
+  canaryUnreached?: number,
 ): Promise<void> {
   const mode = net.state === 'selected' ? net.mode : 'compare';
   const cmp = intentDrainNetCompare({ rows: read.scopes, capped: read.capped, holdFromMs, walk, ...(mode === 'on' ? { mode } : {}) });
@@ -5681,7 +5683,7 @@ async function compareIntentDrainNet(
   }
   console.log(JSON.stringify({
     substrat: 'intent-drain-net', ...cmp.line, forwarded, gone, deselected, clearsHeld,
-    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(fellBack ? { fellBack } : {}) } : {}),
+    ...(mode === 'on' ? { leftToNet: leftToNet ?? 0, canary: canary ?? 0, ...(canaryUnreached ? { canaryUnreached } : {}), ...(fellBack ? { fellBack } : {}) } : {}),
   }));
   // The evidence `on` waits on, kept 90 days where a week of logs cannot lose it: a scope the walk found
   // overdue that the index did not list. Recorded only when there is one, so a pass that missed nothing
@@ -8620,7 +8622,8 @@ export default {
       }
       if (intentNetRead && intentNetWalk) {
         await compareIntentDrainNet(env, host.admin, intentNet, intentNetRead, intentNetWalk, passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS, report.platformRequestNetLeft,
-          intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary)
+          intentNetFellBack === 'capped' ? 'capped' : report.platformRequestNetFellBack, report.platformRequestNetCanary,
+          report.platformRequestNetCanaryUnreached)
           .catch((err: unknown) => console.error('intent drain net: the comparison failed', err));
       } else if (intentNet.state === 'none') {
         await clearIntentDrainNetRows(env, passStartedAt.getTime())

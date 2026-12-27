@@ -876,6 +876,11 @@ export interface PlatformSweepReport {
   /** K-69 (#3540): scopes the filter would have left, drained this pass as the daily canary. Absent when no filter applied. */
   platformRequestNetCanary?: number;
   /**
+   * K-69 (#3540): canary scopes whose drain reached no deployment or threw. Still handed to the storage gauge, whose
+   * attempt (failed or declined) keeps each from being the stalest again on the next pass. Absent when none.
+   */
+  platformRequestNetCanaryUnreached?: number;
+  /**
    * K-69 (#3540): why the filter was not applied this pass, so every scope was drained: `no-canary`, no gauge
    * to time the canary (none configured, or a `batch` of 0); `attempts-unread`, the gauge's attempts read failed.
    */
@@ -2233,6 +2238,8 @@ async function runPlatformSweepPass(
   const drainedThisPass = new Map<string, PlatformRequestDrain>();
   const drain = options.drainPlatformRequestsFn;
   let gaugeTried: ReadonlyMap<string, string> | undefined;
+  // The canary's scopes: gauge candidates whether or not their drain reached them (see `netCanaryOf`).
+  const canaryScopes = new Map<string, Scope>();
   if (drain) {
     const scopes = await listScopes({ status: 'active' });
     let leftToNet = options.platformRequestsLeftToNet;
@@ -2245,6 +2252,7 @@ async function runPlatformSweepPass(
         gaugeTried = canary.tried;
         report.platformRequestNetLeft = 0;
         report.platformRequestNetCanary = canary.due.size;
+        for (const s of scopes) if (canary.due.has(s.id)) canaryScopes.set(s.id, s);
         const filter = leftToNet;
         leftToNet = (s) => filter(s) && !canary.due.has(s.id);
       }
@@ -2284,7 +2292,12 @@ async function runPlatformSweepPass(
     typeof host.admin.recordScopeStorage === 'function' &&
     typeof host.admin.listScopeStorageAttempts === 'function'
   ) {
-    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried);
+    // A canary scope its drain did not reach (no deployment, or a drain that threw) would never get an attempt, and
+    // would be the stalest again on every pass, holding a slot from the rest. It is a candidate anyway: the gauge
+    // records its read, failed or declined, as an attempt, so it waits its day like any other.
+    const unreached = [...canaryScopes.values()].filter((s) => !reachedThisPass.has(s.id));
+    if (unreached.length > 0) report.platformRequestNetCanaryUnreached = unreached.length;
+    report.storage = await sweepStorageGauge(host.admin, options, options.storageGauge, reachedThisPass, report, listScopes, gaugeTried, unreached);
   }
 
   // -- provision reconcile (#1172, #1653) -------------------------------------
@@ -4019,6 +4032,8 @@ async function sweepStorageGauge(
   listScopes: ScopeReader,
   /** The attempts the intent drain's canary already read this pass (`netCanaryOf`), so they are read once. */
   triedRead?: ReadonlyMap<string, string>,
+  /** The canary's scopes its drain did not reach: candidates too, so each gets its attempt. */
+  canaryUnreached: readonly Scope[] = [],
 ): Promise<StorageGaugeSweepReport> {
   const out: StorageGaugeSweepReport = {
     reached: reachedThisPass.size,
@@ -4043,7 +4058,7 @@ async function sweepStorageGauge(
         await listScopes({ status: STORED_SCOPE_STATUSES.filter((s) => s !== 'active') })
       ).filter(holdsStore);
       out.resting = resting.length;
-      const candidates = [...reachedThisPass.values(), ...resting.filter((s) => !reachedThisPass.has(s.id))];
+      const candidates = [...reachedThisPass.values(), ...canaryUnreached, ...resting.filter((s) => !reachedThisPass.has(s.id))];
       const tried = triedRead ?? (await storageAttemptsOf(admin, options.actor));
       const due = gaugeDue(candidates, tried, new Date(Date.parse(now()) - maxAgeMs).toISOString());
       const take = due.slice(0, batch);
