@@ -508,7 +508,7 @@ files.heading = 'Files';
 files.canWrite = me.can('contract:write'); // hides the control, see below
 files.canRemove = me.can('contract:write');
 files.source = {
-  list: () => api.get(`/api/contracts/${id}/files`), // [{ id, filename, contentType, size }]
+  list: () => api.get(`/api/contracts/${id}/files`), // [{ id, filename, contentType, size, sha256 }]
   mintUpload: (file) => api.post('/api/contracts/upload-link', { contractId: id, filename: file.name }), // { url }
   // remove and openUrl are optional: absent, a file opens at, and is removed through,
   // `/api/attachments/:id` (`base`), which an app opts into with `attachments: true`.
@@ -522,7 +522,7 @@ The two app-side halves, in the app:
 // A list route: the file records, read as the signed-in person.
 app.get('/api/contracts/:id/files', async (c) => {
   const files = await (await door.attachments(c)).list({ entityType: 'contract', entityId: c.req.param('id') });
-  return c.json(files.map(({ id, filename, contentType, size }) => ({ id, filename, contentType, size })));
+  return c.json(files.map(({ id, filename, contentType, size, sha256 }) => ({ id, filename, contentType, size, sha256 })));
 });
 
 // A mint operation. It checks its own key first; the target declares `uploadLinks`.

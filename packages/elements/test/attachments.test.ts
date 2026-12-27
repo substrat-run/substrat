@@ -152,3 +152,15 @@ describe('a file added before the element is bound to another record', () => {
     expect(JSON.stringify(events.map((e) => e.name))).not.toContain('sbup_');
   });
 });
+
+describe('before the list is read', () => {
+  it('takes no file while the list is loading, forbidden or failed', async () => {
+    const mints: string[] = [];
+    const el = await shown([], { canWrite: true }, { list: () => Promise.reject(Object.assign(new Error('x'), { status: 403 })), mintUpload: async (f) => (mints.push(f.name), { url: '' }) });
+    const drop = new Event('drop', { cancelable: true }) as Event & { dataTransfer?: unknown };
+    drop.dataTransfer = { files: [new File(['x'], 'a.pdf')], types: ['Files'] };
+    el.shadowRoot!.querySelector('section')!.dispatchEvent(drop);
+    await flush();
+    expect(mints).toEqual([]);
+  });
+});
