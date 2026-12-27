@@ -51,6 +51,7 @@
       { "name": "TICK_SWEEPER", "class_name": "TickSweeperDO" },
       // K-69: the sweeper's net over a fake host (sweep-net.test.ts), and over the first-due scopes.
       { "name": "NET_SWEEPER", "class_name": "NetSweeperDO" },
+      { "name": "SLEEP_NET_SWEEPER", "class_name": "SleepNetSweeperDO" },
       { "name": "FIRST_DUE_NET_SWEEPER", "class_name": "FirstDueNetSweeperDO" },
       // #938: live reads. Its OWN class (only `liveMod` is registered, so only this
       // class declares a `liveTargets` entity) and its own namespace, for the same
@@ -447,6 +448,10 @@
     {
       "tag": "v60",
       "new_sqlite_classes": ["MeteredBrokerDO"]
+    },
+    {
+      "tag": "v61",
+      "new_sqlite_classes": ["SleepNetSweeperDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
