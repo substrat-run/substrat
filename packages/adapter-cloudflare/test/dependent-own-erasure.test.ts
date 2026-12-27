@@ -121,4 +121,14 @@ it("erases the person's own data in the tenant's dependent app, after its door, 
   // The dependent's key for the person is a tombstone, so a later restore erases them again.
   expect((await dir.admin.listShreddedSubjects(staff, t, dependent)).subjects).toContain(who);
   expect((await dir.admin.listShreddedSubjects(staff, t, neighbour)).subjects).not.toContain(who);
+  // Nothing is left owed for the person: the dependent's own-data row and its door row are settled.
+  const owedFor = async () => (await dir.admin.dueOwedErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === who);
+  expect(await owedFor()).toEqual([]);
+  expect((await dir.admin.dueDependentErasures!(staff, '9999-01-01T00:00:00.000Z', 100)).filter((o) => o.subjectId === who)).toEqual([]);
+  // A repeat pass changes nothing: no door asked again, the dependent's store as the erasure left it.
+  const after = JSON.stringify(await script.exportScopeLocal(dependent));
+  await api.retryOwedErasures({ actor: staff, now: '9999-01-01T00:00:00.000Z' });
+  expect(doors).toEqual([dependent]);
+  expect(JSON.stringify(await script.exportScopeLocal(dependent))).toBe(after);
+  expect(await owedFor()).toEqual([]);
 }, 30_000);
