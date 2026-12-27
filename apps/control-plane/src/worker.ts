@@ -5922,9 +5922,9 @@ function dependentEraseFor(env: Env, host: ReturnType<typeof hostFor>) {
  * as the pass orders them: a dependent's own data waits until its door has answered (`doorFirst`, which reads
  * the ledger the doors' try has just left). Each row is claimed before it is tried, so the pass and this item
  * at once try it once, counted once. One door that is down holds up no other, and keeps only its own row on
- * its ladder. A failure is the alarm's back-off; the pass keeps its own phases meanwhile.
+ * its ladder. A failure is the alarm's back-off, a row whose try was swallowed and left it due included; the pass keeps its own phases meanwhile.
  */
-async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>, tenant: TenantId): Promise<'done' | { at: number }> {
+async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>, tenant: TenantId): Promise<'done' | 'retry' | { at: number }> {
   const admin = host.admin;
   if (!admin.dueOwedErasures && !admin.dueDependentErasures) return 'done';
   const now = new Date().toISOString();
@@ -5944,7 +5944,13 @@ async function runTenantOwedErasures(env: Env, host: ReturnType<typeof hostFor>,
   }
   const [erasure] = (await admin.dueOwedErasures?.(SWEEP_ACTOR, OWED_ERASURE_EARLIEST_NOW, 1, tenant)) ?? [];
   const next = [door?.nextAt, erasure?.nextAt].filter((t): t is string => t !== undefined).map((t) => Date.parse(t)).filter(Number.isFinite);
-  return next.length > 0 ? { at: Math.min(...next) } : 'done';
+  if (next.length === 0) return 'done';
+  const earliest = Math.min(...next);
+  // A row that was due when the run began and is due still, with neither batch full, was not moved by its try: a claim
+  // or a read that threw, which each row's own try catches and counts as owed. Answering its time would wake the item
+  // again within a second, for as long as that fails; `retry` puts the item on its back-off instead.
+  const full = doors.length >= DEPENDENT_ERASURE_PASS_MAX || due.length >= DEPENDENT_ERASURE_PASS_MAX;
+  return earliest <= Date.parse(now) && !full ? 'retry' : { at: earliest };
 }
 
 /** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */

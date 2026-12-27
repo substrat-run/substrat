@@ -66,9 +66,9 @@ function ownerOf(tenant: string) {
 }
 
 /** Fire the tenant's alarm with its `erasures` row due now, in one turn of its object. */
-async function fire(tenant: string) {
+async function fire(tenant: string, more: Record<string, unknown> = {}) {
   await runInDurableObject(ownerOf(tenant), async (_instance, state) => {
-    const owner = new TenantDueWorkDO(state, { ...env, ...reach } as never);
+    const owner = new TenantDueWorkDO(state, { ...env, ...reach, ...more } as never);
     await owner.ensure(tenant, [{ kind: 'erasures', unit: tenant, dueAt: Date.now() - 1 }]);
     await state.storage.setAlarm(Date.now() + 60_000);
     await owner.alarm();
@@ -166,6 +166,50 @@ describe("the tenant alarm's owed dependent erasures (K-63, K-69)", () => {
     const { row, alarm } = await itemOf(t);
     expect(row?.nextAt).toBe(Math.min(...next));
     expect(alarm).toBe(Math.min(...next));
+  });
+
+  it('backs off when a due row cannot be claimed, for either ledger, rather than waking again within a second', async () => {
+    // The directory as the item's run sees it, with one claim throwing: every other call goes through.
+    const throwing = (method: string) => {
+      const ns = env.CONTROL_PLANE;
+      return {
+        idFromName: (name: string) => ns.idFromName(name),
+        get: (id: DurableObjectId) => {
+          const stub = ns.get(id);
+          return new Proxy(stub, {
+            get: (target, prop) => (prop === method ? async () => { throw new Error('the directory did not answer'); } : Reflect.get(target, prop)),
+          });
+        },
+      };
+    };
+    for (const [method, hold] of [
+      ['claimDependentErasure', async (subject: string) => host().admin.holdDependentErasures!(actor, t, subject, [{ vertical: 'notes', scopeId: up }])],
+      ['claimOwedErasure', async (subject: string) => host().admin.holdOwedErasure!(actor, t, up, subject, null)],
+    ] as const) {
+      const subject = ulid();
+      await hold(subject);
+      await runInDurableObject(directory(), (_i, state) => {
+        const past = new Date(Date.now() - 1_000).toISOString();
+        state.storage.sql.exec('UPDATE _substrat_dependent_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
+        state.storage.sql.exec('UPDATE _substrat_owed_erasures SET next_at = ? WHERE subject_id = ?', past, subject);
+      });
+      // Each run below starts from no item, so a back-off left by the one before cannot pass for this one's.
+      const fresh = () => runInDurableObject(ownerOf(t), async (_i, state) => void (await state.storage.delete(`row:erasures:${t}`)));
+      await fresh();
+      asked.length = 0;
+      const before = Date.now();
+      await fire(t, { CONTROL_PLANE: throwing(method) });
+      // Not claimed, so not tried: still due, and the item looks again after its first back-off (a minute), not at once.
+      expect(asked, method).toEqual([]);
+      const { row } = await itemOf(t);
+      expect((row?.nextAt ?? 0) - before, method).toBeGreaterThanOrEqual(55_000);
+      expect((await itemOf(t)).row, method).toMatchObject({ attempts: 1 });
+      // The claim answers again: the next run tries the row and the item is back on the rows' own times.
+      await fresh();
+      await fire(t);
+      const left = [...(await doorsOf(t)), ...(await host().admin.owedErasures!(actor, t)).erasures].filter((r) => r.subjectId === subject);
+      expect(left.every((r) => Date.parse(r.nextAt) > Date.now()), method).toBe(true);
+    }
   });
 
   it('is armed by the pass for a door row it meets, which the pass still tries once; an idle tenant gets no item, and an empty run writes only its reads', async () => {
