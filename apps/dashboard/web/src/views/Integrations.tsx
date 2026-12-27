@@ -35,6 +35,7 @@ import { relativeTime, untilTime } from '../lib/format';
 import { failingText, syncOnly } from '../lib/overview-status';
 import { MailInCard } from './MailInCard';
 import { ConnectionFolders } from './ConnectionFolders';
+import { ConnectionShares } from './ConnectionShares';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 
 /**
@@ -1949,6 +1950,7 @@ export function Integrations({ teamId }: { teamId: string }) {
                       <HealthLine conn={c} />
                       {/* #4315 (rfc §25): only an app-defined connector that takes uploads has folders with a mode. */}
                       {isVerticalConnectorProvider(p.provider) && p.takesUploads === true && !formless && <ConnectionFolders teamId={teamId} provider={p.provider} connection={c} />}
+                      {c.ownerScopeId === null && !formless && <ConnectionShares teamId={teamId} connection={c} />}
                       <SweepStrip runs={c.sweepRuns ?? []} skippedNote="nothing polls this connection" />
                     </div>
                   ))}

@@ -16,6 +16,7 @@ import type {
   ConnectionSendTest,
   ConnectionSendTestResult,
   ConnectionSenders,
+  ConnectionShares,
   ConnectionUnbindResult,
   DeployAssets,
   DeployManifest,
@@ -172,6 +173,8 @@ const SERVING_REFUSALS: ReadonlyMap<string | undefined, string> = new Map([
   ['backup_empty', 'The backup made before the delete came out empty, so the app was not deleted.'],
   ['kept_copy', 'An earlier version of the app holds data that a backup does not include, so the app was not deleted.'],
   ['backup_failed', 'No backup could be made before the delete (the app may be too large to copy in one go, or no backup store is available), so the app was not deleted.'],
+  ['copy_unverified', 'The backup made before the delete could not be checked against what was stored, so the app was not deleted. Try again. If it fails twice, contact Substrat support, or keep the app.'],
+  ['copy_too_large_to_check', 'The backup made before the delete is too large to be checked in one go, so the app was not deleted. Contact Substrat support, or keep the app.'],
   ['backup_too_large', 'The app is too large to copy in one go, so it was not deleted.'],
 ]);
 
@@ -724,6 +727,27 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     );
   }
 
+  /** #4823 (D-99): the scopes one of the tenant's connections is shared with. Reads only. */
+  listConnectionShares(connectionId: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares`);
+  }
+
+  /** #4823: let one scope bind the tenant's connection; the plane refuses unless `sharedBy` is the person who connected it. */
+  shareConnectionScope(connectionId: string, scopeId: ScopeId, sharedBy: string): Promise<ConnectionShares> {
+    return this.call(`/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ sharedBy }),
+    });
+  }
+
+  /** #4823: end one scope's use of the tenant's connection at once: off the list, its landing key and binding taken back. */
+  unshareConnectionScope(connectionId: string, scopeId: ScopeId, unsharedBy: string): Promise<ConnectionShares & { unbound: boolean }> {
+    return this.call(
+      `/tenants/${this.tenantId}/connections/${encodeURIComponent(connectionId)}/shares/${encodeURIComponent(scopeId)}?${new URLSearchParams({ unsharedBy })}`,
+      { method: 'DELETE' },
+    );
+  }
+
   /**
    * #4315 (source-item-presign.md §11 Q3, Q4): one bound folder's mode, read or read-write, and whether
    * its storage refuses an overwrite by itself. A control plane with uploads off answers 404.
@@ -915,14 +939,18 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * (D-71). Where that refusal names the copy the earlier try stored, the same wipe is finished
    * without one. Where it names none, the refusal stands.
    */
-  async reapScope(scopeId: ScopeId): Promise<void> {
-    const reap = (backup: boolean) => this.post<void>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+  async reapScope(scopeId: ScopeId): Promise<{ storageStranded: boolean }> {
+    const reap = (backup: boolean) =>
+      this.post<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${scopeId}/reap`, { backup });
+    let answer: { storageStranded?: unknown } | undefined;
     try {
-      await reap(true);
+      answer = await reap(true);
     } catch (e) {
       if (!(e instanceof ControlPlaneError) || !namesEarlierBackup(e)) throw e;
-      await reap(false);
+      answer = await reap(false);
     }
+    // The plane answers it when some of the scope's storage could not be wiped, and records it (#5537).
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   /**
@@ -2152,9 +2180,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call<SnapshotRecord[]>(`/tenants/${this.tenantId}/scopes/${scopeId}/snapshots`);
   }
 
-  /** Reap one snapshot. The CP refuses anything that is not a fork (409). */
-  deleteSnapshot(snapshotScopeId: ScopeId): Promise<void> {
-    return this.call(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+  /** Reap one snapshot. The CP refuses anything that is not a fork (409). `storageStranded` as `reapScope`'s. */
+  async deleteSnapshot(snapshotScopeId: ScopeId): Promise<{ storageStranded: boolean }> {
+    const answer = await this.call<{ storageStranded?: unknown } | undefined>(`/tenants/${this.tenantId}/scopes/${snapshotScopeId}`, { method: 'DELETE' });
+    return { storageStranded: answer?.storageStranded === true };
   }
 
   // -- per-PR previews (preview-and-snapshots.md §2/§9) -----------------------

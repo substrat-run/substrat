@@ -4198,6 +4198,60 @@ async function connectionFoldersIn(ctx: TeamContext, provider: string, wantedId:
   return { offered: true, folders, elsewhere: list.folders.length - folders.length, beyond: list.total - list.folders.length };
 }
 
+/**
+ * D-99: the share list of one of the team's own connections, as the Integrations page shows it. Gated on the
+ * in-scope `dashboard:manage-integrations` check, which names the person: that name is compared with who
+ * connected it, and only the holder is told they may add. Anyone else who may manage integrations sees the
+ * list and may take an app off it, as the plane allows; nobody is told who the holder is.
+ */
+async function connectionShareTargetIn(ctx: TeamContext, wantedId: string) {
+  const { c, node } = ctx;
+  const dash = await teamScope(ctx);
+  const row = (await connectionsFor(c.env, node.tenantId, node.principal)).find(
+    (r) =>
+      r.id === wantedId &&
+      r.status !== 'revoked' &&
+      r.ownerScopeId === null &&
+      (Object.hasOwn(PROVIDERS, r.provider) || isVerticalConnectorProvider(r.provider)),
+  );
+  if (!row) throw new HTTPException(404, { message: 'no such connection' });
+  const { principal } = (await dash.invoke('dashboard/begin-connection', { provider: row.provider })) as { principal: string };
+  return { dash, row, principal, cp: controlPlaneFor(c.env, node.tenantId, node.principal), holder: principal === row.createdBy };
+}
+
+async function connectionShareViewIn(target: Awaited<ReturnType<typeof connectionShareTargetIn>>) {
+  const { dash, row, cp, holder } = target;
+  const [list, apps] = await Promise.all([cp.listConnectionShares(row.id), allApps(dash)]);
+  const names = new Map(apps.map((a) => [a.app_scope_id, a.name]));
+  const on = new Set(list.scopes.map((s) => s.scopeId as string));
+  return {
+    shares: list.scopes.map((s) => ({ scopeId: s.scopeId as string, name: names.get(s.scopeId) ?? s.scopeId, sharedAt: s.sharedAt })),
+    canShare: holder,
+    candidates: holder
+      ? apps
+          .filter((a) => a.vertical_slug === row.vertical && a.status === 'active' && !on.has(a.app_scope_id))
+          .map((a) => ({ scopeId: a.app_scope_id, name: a.name }))
+      : [],
+  };
+}
+
+async function connectionSharesIn(ctx: TeamContext, connectionId: string) {
+  return connectionShareViewIn(await connectionShareTargetIn(ctx, connectionId));
+}
+
+async function shareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  if (!target.holder) throw new HTTPException(403, { message: 'only the person who connected it may share it with another app' });
+  await target.cp.shareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
+}
+
+async function unshareConnectionIn(ctx: TeamContext, connectionId: string, app: string) {
+  const target = await connectionShareTargetIn(ctx, connectionId);
+  await target.cp.unshareConnectionScope(target.row.id, scopeId.parse(app), target.principal);
+  return connectionShareViewIn(target);
+}
+
 async function disconnectAppConnectionIn(ctx: TeamContext, appScopeId: string, provider: string, wantedId: string) {
   const { connectionId, cp } = await inspectableConnection(ctx, appScopeId, provider, wantedId, { revoke: true });
   await cp.revokeConnection(connectionId);
@@ -7917,6 +7971,9 @@ const routeHandlers = {
   'dashboard/list-team-integrations': async (ctx) => teamIntegrationsIn(ctx),
   'dashboard/disconnect-team-connection': async (ctx, { connectionId: id }) => disconnectTeamConnectionIn(ctx, id),
   'dashboard/connection-folders': async (ctx, { provider, connectionId: id }) => connectionFoldersIn(ctx, provider, id),
+  'dashboard/connection-shares': async (ctx, { connectionId: id }) => connectionSharesIn(ctx, id),
+  'dashboard/share-connection': async (ctx, { connectionId: id, scopeId: app }) => shareConnectionIn(ctx, id, app),
+  'dashboard/unshare-connection': async (ctx, { connectionId: id, scopeId: app }) => unshareConnectionIn(ctx, id, app),
   'dashboard/connect-app-integration': async (ctx, { scopeId: app, provider, secret, label }) =>
     connectAppIntegrationIn(ctx, app, provider, { secret, label }),
   'dashboard/disconnect-app-integration': async (ctx, { scopeId: app, provider }) =>
