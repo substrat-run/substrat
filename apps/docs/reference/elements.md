@@ -597,9 +597,20 @@ it per caller, on the server: one check for the record, one more, once per call,
 person may see who did what, and each entry mapped explicitly to those fields:
 
 ```ts
-// The operation decides per caller, on the server: one check for the record, one more (once per
+// The operation's declaration. Its output has no actor: that documents the wire for the client and
+// OpenAPI. It is not a filter, no host reads an output at run time, so the mapping below is what keeps
+// the actor off the wire.
+'contract/activity': {
+  permission: 'contract:read',
+  input: z.object({ contractId: z.string(), cursor: z.string().optional() }),
+  output: z.object({
+    entries: z.array(z.object({ id: z.string(), type: z.string(), occurredAt: z.string(), who: z.string().nullable(), unreadable: z.boolean().optional() })),
+    nextCursor: z.string().nullable(),
+  }),
+},
+// Its handler, bound to that declaration. The operation decides per caller, on the server: one check for the record, one more (once per
 // call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
-// fields the element draws. The output schema has no actor, so a slip is stripped by the host's parse.
+// fields the element draws. That mapping, not the schema, is what keeps the actor off the wire.
 // `readHistory`'s payload, authorization chain and impersonation are not for this element either:
 // what a person may learn from them is a disclosure decision, made here.
 'contract/activity': async (ctx, input) => {
@@ -612,7 +623,8 @@ person may see who did what, and each entry mapped explicitly to those fields:
       id: e.id,
       type: e.type,
       occurredAt: e.occurredAt,
-      who: mayNameActors ? displayNameOf(ctx, e.actor) : null, // the words to show, or null
+      who: mayNameActors && e.decodeError === undefined ? displayNameOf(ctx, e.actor) : null, // the app's own helper; the words to show, or null
+      unreadable: e.decodeError !== undefined,
     })),
     nextCursor: page.nextCursor,
   };
@@ -621,7 +633,7 @@ person may see who did what, and each entry mapped explicitly to those fields:
 
 Leaving the actor out on the page is not enough: an id the browser was sent is told to anyone who
 opens the network tab, and is a stable identifier that can be matched across records and routes. So the
-element has no actor in its types, and the operation's output schema has none either.
+element has no actor in its types, and the operation's declared output has none either. The declaration documents the wire; the mapping is what enforces it, since no host parses an operation's output at run time.
 
 `readHistory` also returns each event's payload, its authorization chain and any impersonation. What a
 person may learn from those is a disclosure decision, and this element does not draw them: the app
@@ -893,7 +905,7 @@ import '@substrat-run/elements/user-menu';
 | `/entity-detail` | `<sub-entity-detail>`, and the `<sub-entity-table>` its related lists are |
 | `/entity-detail-model` | `EntityDetailModel` and the detail's pair and related-list helpers, with no element |
 | `/activity` | `<sub-activity>` |
-| `/activity-model` | `ActivityModel`, the timeline page read and the actor naming behind it, with no element |
+| `/activity-model` | `ActivityModel`, the timeline page read and the rows it draws, with no element |
 | `/attachments` | `<sub-attachments>` |
 | `/attachments-model` | `AttachmentsModel`, the upload queue and the preview list behind it, with no element |
 | `/date-input` | `<sub-date-input>` |

@@ -7,9 +7,20 @@
  * timeline shape only: what happened, when and by whom. In the app:
  *
  * ```ts
- * // The operation decides per caller, on the server: one check for the record, one more (once per
+ * // The operation's declaration. Its output has no actor: that documents the wire for the client and
+ * // OpenAPI. It is not a filter, no host reads an output at run time, so the mapping below is what keeps
+ * // the actor off the wire.
+ * 'contract/activity': {
+ *   permission: 'contract:read',
+ *   input: z.object({ contractId: z.string(), cursor: z.string().optional() }),
+ *   output: z.object({
+ *     entries: z.array(z.object({ id: z.string(), type: z.string(), occurredAt: z.string(), who: z.string().nullable(), unreadable: z.boolean().optional() })),
+ *     nextCursor: z.string().nullable(),
+ *   }),
+ * },
+ * // Its handler, bound to that declaration. The operation decides per caller, on the server: one check for the record, one more (once per
  * // call) for whether this person may see who did what, and each entry mapped EXPLICITLY to the four
- * // fields the element draws. The output schema has no actor, so a slip is stripped by the host's parse.
+ * // fields the element draws. That mapping, not the schema, is what keeps the actor off the wire.
  * // `readHistory`'s payload, authorization chain and impersonation are not for this element either:
  * // what a person may learn from them is a disclosure decision, made here.
  * 'contract/activity': async (ctx, input) => {
@@ -22,7 +33,8 @@
  *       id: e.id,
  *       type: e.type,
  *       occurredAt: e.occurredAt,
- *       who: mayNameActors ? displayNameOf(ctx, e.actor) : null, // the words to show, or null
+ *       who: mayNameActors && e.decodeError === undefined ? displayNameOf(ctx, e.actor) : null, // the app's own helper; the words to show, or null
+ *       unreadable: e.decodeError !== undefined,
  *     })),
  *     nextCursor: page.nextCursor,
  *   };
