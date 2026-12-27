@@ -406,6 +406,19 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
       expect(heard).toEqual([]);
     });
 
+    it('names the installs whose storage the plane answered as stranded, install and fork alike, and still counts them retired', async () => {
+      await vertical('acme/pilot');
+      const [kept, left] = [await install(A, 'acme/pilot', 'main'), await install(A, 'acme/pilot', 'other')];
+      const fork = await install(A, 'acme/pilot', 'copy', { forkOf: kept });
+      // The plane's answer when a script too old for the delete left some storage behind (#5537).
+      intercept = (method, path) =>
+        (method === 'POST' && path.endsWith(`/scopes/${left}/reap`)) || (method === 'DELETE' && path.endsWith(`/scopes/${fork}`))
+          ? Response.json({ status: 'reaped', storageStranded: true })
+          : null;
+      const outcome = await retireBoundScopes(planeFor(A), { vertical: 'acme/pilot', scopeIds: [kept, left, fork], confirm: '3' });
+      expect(outcome).toEqual({ retired: [kept, left, fork], failure: null, dataLeft: [left, fork] });
+    });
+
     it('deletes a snapshot fork outright rather than archiving it', async () => {
       await vertical('acme/pilot');
       const parent = await install(A, 'acme/pilot', 'main');
@@ -849,6 +862,13 @@ describe('the browser helpers agree with the worker’s guard', () => {
     expect(web.reviewsToShow([r('S4', 'd3', true)])).toEqual([]);
     expect(Object.keys(web.moveBindings(rows))).toEqual(['S1', 'S2', 'S3', 'S4']);
     expect(['rebind_review_stale', 'rebind_review_unbound', 'promote_review_stale', undefined].map(web.reviewMoved)).toEqual([true, true, false, false]);
+  });
+
+  it('dataLeftWords names the installs left with data, by slug, and promises only that it is recorded', () => {
+    const scopes = [{ id: 'S1', slug: 'hr' }, { id: 'S2', slug: 'sales' }];
+    expect(web.dataLeftWords(undefined, scopes)).toBe('');
+    expect(web.dataLeftWords([], scopes)).toBe('');
+    expect(web.dataLeftWords(['S1', 'S9'], scopes)).toBe(' Some stored data of hr, S9 could not be deleted; we have recorded it.');
   });
 
   it('isRetireArmed is the same rule on both sides of the wire', () => {
