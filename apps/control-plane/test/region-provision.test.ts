@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  diskName, NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting,
+  diskName, NODE_FIREWALL, plan, PRICES_NOT_IN_THE_API, provisionForm, REGION_NODES_DEFAULT, REGION_SERVER_PLAN_DEFAULT, resourceName, stepsOf, stillCosting, type PlannedStep,
 } from '../src/region-provision/plan.js';
 import { CREATE_TIMEOUT_MS, guardedProvider, ProviderError, RUN_LABEL, type CloudProvider, type ProviderClient, type ResourceKind } from '../src/region-provision/provider.js';
 import {
@@ -81,6 +81,10 @@ async function drive(w: World, until?: (r: RunRecord) => boolean, runId = RUN): 
   }
   throw new Error('the run did not finish');
 }
+/** The steps that create something at the provider; the others (check, firewall, register, revoke) make nothing. */
+const creating = stepsOf(form).filter((s) => ['storage', 'bucket', 'user', 'access-key', 'network', 'server'].includes(s.kind));
+/** What the fake names a step's create by: its resource name, or `key@` and its user's name for an access key. */
+const createTarget = (s: PlannedStep) => (s.kind === 'access-key' ? `key@${resourceName(RUN, s.parentKey!)}` : resourceName(RUN, s.key));
 const stepDone = (key: string) => (r: RunRecord) => r.steps.find((s) => s.key === key)?.status === 'done';
 const counts = (cloud: FakeCloud, runId = RUN) => Object.fromEntries(KINDS.map((k) => [k, cloud.count(k, runId)]));
 
@@ -152,12 +156,14 @@ describe('the plan', () => {
 describe('a run', () => {
   it('finishes through a failure at every create, the price list and the revoke, with one of everything and both firewalls set', async () => {
     const w = world();
-    for (const s of stepsOf(form)) w.cloud.failOnce.add(`create:${resourceName(RUN, s.key)}`);
+    for (const s of creating) w.cloud.failOnce.add(`create:${createTarget(s)}`);
     w.cloud.failOnce.add('prices');
     w.cloud.failOnce.add('revoke');
     w.begin();
     const record = await drive(w);
     expect(runState(record)).toBe('done');
+    // Every failure staged fired, the access keys' included.
+    expect([...w.cloud.failOnce]).toEqual([]);
     expect(counts(w.cloud)).toEqual(EXPECTED);
     expect(w.cloud.duplicates).toEqual([]);
     expect(w.registered).toHaveLength(1);
@@ -168,10 +174,18 @@ describe('a run', () => {
   it('never makes a second one when a create succeeds with its answer lost and lists show it late', async () => {
     const w = world();
     w.cloud.listLag = 2;
-    for (const s of stepsOf(form)) w.cloud.loseAnswer.add(resourceName(RUN, s.key));
+    for (const s of creating) w.cloud.loseAnswer.add(createTarget(s));
     w.begin();
+    // Before the register step (whose key sweep would hide a stray key): each user holds exactly one key.
+    await drive(w, stepDone('key-deploy'));
+    for (const user of ['user-nodes', 'user-deploy']) {
+      const id = w.cloud.resources.find((r) => r.kind === 'user' && r.name === resourceName(RUN, user))!.id;
+      expect(w.cloud.resources.filter((r) => r.kind === 'access-key' && r.parent === id), user).toHaveLength(1);
+    }
     const record = await drive(w);
     expect(runState(record)).toBe('done');
+    // Every lost answer staged was lost, the access keys' included.
+    expect([...w.cloud.loseAnswer]).toEqual([]);
     expect(w.cloud.duplicates).toEqual([]);
     expect(counts(w.cloud)).toEqual(EXPECTED);
   });
