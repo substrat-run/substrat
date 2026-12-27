@@ -470,6 +470,16 @@ names each plugin and what it removed. A plugin that does not answer is named `o
 erased, and the platform asks it again until it answers. The `people` declaration is what the
 platform reads to find a plugin, so a hosted plugin must declare it.
 
+**The plugin's own data about the person is erased too, for good, after its door.** Once the door
+has answered, the platform runs the same erasure in the plugin's scope that it ran in the other
+app's: each field your model marks `erasable` on a row whose `erasure.subjects` names the person is
+blanked (or the row deleted, for `mode: 'delete'`), each `onSubjectErased` hook runs, the payload of
+every event about them is removed, your stores are asked to erase them, and the scope's key for them
+is destroyed, so no backup or copy of those payloads can be read or brought back. The receipt says,
+per plugin, `erased`, `owed` with the reason (it is retried until it lands, and holds up no other
+app), or `nothing-declared` when the plugin's running version declares no erasure of its own. Only
+what the version declares is reached: free text in a field not marked `erasable`, and files, stay.
+
 **Names and addresses are the platform's copy, which a plugin reads and never keeps.** The other app
 may answer a second question, what a person is called (`personProfileInput` →
 `personProfileOutput`): a name, and the address it holds for them. The plugin's door asks it about
@@ -477,7 +487,7 @@ each person it lets in and keeps the answer outside the plugin's tables, in the 
 directory, and the erasure above removes it with the rest. The plugin's operations read it with
 `ctx.personProfile(principal)`, which answers the copy kept for that person in the operation's own
 scope, or `null`. There is no way to write it. Show it when you show the person; do not copy it into
-your own tables, because that copy is one no erasure reaches. The generated entry wires the read
+your own tables, because a copy in a field your model does not mark `erasable` is one no erasure reaches. The generated entry wires the read
 when the plugin declares `substrat.entry.people.profile`; a dev server on the node host hands its
 people store's read to `new SqliteScopeHost({ personProfiles })`.
 

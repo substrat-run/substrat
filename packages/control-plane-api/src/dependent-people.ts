@@ -9,7 +9,7 @@
  * fan-out itself, its ledger and its retry are the kernel's (`reachDependents`,
  * `retryOwedDependentErasures`); this file supplies the directory reads and the deployment call.
  */
-import { peopleOfManifestJson, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { peopleOfManifestJson, type DependentOwnData, type OwedDependentErasure, type PlatformActorId, type Scope, type ScopeId, type SubjectShredReceipt, type TenantId } from '@substrat-run/contracts';
 import { samePeerVertical, type DependentScope, type HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
 import type { VerticalClient } from './vertical-client.js';
@@ -96,4 +96,20 @@ export function erasePersonAtScope(deps: {
     await deps.admin.bumpScopeErasureEpoch(deps.actor, tenantId as TenantId, scopeId as ScopeId);
     return outcome;
   };
+}
+
+/** K-63: why a dependent's own data waits: its door has not answered, and the door goes first. */
+export const OWN_DATA_AFTER_DOOR = "waiting for the app's people door, which goes first";
+
+/**
+ * K-63: a dependent's own data as its scope's erasure receipt shows it. `nothing-declared` when the version it ran
+ * declares no erasure of its own (no entity naming the person, no hook), so a receipt never says `erased` for rows
+ * nobody looked at: the payloads, the key and the tombstone are still counted.
+ */
+export function ownDataOfReceipt(receipt: Pick<SubjectShredReceipt, 'eventsRedacted' | 'verticalRows' | 'hookRows' | 'keyDestroyed'>): DependentOwnData {
+  if (receipt.verticalRows.length === 0 && receipt.hookRows.length === 0) {
+    return { outcome: 'nothing-declared', eventsRedacted: receipt.eventsRedacted, keyDestroyed: receipt.keyDestroyed };
+  }
+  const rowsErased = [...receipt.verticalRows, ...receipt.hookRows].reduce((n, r) => n + r.rows, 0);
+  return { outcome: 'erased', eventsRedacted: receipt.eventsRedacted, rowsErased, keyDestroyed: receipt.keyDestroyed };
 }

@@ -768,6 +768,8 @@ export const SHRED_STATUS_UNKNOWN_NOTE =
 export const subjectShredStillOwed = z.object({
   forks: z.array(scopeId),
   dependents: z.array(z.object({ vertical: verticalSlug, scopeId })),
+  /** K-63: each dependent scope whose own data about the person is still owed. Absent on an answer from before it. */
+  ownData: z.array(scopeId).optional(),
 });
 export type SubjectShredStillOwed = z.infer<typeof subjectShredStillOwed>;
 

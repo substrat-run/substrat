@@ -186,6 +186,40 @@ export type PersonLogins = z.infer<typeof personLogins>;
  *   reported as erased before it has. `attempts` counts the tries so far, and `error` is the last
  *   one's reason, in the platform's words.
  */
+/**
+ * What became of the dependent app's OWN data about the person (K-63): the rows its running version
+ * declares as the person's, its event payloads, its stores, its subject key and tombstone — the same
+ * erasure the master's scope had, run at the dependent's scope after its door answered.
+ *
+ * - `erased`: it ran, and the version declares an erasure (an entity naming the person, or a hook).
+ * - `nothing-declared`: it ran, and the version declares no erasure of its own: the event payloads,
+ *   the key and the tombstone were written, and no row of the app's own tables was looked at. Never
+ *   reported as `erased`.
+ * - `owed`: not yet, for `reason` (the door has not answered, the deployment is out of reach, …). The
+ *   platform keeps it and tries again until it lands; it blocks no other app's erasure.
+ *
+ * Absent: not reached, as for an erasure made before dependents' own data was.
+ */
+export const dependentOwnData = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('erased'),
+    eventsRedacted: z.number().int().nonnegative(),
+    /** Rows of the app's own tables blanked or deleted, its hooks' included. Zero on a re-run. */
+    rowsErased: z.number().int().nonnegative(),
+    keyDestroyed: z.boolean(),
+  }),
+  z.object({
+    outcome: z.literal('nothing-declared'),
+    eventsRedacted: z.number().int().nonnegative(),
+    keyDestroyed: z.boolean(),
+  }),
+  z.object({
+    outcome: z.literal('owed'),
+    reason: z.string(),
+  }),
+]);
+export type DependentOwnData = z.infer<typeof dependentOwnData>;
+
 export const dependentErasure = z.discriminatedUnion('outcome', [
   z.object({
     vertical: verticalSlug,
@@ -196,6 +230,7 @@ export const dependentErasure = z.discriminatedUnion('outcome', [
     /** The profile copies removed with them; absent when the dependent's door did not say. */
     profiles: z.number().int().nonnegative().optional(),
     attempts: z.number().int().positive(),
+    ownData: dependentOwnData.optional(),
   }),
   z.object({
     vertical: verticalSlug,
@@ -203,6 +238,7 @@ export const dependentErasure = z.discriminatedUnion('outcome', [
     outcome: z.literal('outstanding'),
     attempts: z.number().int().positive(),
     error: z.string(),
+    ownData: dependentOwnData.optional(),
   }),
 ]);
 export type DependentErasure = z.infer<typeof dependentErasure>;
