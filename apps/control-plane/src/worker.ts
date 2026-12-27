@@ -4868,6 +4868,29 @@ function relayScopeLookup(env: Env): RelayScopeLookup {
  */
 const DEPLOYMENT_VALUE_PAGES_MAX = 20;
 /**
+ * One request's read of the scope its body names, as the sweep actor, made at most once however many
+ * steps of the request ask for it: the up-call line's serving script, the admission's check of a
+ * per-deployment value, and the drain prompt's own read of the routed scope. Lazy, so a call refused
+ * before anything asks for the record reads nothing. Each caller handles a failed read as it did.
+ */
+export interface RoutedScopeRead {
+  named(t: TenantId, s: ScopeId): boolean;
+  read(): Promise<Scope | undefined>;
+}
+
+/** `RoutedScopeRead` for the scope `named` names, or `undefined` when it names none. */
+export function routedScopeReadOf(env: Env, named: { tenantId: unknown; scopeId: unknown }): RoutedScopeRead | undefined {
+  const t = tenantId.safeParse(named.tenantId);
+  const s = scopeId.safeParse(named.scopeId);
+  if (!t.success || !s.success) return undefined;
+  let once: Promise<Scope | undefined> | undefined;
+  return {
+    named: (tenant, scope) => tenant === t.data && scope === s.data,
+    read: () => (once ??= hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data)),
+  };
+}
+
+/**
  * Row 11 step 1: how often one isolate reports a held set cut at its page cap. Each version script
  * of a named app holds values since the withdrawal reaches them, and no record is pruned, so the set
  * grows with pushes; past the cap admission reads the named scope's script alone (`platformCallAdmissionFor`),
@@ -4875,7 +4898,7 @@ const DEPLOYMENT_VALUE_PAGES_MAX = 20;
  */
 const HELD_TRUNCATED_REPORT_MS = 10 * 60_000;
 let heldTruncatedReportedAt = -Infinity;
-function deploymentValuesFor(env: Env): DeploymentValues {
+function deploymentValuesFor(env: Env, routed?: RoutedScopeRead): DeploymentValues {
   return {
     held: async () => {
       const admin = hostFor(env).admin;
@@ -4916,7 +4939,7 @@ function deploymentValuesFor(env: Env): DeploymentValues {
       const s = scopeId.safeParse(named.scopeId);
       if (!t.success || !s.success) return undefined;
       const admin = hostFor(env).admin;
-      const scope = await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
+      const scope = routed?.named(t.data, s.data) ? await routed.read() : await admin.getScopeRecord(SWEEP_ACTOR, t.data, s.data);
       if (!scope || scope.status !== 'active' || !scope.vertical) return undefined;
       const ref = scope.servingRef
         ?? (scope.verticalVersionId ? (await admin.getVersion(SWEEP_ACTOR, scope.verticalVersionId, scope.vertical))?.deploymentRef : undefined);
@@ -4935,8 +4958,10 @@ async function upCallRefusal(
   options: { proofSuffices: boolean },
   named: { tenantId: string; scopeId: string },
   route: RelayRoute,
+  /** The request's one read of the named scope's record, where the route reads it too (`RoutedScopeRead`). */
+  routed?: RoutedScopeRead,
 ): Promise<Response | undefined> {
-  const values = deploymentValuesFor(c.env);
+  const values = deploymentValuesFor(c.env, routed);
   const admission = await platformCallAdmissionFor(c.req.raw, c.env, options, named, values);
   if ('refusal' in admission) return admission.refusal;
   const line = writeUpCallLine(c.req.raw, route, admission, named, values);
@@ -6304,6 +6329,8 @@ export async function intentScopesOf(
   t: TenantId,
   routed: ScopeId,
   named: unknown,
+  /** The request's read of the routed scope, taken for it in place of a read of its own. */
+  routedRead?: RoutedScopeRead,
 ): Promise<{ scopeId: ScopeId; rec: Scope | undefined }[]> {
   const admin = hostFor(env).admin;
   const parsed = scopeId.safeParse(named);
@@ -6311,7 +6338,7 @@ export async function intentScopesOf(
   // A read that fails leaves its scope's intents to the sweep; said, so a kick that drained
   // nothing is not read as a scope with nothing pending.
   const read = (s: ScopeId) =>
-    admin.getScopeRecord(SWEEP_ACTOR, t, s).catch((err: unknown) => {
+    (routedRead?.named(t, s) ? routedRead.read() : admin.getScopeRecord(SWEEP_ACTOR, t, s)).catch((err: unknown) => {
       console.warn('router kick: a scope record could not be read; the sweep is the backstop', {
         scopeId: s,
         err: err instanceof Error ? err.message : String(err),
@@ -6476,7 +6503,7 @@ function issuerMailBrokerFor(env: IssuerMailBrokerEnv): { app: string; service: 
  * platform credential, and `ScopePrompts` behind a binding that names the app. `known` is the scope's
  * directory record when the door already read it, which spares the reads below.
  */
-export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): Promise<Response> {
+export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope, routedRead?: RoutedScopeRead): Promise<Response> {
   const body = raw as {
     tenantId?: unknown;
     scopeId?: unknown;
@@ -6513,12 +6540,12 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
     ? null
     : known
       ? [{ scopeId: sids.data, rec: known }]
-      : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId);
+      : await intentScopesOf(env, ids.data, sids.data, body.namedScopeId, routedRead);
   const modeRec =
     known ??
     (intentScopes
       ? intentScopes[0]!.rec
-      : await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
+      : await (routedRead?.named(ids.data, sids.data) ? routedRead.read() : hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data)).catch(() => undefined));
   routedRec = modeRec ?? null;
   // #3639: a named environment's scope is told its environment, only when it can name that
   // environment's broker; one from before is told `off`, as every preview was.
@@ -9008,13 +9035,15 @@ export default {
     // out, and an unnamed route behaves as it always did.
     relayRoute(RELAY_DRAIN_ROUTE, async (c, route) => {
       const raw: unknown = await c.req.json().catch(() => ({}));
-      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route);
+      // The up-call line and the drain read the routed scope's record once between them.
+      const routed = routedScopeReadOf(c.env, scopeNamedBy(raw));
+      const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(raw), route, routed);
       if (unauthorized) return unauthorized;
       if (relayCallerRequirementOf(c.env.RELAY_REQUIRE_CALLER).routes.has(RELAY_DRAIN_ROUTE)) {
         const caller = await relayCallerFor(c, scopeNamedBy(raw), route);
         if (!caller.ok) return refuse('forbidden', caller.error);
       }
-      return drainScopeAnswer(c.env, raw);
+      return drainScopeAnswer(c.env, raw, undefined, routed);
     });
 
     // The social relay's self-heal (#1544): an Auth Server install asks for ITS OWN client at

@@ -3159,6 +3159,8 @@ function scopeClass(
      * every caller of the scope meets here, and an evicted object simply forgets its claims.
      */
     readonly #scheduleClaims = new ScheduleClaims();
+    /** The write revision each schedule's claim found, in memory: what its record is judged against. */
+    readonly #claimedAtRevision = new Map<string, number>();
     /** The executor attempts under way here, by delivery and event (`claimExecutorAttempt`). In memory only, like the schedule claims. */
     readonly #executorClaims = new ScheduleClaims();
     /** #116: the operations that declared `idempotency: false` — refusals, not participants. */
@@ -11594,6 +11596,7 @@ function scopeClass(
     async claimScheduleRun(operation: string, claimMs: number): Promise<{ token: string; lastRunAt: string | null } | null> {
       const token = this.#scheduleClaims.take(operation, claimMs);
       if (token === null) return null;
+      this.#claimedAtRevision.set(operation, this.revision.revisionNow());
       return { token, lastRunAt: await this.scheduleLastRun(operation) };
     }
 
@@ -11706,7 +11709,16 @@ function scopeClass(
         .exec(`SELECT last_run_at, last_status, invocation_id FROM _substrat_schedule_state WHERE kind = ? AND schedule_op = ?`, kind, unit)
         .toArray()[0] as { last_run_at: string | null; last_status: string | null; invocation_id: string | null } | undefined;
       if (current && current.last_run_at === at && current.last_status === status && current.invocation_id === (invocationId ?? null)) return;
-      this.sql.exec(
+      // The run's effects and this record are two transactions, and a copy taken between them with the
+      // record unmarked would hold the effects without the run. So the record leaves the write revision
+      // alone only when nothing at all was written since the claim (the revision is where the claim found
+      // it) and the status is the one already recorded: then a copy between them holds what the scope
+      // holds after, and only this clock differs. Anything else, or a claim this object no longer
+      // remembers (it was evicted), moves the revision as before.
+      const claimed = this.#claimedAtRevision.get(unit);
+      this.#claimedAtRevision.delete(unit);
+      const nothingElse = kind === 'schedule' && claimed !== undefined && claimed === this.revision.revisionNow() && current?.last_status === status;
+      const write = () => this.sql.exec(
         `INSERT INTO _substrat_schedule_state (kind, schedule_op, last_run_at, last_status, invocation_id)
            VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(kind, schedule_op) DO UPDATE SET last_run_at = excluded.last_run_at,
@@ -11718,6 +11730,8 @@ function scopeClass(
         status,
         invocationId ?? null,
       );
+      if (nothingElse) this.withoutRevision(write);
+      else write();
     }
 
     // -- the resumable-run driver's store (#1577) -----------------------------
