@@ -27,6 +27,44 @@ platform does not: the size cap, which file types it accepts, any scanning. The 
 checks the write key and records the file. For a link share's read-only door, see
 [Permissions](./permissions.md#files-through-a-link).
 
+## Whose the file events are
+
+The events the platform writes about a file name a person when it can, so that erasing that person
+empties them and the lake seals them, as it does any event classified to someone. That covers
+`attachment.added` and `attachment.removed`, and an upload link or download link minted, redeemed
+or revoked. Each event is classified when it is written, in this order:
+
+1. **The record's own person.** The record the file is on is read in the same transaction. If its
+   entity declares `erasure: { subjects: [...] }`, the event belongs to the first of those columns
+   that holds an id, in declaration order. A column that does not hold an id, such as an address, is
+   skipped, and if none holds one the next rule decides. An id is taken as a person's, so a subject
+   column must name a person. A file on a customer's record
+   is the customer's, whoever uploaded it, staff included.
+2. **For a removal, its upload's event.** A record deleted before its file is removed names nobody,
+   so the removal follows the file's own `attachment.added`: the person it was classified to, else the
+   person who uploaded it, when a person did, else nobody. A customer's file stays the customer's. A
+   removal never goes to the person removing it, who is recorded only as the event's actor. One whose
+   upload event cannot be found (the outbox no longer holds it, or an erasure has already emptied it)
+   names nobody and keeps its file name.
+3. **For any other file event, the person it names**: the uploader of a file added, the minter of a
+   link minted or redeemed, the revoker of a link revoked, counted only if they made the call, so a
+   connection's id is never taken for a person. A file uploaded through an upload link is written as
+   the person who minted the link.
+4. **Nobody** (`none`) for a connection, a module acting as the system or for a consumer, a capability
+   or another app.
+
+An event names one person. A record whose entity declares several subject columns gives the event to
+the first one that holds a value, and to nobody else. A file event can carry another person's id: a
+staff member who uploads to a customer's record is named in that customer's event (`createdBy`,
+`mintedBy`, `revokedBy`), and that id stays when the staff member is erased. The file itself, its row
+and its bytes are not erased with the person.
+
+A consumer of `attachment.added` reads the payload whole until its person is erased. **An event
+erased before it is delivered reaches the consumer without a payload**, so a strict parse throws and
+the delivery is dead-lettered. Each event is delivered on its own, so the events after it, on the same
+record too, are still delivered. Parse the payload with your own schema and expect that throw, or read
+the event's `piiClass` and `subjectId` first.
+
 ## Deleting a file when its retention period ends
 
 A file you must keep for a fixed period and then delete, such as a signed agreement kept as proof
