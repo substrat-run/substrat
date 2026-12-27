@@ -174,6 +174,6 @@ describe('the archive dialog says the real retention window', () => {
     [30, 'Left archived for 30 days, it is erased by the sweep, which takes no copy first.'],
     [1, 'Left archived for 1 day, it is erased by the sweep, which takes no copy first.'],
     [null, 'This platform sets no window: an archived scope is kept until it is reaped by hand.'],
-    [undefined, 'This platform sets no window: an archived scope is kept until it is reaped by hand.'],
+    [undefined, 'The archive window could not be read: this platform may erase an archived scope after some days, with no copy taken first.'],
   ])('%j', (days, sentence) => expect(archiveWindowNote(days)).toBe(sentence));
 });

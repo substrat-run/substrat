@@ -247,9 +247,13 @@ export async function readLastUse(api: Pick<Api, 'readRequestRollup'>, now: Date
   return newest;
 }
 
-/** What the archive dialog says of the retention window: the real one, and that its erase takes no copy. */
+/**
+ * What the archive dialog says of the retention window: the real one, and that its erase takes no copy. `null` is a
+ * platform that sets none; `undefined` is a read that has not answered (or failed), which says nothing of the window.
+ */
 export function archiveWindowNote(days: number | null | undefined): string {
-  return days != null
+  if (days === undefined) return 'The archive window could not be read: this platform may erase an archived scope after some days, with no copy taken first.';
+  return days !== null
     ? `Left archived for ${days} day${days === 1 ? '' : 's'}, it is erased by the sweep, which takes no copy first.`
     : 'This platform sets no window: an archived scope is kept until it is reaped by hand.';
 }

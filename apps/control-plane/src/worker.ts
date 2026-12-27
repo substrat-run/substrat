@@ -4069,7 +4069,8 @@ function parseRetentionDays(raw: string | undefined): number | undefined {
 /** A window setting that is set and not readable disables its phase; the log says which, once per pass. */
 function windowOf(setting: string, raw: string | undefined, read: (raw: string | undefined) => number | undefined): number | undefined {
   const days = read(raw);
-  if (days === undefined && raw !== undefined && raw.trim() !== '') console.warn(JSON.stringify({ retention: 'unreadable-setting', setting }));
+  // A window that reads as none because it is `0` (the archive window's) is a setting, not an unreadable one.
+  if (days === undefined && raw !== undefined && raw.trim() !== '' && retentionWindowDays(raw) === undefined) console.warn(JSON.stringify({ retention: 'unreadable-setting', setting }));
   return days;
 }
 
